@@ -134,6 +134,17 @@ def test_the_bind_bodys_own_pattern_reads_the_name_as_a_user_would(tmp_path, nam
     assert out.stdout.strip() == ("yes" if ok else "no"), out.stderr
 
 
+@pytest.mark.parametrize("step, words", [
+    ("bind:name", "the product's name on the first page"),
+    ("load:/", "opening the app"),
+])
+def test_the_card_names_the_bind_step_for_what_it_checks(step, words):
+    from app.factory.build.grader_findings import step_place
+
+    assert step_place(step) == words
+    assert "account" not in step_place("bind:name")
+
+
 # --- GRADE.md ---------------------------------------------------------------
 
 @pytest.mark.parametrize("rows, want", [

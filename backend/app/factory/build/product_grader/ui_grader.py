@@ -5,7 +5,8 @@ declares (``ui_modules``) and the routes its capabilities imply
 (``/v1/<capability_id>``). Fixtures (a PDF and an XLSX) are written from the
 blueprint's own summary and capability text -- nothing canned.
 
-Steps (ORDERS_1730Z Layer 1): app loads; login/tenant bind; chat-box "+"
+Steps (ORDERS_1730Z Layer 1): app loads; the first page shows the
+product's name as the blueprint gives it (no name, no step); chat-box "+"
 attach a real PDF and XLSX; parsed status appears; a cited answer with a
 number renders; an invalid request is answered honestly with 422/503 (never
 a 200); every declared route returns 200 and renders with no console errors.
