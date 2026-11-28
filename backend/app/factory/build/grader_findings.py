@@ -273,7 +273,7 @@ def plain_words(text: str) -> str:
 #: reads as its target alone.
 STEP_WORDS: Dict[str, str] = {
     "load": "opening the app",
-    "bind": "the account check on the first page",
+    "bind": "the product's name on the first page",
     "attach": "attaching a {} file",
     "parsed": "reading an attached file",
     "honest_error": "the error message of the {} feature",

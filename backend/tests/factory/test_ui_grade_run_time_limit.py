@@ -125,7 +125,7 @@ def test_in_a_cut_run_a_chain_step_is_still_blocked_by_its_failed_step(failed, a
     assert {n: blocked[n] for n in AT_CUT} == {n: ug.TIME_LIMIT for n in AT_CUT}
 
 
-@pytest.mark.parametrize("failed", ["load:/", "bind:tenant"])
+@pytest.mark.parametrize("failed", ["load:/", "bind:name"])
 def test_steps_the_limit_stopped_reach_the_grade_as_ungraded_not_as_writer_items(failed):
     ui = ug.parse_report(_report({failed: ["failed"], **AT_CUT}, LIMIT + 1), BP).to_dict()
     record = {"layer1": {"ui": ui}, "layer2": {"ran": True}}
