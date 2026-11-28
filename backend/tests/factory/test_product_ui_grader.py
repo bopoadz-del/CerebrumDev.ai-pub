@@ -1191,54 +1191,72 @@ def test_keep_redacted_never_opens_what_is_not_a_regular_file(tmp_path, monkeypa
     assert opened == ["a.txt"]
 
 
-# --- the grader's refusals: only a dropped request is nobody's error ----------
-@pytest.mark.parametrize("refusal", [
+# --- the grader's refusals: a request the browser can still fail was live -----
+#: What a browser has said when it refused a request, and words none has used:
+#: the spec reads none of them. A refusal is told apart by whether the request
+#: could still be failed.
+REFUSAL_WORDS = [
     "Protocol error (Fetch.continueRequest): Invalid InterceptionId.",
-    "Invalid InterceptionId.",
-])
-def test_the_dropped_request_refusal_alone_is_nobodys_error(tmp_path, refusal):
-    """The page drops requests it made; the browser refuses each with its own
-    words for a request that no longer exists. Nothing is written down as
-    the grader's error, and every step passes."""
+    "cdpSession.send: Target page, context or browser has been closed",
+    "Protocol error (Fetch.continueRequest): Invalid header value",
+    "words no browser has used yet",
+]
+
+
+@pytest.mark.parametrize("refusal", REFUSAL_WORDS)
+def test_a_refused_request_that_cannot_be_failed_either_is_nobodys_error(tmp_path, refusal):
+    """The page drops requests it made (it reloaded, moved on or closed). The
+    browser refuses to continue each one and refuses to fail it too, in
+    whatever words: there is no request left. Nothing is written down as the
+    grader's error, in the file or on the run's error output, and every step
+    passes."""
     token = "the-boot-token"
     with h.server({}, token=token) as base:
         got = h.run_spec(ug.render_spec(BP), tmp_path, base, only_kinds=("load", "screen"), bearer=token,
+                         page_drops_requests=True, drop_refusal=refusal, keep_stderr=True)
+    assert "__error__" not in got, got
+    assert ug.own_errors_in_output(got.pop("__stderr__")) == ()
+    assert "__own__" not in got, got
+    assert got and set(got.values()) == {"passed"}
+
+
+@pytest.mark.parametrize("refusal", REFUSAL_WORDS[:2])
+def test_a_products_failure_beside_dropped_requests_stays_the_products(tmp_path, refusal):
+    """The 322 d33efdc grade, fault 1: a page whose requests are dropped (a
+    poll cut when the page closes) on a product that fails a step. No own
+    error is written down, so the failed step is handed on as the product's
+    failure, never as a step the grader could not run."""
+    token = "the-boot-token"
+    with h.server({"/": 500}, token=token) as base:
+        got = h.run_spec(ug.render_spec(BP), tmp_path, base, only_kinds=("load", "screen"), bearer=token,
                          page_drops_requests=True, drop_refusal=refusal)
     assert "__own__" not in got and "__error__" not in got, got
-    assert set(got.values()) == {"passed"}
+    failed = [name for name, outcome in got.items() if outcome != "passed"]
+    assert "load:/" in failed
+    names = [s.name for s in ug.ui_plan(BP)]
+    g = ug.parse_report(_report(names, failed=failed), BP,
+                        own_errors=ug.read_own_errors(tmp_path / "own_errors.txt"))
+    assert g.failing == [n for n in names if n in failed] and g.not_run == []
+    assert all(row.get("expected") and row.get("saw") for row in g.steps if row["name"] in failed)
 
 
 @pytest.mark.parametrize("bp", BPS)
-@pytest.mark.parametrize("refusal", [
-    "Protocol error (Fetch.continueRequest): Invalid header value",
-    "Protocol error (Fetch.continueRequest): Target page, context or browser has been closed",
-])
+@pytest.mark.parametrize("refusal", REFUSAL_WORDS)
 def test_a_live_request_the_browser_refuses_to_continue_is_written_down_as_the_graders_error(tmp_path, bp, refusal):
-    """Any other refusal leaves a live request paused. The spec writes the
-    refusal down as the grader's own error and fails the request, so the
-    step ends (it does not hang) and the run reports every step."""
+    """The browser refuses to continue a request and then accepts its fail:
+    the request was live, whatever the words of the refusal. The step ends
+    (it does not hang), the run reports every step, and the refusal is
+    written down once, in the file: not also on the run's error output."""
     token = "the-boot-token"
     with h.server({}, token=token) as base:
         got = h.run_spec(ug.render_spec(bp), tmp_path, base, only_kinds=("load", "screen"), bearer=token,
-                         cdp_refuses=refusal)
+                         cdp_refuses=refusal, keep_stderr=True)
     assert "__error__" not in got, got
+    assert ug.own_errors_in_output(got.pop("__stderr__")) == ()
     own = got.pop("__own__").splitlines()
-    assert own and all(refusal in line and "Fetch.continueRequest refused for " + base in line for line in own)
+    assert own and all(line == f"Fetch.continueRequest refused for {line.split(' ')[3][:-1]}: {refusal}"
+                       and line.split(" ")[3].startswith(base) for line in own)
     assert got and set(got.values()) == {"failed: net::ERR_ABORTED"}
-
-
-@pytest.mark.parametrize("fail_refusal", ["Invalid InterceptionId.", "Session closed"])
-def test_a_refused_fail_of_the_paused_request_is_written_down_too(tmp_path, fail_refusal):
-    """The browser refuses both the continue and the fail: both refusals are
-    the grader's, both are written down."""
-    token = "the-boot-token"
-    with h.server({}, token=token) as base:
-        got = h.run_spec(ug.render_spec(BP), tmp_path, base, only_kinds=("load",), bearer=token,
-                         cdp_refuses="Invalid header value", fail_refuses=fail_refusal)
-    own = got.pop("__own__").splitlines()
-    assert own[:2] == [f"Fetch.continueRequest refused for {base}/: Invalid header value",
-                       f"Fetch.failRequest refused for {base}/: {fail_refusal}"]
-    assert "__error__" not in got and got
 
 
 @pytest.mark.parametrize("own", [("Fetch.continueRequest refused for http://a/: Invalid header value",),
@@ -1260,6 +1278,47 @@ def test_with_no_own_error_a_step_that_did_not_pass_is_a_failure(failed):
     names = [s.name for s in ug.ui_plan(BP)]
     g = ug.parse_report(_report(names, failed=[names[failed]]), BP, own_errors=())
     assert g.failing == [names[failed]] and g.not_run == []
+
+
+def _cut_chain_report(bp, failed_chain):
+    """A report where chain step ``failed_chain`` failed and Playwright
+    skipped the chain steps after it; every other step passed."""
+    plan = ug.ui_plan(bp)
+    chain = [s.name for s in plan if s.kind in ug.CHAIN_KINDS]
+    after = chain[chain.index(failed_chain) + 1:]
+
+    def status(name):
+        return "failed" if name == failed_chain else "skipped" if name in after else "passed"
+    return {"suites": [{"specs": [{"title": s.name, "tests": [{"results": [{"status": status(s.name)}]}]}
+                                  for s in plan]}]}, after
+
+
+@pytest.mark.parametrize("bp", BPS)
+@pytest.mark.parametrize("failed_chain", ["attach:pdf", "attach:xlsx"])
+def test_a_chain_step_skipped_in_a_run_with_an_own_error_keeps_the_step_that_blocked_it(bp, failed_chain):
+    """The grader's own error blocks the chain step that did not pass. The
+    chain steps Playwright skipped after it stay blocked by that step: they
+    did not run because of it, and the own error does not replace that."""
+    report, after = _cut_chain_report(bp, failed_chain)
+    g = ug.parse_report(report, bp, own_errors=("refused once",))
+    rows = {s["name"]: s for s in g.steps}
+    assert after and [rows[n]["blocked_by"] for n in after] == [failed_chain] * len(after)
+    assert rows[failed_chain]["blocked_by"] == f"{ug.GRADER_OWN_BLOCK}: refused once"
+    assert g.failing == [] and [r["name"] for r in g.not_run] == [failed_chain] + after
+
+
+@pytest.mark.parametrize("bp", BPS)
+@pytest.mark.parametrize("own", [(), ("refused once",)])
+def test_a_step_blocked_by_the_graders_own_error_carries_no_finding(bp, own):
+    """A failed step carries what it expected and what the run saw. A step
+    that is not run because of the grader's own error carries neither:
+    nothing about the product was observed in it."""
+    names = [s.name for s in ug.ui_plan(bp)]
+    g = ug.parse_report(_report(names, failed=names[:2]), bp, own_errors=own)
+    rows = [s for s in g.steps if s["name"] in names[:2]]
+    assert len(rows) == 2
+    assert [("expected" in r, "saw" in r) for r in rows] == [(not own, not own)] * 2
+    assert [r.get("status") == ug.NOT_RUN for r in rows] == [bool(own)] * 2
 
 
 @pytest.mark.parametrize("text,secret,want", [
@@ -1386,6 +1445,43 @@ def test_report_own_errors_reads_each_results_error_output(items, want):
 ])
 def test_report_own_errors_of_a_report_with_none_is_none(report):
     assert ug.report_own_errors(report) == ()
+
+
+@pytest.mark.parametrize("item,want", [
+    ("[grader own error] a bare string\n", "[grader own error] a bare string\n"),
+    ({"text": "from text\n"}, "from text\n"),
+    ({"text": 7, "buffer": base64.b64encode(b"from the buffer\n").decode()}, "from the buffer\n"),
+    ({"buffer": base64.b64encode(b"buffer alone\n").decode()}, "buffer alone\n"),
+    ({}, ""),
+    ({"text": None}, ""),
+    (7, ""),
+    (None, ""),
+    (["[grader own error] in a list\n"], ""),
+])
+def test_output_text_reads_one_entry_of_a_results_output(item, want):
+    """``_output_text``: a bare string as it is, a mapping's ``text`` when it
+    is text, else its ``buffer`` decoded; anything else is no text."""
+    assert ug._output_text(item) == want
+
+
+def _nested_report(items, beside=()):
+    """The shape a real Playwright report has: the specs sit under a child
+    suite of the file's suite. ``beside`` are other children of that suite."""
+    inner = {"title": "steps", "specs": [{"title": "load:/", "tests": [{"results": [{"status": "failed", "stderr": items}]}]}]}
+    return {"suites": [{"title": "grade_ui.spec.ts", "specs": [], "suites": [inner, *beside]}]}
+
+
+@pytest.mark.parametrize("items,beside,want", [
+    (["[grader own error] refused in a child suite\n"], (), ("refused in a child suite",)),
+    ([{"text": "[grader own error] first\n"}, "[grader own error] second tok-9\n"], ("not a suite", 7, None),
+     ("first", f"second {ug.REDACTED}")),
+    (["[grader own error] kept\n"], ([{"specs": "not a list of specs"}],), ("kept",)),
+])
+def test_report_own_errors_walks_child_suites_and_skips_what_is_not_one(items, beside, want):
+    """``report_own_errors`` reads the specs of every child suite (where a
+    real report keeps them), reads a bare-string output entry, and passes
+    over a child that is not a suite instead of failing on it."""
+    assert ug.report_own_errors(_nested_report(items, beside), "tok-9") == want
 
 
 def _run_printing(names, line, where):

@@ -81,8 +81,9 @@ let __routes: Array<[(u: URL) => boolean, any]> = [];
 // reaches by following a redirect starts from the headers the hop before
 // went out with. CDP_REFUSES: Chromium refuses to continue a live request
 // with that text; 'Fetch.failRequest' then fails it with the reason it was
-// given, as Chromium names it (errorReason 'Aborted' is net::ERR_ABORTED), and
-// CDP_FAIL_REFUSES makes that refused too (the request then goes on as sent).
+// given, as Chromium names it (errorReason 'Aborted' is net::ERR_ABORTED). A
+// request the page dropped is refused both ways (continue and fail), in
+// whatever words DROP_REFUSAL gives: its id no longer names a paused request.
 let __cdpPaused: any = null; let __cdpOn = false; let __cdpSeq = 0; let __cdpFailReason = '';
 const __cdpWaiting = new Map<string, (h: Record<string, string> | null | false) => void>();
 const __cdp = {
@@ -97,9 +98,10 @@ const __cdp = {
       if (go) go(params.headers ? Object.fromEntries(params.headers.map((h: any) => [h.name, h.value])) : null);
     }
     if (method === 'Fetch.failRequest') {
+      // A request the page dropped cannot be failed either: there is none.
+      if (String(params.requestId).startsWith('dropped')) throw new Error(process.env.DROP_REFUSAL || 'Protocol error (Fetch.failRequest): Invalid InterceptionId.');
       __cdpFailReason = String(params.errorReason);
       const go = __cdpWaiting.get(params.requestId); __cdpWaiting.delete(params.requestId);
-      if (process.env.CDP_FAIL_REFUSES) { if (go) go(null); throw new Error(process.env.CDP_FAIL_REFUSES); }
       if (go) go(false);
     }
     return {};
@@ -230,8 +232,7 @@ def require_node() -> str:
 def run_spec(spec: str, tmp: Path, base_url: Optional[str], only_kinds=(), fixtures: Optional[Path] = None,
              bearer: Optional[str] = None, page_drops_requests: bool = False,
              cdp_refuses: Optional[str] = None, drop_refusal: Optional[str] = None,
-             fail_refuses: Optional[str] = None, own_path: Optional[Path] = None,
-             keep_stderr: bool = False) -> Dict[str, str]:
+             own_path: Optional[Path] = None, keep_stderr: bool = False) -> Dict[str, str]:
     """The outcome of each step run; ``__own__`` holds the grader's own
     errors the spec wrote down, when it wrote any. ``own_path`` names the
     file the spec writes them to (default: one in ``tmp``); with
@@ -248,8 +249,7 @@ def run_spec(spec: str, tmp: Path, base_url: Optional[str], only_kinds=(), fixtu
         env["GRADE_BEARER"] = bearer
     if page_drops_requests:
         env["PAGE_DROPS_REQUESTS"] = "1"
-    for var, value in (("CDP_REFUSES", cdp_refuses), ("DROP_REFUSAL", drop_refusal),
-                       ("CDP_FAIL_REFUSES", fail_refuses)):
+    for var, value in (("CDP_REFUSES", cdp_refuses), ("DROP_REFUSAL", drop_refusal)):
         if value is not None:
             env[var] = value
     own = tmp / "own_errors.txt" if own_path is None else Path(own_path)
