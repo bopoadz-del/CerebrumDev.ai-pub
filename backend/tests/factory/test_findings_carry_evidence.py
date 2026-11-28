@@ -57,8 +57,8 @@ def _passed(names):
     ("Expected: 200\nReceived: 404", "Expected: 200 Received: 404"),
 ])
 def test_failure_text_is_the_runs_own_message_cleaned(message, want):
-    report = _report({"bind:tenant": [{"status": "failed", "error": {"message": message}}]})
-    assert ug.report_failures(report) == {"bind:tenant": want}
+    report = _report({"bind:name": [{"status": "failed", "error": {"message": message}}]})
+    assert ug.report_failures(report) == {"bind:name": want}
 
 
 @pytest.mark.parametrize("field", ["error", "errors"])
@@ -84,9 +84,9 @@ def test_failure_text_is_cut_at_the_boundary(extra):
 
 
 @pytest.mark.parametrize("report", [
-    _report(_passed(["load:/", "bind:tenant"])),
-    _report({"bind:tenant": [{"status": "failed"}]}),          # failed, no message
-    _report({"bind:tenant": [{"status": "failed", "error": {"message": "   "}}]}),
+    _report(_passed(["load:/", "bind:name"])),
+    _report({"bind:name": [{"status": "failed"}]}),          # failed, no message
+    _report({"bind:name": [{"status": "failed", "error": {"message": "   "}}]}),
     [],
     "not a report",
 ])
@@ -110,14 +110,14 @@ def test_failure_text_first_failing_result_wins_and_nested_suites_are_read(first
 def test_a_failed_step_row_carries_expected_and_saw(bp):
     names = [s.name for s in ug.ui_plan(bp, NO_DOCS)]
     statuses = _passed(names)
-    statuses["bind:tenant"] = [{"status": "failed", "error": {"message": f"no text {bp['product_id']}"}}]
+    statuses["bind:name"] = [{"status": "failed", "error": {"message": f"no text {bp['product_id']}"}}]
     grade = ug.parse_report(_report(statuses), bp, NO_DOCS)
     rows = {r["name"]: r for r in grade.steps}
-    assert rows["bind:tenant"]["expected"] == f"the first page shows the text {bp['product_id']} " \
-        "(case-insensitive; - and _ match any character)"
-    assert rows["bind:tenant"]["saw"] == f"no text {bp['product_id']}"
+    assert rows["bind:name"]["expected"] == f"the first page shows the product name '{bp['product_name']}' " \
+        "as text a user can read (case-insensitive; any run of spaces matches)"
+    assert rows["bind:name"]["saw"] == f"no text {bp['product_id']}"
     for name, row in rows.items():
-        if name != "bind:tenant":
+        if name != "bind:name":
             assert "expected" not in row and "saw" not in row, name
 
 
@@ -217,7 +217,7 @@ def test_grade_evidence_is_for_failing_functions_only(bad_id, detail):
 # --- the item and its row ---------------------------------------------------
 
 @pytest.mark.parametrize("item, evidence, rule, where", [
-    ("UI step FAIL: bind:tenant", "expected: the first page shows the text qq; saw: none", "screen_walk", "bind:tenant"),
+    ("UI step FAIL: bind:name", "expected: the first page shows the text qq; saw: none", "screen_walk", "bind:name"),
     ("UI step FAIL: route:/v1/kiln_cycle", "expected: GET /v1/kiln_cycle answers 200", "screen_walk",
      "route:/v1/kiln_cycle"),
     ("function grade FAIL: parcel_tally", "why: two inputs gave one result", "function_check", "parcel_tally"),
@@ -296,7 +296,7 @@ def _nc(item):
 
 
 @pytest.mark.parametrize("item", [
-    "UI step FAIL: bind:tenant -- expected: the first page shows the text zz; saw: not visible",
+    "UI step FAIL: bind:name -- expected: the first page shows the text zz; saw: not visible",
     "function grade FAIL: plinket_check -- why: two inputs gave one result",
 ])
 def test_a_finding_repeated_word_for_word_is_handed_back_marked_and_logged(
@@ -315,7 +315,7 @@ def test_a_finding_repeated_word_for_word_is_handed_back_marked_and_logged(
     assert len(notes) == len(reworks) - 1 and notes[0].payload["unchanged"] == [item]
 
 
-@pytest.mark.parametrize("stem", ["UI step FAIL: bind:tenant -- saw: ", "function grade FAIL: plinket_check -- answered: "])
+@pytest.mark.parametrize("stem", ["UI step FAIL: bind:name -- saw: ", "function grade FAIL: plinket_check -- answered: "])
 def test_a_finding_whose_observation_changed_is_not_marked(smoke_blueprint, tmp_path, monkeypatch, stem):  # noqa: F811
     from app.factory.build.ledger import EventKind
 
