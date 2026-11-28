@@ -647,6 +647,17 @@ def test_grade_ui_with_an_unreadable_brief_runs_nothing(tmp_path, brief):
     assert got.errors == [ug.BRIEF_UNREADABLE] and not got.ran
 
 
+@pytest.mark.parametrize("brief", [12345, ["not", "a", "brief"]])
+@pytest.mark.parametrize("own", [(), ("refused once",)])
+def test_parse_report_of_an_unreadable_brief_grades_no_step(brief, own):
+    """``parse_report`` named directly: a value that is not a customer brief
+    is a block. No step is graded from the report, whatever it holds and
+    whether or not the run met an error of the grader's own."""
+    names = [s.name for s in ug.ui_plan(BPS[0])]
+    got = ug.parse_report(_report(names, failed=names[:1]), BPS[0], brief, own_errors=own)
+    assert got.errors == [ug.BRIEF_UNREADABLE] and got.steps == [] and not got.ok
+
+
 # --- the run's bearer never stays in what the run wrote down ----------------
 def _leaky_run(token: str, *, report: bool):
     """A run whose call log names the request headers, the way Playwright's
