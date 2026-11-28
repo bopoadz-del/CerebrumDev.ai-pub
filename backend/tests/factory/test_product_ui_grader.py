@@ -1033,7 +1033,7 @@ def test_an_upload_reaches_a_protected_product_whole_and_signed(tmp_path, bp):
     route.fetch does, loses the file: see the harness.)"""
     token = "the-boot-token"
     fx = ug.write_fixtures(bp, tmp_path / "fx")
-    with h.server({}, bodies={"/": f"tenant {bp['product_id']}", "POST /__upload": "parsed ok", "POST /__ask": "total 1,240 [1]"},
+    with h.server({}, bodies={"/": f"tenant {bp['product_name']}", "POST /__upload": "parsed ok", "POST /__ask": "total 1,240 [1]"},
                   token=token) as base:
         got = h.run_spec(ug.render_spec(bp), tmp_path, base, fixtures=fx["pdf"].parent, bearer=token,
                          only_kinds=("load", "bind", "attach_pdf", "attach_xlsx", "parsed", "cited_answer"))
