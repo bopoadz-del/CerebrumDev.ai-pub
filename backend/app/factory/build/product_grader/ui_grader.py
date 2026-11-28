@@ -479,10 +479,32 @@ def _result_error(result: Mapping[str, Any]) -> str:
     return ""
 
 
-def report_failures(report: Mapping[str, Any], secret: str = "") -> Dict[str, str]:
+def drop_origin(text: str, base_url: str) -> str:
+    """``text`` with each copy of the grader's own ``base_url`` reduced to
+    the path after it (``/`` when nothing follows). The grading boot takes a
+    fresh port every round, so a failure that quotes the address would never
+    read the same twice. A copy followed by a digit is a different port and
+    is kept as written. Unchanged when ``base_url`` is empty."""
+    base = str(base_url or "").rstrip("/")
+    if not base:
+        return text
+    pieces = text.split(base)
+    out = pieces[0]
+    for piece in pieces[1:]:
+        if piece[:1].isdigit():
+            out += base + piece
+        elif piece.startswith("/"):
+            out += piece
+        else:
+            out += "/" + piece
+    return out
+
+
+def report_failures(report: Mapping[str, Any], secret: str = "", base_url: str = "") -> Dict[str, str]:
     """Every test title in a Playwright JSON report whose results recorded a
-    failure -> the first such failure text: colour codes dropped, whitespace
-    collapsed, ``secret`` redacted, cut to ``FAILURE_CHARS``."""
+    failure -> the first such failure text: colour codes dropped, the
+    grader's own ``base_url`` reduced to its path (:func:`drop_origin`),
+    whitespace collapsed, ``secret`` redacted, cut to ``FAILURE_CHARS``."""
     seen: Dict[str, str] = {}
     if not isinstance(report, Mapping):
         return seen
@@ -493,7 +515,7 @@ def report_failures(report: Mapping[str, Any], secret: str = "") -> Dict[str, st
             for result in results:
                 text = _result_error(result) if isinstance(result, Mapping) else ""
                 if text:
-                    clean = " ".join(redact(_ANSI.sub("", text), secret).split())
+                    clean = " ".join(redact(drop_origin(_ANSI.sub("", text), base_url), secret).split())
                     seen[str(spec.get("title"))] = clean[:FAILURE_CHARS]
                     break
         for child in suite.get("suites") or []:
@@ -634,7 +656,7 @@ def run_was_cut(report: Any, limit_ms: int) -> bool:
 
 def parse_report(
     report: Mapping[str, Any], blueprint: Mapping[str, Any], brief: Any = _UNSET,
-    *, limit_ms: Optional[int] = None, secret: str = "",
+    *, limit_ms: Optional[int] = None, secret: str = "", base_url: str = "",
 ) -> UiGrade:
     """Playwright JSON reporter -> UiGrade. A planned step absent from the
     report is a failed step (a skipped step is not a passed one). A chain
@@ -646,12 +668,14 @@ def parse_report(
     and failed before it is still a failure. A brief that cannot be read is a
     block: no step is graded. A step that ran and failed carries what it
     expected and the failure text the run recorded for it (``secret``
-    redacted), so the finding handed on says what to change."""
+    redacted, the run's own ``base_url`` reduced to its path), so the
+    finding handed on says what to change and reads the same in two rounds
+    that failed the same way."""
     run, skip, block = _split_plan(blueprint, brief)
     if block:
         return _unreadable_block()
     seen = report_statuses(report)
-    failures = report_failures(report, secret)
+    failures = report_failures(report, secret, base_url)
     cut = run_was_cut(report, run_limit_ms(RUN_TIMEOUT_S) if limit_ms is None else limit_ms)
     steps: List[Dict[str, Any]] = []
     # The chain step that failed first: the chain steps Playwright skipped
@@ -868,4 +892,4 @@ def grade_ui(
             shutil.rmtree(scratch, ignore_errors=True)
     if not report_text.strip():
         return UiGrade([], [f"UI run did not happen: no playwright report: {_exit_detail(proc, token)}"])
-    return parse_report(json.loads(report_text), blueprint, brief, secret=token)
+    return parse_report(json.loads(report_text), blueprint, brief, secret=token, base_url=base_url)
