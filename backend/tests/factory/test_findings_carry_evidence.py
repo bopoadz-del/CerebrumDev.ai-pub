@@ -407,14 +407,13 @@ def test_unchanged_is_against_the_round_just_before_not_an_older_one(
 
 # --- test debt named by the #324 verdicts -----------------------------------
 
-@pytest.mark.parametrize("secret, message", [
-    ("tok-XYZ", "Bearer tok-\x1b[2mXYZ"),
-    ("dev-local-token", "sent dev-\x1b[1mlocal-token\x1b[22m twice"),
+@pytest.mark.parametrize("secret, message, want", [
+    ("tok-XYZ", "Bearer tok-\x1b[2mXYZ", "Bearer {}"),
+    ("dev-local-token", "sent dev-\x1b[1mlocal-token\x1b[22m twice", "sent {} twice"),
 ])
-def test_a_bearer_split_by_a_colour_code_is_still_redacted(secret, message):
+def test_a_bearer_split_by_a_colour_code_is_still_redacted(secret, message, want):
     got = ug.report_failures(_report({"s": [{"status": "failed", "error": {"message": message}}]}), secret)
-    assert ug.REDACTED in got["s"] and secret not in got["s"]
-    assert "tok-" not in got["s"].replace(ug.REDACTED, "") or secret != "tok-XYZ"
+    assert got == {"s": want.format(ug.REDACTED)}
 
 
 @pytest.mark.parametrize("first, other", [("E", "S"), ("from error", "from errors")])
