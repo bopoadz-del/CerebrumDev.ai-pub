@@ -114,10 +114,6 @@ OWN_ERRORS_ENV = "GRADE_OWN_ERRORS"
 #: product's words.
 OWN_ERROR_MARK = "[grader own error] "
 
-#: Chromium's refusal to continue a paused request that no longer exists:
-#: the page dropped it meanwhile (it reloaded, moved on or closed).
-REQUEST_GONE = "Invalid InterceptionId"
-
 
 
 @dataclass(frozen=True)
@@ -384,7 +380,6 @@ BASE_JS = (
     # headers `signed` gives that hop. Only headers are set: the request's
     # body stays the browser's own, so a file upload arrives whole (a body
     # re-sent from outside the page loses the file).
-    f"const GONE = {json.dumps(REQUEST_GONE)};\n"
     # The grader's own errors go to a file the grade reads after the run, at
     # once, so one met between steps or in a step that then times out is
     # still there. With no file named, or a file that cannot be written,
@@ -404,21 +399,19 @@ BASE_JS = (
     "  const cdp = await p.context().newCDPSession(p);\n"
     "  cdp.on('Fetch.requestPaused', async (e: any) => {\n"
     "    const headers = Object.entries(signed(e.request.url, e.request.headers)).map(([name, value]) => ({ name, value }));\n"
-    # A paused request the page has dropped meanwhile cannot be continued
-    # and needs no continuing: that one refusal is nobody's error. Any other
-    # refusal leaves a live request paused: the request is failed first, so
-    # the step ends instead of waiting for good whatever the writing-down
-    # meets, then the refusal is written down for the grade as the
-    # grader's own error.
+    # A continue the browser refuses is told apart by what the browser does
+    # next, never by the words of its refusal: the request is failed. A fail
+    # the browser accepts was a live request the grader could not sign: the
+    # step ends instead of waiting for good, and the refusal is written down
+    # for the grade as the grader's own error. A fail the browser refuses
+    # too had no request left to fail: the page dropped it meanwhile (it
+    # reloaded, moved on or closed). That is nobody's error and nothing is
+    # written down.
     "    try { await cdp.send('Fetch.continueRequest', { requestId: e.requestId, headers }); }\n"
     "    catch (err: any) {\n"
-    "      const m = String((err && err.message) || err);\n"
-    "      if (m.includes(GONE)) return;\n"
-    "      let failRefused = '';\n"
     "      try { await cdp.send('Fetch.failRequest', { requestId: e.requestId, errorReason: 'Aborted' }); }\n"
-    "      catch (f: any) { failRefused = 'Fetch.failRequest refused for ' + e.request.url + ': ' + String((f && f.message) || f); }\n"
-    "      await ownError('Fetch.continueRequest refused for ' + e.request.url + ': ' + m);\n"
-    "      if (failRefused) await ownError(failRefused);\n"
+    "      catch (gone: any) { return; }\n"
+    "      await ownError('Fetch.continueRequest refused for ' + e.request.url + ': ' + String((err && err.message) || err));\n"
     "    }\n"
     "  });\n"
     "  await cdp.send('Fetch.enable', { patterns: [{ urlPattern: '*' }] });\n"
@@ -485,6 +478,81 @@ KIND_JS: Dict[str, str] = {
     ),
 }
 KIND_JS["attach_xlsx"] = KIND_JS["attach_pdf"]
+
+#: What each kind's body checks, in words, with ``{target}`` for the step's
+#: target. A failed step is handed to the writer with this sentence and the
+#: failure text the run recorded, never as its bare name.
+KIND_EXPECTS: Dict[str, str] = {
+    "load": "GET {target} answers 200, and the page settles with no console error",
+    "screen": "GET {target} answers 200, and the page settles with no console error",
+    "route": "GET {target} with the grading bearer answers 200",
+    "bind": "the first page shows the text {target} (case-insensitive; - and _ match any character)",
+    "attach_pdf": "the first page has a '+' button that opens a file input, and the file {target} is attached through it",
+    "attach_xlsx": "the first page has a '+' button that opens a file input, and the file {target} is attached through it",
+    "parsed": "after the upload the page shows the word 'parsed' within 60 s",
+    "cited_answer": "a question typed in the first text box and sent with Enter is answered with a citation ([1], 'source' or 'citation') and a number within 90 s",
+    "honest_error": "POST {target} with a JSON body that is not an object answers 422 or 503, never 200",
+}
+
+#: How much of a step's recorded failure text a finding keeps.
+FAILURE_CHARS = 400
+
+#: Said for a failed step whose run recorded no failure text for it.
+NO_FAILURE_TEXT = "the run recorded no failure text for this step"
+
+_ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+
+
+def expectation(step: UiStep) -> str:
+    """What the step checks, in words; empty for a kind with no sentence."""
+    frame = KIND_EXPECTS.get(step.kind, "")
+    return frame.format(target=step.target) if frame else ""
+
+
+def _result_error(result: Mapping[str, Any]) -> str:
+    """The failure text of one Playwright result: its ``error`` message, else
+    the first message among its ``errors``."""
+    errors = [result.get("error")] + list(result.get("errors") or [])
+    for err in errors:
+        if isinstance(err, Mapping) and str(err.get("message") or "").strip():
+            return str(err["message"])
+    return ""
+
+
+def report_failures(report: Mapping[str, Any], secret: str = "") -> Dict[str, str]:
+    """Every test title in a Playwright JSON report whose results recorded a
+    failure -> the first such failure text: colour codes dropped, whitespace
+    collapsed, ``secret`` redacted, cut to ``FAILURE_CHARS``."""
+    seen: Dict[str, str] = {}
+    if not isinstance(report, Mapping):
+        return seen
+
+    def walk(suite: Mapping[str, Any]) -> None:
+        for spec in suite.get("specs") or []:
+            results = [r for t in spec.get("tests") or [] for r in t.get("results") or []]
+            for result in results:
+                text = _result_error(result) if isinstance(result, Mapping) else ""
+                if text:
+                    clean = " ".join(redact(_ANSI.sub("", text), secret).split())
+                    seen[str(spec.get("title"))] = clean[:FAILURE_CHARS]
+                    break
+        for child in suite.get("suites") or []:
+            walk(child)
+
+    for s in report.get("suites") or []:
+        walk(s)
+    return seen
+
+
+def step_evidence(row: Mapping[str, Any]) -> str:
+    """A failed step row's evidence for the writer: what it expected and
+    what the run saw. Empty when the row carries neither."""
+    parts = []
+    if row.get("expected"):
+        parts.append(f"expected: {row['expected']}")
+    if row.get("saw"):
+        parts.append(f"saw: {row['saw']}")
+    return "; ".join(parts)
 
 
 def render_spec(blueprint: Mapping[str, Any], brief: Any = _UNSET) -> str:
@@ -606,7 +674,7 @@ def run_was_cut(report: Any, limit_ms: int) -> bool:
 
 def parse_report(
     report: Mapping[str, Any], blueprint: Mapping[str, Any], brief: Any = _UNSET,
-    *, limit_ms: Optional[int] = None, own_errors: Tuple[str, ...] = (),
+    *, limit_ms: Optional[int] = None, secret: str = "", own_errors: Tuple[str, ...] = (),
 ) -> UiGrade:
     """Playwright JSON reporter -> UiGrade. A planned step absent from the
     report is a failed step (a skipped step is not a passed one). A chain
@@ -616,14 +684,19 @@ def parse_report(
     passed, and it is not a failure. A run its time limit stopped leaves the
     steps it did not finish not run, blocked by that limit: a step that ran
     and failed before it is still a failure. A brief that cannot be read is a
-    block: no step is graded. In a run where the grader met errors of its own
-    (``own_errors``), a step that did not pass is not run, blocked by the
-    first of them: its failure cannot be told from one the grader caused. A
-    step that passed is still a pass."""
+    block: no step is graded. A step that ran and failed carries what it
+    expected and the failure text the run recorded for it (``secret``
+    redacted), so the finding handed on says what to change. In a run where
+    the grader met errors of its own (``own_errors``), a step that did not
+    pass is not run instead, blocked by the first of them: its failure
+    cannot be told from one the grader caused, so it carries no finding. A
+    step that passed is still a pass, and a chain step skipped after an
+    earlier one keeps that step as what blocked it."""
     run, skip, block = _split_plan(blueprint, brief)
     if block:
         return _unreadable_block()
     seen = report_statuses(report)
+    failures = report_failures(report, secret)
     cut = run_was_cut(report, run_limit_ms(RUN_TIMEOUT_S) if limit_ms is None else limit_ms)
     steps: List[Dict[str, Any]] = []
     # The chain step that failed first: the chain steps Playwright skipped
@@ -645,12 +718,14 @@ def parse_report(
             row["blocked_by"] = TIME_LIMIT
         elif chain and status != "passed" and not blocker:
             blocker = st.name
-        steps.append(row)
-    if own_errors:
-        for row in steps:
-            if not row["passed"] and row.get("status") != NOT_RUN:
+        if status != "passed" and row.get("status") != NOT_RUN:
+            if own_errors:
                 row["status"] = NOT_RUN
                 row["blocked_by"] = f"{GRADER_OWN_BLOCK}: {own_errors[0]}"
+            else:
+                row["expected"] = expectation(st)
+                row["saw"] = failures.get(st.name) or NO_FAILURE_TEXT
+        steps.append(row)
     errors = [] if seen else ["playwright report has no results"]
     return UiGrade(steps, errors, not_applicable=[_not_applicable_row(st) for st in skip])
 
@@ -916,4 +991,5 @@ def grade_ui(
         mine = f"; {GRADER_OWN_BLOCK}: {own[0]}" if own else ""
         return UiGrade([], [f"UI run did not happen: no playwright report: {_exit_detail(proc, token)}{mine}"])
     report = json.loads(report_text)
-    return parse_report(report, blueprint, brief, own_errors=own + report_own_errors(report, token))
+    return parse_report(report, blueprint, brief, secret=token,
+                        own_errors=own + report_own_errors(report, token))
