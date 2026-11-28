@@ -100,6 +100,36 @@ def test_the_bind_body_escapes_the_name_and_lets_spaces_vary(fragment):
     assert "[-_]" not in ug.KIND_JS["bind"]
 
 
+@pytest.mark.parametrize("name, text, ok", [
+    ("Ledger (Beta) + Co.", "LEDGER (beta) + co.", True),
+    ("Ledger (Beta) + Co.", "Ledger Beta Co", False),
+    ("Quay   Board", "quay\n board", True),
+    ("Quay Board", "QuayBoard", False),
+    ("Lettings Desk", "lettings-desk", False),
+    ("a[b]\\c $1", "x A[B]\\C $1 y", True),
+])
+def test_the_bind_bodys_own_pattern_reads_the_name_as_a_user_would(tmp_path, name, text, ok):
+    """The first line of the bind body (the pattern it builds from the name),
+    run by node exactly as written, against the text a page shows."""
+    import json
+    import shutil
+    import subprocess
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip(reason="node is not installed")
+    first = ug.KIND_JS["bind"].splitlines()[0]
+    assert first.startswith("const name = s.target")
+    script = tmp_path / "bind.js"
+    script.write_text(
+        f"const s = {{ target: {json.dumps(name)} }};\n{first}\n"
+        f"console.log(new RegExp(name, 'i').test({json.dumps(text)}) ? 'yes' : 'no');\n",
+        encoding="utf-8",
+    )
+    out = subprocess.run([node, str(script)], capture_output=True, text=True, timeout=60)
+    assert out.stdout.strip() == ("yes" if ok else "no"), out.stderr
+
+
 # --- GRADE.md ---------------------------------------------------------------
 
 @pytest.mark.parametrize("rows, want", [
