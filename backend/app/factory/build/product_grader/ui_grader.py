@@ -451,7 +451,11 @@ KIND_EXPECTS: Dict[str, str] = {
     "attach_xlsx": "the first page has a '+' button that opens a file input, and the file {target} is attached through it",
     "parsed": "after the upload the page shows the word 'parsed' within 60 s",
     "cited_answer": "a question typed in the first text box and sent with Enter is answered with a citation ([1], 'source' or 'citation') and a number within 90 s",
-    "honest_error": "POST {target} with a JSON body that is not an object answers 422 or 503, never 200",
+    "honest_error": (
+        "POST {target} with a JSON body that is not an object answers "
+        + " or ".join(str(code) for code in HONEST_ERROR_STATUSES)
+        + ", never 200"
+    ),
 }
 
 #: How much of a step's recorded failure text a finding keeps.

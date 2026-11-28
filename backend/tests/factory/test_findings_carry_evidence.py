@@ -324,7 +324,8 @@ def test_a_finding_whose_observation_changed_is_not_marked(smoke_blueprint, tmp_
     reworks = [h for h in handed if h]
     assert len(reworks) >= 2
     assert not any(runner_mod.UNCHANGED_NOTE in i for h in reworks for i in h)
-    assert not [e for e in r.ledger.events() if e.kind is EventKind.NOTE and (e.payload or {}).get("unchanged")]
+    # No round had an unchanged finding: no NOTE carries the key at all.
+    assert not [e for e in r.ledger.events() if e.kind is EventKind.NOTE and "unchanged" in (e.payload or {})]
 
 
 # --- run_grader: the public path ------------------------------------------
@@ -402,3 +403,74 @@ def test_unchanged_is_against_the_round_just_before_not_an_older_one(
     r, handed = _run_rounds(monkeypatch, tmp_path, smoke_blueprint, [_nc(a), _nc(b), _nc(a), _nc(a)] + [_nc(a)] * 2)
     reworks = [h for h in handed if h]
     assert reworks[:3] == [(a,), (b,), (a,)]
+
+
+# --- test debt named by the #324 verdicts -----------------------------------
+
+@pytest.mark.parametrize("secret, message", [
+    ("tok-XYZ", "Bearer tok-\x1b[2mXYZ"),
+    ("dev-local-token", "sent dev-\x1b[1mlocal-token\x1b[22m twice"),
+])
+def test_a_bearer_split_by_a_colour_code_is_still_redacted(secret, message):
+    got = ug.report_failures(_report({"s": [{"status": "failed", "error": {"message": message}}]}), secret)
+    assert ug.REDACTED in got["s"] and secret not in got["s"]
+    assert "tok-" not in got["s"].replace(ug.REDACTED, "") or secret != "tok-XYZ"
+
+
+@pytest.mark.parametrize("first, other", [("E", "S"), ("from error", "from errors")])
+def test_the_error_field_wins_over_the_errors_list(first, other):
+    result = {"status": "failed", "error": {"message": first}, "errors": [{"message": other}]}
+    assert ug.report_failures(_report({"s": [result]})) == {"s": first}
+
+
+#: Each kind's sentence must say what its body checks: a fragment of the
+#: Playwright body and the words for it in the sentence.
+@pytest.mark.parametrize("kind, js, words", [
+    ("load", "toBe(200)", "answers 200"),
+    ("load", "expect(errs).toEqual([])", "no console error"),
+    ("screen", "toBe(200)", "answers 200"),
+    ("route", "toBe(200)", "answers 200"),
+    ("parsed", "timeout: 60000", "within 60 s"),
+    ("cited_answer", "timeout: 90000", "within 90 s"),
+    ("attach_pdf", "name: '+'", "'+' button"),
+    ("attach_xlsx", "setInputFiles", "file input"),
+])
+def test_each_kinds_sentence_says_what_its_body_checks(kind, js, words):
+    assert js in ug.KIND_JS[kind]
+    assert words in ug.expectation(ug.UiStep("n", kind, "/t"))
+
+
+@pytest.mark.parametrize("target", ["/v1/parcel_tally", "/v1/kiln_cycle"])
+def test_the_honest_error_sentence_names_the_statuses_its_body_accepts(target):
+    said = ug.expectation(ug.UiStep("n", "honest_error", target))
+    assert said.startswith(f"POST {target} ")
+    assert " or ".join(str(c) for c in ug.HONEST_ERROR_STATUSES) in said
+    assert all(str(c) in ug.KIND_JS["honest_error"] for c in ug.HONEST_ERROR_STATUSES)
+    assert said.endswith("never 200") and "answers 200" not in said
+
+
+@pytest.mark.parametrize("detail, want", [
+    ("line one\n\n   line two", "why: line one line two"),
+    ("tab\tseparated\t\tdetail\n", "why: tab separated detail"),
+])
+def test_function_evidence_collapses_whitespace(detail, want):
+    assert fg.function_evidence(fg.FunctionResult("cap_w", False, [], [], detail)) == want
+
+
+@pytest.mark.parametrize("cap, detail", [("cap_ok", "stale detail"), ("cap_fine", "rc=0 earlier")])
+def test_a_passing_function_has_no_evidence_even_with_a_detail_and_probe(cap, detail):
+    good = fg.FunctionResult(cap, True, ["m"], [], detail, probe={"inputs": [{"a": 1}], "answers": ["2"]})
+    assert fg.FunctionGrade([good], min_functions=1).evidence(cap) == ""
+
+
+@pytest.mark.parametrize("length", [401, 700])
+def test_the_unchanged_note_is_cut_but_its_payload_is_whole(smoke_blueprint, tmp_path, monkeypatch, length):  # noqa: F811
+    from app.factory.build.ledger import EventKind
+
+    stem = "UI step FAIL: load:/ -- saw: "
+    item = stem + "q" * (length - len(stem))
+    r, _handed = _run_rounds(monkeypatch, tmp_path, smoke_blueprint, [_nc(item)] * 6)
+    notes = [e for e in r.ledger.events() if e.kind is EventKind.NOTE and "unchanged" in (e.payload or {})]
+    assert notes and all(n.payload["unchanged"] == [item] for n in notes)
+    head = "GRADER: 1 finding(s) unchanged two rounds running, handed back marked as unchanged: "
+    assert all(n.detail == head + item[:400] for n in notes)
