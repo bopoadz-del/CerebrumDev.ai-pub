@@ -45,7 +45,7 @@ from typing import Any, Callable, Dict, FrozenSet, List, Mapping, Optional, Sequ
 logger = logging.getLogger("cerebrumdev.factory.runner")
 
 from app.factory.build.failure_kinds import failure_kind
-from app.factory.build.port_mask import PORT_MARK, mask_port
+from app.factory.build.port_mask import PORT_MARK, mask_port  # noqa: F401 -- PORT_MARK is read as runner.PORT_MARK
 from app.factory.build.coder_session_status import (
     OwnerStopped,
     check_owner,
