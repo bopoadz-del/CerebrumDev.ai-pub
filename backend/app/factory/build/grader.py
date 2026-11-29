@@ -293,9 +293,11 @@ class RenderedProduct(str):
     in view is read from structure, never parsed back out of the text."""
 
     files: Dict[str, str]
-    #: The writer's source records (the files its cited sources live in)
-    #: that are in the tree but did not fit in the render whole. A question
-    #: that must read them cannot be judged from this render.
+    #: Files the grounding question must read that are in the tree but are
+    #: not in this render: a writer's source record (the file its cited
+    #: sources live in) that did not fit whole, or a file the writer wrote
+    #: that the budget crowded out. A question that must read them cannot be
+    #: judged from this render.
     withheld: Tuple[str, ...]
 
     def __new__(
@@ -327,7 +329,9 @@ def render_product(workspace: Path | str, first: Sequence[str] = ()) -> Rendered
     against, so a row past a cut would be a citation the grader was never
     shown. They render right after the lead and, like the lead, are exempt
     from the per-file cap; the total cap still holds. One that does not fit
-    whole is not shown at all and is listed in ``withheld``."""
+    whole is not shown at all and is listed in ``withheld``. A writer's own
+    file the remaining budget cannot hold is listed there too: the numbers
+    in it are ones the grounding question was never shown."""
     from app.factory.build.formula_resolution import SOURCE_RECORD_RELS
     from app.factory.build.runner import rework_seed_paths
 
@@ -366,7 +370,7 @@ def render_product(workspace: Path | str, first: Sequence[str] = ()) -> Rendered
             text = text[:_FILE_CHARS] + "\n# ... truncated by the grader\n"
         block = f"## file: {rel}\n{text}\n"
         if len(block) > budget:
-            if py in whole_set:
+            if py in whole_set or py in own_set:
                 withheld.append(rel)
             continue
         budget -= len(block)

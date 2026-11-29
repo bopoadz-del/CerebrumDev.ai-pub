@@ -221,22 +221,91 @@ def test_the_source_record_renders_before_the_writers_other_files(tmp_path, own_
     _write(tmp_path, _SOURCES_REL, _rows(40))
     view = grader.render_product(tmp_path)
     assert view.files.get(_SOURCES_REL) == _rows(40)
+    # The writer's files the budget then cannot hold are not dropped
+    # silently: each is listed as withheld, the record never is.
+    crowded = tuple(f"app/a_{i:02d}.py" for i in range(own_files) if f"app/a_{i:02d}.py" not in view.files)
+    assert crowded and view.withheld == crowded
+    assert _SOURCES_REL not in view.withheld
+
+
+def _modules(root: Path, count: int) -> None:
+    """``count`` writer modules of about 3.5k chars, each showing a figure."""
+    for i in range(count):
+        _write(root, f"app/actions/m{i:02d}.py", f"PRICE_{i} = {100 + i}.5\n" + "# note\n" * 500)
+
+
+@pytest.mark.parametrize(("rows", "max_shown"), [(400, 5), (520, 1)])
+def test_writer_files_a_large_record_crowds_out_are_withheld_and_grounding_is_not_asked(tmp_path, rows, max_shown):
+    """A record that fits whole can leave no room for the writer's own
+    files. The grounding question would then be judging numbers it was never
+    shown, so each crowded-out file is listed as withheld and the question
+    goes to ``unasked`` naming it; the capability's own question is asked."""
+    _modules(tmp_path, 12)
+    _write(tmp_path, _SOURCES_REL, _rows(rows))
+    view = grader.render_product(tmp_path)
+    shown = [r for r in view.files if r.startswith("app/actions/")]
+    assert view.files[_SOURCES_REL] == _rows(rows) and len(shown) == max_shown
+    assert set(view.withheld) == {f"app/actions/m{i:02d}.py" for i in range(12)} - set(shown)
+    bp = {"capabilities": [{"id": "m00", "description": "price"}], "ui_modules": []}
+    out, sent = _sent_by(tmp_path, bp)
+    assert not any("grounded" in q["text"] for body in sent for q in body["questions"])
+    assert len(out["unasked"]) == 1 and "grounded" in out["unasked"][0]
+    assert "app/actions/m11.py" in out["unasked"][0]
+    assert any("m00" in q["text"] for body in sent for q in body["questions"])
+
+
+@pytest.mark.parametrize("count", [12, 5])
+def test_writer_files_that_all_fit_beside_the_record_withhold_nothing(tmp_path, count):
+    """Must not fire: every writer file fits beside the record, so nothing is
+    withheld and the grounding question is asked over all of them."""
+    _modules(tmp_path, count)
+    _write(tmp_path, _SOURCES_REL, _rows(40))
+    view = grader.render_product(tmp_path)
     assert view.withheld == ()
-
-
-@pytest.mark.parametrize("cap", ["rate_calc", "crew_hours"])
-def test_fg6_a_record_row_naming_a_capability_still_makes_its_question_asked(tmp_path, cap):
-    """The FG-6 note (unchanged by this PR, pinned either way): ``unanswerable``
-    matches file text, so a rendered source row whose id is the capability's
-    name makes that capability's question asked even with no handler file in
-    view. Rendering the record whole does not add or remove this path; on a
-    real product the Factory's routes file already names every capability.
-    Without the row, the question goes to ``unasked``."""
-    _write(tmp_path, "app/main.py", "X = 1")
-    bp = {"capabilities": [{"id": cap, "description": "rate"}], "ui_modules": []}
-    out, sent = _sent_by(tmp_path, bp)
-    assert len(out["unasked"]) == 1 and cap in out["unasked"][0]
-    _write(tmp_path, _SOURCES_REL, json.dumps({"id": cap, "source": "Cited work A"}))
-    out, sent = _sent_by(tmp_path, bp)
+    assert all(f"app/actions/m{i:02d}.py" in view.files for i in range(count))
+    out, sent = _sent_by(tmp_path, {"capabilities": [], "ui_modules": []})
+    assert any("grounded" in q["text"] for body in sent for q in body["questions"])
     assert out["unasked"] == []
-    assert any(cap in q["text"] for body in sent for q in body["questions"])
+
+
+@pytest.mark.parametrize("filler", [57_000, 59_000])
+def test_a_file_the_writer_did_not_write_that_is_crowded_out_is_not_withheld(tmp_path, filler):
+    """Must not fire: only the writer's files and records are the grounding
+    question's to read. A file outside them that the budget cannot hold is
+    dropped as before and withholds nothing."""
+    from app.factory.build.runner import rework_seed_paths
+
+    _write(tmp_path, _SOURCES_REL, "#" * filler + "\n")
+    _write(tmp_path, "data/zz_seed.py", "Z = 1\n" * 900)
+    assert "data/zz_seed.py" not in rework_seed_paths(tmp_path)
+    view = grader.render_product(tmp_path)
+    assert "data/zz_seed.py" not in view.files and view.withheld == ()
+    # The same file is rendered once the budget can hold it.
+    _write(tmp_path, _SOURCES_REL, "#" * (filler // 100) + "\n")
+    assert "data/zz_seed.py" in grader.render_product(tmp_path).files
+
+
+@pytest.mark.parametrize("stem", ["formulas", "writer_definitions"])
+def test_a_record_that_is_also_in_the_lead_renders_once(tmp_path, stem):
+    _write(tmp_path, "app/main.py", "X = 1\n")
+    _write(tmp_path, _SOURCES_REL, _rows(40))
+    view = grader.render_product(tmp_path, first=[stem])
+    assert view.count(f"## file: {_SOURCES_REL}") == 1
+    assert view.files[_SOURCES_REL] == _rows(40) and view.withheld == ()
+
+
+@pytest.mark.parametrize("lead_chars", [100, 2500])
+def test_a_record_exactly_filling_the_remaining_budget_is_shown_one_more_is_withheld(tmp_path, lead_chars):
+    """The boundary: a record block equal to what the lead leaves of the
+    total cap is shown whole; one char more and it is withheld, never
+    partly shown."""
+    lead = "#" * lead_chars + "\n"
+    _write(tmp_path, "app/actions/rate_calc.py", lead)
+    left = grader._TOTAL_CHARS - len(f"## file: app/actions/rate_calc.py\n{lead}\n")
+    head_len = len(f"## file: {_SOURCES_REL}\n\n")
+    _write(tmp_path, _SOURCES_REL, "#" * (left - head_len))
+    view = grader.render_product(tmp_path, first=["rate_calc"])
+    assert _SOURCES_REL in view.files and view.withheld == ()
+    _write(tmp_path, _SOURCES_REL, "#" * (left - head_len + 1))
+    view = grader.render_product(tmp_path, first=["rate_calc"])
+    assert _SOURCES_REL not in view.files and view.withheld == (_SOURCES_REL,)

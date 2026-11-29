@@ -160,10 +160,10 @@ def run_layer2(
     (:func:`unanswerable`). It is recorded under ``unasked``: the Factory's
     render did not show it, so it is not the writer's FAIL, and it still
     blocks certification (``grade_record``). In the same way, a question that
-    reads the writer's source records (``reads_sources``) is not asked of a
-    view that lists any of them as ``withheld`` (in the tree but not
-    rendered whole): the grader would be judging citations it was not
-    shown."""
+    reads the writer's source records and files (``reads_sources``) is not
+    asked of a view that lists any of them as ``withheld`` (in the tree but
+    not rendered whole): the grader would be judging citations or numbers
+    it was not shown."""
     questions = layer2_questions(blueprint)
     groups = [[q] for q in questions if q["about"]]
     tail = [q for q in questions if not q["about"]]
@@ -186,7 +186,7 @@ def run_layer2(
         withheld = tuple(getattr(view.get("rendered_product"), "withheld", ()) or ())
         if withheld:
             blind = [q for q in group if q.get("reads_sources")]
-            unasked += [f"layer 2 not asked (source records not shown whole: {', '.join(withheld)}): {q['text']}" for q in blind]
+            unasked += [f"layer 2 not asked (files it reads not shown whole: {', '.join(withheld)}): {q['text']}" for q in blind]
             group = [q for q in group if not q.get("reads_sources")]
             if not group:
                 continue
