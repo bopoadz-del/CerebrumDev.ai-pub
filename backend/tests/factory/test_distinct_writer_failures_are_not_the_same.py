@@ -165,9 +165,10 @@ def test_a_round_with_several_failures_keys_each_part(tmp_path, stub_coder, monk
     assert _first_rework_keys(runner) == sorted(set(_failure_keys(a)) | set(_failure_keys(b)))
 
 
-def test_two_rounds_with_no_failure_in_common_are_not_the_same_failure(tmp_path, stub_coder, monkeypatch):
+@pytest.mark.parametrize("second", ["zorblat_image_reason", "zorblat_route_reason"])
+def test_two_rounds_with_no_failure_in_common_are_not_the_same_failure(tmp_path, stub_coder, monkeypatch, second):
     r1 = _parts(_verdict("zorblat_money_reason", "m1"), _verdict("zorblat_ui_reason", "u1"))
-    r2 = _parts(_verdict("zorblat_image_reason", "i2"), _verdict("zorblat_block_reason", "b2"))
+    r2 = _parts(_verdict(second, "i2"), _verdict("zorblat_block_reason", "b2"))
     _writer_gate_sequence(monkeypatch, [r1, r2])
     runner = RoleRunner(load_blueprint(SMOKE), tmp_path / "build", roles=_recording_writer([]), brief='{"ask": "Count the items on hand.", "documents": {"file_types": [], "uploads": false}}')
     outcome = runner.run()

@@ -138,7 +138,10 @@ def test_one_failing_check_is_returned_as_emitted(checks, tmp_path, which):
     assert "parts" not in result.to_json()
 
 
-def test_every_check_passing_is_ok_with_no_parts(checks, tmp_path):
+@pytest.mark.parametrize("money_status", ["PASS", "WITHHELD"])
+def test_every_check_passing_is_ok_with_no_parts(checks, tmp_path, money_status):
+    """Negative: nothing fails, so nothing is gathered."""
+    checks["money"] = lambda _ws: _money(money_status)
     result = _run(checks, tmp_path)
     assert result.ok is True
     assert result.parts == ()
@@ -188,12 +191,13 @@ def test_a_part_with_no_finding_line_is_heard_by_its_detail(gate, reason):
     assert result.findings[1].finding_shape == reason
 
 
-def test_a_check_id_set_on_the_part_survives_the_merge():
+@pytest.mark.parametrize("own", ["ui_end_to_end", "writer_formulas"])
+def test_a_check_id_set_on_the_part_survives_the_merge(own):
     a = _bad(WC, MONEY_ASSUMED, "app/a.py:1: 0.2")
-    b = GateResult(ok=False, gate=WC, reason="ui_zorp", findings=["zorp"], payload={"check": "ui_end_to_end"})
+    b = GateResult(ok=False, gate=WC, reason="ui_zorp", findings=["zorp"], payload={"check": own})
     result = _together([a, b], [])
-    assert [f.check_id for f in result.findings] == [WC, "ui_end_to_end"]
-    assert result.payload["finding_checks"] == [WC, "ui_end_to_end"]
+    assert [f.check_id for f in result.findings] == [WC, own]
+    assert result.payload["finding_checks"] == [WC, own]
 
 
 # --- brief_gates.narrowed: an advisory part is not carried -------------------
@@ -211,20 +215,22 @@ def test_narrowed_drops_the_parts_of_advisory_checks(advisory):
     assert [str(f) for f in narrow.findings] == ["app/a.py:1: 0.2"]
 
 
-def test_narrowed_keeps_every_part_when_all_are_defined():
+@pytest.mark.parametrize("other", ["ui_end_to_end", "writer_formulas"])
+def test_narrowed_keeps_every_part_when_all_are_defined(other):
     """Negative: nothing advisory, nothing dropped."""
     a = _bad(WC, MONEY_ASSUMED, "a")
-    b = _bad("ui_end_to_end", "ui_zorp", "b")
+    b = _bad(other, "zz_wrong", "b")
     verdict = _together([a, b], [])
-    narrow = brief_gates.narrowed(verdict, brief_gates.split_failures(verdict, frozenset({WC, "ui_end_to_end"})))
+    narrow = brief_gates.narrowed(verdict, brief_gates.split_failures(verdict, frozenset({WC, other})))
     assert narrow.parts == (a, b)
 
 
-def test_narrowed_leaves_a_verdict_without_parts_alone():
-    one = _bad(WC, "zz_reason", "a", "b")
+@pytest.mark.parametrize("lines", [("a", "b"), ("only",)])
+def test_narrowed_leaves_a_verdict_without_parts_alone(lines):
+    one = _bad(WC, "zz_reason", *lines)
     narrow = brief_gates.narrowed(one, brief_gates.split_failures(one, frozenset({WC})))
     assert narrow.parts == ()
-    assert [str(f) for f in narrow.findings] == ["a", "b"]
+    assert [str(f) for f in narrow.findings] == list(lines)
 
 
 # --- one real tree through the public gate: build 1's shape ----------------
