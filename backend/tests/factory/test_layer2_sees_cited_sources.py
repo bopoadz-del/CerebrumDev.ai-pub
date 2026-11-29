@@ -213,19 +213,20 @@ def test_with_no_source_record_nothing_is_withheld_and_grounding_is_asked(tmp_pa
 
 
 @pytest.mark.parametrize("own_files", [16, 30])
-def test_the_source_record_renders_before_the_writers_other_files(tmp_path, own_files):
-    """Writer files that sort ahead of app/formulas and fill the budget do
-    not crowd the source record out: it renders right after the lead."""
+def test_the_writers_files_render_before_the_source_record(tmp_path, own_files):
+    """The record never takes room from what the writer wrote: writer files
+    that fill the budget are shown first, and the record, which then cannot
+    fit whole, is withheld (never partly shown). The writer's files the
+    budget itself cannot hold are listed as withheld as well."""
     for i in range(own_files):
         _write(tmp_path, f"app/a_{i:02d}.py", "#" * 3990 + "\n")
     _write(tmp_path, _SOURCES_REL, _rows(40))
     view = grader.render_product(tmp_path)
-    assert view.files.get(_SOURCES_REL) == _rows(40)
-    # The writer's files the budget then cannot hold are not dropped
-    # silently: each is listed as withheld, the record never is.
+    assert _SOURCES_REL not in view.files and _SOURCES_REL in view.withheld
+    assert all(f"app/a_{i:02d}.py" in view.files for i in range(14))
     crowded = tuple(f"app/a_{i:02d}.py" for i in range(own_files) if f"app/a_{i:02d}.py" not in view.files)
-    assert crowded and view.withheld == crowded
-    assert _SOURCES_REL not in view.withheld
+    assert crowded and view.withheld == (*crowded, _SOURCES_REL)
+    assert "Cited work" not in view
 
 
 def _modules(root: Path, count: int) -> None:
@@ -234,37 +235,45 @@ def _modules(root: Path, count: int) -> None:
         _write(root, f"app/actions/m{i:02d}.py", f"PRICE_{i} = {100 + i}.5\n" + "# note\n" * 500)
 
 
-@pytest.mark.parametrize(("rows", "max_shown"), [(400, 5), (520, 1)])
-def test_writer_files_a_large_record_crowds_out_are_withheld_and_grounding_is_not_asked(tmp_path, rows, max_shown):
-    """A record that fits whole can leave no room for the writer's own
-    files. The grounding question would then be judging numbers it was never
-    shown, so each crowded-out file is listed as withheld and the question
-    goes to ``unasked`` naming it; the capability's own question is asked."""
+@pytest.mark.parametrize(("rows", "shown_whole"), [(0, True), (500, False), (640, False)])
+def test_no_record_size_changes_which_writer_files_the_grounding_call_shows(tmp_path, rows, shown_whole):
+    """12 writer modules and a record of 0, 500 or 640 rows: the grounding
+    call shows 12 of 12 modules every time. A record that does not fit whole
+    after them is withheld and the grounding question goes to ``unasked``
+    naming it, never asked; the capability's own question is asked."""
     _modules(tmp_path, 12)
     _write(tmp_path, _SOURCES_REL, _rows(rows))
     view = grader.render_product(tmp_path)
-    shown = [r for r in view.files if r.startswith("app/actions/")]
-    assert view.files[_SOURCES_REL] == _rows(rows) and len(shown) == max_shown
-    assert set(view.withheld) == {f"app/actions/m{i:02d}.py" for i in range(12)} - set(shown)
+    assert sorted(r for r in view.files if r.startswith("app/actions/")) == [f"app/actions/m{i:02d}.py" for i in range(12)]
+    assert (_SOURCES_REL in view.files) is shown_whole
+    assert view.withheld == (() if shown_whole else (_SOURCES_REL,))
     bp = {"capabilities": [{"id": "m00", "description": "price"}], "ui_modules": []}
     out, sent = _sent_by(tmp_path, bp)
-    assert not any("grounded" in q["text"] for body in sent for q in body["questions"])
-    assert len(out["unasked"]) == 1 and "grounded" in out["unasked"][0]
-    assert "app/actions/m11.py" in out["unasked"][0]
+    grounding = [b for b in sent if any("grounded" in q["text"] for q in b["questions"])]
     assert any("m00" in q["text"] for body in sent for q in body["questions"])
+    if shown_whole:
+        assert len(grounding) == 1 and out["unasked"] == []
+        assert all(f"PRICE_{i} = {100 + i}.5" in grounding[0]["rendered_product"] for i in range(12))
+    else:
+        assert grounding == []
+        assert len(out["unasked"]) == 1 and "grounded" in out["unasked"][0]
+        assert f"not shown whole: {_SOURCES_REL}" in out["unasked"][0]
 
 
 @pytest.mark.parametrize("count", [12, 5])
-def test_writer_files_that_all_fit_beside_the_record_withhold_nothing(tmp_path, count):
-    """Must not fire: every writer file fits beside the record, so nothing is
-    withheld and the grounding question is asked over all of them."""
+def test_a_small_record_is_shown_whole_after_the_modules_and_grounding_is_asked(tmp_path, count):
+    """Must not fire: a 40-row record fits whole after the writer's modules,
+    so nothing is withheld and the grounding question IS asked, with every
+    module and the last row's citation in its call."""
     _modules(tmp_path, count)
     _write(tmp_path, _SOURCES_REL, _rows(40))
     view = grader.render_product(tmp_path)
-    assert view.withheld == ()
+    assert view.withheld == () and view.files[_SOURCES_REL] == _rows(40)
     assert all(f"app/actions/m{i:02d}.py" in view.files for i in range(count))
+    assert view.index(f"## file: app/actions/m{count - 1:02d}.py") < view.index(f"## file: {_SOURCES_REL}")
     out, sent = _sent_by(tmp_path, {"capabilities": [], "ui_modules": []})
-    assert any("grounded" in q["text"] for body in sent for q in body["questions"])
+    grounding = [b for b in sent if any("grounded" in q["text"] for q in b["questions"])]
+    assert len(grounding) == 1 and "Cited work 39, p. 40" in grounding[0]["rendered_product"]
     assert out["unasked"] == []
 
 

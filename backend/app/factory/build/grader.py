@@ -327,11 +327,13 @@ def render_product(workspace: Path | str, first: Sequence[str] = ()) -> Rendered
     The writer's source records (``formula_resolution.SOURCE_RECORD_RELS``,
     one source) are what the grounding question checks every number
     against, so a row past a cut would be a citation the grader was never
-    shown. They render right after the lead and, like the lead, are exempt
-    from the per-file cap; the total cap still holds. One that does not fit
-    whole is not shown at all and is listed in ``withheld``. A writer's own
-    file the remaining budget cannot hold is listed there too: the numbers
-    in it are ones the grounding question was never shown."""
+    shown. They never take room from what the writer wrote: they render
+    after the lead and the writer's own files, exempt from the per-file cap,
+    and only if each fits whole in what the total cap has left; one that
+    does not is not shown at all and is listed in ``withheld``. So no record
+    size changes which of the writer's files a render shows. A writer's own
+    file the budget cannot hold is listed there too: the numbers in it are
+    ones the grounding question was never shown."""
     from app.factory.build.formula_resolution import SOURCE_RECORD_RELS
     from app.factory.build.runner import rework_seed_paths
 
@@ -350,7 +352,7 @@ def render_product(workspace: Path | str, first: Sequence[str] = ()) -> Rendered
     shown: Dict[str, str] = {}
     withheld: List[str] = []
     budget = _TOTAL_CHARS
-    for py in [*lead, *whole, *own, *(p for p in rest if p not in own_set)]:
+    for py in [*lead, *own, *whole, *(p for p in rest if p not in own_set)]:
         # Non-files (directories) reach read_text and raise OSError, which
         # the except skips -- one exclusion path, no redundant guard.
         rel_parts = py.relative_to(root).parts
