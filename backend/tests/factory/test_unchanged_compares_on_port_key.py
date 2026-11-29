@@ -440,6 +440,10 @@ def test_the_cut_is_the_same_place_in_the_text_whatever_the_port(ports):
     ("at :9998/xy", 9998, 5, "at :9998"),              # a shorter port: same words kept
     ("at :9998/xy", 9998, 10, "at :9998/"),
     ("id 517340 here", 51734, 6, "id 517"),            # not a whole quote: plain text
+    # a second quote AFTER the one that used the room: nothing more is kept
+    ("a :51734/b :51734/c", 51734, 5, "a :51734"),
+    ("a :9998/bb :9998/c", 9998, 5, "a :9998"),
+    ("a :51734/b :51734/c", 51734, 9, "a :51734/"),
 ])
 def test_cut_for_port_counts_a_quote_of_the_port_as_one_width_and_never_splits_it(text, port, chars, want):
     assert PORT_WIDTH == 5
