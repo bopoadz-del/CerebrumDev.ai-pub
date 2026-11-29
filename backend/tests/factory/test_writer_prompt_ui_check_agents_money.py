@@ -88,6 +88,8 @@ def test_with_a_budget_the_capabilities_are_shared_out_and_the_writer_does_not_w
     assert "belong to exactly one agent" in block and "two" in block and "agents never write the same file" in block
     assert f"run at most {workers} specialist agents at once" in block
     assert "INFRA takes one and the BACKEND sets take the rest" in block
+    # one slot is not shared between INFRA and nothing: the prompt says who gets it
+    assert "with one slot only, it" in block and "goes to a BACKEND set and INFRA is yours" in block
     # started together, in the background; the writer works meanwhile
     assert "BRIEFING AN AGENT" in block
     assert "Start every agent of a round in the same step and in the background" in block
@@ -97,6 +99,8 @@ def test_with_a_budget_the_capabilities_are_shared_out_and_the_writer_does_not_w
     assert "You do not poll and" in block and "you do not loop" in block
     assert "You do not yield until every agent you started" in block
     assert "docs/writer_progress.log" in block
+    # the one line each agent writes when it is done, in the form the writer reads
+    assert "``STEP n [<its name>] DONE: <files written>``" in block
     # what a child's brief must carry
     for part in ("the files it owns and the files it must not touch", "copied into its brief, not referred to",
                  "python scripts/factory_checks.py", "what", "it reports back"):

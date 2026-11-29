@@ -439,7 +439,6 @@ def test_the_cut_is_the_same_place_in_the_text_whatever_the_port(ports):
     ("at :51734/x", 51734, 10, "at :51734/"),
     ("at :9998/xy", 9998, 5, "at :9998"),              # a shorter port: same words kept
     ("at :9998/xy", 9998, 10, "at :9998/"),
-    ("id 517340 here", 51734, 6, "id 517"),            # not a whole quote: plain text
     # a second quote AFTER the one that used the room: nothing more is kept
     ("a :51734/b :51734/c", 51734, 5, "a :51734"),
     ("a :9998/bb :9998/c", 9998, 5, "a :9998"),
@@ -448,6 +447,78 @@ def test_the_cut_is_the_same_place_in_the_text_whatever_the_port(ports):
 def test_cut_for_port_counts_a_quote_of_the_port_as_one_width_and_never_splits_it(text, port, chars, want):
     assert PORT_WIDTH == 5
     assert cut_for_port(text, port, chars) == want
+
+
+@pytest.mark.parametrize("text, port, chars, want", [
+    # The 1d45936 grade: a number that is not a quote of the port and that the
+    # limit falls inside is left out whole. Cut after its first digits it would
+    # end the kept text in "51734", which read alone IS the port.
+    ("order 517349981 x", 51734, 11, "order "),
+    ("order 517349981 x", 55239, 11, "order "),         # the same words whatever the port
+    ("order 517349981 x", 51734, 7, "order "),
+    ("order 517349981 x", 51734, 14, "order "),
+    ("order 517349981 x", 51734, 15, "order 517349981"),   # the limit at the number's end: kept
+    ("order 517349981 x", 51734, 16, "order 517349981 "),
+    ("order 517349981 x", 51734, 6, "order "),             # the limit before it
+    ("id 517340 here", 51734, 6, "id "),
+    ("id 517340 here", 51734, 9, "id 517340"),
+    ("517349981", 51734, 5, ""),                           # a text that is one long number keeps none of it
+    ("a :51734/b 5173499 c", 51734, 12, "a :51734/b "),    # after a quote of the port as well
+    ("a :51734/b 5173499 c", 51734, 18, "a :51734/b 5173499"),
+    ("order 517349981 x", None, 11, "order 51734"),        # no port known: the plain cut, as before
+    ("abc 12", 51734, 0, ""), ("abc 12", 51734, -1, ""), ("at :51734/x", 51734, -3, ""),   # no room: nothing kept
+])
+def test_a_number_the_limit_falls_inside_is_left_out_whole(text, port, chars, want):
+    assert cut_for_port(text, port, chars) == want
+
+
+@pytest.mark.parametrize("ports, data", [
+    ((51734, 55239), "517349981"), ((52011, 9998), "520117"), ((9998, 10007), "99981"), ((80, 65535), "8080"),
+])
+def test_a_number_that_starts_with_the_ports_digits_never_changes_the_key(ports, data):
+    """For every limit: the two rounds' kept texts are the same once each
+    round's port is masked, the kept text is the start of the run's text,
+    and it never ends inside a number. ``data`` is the product's own number
+    (the same in both rounds) and begins with the first round's port."""
+    def text(port):
+        return (f"GET http://127.0.0.1:{port}/orders gave order {data} then {data}7 and x{data} "
+                f"at :{port} end " + "y" * 30)
+    for chars in range(0, len(text(ports[0])) + 8):
+        kept = [cut_for_port(text(p), p, chars) for p in ports]
+        assert mask_port(kept[0], ports[0]) == mask_port(kept[1], ports[1]), (chars, kept)
+        for p, k in zip(ports, kept):
+            rest = text(p)[len(k):]
+            assert text(p).startswith(k) and not (k[-1:].isdigit() and rest[:1].isdigit()), (p, chars, k)
+
+
+def _number_at_the_cut_say(data, into):
+    """A call log in which the product's own number ``data`` stands where the
+    cut at FAILURE_CHARS falls, ``into`` digits into it. The address is quoted
+    once before it, so the cut is counted through a quote of the port."""
+    def say(url):
+        head, lead = f"Error: expect.toHaveText: GET {url}/orders ", " order "
+        counted = len(head) - len(url.rsplit(":", 1)[1]) + PORT_WIDTH
+        fill = "w" * (ug.FAILURE_CHARS - into - counted - len(lead))
+        return head + fill + lead + data + " is not the order that was asked for, and the row stays unpaid"
+    return say
+
+
+@pytest.mark.parametrize("ports, data", [((51734, 55239), "517349981"), ((52011, 9998), "520117")])
+@pytest.mark.parametrize("into", [0, 3, 5, 6])
+def test_the_same_failure_is_marked_when_the_cut_falls_inside_a_number_starting_with_the_port(
+    tmp_path, independent_grader, monkeypatch, into, ports, data  # noqa: F811
+):
+    """The 1d45936 grade, through grade_ui, run_grader and mark_unchanged:
+    with the cut 5 digits into ``data`` both rounds' findings ended
+    "... order 51734" and round 2 was NOT marked, because the first round's
+    key masked that tail as its port."""
+    say = _number_at_the_cut_say(data, into)
+    first, second, handed, unchanged = _two_rounds(tmp_path, monkeypatch, ports, say)
+    assert second in unchanged and second + runner_mod.UNCHANGED_NOTE in handed, (first, second)
+    for finding in (first, second):
+        saw = finding.split("saw: ", 1)[1]
+        # The number is in the finding whole or not at all.
+        assert saw.endswith(" order ") or data in saw, saw
 
 
 @pytest.mark.parametrize("message, port", [

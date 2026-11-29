@@ -55,13 +55,30 @@ def mask_port(text: Any, port: Optional[int]) -> str:
     return "".join(out)
 
 
+def _up_to(piece: str, room: int) -> str:
+    """The first ``room`` characters of ``piece``, less any number the limit
+    falls inside: a number is never split. So what is kept never ends in
+    digits that go on in the text, digits a later reading of the kept text
+    alone would take for a whole number of their own (the port's, when they
+    happen to be its digits)."""
+    if room >= len(piece):
+        return piece
+    room = max(0, room)
+    if room and piece[room - 1].isdigit() and piece[room].isdigit():
+        while room and piece[room - 1].isdigit():
+            room -= 1
+    return piece[:room]
+
+
 def cut_for_port(text: Any, port: Optional[int], chars: int) -> str:
     """The start of ``text``, as long as ``chars`` allows, cut where the
     round's ``port`` cannot change the cut: each whole quote of the port
-    counts as ``PORT_WIDTH`` characters whatever its digits, and a quote the
-    limit falls inside is kept whole. So the same failure on two ports is cut
-    after the same words, and what is kept is always the run's own text from
-    its first character. With no port known this is ``text[:chars]``."""
+    counts as ``PORT_WIDTH`` characters whatever its digits, a quote the
+    limit falls inside is kept whole, and any other number the limit falls
+    inside is left out whole. So the same failure on two ports is cut after
+    the same words, the port stands whole in the kept text exactly where it
+    stood whole in the text, and what is kept is always the run's own text
+    from its first character. With no port known this is ``text[:chars]``."""
     text = str(text)
     if not port:
         return text[:chars]
@@ -72,7 +89,7 @@ def cut_for_port(text: Any, port: Optional[int], chars: int) -> str:
     for at in _whole_quotes(text, mark):
         piece = text[start:at]
         if used + len(piece) >= chars:
-            out.append(piece[: chars - used])
+            out.append(_up_to(piece, chars - used))
             return "".join(out)
         out.append(piece)
         out.append(mark)
@@ -80,5 +97,5 @@ def cut_for_port(text: Any, port: Optional[int], chars: int) -> str:
         start = at + len(mark)
         if used >= chars:
             return "".join(out)
-    out.append(text[start:][: max(0, chars - used)])
+    out.append(_up_to(text[start:], chars - used))
     return "".join(out)

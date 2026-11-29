@@ -347,9 +347,11 @@ def failure_key(text: Any, port: Optional[int]) -> str:
     whole number (no digit either side). The grading boot takes a fresh port
     each round, so two rounds that failed the same way have the same key
     wherever the port stands whole in ``text``. The UI grader cuts a long
-    failure text so that a quote of the port is never split and the cut does
-    not move with the port's digits (``port_mask.cut_for_port``), so the
-    port stands whole in every finding it hands on. Only a key is changed;
+    failure text so that no number is split (a quote of the port is kept
+    whole, any other number the limit falls inside is left out) and the cut
+    does not move with the port's digits (``port_mask.cut_for_port``), so
+    the port stands whole in a finding exactly where it stood whole in the
+    run's text. Only a key is changed;
     the finding itself is handed on as written. ``text`` unchanged when no
     port is known (None, or 0, which no boot grades on)."""
     return mask_port(text, port)

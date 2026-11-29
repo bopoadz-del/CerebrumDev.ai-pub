@@ -428,7 +428,8 @@ against, and taking the box down mid-build costs those customers their
 builds as well as your pass. Within that budget, parallelise freely:
 INFRA and BACKEND touch mostly separate trees, and the BACKEND agents each
 hold their own capabilities. Spend the budget there first: with N slots,
-INFRA takes one and the BACKEND sets take the rest. The UI wiring and the
+INFRA takes one and the BACKEND sets take the rest; with one slot only, it
+goes to a BACKEND set and INFRA is yours. The UI wiring and the
 integration are yours: do them while the agents run, not after.
 Two orderings are not negotiable whatever the budget allows: DEVOPS
 packages what the other three wrote, and SECURITY reviews it. Both need a
