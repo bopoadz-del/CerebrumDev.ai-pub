@@ -140,6 +140,8 @@ def test_a_fail_raised_in_a_stamped_file_is_owed_by_the_factory(name, rel):
     ({"invoice_total": ""}, ["app/zorblat_helper.py"]),  # raised nothing
     ({}, ["app/zorblat_helper.py"]),  # no record at all
     ({"invoice_total": "app/zorblat_helper.py"}, []),  # nothing stamped
+    ({"invoice_total": ""}, ["", "app/zorblat_helper.py"]),  # raised nothing, whatever the receipt lists
+    ({}, [""]),
 ])
 def test_a_fail_not_raised_in_a_stamped_file_stays_the_writers(raised, stamped):
     assert grader.function_owed(_Functions(raised), "invoice_total", _Receipt(stamped)) is None
