@@ -293,10 +293,17 @@ class RenderedProduct(str):
     in view is read from structure, never parsed back out of the text."""
 
     files: Dict[str, str]
+    #: The writer's source records (the files its cited sources live in)
+    #: that are in the tree but did not fit in the render whole. A question
+    #: that must read them cannot be judged from this render.
+    withheld: Tuple[str, ...]
 
-    def __new__(cls, text: str, files: Mapping[str, str]) -> "RenderedProduct":
+    def __new__(
+        cls, text: str, files: Mapping[str, str], withheld: Sequence[str] = ()
+    ) -> "RenderedProduct":
         obj = super().__new__(cls, text)
         obj.files = dict(files)
+        obj.withheld = tuple(withheld)
         return obj
 
 
@@ -313,7 +320,15 @@ def render_product(workspace: Path | str, first: Sequence[str] = ()) -> Rendered
     files (``runner.rework_seed_paths``, the one derivation of them) are
     rendered before the Factory's and vendored files, so the files Layer 2
     grades the writer on are never crowded out by files the writer did
-    not write."""
+    not write.
+
+    The writer's source records (``formula_resolution.SOURCE_RECORD_RELS``,
+    one source) are what the grounding question checks every number
+    against, so a row past a cut would be a citation the grader was never
+    shown. They render right after the lead and, like the lead, are exempt
+    from the per-file cap; the total cap still holds. One that does not fit
+    whole is not shown at all and is listed in ``withheld``."""
+    from app.factory.build.formula_resolution import SOURCE_RECORD_RELS
     from app.factory.build.runner import rework_seed_paths
 
     root = Path(workspace)
@@ -321,14 +336,17 @@ def render_product(workspace: Path | str, first: Sequence[str] = ()) -> Rendered
     files = sorted(root.rglob("*"))
     lead = [p for p in files if any(s in p.relative_to(root).as_posix() for s in stems)]
     lead_set = set(lead)
+    whole = [p for p in files if p not in lead_set and p.relative_to(root).as_posix() in SOURCE_RECORD_RELS]
+    whole_set = set(whole)
     writers = set(rework_seed_paths(root))
-    rest = [p for p in files if p not in lead_set]
+    rest = [p for p in files if p not in lead_set and p not in whole_set]
     own = [p for p in rest if p.relative_to(root).as_posix() in writers]
     own_set = set(own)
     blocks: List[str] = []
     shown: Dict[str, str] = {}
+    withheld: List[str] = []
     budget = _TOTAL_CHARS
-    for py in [*lead, *own, *(p for p in rest if p not in own_set)]:
+    for py in [*lead, *whole, *own, *(p for p in rest if p not in own_set)]:
         # Non-files (directories) reach read_text and raise OSError, which
         # the except skips -- one exclusion path, no redundant guard.
         rel_parts = py.relative_to(root).parts
@@ -344,15 +362,17 @@ def render_product(workspace: Path | str, first: Sequence[str] = ()) -> Rendered
         except OSError:
             continue
         rel = py.relative_to(root).as_posix()
-        if py not in lead_set and len(text) > _FILE_CHARS:
+        if py not in lead_set and py not in whole_set and len(text) > _FILE_CHARS:
             text = text[:_FILE_CHARS] + "\n# ... truncated by the grader\n"
         block = f"## file: {rel}\n{text}\n"
         if len(block) > budget:
+            if py in whole_set:
+                withheld.append(rel)
             continue
         budget -= len(block)
         blocks.append(block)
         shown[rel] = text
-    return RenderedProduct("\n".join(blocks), shown)
+    return RenderedProduct("\n".join(blocks), shown, withheld)
 
 
 def _free_port() -> int:

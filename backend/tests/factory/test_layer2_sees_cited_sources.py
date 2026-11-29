@@ -91,3 +91,152 @@ def test_the_grounding_question_call_carries_the_cited_row(tmp_path, fid, source
     assert len(grounding) == 1
     assert source in grounding[0]["rendered_product"]
     assert out["ran"] is True and not out["open_fails"]
+
+
+_SOURCES_REL = "app/formulas/writer_definitions.jsonl"
+_MARK = "truncated by the grader"
+
+
+def _rows(n: int) -> str:
+    """``n`` writer rows in the prompt's shape, each with its own citation."""
+    return "".join(
+        json.dumps({"id": f"formula_{i}_rate", "label": "improvised, no Store coverage", "source": f"Cited work {i}, p. {i + 1}"}) + "\n"
+        for i in range(n)
+    )
+
+
+def _sent_by(tmp_path, bp):
+    sent: list = []
+
+    def complete(messages):
+        sent.append(json.loads(messages[1]["content"]))
+        return json.dumps([{"id": q["id"], "verdict": "PASS", "evidence": "e"} for q in sent[-1]["questions"]])
+
+    inputs = {"compiled_brief": "brief", "rendered_product": grader.render_product(tmp_path), "layer1": {"ok": True}}
+    out = l2.run_layer2(inputs, bp, complete, render=lambda stems: grader.render_product(tmp_path, first=stems))
+    return out, sent
+
+
+@pytest.mark.parametrize("n", [40, 200])
+def test_every_cited_row_of_a_long_source_record_reaches_every_call(tmp_path, n):
+    """A source record past the per-file cap is rendered whole: the last
+    row's citation is in the grounding call AND in that formula's own
+    capability call, with no truncation marker."""
+    text = _rows(n)
+    assert len(text) > 4000
+    last = f"formula_{n - 1}_rate"
+    _write(tmp_path, f"app/actions/{last}.py", "def run(a, b):\n    return a * b\n")
+    _write(tmp_path, _SOURCES_REL, text)
+    bp = {"capabilities": [{"id": last, "description": "rate"}], "ui_modules": []}
+    out, sent = _sent_by(tmp_path, bp)
+    assert len(sent) == 2 and out["ran"] is True
+    assert not out["open_fails"] and not out["unasked"]
+    for body in sent:
+        assert f"Cited work {n - 1}, p. {n}" in body["rendered_product"]
+        assert _MARK not in body["rendered_product"]
+    view = grader.render_product(tmp_path)
+    assert view.files[_SOURCES_REL] == text and view.withheld == ()
+
+
+@pytest.mark.parametrize(
+    "rel", ["frontend/data/rates.jsonl", "app/formulas/new_domain_candidates.jsonl"]
+)
+def test_a_long_jsonl_that_is_not_a_source_record_is_still_cut(tmp_path, rel):
+    """The whole-render is for the source records only: any other long
+    .jsonl keeps the per-file cap and its marker."""
+    text = _rows(60)
+    _write(tmp_path, "app/main.py", "X = 1\n")
+    _write(tmp_path, rel, text)
+    view = grader.render_product(tmp_path)
+    assert view.files[rel].endswith(_MARK + "\n")
+    assert "Cited work 59" not in view.files[rel]
+    assert view.withheld == ()
+
+
+@pytest.mark.parametrize("rel", [_SOURCES_REL, "frontend/data/rates.jsonl"])
+def test_a_short_jsonl_is_rendered_verbatim_with_no_marker(tmp_path, rel):
+    text = _rows(3)
+    _write(tmp_path, "app/main.py", "X = 1\n")
+    _write(tmp_path, rel, text)
+    view = grader.render_product(tmp_path)
+    assert view.files[rel] == text
+    assert _MARK not in view
+
+
+@pytest.mark.parametrize("n", [700, 1000])
+def test_a_source_record_that_cannot_fit_whole_is_withheld_and_grounding_is_not_asked(tmp_path, n, caplog):
+    """Never a partial record: one larger than the whole render is not
+    shown, is listed as withheld, and the grounding question goes to
+    ``unasked`` (the render's gap), not to an answer over citations the
+    grader never saw. The capability's own question is still asked."""
+    _write(tmp_path, "app/actions/rate_calc.py", "def run(a, b):\n    return a * b\n")
+    _write(tmp_path, _SOURCES_REL, _rows(n))
+    view = grader.render_product(tmp_path)
+    assert _SOURCES_REL not in view.files and view.withheld == (_SOURCES_REL,)
+    assert "Cited work" not in view
+    bp = {"capabilities": [{"id": "rate_calc", "description": "rate"}], "ui_modules": []}
+    out, sent = _sent_by(tmp_path, bp)
+    asked = [q["text"] for body in sent for q in body["questions"]]
+    assert not any("grounded" in t for t in asked)
+    assert any("rate_calc" in t for t in asked)
+    assert len(out["unasked"]) == 1 and "grounded" in out["unasked"][0]
+    assert _SOURCES_REL in out["unasked"][0]
+    assert not out["open_fails"] and out["ran"] is True
+    # The emptied tail is not sent at all: no failed call, no warning.
+    assert len(sent) == 1 and "did not answer" not in caplog.text
+
+
+@pytest.mark.parametrize("lead_chars", [56_000, 59_000])
+def test_a_record_crowded_out_of_one_capability_call_is_still_whole_in_the_grounding_call(tmp_path, lead_chars):
+    """A large lead file can leave a capability's own call no room for the
+    record (withheld there), but the grounding question rides the default
+    render, where the record fits whole, so it is asked over every row."""
+    _write(tmp_path, "app/actions/rate_calc.py", "def run(a, b):\n    return a * b\n" + "#" * lead_chars + "\n")
+    _write(tmp_path, _SOURCES_REL, _rows(40))
+    assert grader.render_product(tmp_path, first=["rate_calc"]).withheld == (_SOURCES_REL,)
+    bp = {"capabilities": [{"id": "rate_calc", "description": "rate"}], "ui_modules": []}
+    out, sent = _sent_by(tmp_path, bp)
+    grounding = [b for b in sent if any("grounded" in q["text"] for q in b["questions"])]
+    assert len(grounding) == 1 and "Cited work 39, p. 40" in grounding[0]["rendered_product"]
+    assert out["unasked"] == [] and not out["open_fails"]
+
+
+@pytest.mark.parametrize("extra", ["", "frontend/data/rates.jsonl"])
+def test_with_no_source_record_nothing_is_withheld_and_grounding_is_asked(tmp_path, extra):
+    _write(tmp_path, "app/main.py", "X = 1\n")
+    if extra:
+        _write(tmp_path, extra, _rows(60))
+    assert grader.render_product(tmp_path).withheld == ()
+    out, sent = _sent_by(tmp_path, {"capabilities": [], "ui_modules": []})
+    assert [q["text"] for body in sent for q in body["questions"] if "grounded" in q["text"]]
+    assert out["unasked"] == [] and out["ran"] is True
+
+
+@pytest.mark.parametrize("own_files", [16, 30])
+def test_the_source_record_renders_before_the_writers_other_files(tmp_path, own_files):
+    """Writer files that sort ahead of app/formulas and fill the budget do
+    not crowd the source record out: it renders right after the lead."""
+    for i in range(own_files):
+        _write(tmp_path, f"app/a_{i:02d}.py", "#" * 3990 + "\n")
+    _write(tmp_path, _SOURCES_REL, _rows(40))
+    view = grader.render_product(tmp_path)
+    assert view.files.get(_SOURCES_REL) == _rows(40)
+    assert view.withheld == ()
+
+
+@pytest.mark.parametrize("cap", ["rate_calc", "crew_hours"])
+def test_fg6_a_record_row_naming_a_capability_still_makes_its_question_asked(tmp_path, cap):
+    """The FG-6 note (unchanged by this PR, pinned either way): ``unanswerable``
+    matches file text, so a rendered source row whose id is the capability's
+    name makes that capability's question asked even with no handler file in
+    view. Rendering the record whole does not add or remove this path; on a
+    real product the Factory's routes file already names every capability.
+    Without the row, the question goes to ``unasked``."""
+    _write(tmp_path, "app/main.py", "X = 1")
+    bp = {"capabilities": [{"id": cap, "description": "rate"}], "ui_modules": []}
+    out, sent = _sent_by(tmp_path, bp)
+    assert len(out["unasked"]) == 1 and cap in out["unasked"][0]
+    _write(tmp_path, _SOURCES_REL, json.dumps({"id": cap, "source": "Cited work A"}))
+    out, sent = _sent_by(tmp_path, bp)
+    assert out["unasked"] == []
+    assert any(cap in q["text"] for body in sent for q in body["questions"])

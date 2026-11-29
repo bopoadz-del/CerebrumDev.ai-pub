@@ -96,6 +96,7 @@ def layer2_questions(blueprint: Mapping[str, Any]) -> List[Dict[str, str]]:
     out.append({
         "capability": "",
         "about": "",
+        "reads_sources": True,
         "text": "Is every number the product shows grounded in a kernel computation or a cited source?",
     })
     for n, q in enumerate(out, 1):
@@ -158,7 +159,11 @@ def run_layer2(
     FG-6: a question whose files are not in its view is not asked
     (:func:`unanswerable`). It is recorded under ``unasked``: the Factory's
     render did not show it, so it is not the writer's FAIL, and it still
-    blocks certification (``grade_record``)."""
+    blocks certification (``grade_record``). In the same way, a question that
+    reads the writer's source records (``reads_sources``) is not asked of a
+    view that lists any of them as ``withheld`` (in the tree but not
+    rendered whole): the grader would be judging citations it was not
+    shown."""
     questions = layer2_questions(blueprint)
     groups = [[q] for q in questions if q["about"]]
     tail = [q for q in questions if not q["about"]]
@@ -178,6 +183,13 @@ def run_layer2(
         if unanswerable(view.get("rendered_product"), about):
             unasked += [f"layer 2 not asked (no rendered file is about '{about}'): {q['text']}" for q in group]
             continue
+        withheld = tuple(getattr(view.get("rendered_product"), "withheld", ()) or ())
+        if withheld:
+            blind = [q for q in group if q.get("reads_sources")]
+            unasked += [f"layer 2 not asked (source records not shown whole: {', '.join(withheld)}): {q['text']}" for q in blind]
+            group = [q for q in group if not q.get("reads_sources")]
+            if not group:
+                continue
         try:
             parsed = json.loads(_strip_fences(complete(layer2_messages(view, group))))
             if not isinstance(parsed, list):
