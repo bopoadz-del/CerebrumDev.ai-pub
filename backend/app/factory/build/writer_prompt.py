@@ -32,6 +32,9 @@ from app.factory.build.acceptance_floor import (
 #:   now shares the capabilities out across agents, within the same budget.
 #:   (c) The MONEY section said where a value comes from and not what to do
 #:   when the brief gives none; money_contract's section now says it.
+#:   (d) "You have agents -- use them" never said how: an agent starts with
+#:   none of this prompt, so the section now says what its brief must carry
+#:   and that a round's agents are started together.
 #: v17 -- SOURCE OF RECORD + REQUIREMENTS COVERAGE. The grader returned
 #:   NOT_CERTIFIED on contract_and_boq_source_of_record and
 #:   claim_review_and_dispute_resolution: the writer only ever received
@@ -420,6 +423,20 @@ packages what the other three wrote, and SECURITY reviews it. Both need a
 tree that has stopped moving, so run them last and in that order. You have
 the wall — use the time the parallelism buys you to go deeper, not to
 finish early.
+BRIEFING AN AGENT (an agent you start sees none of this prompt and none of
+your work so far -- only what you hand it):
+- Start every agent of a round in the same step, then wait for them
+  together. Starting one, waiting for it and then starting the next is the
+  serial pass with extra steps.
+- Hand each one a brief it can finish alone: its hat, or its capability
+  ids; the files it owns and the files it must not touch (yours, the other
+  agents', and every Factory-owned file listed above); the contracts it
+  writes to (the OUTPUT, PERSISTENCE, TENANCY, AUTHORITY and MONEY sections,
+  copied into its brief, not referred to); the command it runs to check
+  itself before it reports (``python scripts/factory_checks.py``); and what
+  it reports back (files written, tests added, anything it could not do).
+- When they return, read what each one wrote before you build on it and run
+  the self-check yourself: an agent's "done" is a claim, not a result.
 
 PROGRESS LOG (the operator watches this file live):
 After EVERY completed step — before starting the next — append exactly
