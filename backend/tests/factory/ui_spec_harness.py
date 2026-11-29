@@ -187,6 +187,10 @@ test.describe = (_name: any, fn?: any) => {
 };
 test.describe.configure = (o: any = {}) => { if (o.mode === 'serial') __group.serial = true; };
 test.beforeAll = (fn: any) => { __before.push(fn); };
+// The limit a test set for itself, by test title (Playwright's setTimeout
+// called inside the test). The stand-in keeps no clock: it records it.
+const __limit: Record<string, number> = {}; let __running = '';
+test.setTimeout = (ms: number) => { __limit[__running] = ms; };
 """
 
 RUNNER = r"""
@@ -198,10 +202,12 @@ for (const [name, fn, group] of __tests) {
   if (__only.length && !__only.includes(step.kind)) continue;
   const serial = __serialOf(group);
   if (serial && serial.failed) { __out[name] = 'skipped'; continue; }
+  __running = name;
   try { await fn({ request: __request }); __out[name] = 'passed'; }
   catch (e: any) { __out[name] = 'failed: ' + String(e && e.message || e); if (serial) serial.failed = true; }
 }
 console.log('@@UI@@' + JSON.stringify(__out));
+console.log('@@LIMIT@@' + JSON.stringify(__limit));
 """
 
 
@@ -218,6 +224,13 @@ def require_node() -> str:
 
 def run_spec(spec: str, tmp: Path, base_url: Optional[str], only_kinds=(), fixtures: Optional[Path] = None,
              bearer: Optional[str] = None, page_drops_requests: bool = False) -> Dict[str, str]:
+    return run_spec_full(spec, tmp, base_url, only_kinds, fixtures, bearer, page_drops_requests)[0]
+
+
+def run_spec_full(spec: str, tmp: Path, base_url: Optional[str], only_kinds=(), fixtures: Optional[Path] = None,
+                  bearer: Optional[str] = None, page_drops_requests: bool = False
+                  ) -> Tuple[Dict[str, str], Dict[str, int]]:
+    """Each run test's outcome, and the time limit each test set for itself."""
     body = "\n".join(line for line in spec.splitlines() if not line.startswith("import "))
     f = tmp / "spec_run.mts"
     f.write_text(PRELUDE + body + RUNNER, encoding="utf-8")
@@ -231,10 +244,16 @@ def run_spec(spec: str, tmp: Path, base_url: Optional[str], only_kinds=(), fixtu
     if page_drops_requests:
         env["PAGE_DROPS_REQUESTS"] = "1"
     p = subprocess.run([require_node(), str(f)], capture_output=True, text=True, timeout=60, env=env)
+    out: Optional[Dict[str, str]] = None
+    limits: Dict[str, int] = {}
     for line in p.stdout.splitlines():
         if line.startswith("@@UI@@"):
-            return json.loads(line[6:])
-    return {"__error__": p.stderr.strip() or "no output"}
+            out = json.loads(line[6:])
+        elif line.startswith("@@LIMIT@@"):
+            limits = json.loads(line[9:])
+    if out is None:
+        return {"__error__": p.stderr.strip() or "no output"}, limits
+    return out, limits
 
 
 class Server(str):
