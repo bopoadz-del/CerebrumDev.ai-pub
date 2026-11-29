@@ -100,6 +100,14 @@ _STRUCTURED_FIELDS = ("client", "project")
 #: environment scaffolding, not product source).
 _RENDER_EXCLUDED_DIRS = ("__pycache__", ".venv", "node_modules", ".git")
 
+#: Non-Python files rendered from the product's ``app/`` and ``frontend/``
+#: trees. ``.jsonl`` is among them because the Factory has the writer record
+#: each formula it authored, with its cited source, as JSON lines
+#: (``formula_resolution.WRITER_DEFINITIONS_REL``). For a capability with no
+#: kernel or Store formula, that row is the only source a number can be
+#: grounded in, so Layer 2's grounding question must be able to see it.
+_RENDER_TEXT_SUFFIXES = (".ts", ".tsx", ".js", ".jsx", ".css", ".html", ".json", ".jsonl", ".md")
+
 #: Document-shaped tokens (a basename with a document extension) in the
 #: brief. Exact-token membership against this closed vocabulary is a contract
 #: check (the suffix IS the token), not a vocabulary scan over text.
@@ -328,7 +336,7 @@ def render_product(workspace: Path | str, first: Sequence[str] = ()) -> Rendered
             continue
         top = rel_parts[0] if len(rel_parts) > 1 else ""
         if py.suffix != ".py" and not (
-            top in ("app", "frontend") and py.suffix in (".ts", ".tsx", ".js", ".jsx", ".css", ".html", ".json", ".md")
+            top in ("app", "frontend") and py.suffix in _RENDER_TEXT_SUFFIXES
         ):
             continue
         try:
