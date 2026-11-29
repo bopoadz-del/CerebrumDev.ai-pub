@@ -128,6 +128,10 @@ class FunctionResult:
     #: FG-7c: ``{declared block id: why it cannot run}`` in the probe
     #: environment. Non-empty means the handle is not judgeable here.
     blocks_cannot_run: Dict[str, str] = field(default_factory=dict)
+    #: The workspace file the handle's exception was raised in (the innermost
+    #: frame inside the workspace), relative to it; empty when it raised
+    #: nothing or no frame was in the workspace. Observed, never inferred.
+    raised_in: str = ""
 
     @property
     def ok(self) -> bool:
@@ -183,6 +187,14 @@ class FunctionGrade:
         for f in self.functions:
             if f.capability_id == capability_id and not f.ok:
                 return function_evidence(f)
+        return ""
+
+    def raised_in(self, capability_id: str) -> str:
+        """The workspace file a failing function's exception was raised in;
+        empty for a name that is no failing function or raised nothing."""
+        for f in self.functions:
+            if f.capability_id == capability_id and not f.ok:
+                return f.raised_in
         return ""
 
     def to_dict(self) -> Dict[str, Any]:
@@ -430,6 +442,22 @@ def watch_blocks(dispatch, handle_module, offline, refusals, cannot):
     return cannot
 
 
+def raised_in(exc, root):
+    """Run inside the probe process: the file under ``root`` of the innermost
+    traceback frame ``exc`` passed through (where it was raised, or the
+    workspace code that called the library that raised it), relative to
+    ``root`` with ``/`` separators; empty when no frame is under ``root``."""
+    base = os.path.realpath(root)
+    found = ""
+    tb = getattr(exc, "__traceback__", None)
+    while tb is not None:
+        path = os.path.realpath(tb.tb_frame.f_code.co_filename)
+        if path.startswith(base + os.sep):
+            found = os.path.relpath(path, base).replace(os.sep, "/")
+        tb = tb.tb_next
+    return found
+
+
 def _probe_source(*functions: Any) -> str:
     """The probe-side functions rendered from their own source, with the
     constants they read: one definition, which the mutation gate can see."""
@@ -537,7 +565,7 @@ def why(exc):
     kind = "exited" if isinstance(exc, SystemExit) else "raised"
     return f"handle {kind}: {type(exc).__name__}: {exc}"[:300]
 """ + "\n".join(render_payload_helpers()) + "\n" + _PILOT_RULE + _probe_source(
-    block_cannot_run, loader_refused, watch_blocks
+    block_cannot_run, loader_refused, watch_blocks, raised_in
 ) + _HARNESS + r"""
 try:
     _handle_module = importlib.import_module(spec["module"])
@@ -547,7 +575,7 @@ except BaseException as exc:
     # block cannot load here -- recorded, so the handle is not judged.
     _BLOCKS_CANNOT_RUN.update(loader_refused(exc))
     emit({"two_input": False, "mutants": {m: "not_run" for m in spec["mutants"]},
-          "error": "import failed: " + why(exc)})
+          "error": "import failed: " + why(exc), "raised_in": raised_in(exc, os.getcwd())})
     sys.exit(0)
 try:
     _dispatch = importlib.import_module("app.dispatch")
@@ -589,7 +617,8 @@ if len(sent) == 1 or canon(sent[0]) == canon(sent[1]):
         answer = original(dict(sent[0]))
     except BaseException as exc:
         emit({"two_input": False, "mutants": {m: "not_run" for m in spec["mutants"]},
-              "error": why(exc), "inputs": sent[:1], "corrections": corrections})
+              "error": why(exc), "raised_in": raised_in(exc, os.getcwd()),
+              "inputs": sent[:1], "corrections": corrections})
         sys.exit(0)
     failure = pilot_failure(spec["capability"].replace("-", "_"), answer)
     emit({"one_input": failure is None, "failure": failure, "mutants": {},
@@ -618,6 +647,7 @@ except BaseException as exc:
     # A handle that raises or exits answered nothing: never ok, mutants prove nothing.
     out["two_input"] = False
     out["error"] = why(exc)
+    out["raised_in"] = raised_in(exc, os.getcwd())
 if not out.get("error"):
     a1, a2 = runs[0][1], runs[2][1]
     out["answers"] = [canon(a1), canon(a2)]
@@ -730,7 +760,7 @@ def run_function(fn: GradedFunction, workspace: Path, *, python: str = sys.execu
         passed = data["one_input"] is True
         one = FunctionResult(fn.capability_id, False, killed, survived,
                              ONE_INPUT if passed else str(data.get("failure")),
-                             one_input_passed=passed)
+                             one_input_passed=passed, raised_in=str(data.get("raised_in") or ""))
         if not one.ok:
             one.probe = _probe(fn, data.get("answers") or [], data)
         return one
@@ -740,7 +770,8 @@ def run_function(fn: GradedFunction, workspace: Path, *, python: str = sys.execu
         else ONE_RESULT
     )
     result = FunctionResult(fn.capability_id, data["two_input"] is True, killed, survived, detail,
-                            depends_on=[str(n) for n in data.get("depends_on") or []])
+                            depends_on=[str(n) for n in data.get("depends_on") or []],
+                            raised_in=str(data.get("raised_in") or ""))
     if not result.ok:
         result.probe = _probe(fn, data.get("answers") or [], data)
     return result

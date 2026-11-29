@@ -1020,6 +1020,27 @@ def _fn_evidence(functions: Any, name: str) -> str:
     return str(evidence(name) or "") if callable(evidence) else ""
 
 
+def _fn_raised_in(functions: Any, name: str) -> str:
+    """The workspace file the function grade saw ``name``'s exception raised
+    in; empty when the grade offers none."""
+    raised_in = getattr(functions, "raised_in", None)
+    return str(raised_in(name) or "") if callable(raised_in) else ""
+
+
+def function_owed(functions: Any, name: str, receipt: Any) -> Optional[str]:
+    """The Factory's row for failing function ``name`` when its exception was
+    raised in a file the Factory stamped (the receipt's stamped files, read
+    from the tree), else None: the FAIL is the writer's. What it did not see
+    raised is never billed to the Factory."""
+    rel = _fn_raised_in(functions, name)
+    if not rel or rel not in receipt.files:
+        return None
+    reason = receipt.file_origin(rel).reason
+    return _with_evidence(
+        f"FACTORY owes function grade FAIL: {name} in {rel} ({reason})", _fn_evidence(functions, name)
+    )
+
+
 def run_grader(
     *,
     blueprint: Mapping[str, Any],
@@ -1215,9 +1236,18 @@ def run_grader(
     fn_failing = list(functions.failing)
     # A failing function or screen step is handed on with what was checked
     # and what came back: a bare name tells the writer nothing to change.
+    # A FAIL raised inside a file the Factory stamped is the Factory's, by
+    # the same receipt the hardwiring findings are billed by.
     if not functions.ok:
+        from app.factory.build.factory_receipt import file_receipt as _file_receipt
+
+        receipt = _file_receipt(root)
         for name in fn_failing:
-            items.append(_with_evidence(f"function grade FAIL: {name}", _fn_evidence(functions, name)))
+            owed = function_owed(functions, name, receipt)
+            if owed:
+                factory_owed.append(owed)
+            else:
+                items.append(_with_evidence(f"function grade FAIL: {name}", _fn_evidence(functions, name)))
     ui_failing = list(ui.failing) if ui_ran else []
     if ui_ran:
         rows = {str(r.get("name")): r for r in getattr(ui, "steps", None) or []}
