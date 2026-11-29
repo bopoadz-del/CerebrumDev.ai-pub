@@ -1,10 +1,10 @@
 {
-  "_comment": "The backend ECS task's size, declared in the repo. deploy-aws.yml compares it with the live task definition and registers a new revision (everything else copied verbatim) only when cpu, memory or these environment values differ. Owner decision 2026-10-08: 2 vCPU / 4 GB; FACTORY_WORKER_PROFILE names the plan whose slot caps codewhale_worker.derive_profile_caps derives (2c-4g -> 4 user builds + 1 reserved smoke slot). FACTORY_EXAM_PROOFS_DIR (F-2, #250): the Factory-held exam proofs live on the persistent volume, beside factory_outputs (never inside it, never above it), so a restart keeps them and the coding agent cannot reach them.",
+  "_comment": "The backend ECS task's size, declared in the repo. deploy-aws.yml compares it with the live task definition and registers a new revision (everything else copied verbatim) only when cpu, memory or these environment values differ. Owner decision 2026-11-29: 8 vCPU / 32 GB (was 2 vCPU / 4 GB since 2026-10-08): build 1 of 29 Nov ran 7 writer agents at once on 2 vCPU beside the server and each took 83 to 88 minutes. FACTORY_WORKER_PROFILE names the plan whose slot caps codewhale_worker.derive_profile_caps derives. FACTORY_EXAM_PROOFS_DIR (F-2, #250): the Factory-held exam proofs live on the persistent volume, beside factory_outputs (never inside it, never above it), so a restart keeps them and the coding agent cannot reach them.",
   "container": "cerebrumdev-backend",
-  "cpu": "2048",
-  "memory": "4096",
+  "cpu": "8192",
+  "memory": "32768",
   "environment": {
-    "FACTORY_WORKER_PROFILE": "2c-4g",
+    "FACTORY_WORKER_PROFILE": "8c-32g",
     "CODEWHALE_FORCE_HTTP1": "1",
     "FACTORY_STORE_REPO": "bopoadz-del/Cerebrum-Blocks-pub",
     "FACTORY_BUILDS_REPO": "bopoadz-del/cerebrum-builds-pub",

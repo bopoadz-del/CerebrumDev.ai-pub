@@ -41,8 +41,10 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Tuple
+from urllib.parse import urlsplit
 
 from app.factory.build.authority import capability_route
+from app.factory.build.port_mask import cut_for_port
 from app.factory.build.image_sufficiency import GATE_RUN_ENV, GATE_TOKEN_VAR
 
 RUN_TIMEOUT_S = 600
@@ -142,6 +144,9 @@ class UiGrade:
     errors: List[str] = field(default_factory=list)
     not_applicable: List[Dict[str, Any]] = field(default_factory=list)
     brief_note: str = ""
+    #: The port of the address this run graded (the grader's own fact; the
+    #: grading boot takes a fresh one each round). None when not known.
+    port: Optional[int] = None
 
     @property
     def ran(self) -> bool:
@@ -566,6 +571,14 @@ def report_failures(report: Mapping[str, Any], secret: str = "") -> Dict[str, st
     """Every test title in a Playwright JSON report whose results recorded a
     failure -> the first such failure text: colour codes dropped, whitespace
     collapsed, ``secret`` redacted, cut to ``FAILURE_CHARS``."""
+    return {title: text[:FAILURE_CHARS] for title, text in failure_texts(report, secret).items()}
+
+
+def failure_texts(report: Mapping[str, Any], secret: str = "") -> Dict[str, str]:
+    """``report_failures`` before the cut: each failure text whole.
+    ``parse_report`` cuts from this with the round's port in hand
+    (``cut_for_port``): a plain cut at ``FAILURE_CHARS`` can land inside the
+    port and leave part of a number that no longer stands whole."""
     seen: Dict[str, str] = {}
     if not isinstance(report, Mapping):
         return seen
@@ -576,8 +589,7 @@ def report_failures(report: Mapping[str, Any], secret: str = "") -> Dict[str, st
             for result in results:
                 text = _result_error(result) if isinstance(result, Mapping) else ""
                 if text:
-                    clean = " ".join(redact(_ANSI.sub("", text), secret).split())
-                    seen[str(spec.get("title"))] = clean[:FAILURE_CHARS]
+                    seen[str(spec.get("title"))] = " ".join(redact(_ANSI.sub("", text), secret).split())
                     break
         for child in suite.get("suites") or []:
             walk(child)
@@ -739,6 +751,7 @@ def run_was_cut(report: Any, limit_ms: int) -> bool:
 def parse_report(
     report: Mapping[str, Any], blueprint: Mapping[str, Any], brief: Any = _UNSET,
     *, limit_ms: Optional[int] = None, secret: str = "", own_errors: Tuple[str, ...] = (),
+    port: Optional[int] = None,
 ) -> UiGrade:
     """Playwright JSON reporter -> UiGrade. A planned step absent from the
     report is a failed step (a skipped step is not a passed one). A chain
@@ -755,12 +768,16 @@ def parse_report(
     pass is not run instead, blocked by the first of them: its failure
     cannot be told from one the grader caused, so it carries no finding. A
     step that passed is still a pass, and a chain step skipped after an
-    earlier one keeps that step as what blocked it."""
+    earlier one keeps that step as what blocked it. The failure text a
+    step carries (``saw``) is the run's own text from its first character,
+    cut by ``cut_for_port`` with the round's ``port``: the cut never falls
+    inside a quote of that port and does not move with its digits, so the
+    same failure on two fresh ports is cut after the same words."""
     run, skip, block = _split_plan(blueprint, brief)
     if block:
         return _unreadable_block()
     seen = report_statuses(report)
-    failures = report_failures(report, secret)
+    failures = failure_texts(report, secret)
     cut = run_was_cut(report, run_limit_ms(RUN_TIMEOUT_S) if limit_ms is None else limit_ms)
     steps: List[Dict[str, Any]] = []
     # The chain step that failed first: the chain steps Playwright skipped
@@ -788,7 +805,8 @@ def parse_report(
                 row["blocked_by"] = f"{GRADER_OWN_BLOCK}: {own_errors[0]}"
             else:
                 row["expected"] = expectation(st)
-                row["saw"] = failures.get(st.name) or NO_FAILURE_TEXT
+                whole = failures.get(st.name) or ""
+                row["saw"] = cut_for_port(whole, port, FAILURE_CHARS) or NO_FAILURE_TEXT
         steps.append(row)
     errors = [] if seen else ["playwright report has no results"]
     return UiGrade(steps, errors, not_applicable=[_not_applicable_row(st) for st in skip])
@@ -993,6 +1011,15 @@ def toolchain_check(*, run: Any = subprocess.run, which: Any = shutil.which) -> 
     return ToolchainStatus(False, f"playwright could not render a page: {_exit_detail(proc)}")
 
 
+def port_of(base_url: Any) -> Optional[int]:
+    """The port number written in ``base_url``; None when it names none or
+    cannot be read."""
+    try:
+        return urlsplit(str(base_url or "")).port
+    except ValueError:
+        return None
+
+
 def grade_ui(
     blueprint: Mapping[str, Any],
     workdir: Path | str,
@@ -1055,5 +1082,8 @@ def grade_ui(
         mine = f"; {GRADER_OWN_BLOCK}: {own[0]}" if own else ""
         return UiGrade([], [f"UI run did not happen: no playwright report: {_exit_detail(proc, token)}{mine}"])
     report = json.loads(report_text)
-    return parse_report(report, blueprint, brief, secret=token,
-                        own_errors=own + report_own_errors(report, token))
+    port = port_of(base_url)
+    graded = parse_report(report, blueprint, brief, secret=token,
+                          own_errors=own + report_own_errors(report, token), port=port)
+    graded.port = port
+    return graded
