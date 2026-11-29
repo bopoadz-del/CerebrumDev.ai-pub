@@ -177,8 +177,20 @@ def _failure_keys(verdict: Any, exclude: Sequence[str] = ()) -> List[str]:
     # again -- a different missing route is a different task. Any non-scoped
     # finding of this gate keeps one generic key per check.
     scoped_findings = _scoped_rework_findings(verdict)
+    scoped = {f"{f.check_id}:{f.finding_shape}:{f.capability_id}" for f in scoped_findings}
+    if payload.get("failed_checks"):
+        # One verdict folded from several failing checks (gates._one_list):
+        # its reason is only the first check's, so keying every check on it
+        # made two rounds with no failure in common "the same failure twice".
+        # Each non-scoped finding keys on its OWN check and shape instead.
+        scoped_set = set(scoped_findings)
+        own = {
+            f"{check}:{getattr(finding, 'finding_shape', '') or shape}"
+            for check, finding in brief_gates.failure_checks(verdict)
+            if check and finding not in scoped_set
+        }
+        return sorted(scoped | own) or keys
     if scoped_findings:
-        scoped = {f"{f.check_id}:{f.finding_shape}:{f.capability_id}" for f in scoped_findings}
         scoped_set = set(scoped_findings)
         non_scoped = any(f not in scoped_set for f in (getattr(verdict, "findings", None) or []))
         generic = {f"{check}:{shape}" for check in checks} if non_scoped else set()

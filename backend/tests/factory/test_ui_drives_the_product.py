@@ -112,8 +112,12 @@ class TestThePromptStatesTheBarTheGateEnforces:
         from app.factory.build import gates
 
         src = inspect.getsource(gates.gate_writer_contract)
-        assert "gate_ui_end_to_end(ctx)" in src
-        assert "if not ui_live.ok" in src
+        # The UI check runs through the gate's ``judged`` wrapper (a raise
+        # after an earlier failure is "not checked, owed"), and a failing UI
+        # verdict joins the one list the writer hears.
+        assert "judged(gate_ui_end_to_end, ctx)" in src
+        assert "not ui_live.ok" in src
+        assert "failed.append(ui_live)" in src
 
 
 class TestTheGateJudgesWhatIsServed:

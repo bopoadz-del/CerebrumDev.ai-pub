@@ -512,3 +512,30 @@ def test_a_checkout_probe_past_its_timeout_is_not_charged_to_the_image(tmp_path,
     verdict = image_sufficiency.check(root, timeout_s=timeout_s)
     assert verdict.ok and not verdict.judged
     assert verdict.detail.endswith(f"the probe timed out after {timeout_s}s in the checkout")
+
+
+# The checkout probe runs with the gate's own probe env (the deploy-time
+# stand-ins), exactly as the image probe does: an app that refuses to start
+# without the platform token loads in the checkout, so a failure only the
+# image has is still the image's.
+_NEEDS_TOKEN_AND_DATA = (
+    "import os\n"
+    "from pathlib import Path\n"
+    "if not os.environ.get({var!r}):\n"
+    "    raise RuntimeError('no platform token')\n"
+) + _NEEDS_DATA
+
+
+@pytest.mark.parametrize("fail, shown", [
+    ("raise RuntimeError('no data here')", "image cannot load the app: RuntimeError: no data here"),
+    ("raise LookupError('data absent')", "image cannot load the app: LookupError: data absent"),
+])
+def test_the_checkout_probe_gets_the_gates_env_so_a_token_app_is_still_judged(tmp_path, monkeypatch, fail, shown):
+    var = image_sufficiency.GATE_TOKEN_VAR
+    monkeypatch.delenv(var, raising=False)
+    main = _NEEDS_TOKEN_AND_DATA.replace("{var!r}", repr(var)).format(fail=fail)
+    root = _product(tmp_path, APP_ONLY + "COPY vendor ./vendor\n", main=main)
+    (root / "data.txt").write_text("d\n", encoding="utf-8")
+    verdict = image_sufficiency.check(root)
+    assert not verdict.ok and verdict.judged, verdict.detail
+    assert verdict.detail == shown
