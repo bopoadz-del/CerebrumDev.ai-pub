@@ -1,12 +1,15 @@
-"""A function-grade FAIL raised inside a file the Factory stamped is the
-Factory's, not the writer's.
+"""A function-grade FAIL that files the Factory stamped raised on their
+own is the Factory's, not the writer's.
 
-The probe records the workspace file the handle's exception was raised in
-(the innermost frame inside the workspace). The grader reads the build's
-own receipt of stamped files: a FAIL raised in one of them goes to
-``factory_owed``; every other FAIL (raised in a writer file, or raising
-nothing) stays the writer's. What the probe did not see raised is never
-billed to the Factory.
+The probe records every real workspace file the handle's exception passed
+through, outermost first, each marked "import" (the file's module-level
+code: it raised while being loaded) or "call". The probe's own code and
+frozen modules are no file and are never recorded. The grader reads the
+build's own receipt of stamped files: when the innermost run of frames is
+all stamped files and one of them was being imported, no writer code passed
+it a value and the FAIL goes to ``factory_owed``. A raise inside a stamped
+function the writer's code called stays the writer's (which input caused it
+is not observed), and what the probe did not see raised bills nothing.
 
 Every name here (capabilities, helper modules) is invented and decides
 nothing; which files are the Factory's is read from the stamp list the test
@@ -14,7 +17,9 @@ sets, never from a name.
 """
 from __future__ import annotations
 
+import importlib.util
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -36,6 +41,18 @@ CONSTANT = "def handle(payload):\n    return {'ok': True}\n"
 RAISES_ITSELF = "def handle(payload):\n    raise ValueError('handle refused')\n"
 #: The library raises; the innermost workspace frame is the handle's.
 LIBRARY_RAISES = "import json\ndef handle(payload):\n    return json.loads('not json')\n"
+#: A validator that refuses a value its caller passed: it raises by design.
+REFUSES_BAD_VALUE = (
+    "def compute(payload):\n"
+    "    if payload.get('kind') != 'known':\n"
+    "        raise ValueError('unknown kind ' + repr(payload.get('kind')))\n"
+    "    return {}\n"
+)
+WONT_COMPILE = "def compute(payload)\n    return {}\n"
+
+
+def _net(address: str) -> str:
+    return f"import socket\ndef compute(payload):\n    return socket.create_connection(('{address}', 80))\n"
 
 
 def _calls(helper: str) -> str:
@@ -59,12 +76,17 @@ def _bp(ids):
     return {"capabilities": [{"id": i, "description": f"record the {i} entry with owner and amount"} for i in ids]}
 
 
+def _row(grade, cid):
+    (row,) = [f for f in grade.to_dict()["functions"] if f["capability_id"] == cid]
+    return row
+
+
 # --- the probe observes where a handle's exception was raised ----------------
 
 
 @pytest.mark.parametrize("helper", ["zorblat_helper", "plinket_rules"])
-@pytest.mark.parametrize("helper_body", [RAISES_ON_CALL, RAISES_ON_IMPORT])
-def test_the_probe_names_the_workspace_file_that_raised(tmp_path, helper, helper_body):
+@pytest.mark.parametrize("helper_body,at", [(RAISES_ON_CALL, "call"), (RAISES_ON_IMPORT, "import")])
+def test_the_probe_records_the_workspace_frames_the_exception_passed(tmp_path, helper, helper_body, at):
     bad = "visit_log"
     ws = _workspace(
         tmp_path,
@@ -74,11 +96,14 @@ def test_the_probe_names_the_workspace_file_that_raised(tmp_path, helper, helper
     grade = fg.grade_functions(_bp(IDS), capability_ids=IDS, workspace=ws)
     assert grade.failing == [bad], grade.to_dict()
     assert grade.raised_in(bad) == f"app/{helper}.py"
+    # The handle's frame is the call when the helper raised on call, its
+    # import when the helper would not load; the helper's frame matches.
+    assert grade.raised_frames(bad) == [[f"app/actions/{bad}.py", at], [f"app/{helper}.py", at]]
     # Passing functions raised nothing, and a name that is not failing has no file.
-    assert all(f.raised_in == "" for f in grade.functions if f.capability_id != bad)
-    assert grade.raised_in("intake_form") == "" and grade.raised_in("no_such_capability") == ""
-    (row,) = [f for f in grade.to_dict()["functions"] if f["capability_id"] == bad]
-    assert row["raised_in"] == f"app/{helper}.py"
+    assert all(f.raised_in == "" and f.raised_frames == [] for f in grade.functions if f.capability_id != bad)
+    assert grade.raised_in("intake_form") == "" and grade.raised_frames("no_such_capability") == []
+    row = _row(grade, bad)
+    assert row["raised_in"] == f"app/{helper}.py" and row["raised_frames"][-1] == [f"app/{helper}.py", at]
 
 
 @pytest.mark.parametrize("bad", ["invoice_total", "tenant_notice"])
@@ -92,6 +117,7 @@ def test_a_handle_that_raises_itself_names_its_own_file_and_one_that_answers_nam
     grade = fg.grade_functions(_bp(IDS), capability_ids=IDS, workspace=ws)
     assert grade.failing == [bad], grade.to_dict()
     assert grade.raised_in(bad) == (f"app/actions/{bad}.py" if raised else "")
+    assert grade.raised_frames(bad) == ([[f"app/actions/{bad}.py", "call"]] if raised else [])
 
 
 @pytest.mark.parametrize("gap,helper", [("invoice_total", "zorblat_helper"), ("visit_log", "plinket_rules")])
@@ -107,6 +133,106 @@ def test_the_one_input_path_names_the_file_that_raised_too(tmp_path, gap, helper
     assert grade.raised_in(gap) == f"app/{helper}.py"
 
 
+@pytest.mark.parametrize("bad,address", [("visit_log", "203.0.113.9"), ("invoice_total", "198.51.100.7")])
+def test_a_refused_connection_names_the_workspace_file_never_the_probes_own_code(tmp_path, bad, address):
+    """The probe refuses the connection inside its own ``-c`` code; that code
+    is no workspace file, so the helper that reached out is the last frame."""
+    helper = "netty_helper"
+    ws = _workspace(
+        tmp_path,
+        {i: (_calls(helper) if i == bad else COMPUTES) for i in IDS},
+        {f"app/{helper}.py": _net(address)},
+    )
+    grade = fg.grade_functions(_bp(IDS), capability_ids=IDS, workspace=ws)
+    row = _row(grade, bad)
+    assert row["ok"] is False, row
+    assert row["raised_in"] == f"app/{helper}.py", row
+    assert all(not p.startswith("<") for p, _ in row["raised_frames"])
+    assert row["raised_frames"] == [[f"app/actions/{bad}.py", "call"], [f"app/{helper}.py", "call"]]
+
+
+@pytest.mark.parametrize("bad", ["visit_log", "tenant_notice"])
+@pytest.mark.parametrize("case", ["missing", "handle_wont_compile"])
+def test_a_handle_that_does_not_load_records_only_real_workspace_files(tmp_path, bad, case):
+    """A missing handle module leaves only importlib's frozen frames: nothing
+    is recorded. A handle that will not compile is recorded as its own file,
+    raised at its import -- never ``<frozen ...>``."""
+    ws = _workspace(tmp_path, {i: (WONT_COMPILE if i == bad else COMPUTES) for i in IDS})
+    if case == "missing":
+        (ws / "app" / "actions" / f"{bad}.py").unlink()
+    grade = fg.grade_functions(_bp(IDS), capability_ids=IDS, workspace=ws)
+    row = _row(grade, bad)
+    assert row["ok"] is False, row
+    expected = [] if case == "missing" else [[f"app/actions/{bad}.py", "import"]]
+    assert row["raised_frames"] == expected, row
+    assert row["raised_in"] == (expected[-1][0] if expected else "")
+
+
+@pytest.mark.parametrize("helper", ["zorblat_helper", "plinket_rules"])
+def test_a_helper_that_will_not_compile_is_recorded_as_raised_at_its_import(tmp_path, helper):
+    bad = "invoice_total"
+    ws = _workspace(
+        tmp_path,
+        {i: (_calls(helper) if i == bad else COMPUTES) for i in IDS},
+        {f"app/{helper}.py": WONT_COMPILE},
+    )
+    grade = fg.grade_functions(_bp(IDS), capability_ids=IDS, workspace=ws)
+    assert grade.raised_frames(bad) == [[f"app/actions/{bad}.py", "import"], [f"app/{helper}.py", "import"]]
+
+
+# --- raised_frames itself, in-process ------------------------------------------
+
+
+def _raise_from(path: Path, name: str):
+    spec = importlib.util.spec_from_file_location(name, str(path))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    try:
+        module.compute({})
+    except BaseException as exc:  # noqa: BLE001 - the exception is what is under test
+        return exc
+    raise AssertionError("the helper did not raise")
+
+
+@pytest.mark.parametrize("pseudo", ["<string>", "<frozen importlib._bootstrap>"])
+def test_a_pseudo_file_named_under_the_root_is_no_workspace_file(tmp_path, monkeypatch, pseudo):
+    """Run from the workspace, a pseudo-file name resolves to a path under it;
+    it is still no file, so it is never recorded."""
+    monkeypatch.chdir(tmp_path)
+    try:
+        exec(compile("raise ValueError('refused')", pseudo, "exec"))
+    except ValueError as exc:
+        assert fg.raised_frames(exc, str(tmp_path)) == []
+    # The same exception from a real file in the workspace is recorded.
+    (tmp_path / "h.py").write_text(RAISES_ON_CALL)
+    assert fg.raised_frames(_raise_from(tmp_path / "h.py", "h_mod"), str(tmp_path)) == [["h.py", "call"]]
+
+
+@pytest.mark.parametrize("name", ["lib", "rules"])
+def test_a_sibling_directory_sharing_the_roots_prefix_is_outside_it(tmp_path, name):
+    ws, sibling = tmp_path / "ws", tmp_path / "ws2"
+    ws.mkdir()
+    sibling.mkdir()
+    (sibling / f"{name}.py").write_text(RAISES_ON_CALL)
+    exc = _raise_from(sibling / f"{name}.py", f"{name}_sib")
+    assert fg.raised_frames(exc, str(ws)) == []
+    assert fg.raised_frames(exc, str(sibling)) == [[f"{name}.py", "call"]]
+
+
+@pytest.mark.parametrize("name", ["lib", "rules"])
+def test_a_root_reached_through_a_link_is_resolved(tmp_path, name):
+    real = tmp_path / "real"
+    (real / "app").mkdir(parents=True)
+    (real / "app" / f"{name}.py").write_text(RAISES_ON_CALL)
+    link = tmp_path / "link"
+    try:
+        os.symlink(real, link, target_is_directory=True)
+    except (OSError, NotImplementedError) as err:
+        pytest.skip(reason=f"cannot make a directory link here: {err}")
+    exc = _raise_from(real / "app" / f"{name}.py", f"{name}_link")
+    assert fg.raised_frames(exc, str(link)) == [[f"app/{name}.py", "call"]]
+
+
 # --- who the FAIL is billed to ------------------------------------------------
 
 
@@ -119,36 +245,70 @@ class _Receipt:
 
 
 class _Functions:
-    def __init__(self, raised):
-        self._raised = raised
+    def __init__(self, frames):
+        self._frames = frames
 
-    def raised_in(self, name):
-        return self._raised.get(name, "")
+    def raised_frames(self, name):
+        return self._frames.get(name, [])
 
     def evidence(self, name):
-        return f"why: {name} raised" if name in self._raised else ""
+        return f"why: {name} raised" if name in self._frames else ""
 
 
-@pytest.mark.parametrize("name,rel", [("invoice_total", "app/zorblat_helper.py"), ("visit_log", "app/plinket_rules.py")])
-def test_a_fail_raised_in_a_stamped_file_is_owed_by_the_factory(name, rel):
-    owed = grader.function_owed(_Functions({name: rel}), name, _Receipt([rel]))
-    assert owed == f"FACTORY owes function grade FAIL: {name} in {rel} (stamped ({rel})) -- why: {name} raised"
+H = "app/actions/invoice_total.py"
 
 
-@pytest.mark.parametrize("raised,stamped", [
-    ({"invoice_total": "app/actions/invoice_total.py"}, ["app/zorblat_helper.py"]),  # writer's file
-    ({"invoice_total": ""}, ["app/zorblat_helper.py"]),  # raised nothing
-    ({}, ["app/zorblat_helper.py"]),  # no record at all
-    ({"invoice_total": "app/zorblat_helper.py"}, []),  # nothing stamped
-    ({"invoice_total": ""}, ["", "app/zorblat_helper.py"]),  # raised nothing, whatever the receipt lists
-    ({}, [""]),
+@pytest.mark.parametrize("frames,stamped,inner", [
+    # the stamped helper raised while the writer's handle imported it
+    ([[H, "import"], ["app/zorblat_helper.py", "import"]], ["app/zorblat_helper.py"], "app/zorblat_helper.py"),
+    # the writer's call loaded a stamped module, which raised while loading
+    ([[H, "call"], ["app/plinket_rules.py", "import"]], ["app/plinket_rules.py"], "app/plinket_rules.py"),
+    # a stamped module, while loading, called stamped code that raised
+    ([[H, "import"], ["app/db.py", "import"], ["app/pool.py", "call"]], ["app/db.py", "app/pool.py"],
+     "app/pool.py"),
 ])
-def test_a_fail_not_raised_in_a_stamped_file_stays_the_writers(raised, stamped):
-    assert grader.function_owed(_Functions(raised), "invoice_total", _Receipt(stamped)) is None
+def test_a_fail_stamped_files_raised_on_their_own_is_owed_by_the_factory(frames, stamped, inner):
+    owed = grader.function_owed(_Functions({"invoice_total": frames}), "invoice_total", _Receipt(stamped))
+    assert owed == (
+        f"FACTORY owes function grade FAIL: invoice_total in {inner} (stamped ({inner})) -- why: invoice_total raised"
+    )
 
 
-def test_a_grade_with_no_raised_in_answer_bills_nothing_to_the_factory():
-    assert grader.function_owed(SimpleNamespace(), "invoice_total", _Receipt(["app/zorblat_helper.py"])) is None
+@pytest.mark.parametrize("frames,stamped", [
+    ([[H, "call"]], ["app/zorblat_helper.py"]),  # the writer's own file
+    ([[H, "call"], ["app/zorblat_helper.py", "call"]], ["app/zorblat_helper.py"]),  # writer called it
+    ([[H, "import"], ["app/zorblat_helper.py", "call"]], ["app/zorblat_helper.py"]),  # writer's import called it
+    # a stamped file loaded fine, then stamped code the writer called raised
+    ([[H, "call"], ["app/plinket_rules.py", "call"], ["app/pool.py", "call"]],
+     ["app/plinket_rules.py", "app/pool.py"]),
+    # a stamped module's import ran writer code that raised
+    ([["app/db.py", "import"], [H, "call"]], ["app/db.py"]),
+    # the writer's file is between the stamped import and the raise
+    ([["app/db.py", "import"], [H, "call"], ["app/pool.py", "call"]], ["app/db.py", "app/pool.py"]),
+    ([[H, "import"], ["app/zorblat_helper.py", "import"]], []),  # nothing stamped
+    ([], ["app/zorblat_helper.py"]),  # raised nothing
+    ([], [""]),  # raised nothing, whatever the receipt lists
+])
+def test_a_fail_the_writers_code_reached_stays_the_writers(frames, stamped):
+    assert grader.function_owed(_Functions({"invoice_total": frames}), "invoice_total", _Receipt(stamped)) is None
+
+
+@pytest.mark.parametrize("functions", [SimpleNamespace(), _Functions({})])
+def test_a_grade_with_no_frames_bills_nothing_to_the_factory(functions):
+    assert grader.function_owed(functions, "invoice_total", _Receipt(["app/zorblat_helper.py"])) is None
+
+
+@pytest.mark.parametrize("data,frames", [
+    ({"raised_frames": [["app/a.py", "call"], ["app/b.py", "import"]]},
+     [["app/a.py", "call"], ["app/b.py", "import"]]),
+    ({"raised_frames": [["app/a.py", "call"], ["", "call"], ["app/c.py", "maybe"], ["app/d.py"], "app/e.py"]},
+     [["app/a.py", "call"]]),
+    ({"raised_frames": None}, []),
+    ({}, []),
+])
+def test_only_well_formed_frames_are_kept_from_the_probe_record(data, frames):
+    out = fg._raised(data)
+    assert out == {"raised_frames": frames, "raised_in": frames[-1][0] if frames else ""}
 
 
 # --- through run_grader --------------------------------------------------------
@@ -172,14 +332,8 @@ def graded(monkeypatch):
     monkeypatch.setattr(grader, "_grade_ui", lambda *a, **k: (ui, True, ""))
 
 
-@pytest.mark.parametrize("bad,helper", [("invoice_total", "zorblat_helper"), ("visit_log", "plinket_rules")])
-@pytest.mark.parametrize("stamped", [True, False])
-def test_run_grader_bills_a_fail_raised_in_a_stamped_file_to_the_factory(
-    tmp_path, graded, monkeypatch, bad, helper, stamped
-):
-    rel = f"app/{helper}.py"
-    monkeypatch.setattr(factory_receipt, "factory_stamped_paths", lambda: (rel,) if stamped else ())
-    ws = _workspace(tmp_path, {i: (_calls(helper) if i == bad else COMPUTES) for i in IDS}, {rel: RAISES_ON_CALL})
+def _grade(ws, monkeypatch, stamped):
+    monkeypatch.setattr(factory_receipt, "factory_stamped_paths", lambda: tuple(stamped))
     verdict = grader.run_grader(
         plan_capabilities=IDS, blueprint=_bp(IDS), workspace=ws, product_id="invented-product",
         writer_run=WRITER_RUN,
@@ -187,11 +341,22 @@ def test_run_grader_bills_a_fail_raised_in_a_stamped_file_to_the_factory(
     assert verdict.tier == grader.NOT_CERTIFIED  # the bar is unchanged either way
     writer_fails = [i for i in verdict.writer_items if i.startswith("function grade FAIL: ")]
     owed = [i for i in verdict.factory_owed if i.startswith("FACTORY owes function grade FAIL: ")]
+    return verdict, writer_fails, owed
+
+
+@pytest.mark.parametrize("bad,helper", [("invoice_total", "zorblat_helper"), ("visit_log", "plinket_rules")])
+@pytest.mark.parametrize("stamped", [True, False])
+def test_run_grader_bills_a_stamped_file_that_will_not_load_to_the_factory(
+    tmp_path, graded, monkeypatch, bad, helper, stamped
+):
+    rel = f"app/{helper}.py"
+    ws = _workspace(tmp_path, {i: (_calls(helper) if i == bad else COMPUTES) for i in IDS}, {rel: RAISES_ON_IMPORT})
+    verdict, writer_fails, owed = _grade(ws, monkeypatch, [rel] if stamped else [])
     if stamped:
         assert writer_fails == []
         (row,) = owed
         assert row.startswith(f"FACTORY owes function grade FAIL: {bad} in {rel} (in a file the Factory rendered")
-        assert "why: handle raised: RuntimeError: helper refused" in row
+        assert "RuntimeError: helper will not load" in row
         assert row in verdict.items
     else:
         assert owed == []
@@ -200,3 +365,21 @@ def test_run_grader_bills_a_fail_raised_in_a_stamped_file_to_the_factory(
     record = json.loads((ws / "grade.json").read_text("utf-8"))
     (fn,) = [f for f in record["layer1"]["functions"]["functions"] if f["capability_id"] == bad]
     assert fn["raised_in"] == rel
+
+
+@pytest.mark.parametrize("bad,helper", [("invoice_total", "zorblat_helper"), ("visit_log", "plinket_rules")])
+@pytest.mark.parametrize("body", [REFUSES_BAD_VALUE, RAISES_ON_CALL])
+def test_run_grader_keeps_a_raise_in_a_stamped_function_the_writer_called_as_the_writers(
+    tmp_path, graded, monkeypatch, bad, helper, body
+):
+    """The writer's handle hands a stamped validator its own wrong value: the
+    validator raises by design. Who caused it is not observed, so the FAIL
+    is handed back to the writer, never ended as the Factory's."""
+    rel = f"app/{helper}.py"
+    ws = _workspace(tmp_path, {i: (_calls(helper) if i == bad else COMPUTES) for i in IDS}, {rel: body})
+    verdict, writer_fails, owed = _grade(ws, monkeypatch, [rel])
+    assert owed == []
+    assert [i.split(grader.EVIDENCE_SEP)[0] for i in writer_fails] == [f"function grade FAIL: {bad}"]
+    record = json.loads((ws / "grade.json").read_text("utf-8"))
+    (fn,) = [f for f in record["layer1"]["functions"]["functions"] if f["capability_id"] == bad]
+    assert fn["raised_in"] == rel and fn["raised_frames"][-1] == [rel, "call"]

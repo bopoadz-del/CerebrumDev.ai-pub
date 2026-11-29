@@ -1020,25 +1020,32 @@ def _fn_evidence(functions: Any, name: str) -> str:
     return str(evidence(name) or "") if callable(evidence) else ""
 
 
-def _fn_raised_in(functions: Any, name: str) -> str:
-    """The workspace file the function grade saw ``name``'s exception raised
-    in; empty when the grade offers none."""
-    raised_in = getattr(functions, "raised_in", None)
-    return str(raised_in(name) or "") if callable(raised_in) else ""
+def _fn_raised_frames(functions: Any, name: str) -> List[Any]:
+    """The workspace frames the function grade saw ``name``'s exception pass
+    through, outermost first; empty when the grade offers none."""
+    frames = getattr(functions, "raised_frames", None)
+    return list(frames(name) or []) if callable(frames) else []
 
 
 def function_owed(functions: Any, name: str, receipt: Any) -> Optional[str]:
     """The Factory's row for failing function ``name`` when its exception was
-    raised in a file the Factory stamped (the receipt's stamped files, read
-    from the tree), else None: the FAIL is the writer's. What it did not see
-    raised is never billed to the Factory."""
-    rel = _fn_raised_in(functions, name)
-    if not rel or rel not in receipt.files:
-        return None
-    reason = receipt.file_origin(rel).reason
-    return _with_evidence(
-        f"FACTORY owes function grade FAIL: {name} in {rel} ({reason})", _fn_evidence(functions, name)
-    )
+    raised by files the Factory stamped on their own: the innermost run of
+    workspace frames is all stamped files (the receipt, read from the tree)
+    and one of them was being imported, so no writer code passed it a value.
+    Else None: the FAIL is the writer's. A raise inside a stamped function
+    the writer's code called is not billed to the Factory -- which input
+    caused it is not observed -- and what was not seen raised bills nothing."""
+    frames = _fn_raised_frames(functions, name)
+    for rel, at in reversed(frames):
+        if rel not in receipt.files:
+            return None
+        if at == "import":
+            inner = frames[-1][0]
+            reason = receipt.file_origin(inner).reason
+            return _with_evidence(
+                f"FACTORY owes function grade FAIL: {name} in {inner} ({reason})", _fn_evidence(functions, name)
+            )
+    return None
 
 
 def run_grader(
@@ -1236,8 +1243,9 @@ def run_grader(
     fn_failing = list(functions.failing)
     # A failing function or screen step is handed on with what was checked
     # and what came back: a bare name tells the writer nothing to change.
-    # A FAIL raised inside a file the Factory stamped is the Factory's, by
-    # the same receipt the hardwiring findings are billed by.
+    # A FAIL that files the Factory stamped raised on their own (while being
+    # loaded, no writer code in between) is the Factory's, by the same
+    # receipt the hardwiring findings are billed by.
     if not functions.ok:
         from app.factory.build.factory_receipt import file_receipt as _file_receipt
 

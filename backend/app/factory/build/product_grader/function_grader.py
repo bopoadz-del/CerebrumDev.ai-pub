@@ -129,9 +129,13 @@ class FunctionResult:
     #: environment. Non-empty means the handle is not judgeable here.
     blocks_cannot_run: Dict[str, str] = field(default_factory=dict)
     #: The workspace file the handle's exception was raised in (the innermost
-    #: frame inside the workspace), relative to it; empty when it raised
-    #: nothing or no frame was in the workspace. Observed, never inferred.
+    #: real workspace file of ``raised_frames``), relative to it; empty when
+    #: it raised nothing or no real workspace file was a frame. Observed.
     raised_in: str = ""
+    #: Every real workspace file the exception passed through, outermost
+    #: first, as ``[path, "import" | "call"]``: "import" when the frame was
+    #: the file's own module-level code (it raised while being loaded).
+    raised_frames: List[List[str]] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
@@ -196,6 +200,15 @@ class FunctionGrade:
             if f.capability_id == capability_id and not f.ok:
                 return f.raised_in
         return ""
+
+    def raised_frames(self, capability_id: str) -> List[List[str]]:
+        """The workspace frames a failing function's exception passed
+        through, outermost first; empty for a name that is no failing
+        function or raised nothing."""
+        for f in self.functions:
+            if f.capability_id == capability_id and not f.ok:
+                return list(f.raised_frames)
+        return []
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -442,19 +455,33 @@ def watch_blocks(dispatch, handle_module, offline, refusals, cannot):
     return cannot
 
 
-def raised_in(exc, root):
-    """Run inside the probe process: the file under ``root`` of the innermost
-    traceback frame ``exc`` passed through (where it was raised, or the
-    workspace code that called the library that raised it), relative to
-    ``root`` with ``/`` separators; empty when no frame is under ``root``."""
+def raised_frames(exc, root):
+    """Run inside the probe process: every traceback frame of ``exc`` whose
+    code is a real file under ``root``, outermost first, as ``[path, at]``
+    (path relative to ``root`` with ``/`` separators; ``at`` is "import" for
+    a file's module-level code, else "call"). Pseudo-files (the probe's own
+    ``-c`` code, frozen modules) are no file and are left out; a file that
+    would not compile is the last frame, raised at its import."""
     base = os.path.realpath(root)
-    found = ""
+
+    def under(name):
+        path = os.path.realpath(str(name))
+        if path.startswith(base + os.sep) and os.path.isfile(path):
+            return os.path.relpath(path, base).replace(os.sep, "/")
+        return ""
+
+    found = []
     tb = getattr(exc, "__traceback__", None)
     while tb is not None:
-        path = os.path.realpath(tb.tb_frame.f_code.co_filename)
-        if path.startswith(base + os.sep):
-            found = os.path.relpath(path, base).replace(os.sep, "/")
+        code = tb.tb_frame.f_code
+        rel = under(code.co_filename)
+        if rel:
+            found.append([rel, "import" if code.co_name == "<module>" else "call"])
         tb = tb.tb_next
+    if isinstance(exc, SyntaxError) and exc.filename:
+        rel = under(exc.filename)
+        if rel:
+            found.append([rel, "import"])
     return found
 
 
@@ -565,7 +592,7 @@ def why(exc):
     kind = "exited" if isinstance(exc, SystemExit) else "raised"
     return f"handle {kind}: {type(exc).__name__}: {exc}"[:300]
 """ + "\n".join(render_payload_helpers()) + "\n" + _PILOT_RULE + _probe_source(
-    block_cannot_run, loader_refused, watch_blocks, raised_in
+    block_cannot_run, loader_refused, watch_blocks, raised_frames
 ) + _HARNESS + r"""
 try:
     _handle_module = importlib.import_module(spec["module"])
@@ -575,7 +602,7 @@ except BaseException as exc:
     # block cannot load here -- recorded, so the handle is not judged.
     _BLOCKS_CANNOT_RUN.update(loader_refused(exc))
     emit({"two_input": False, "mutants": {m: "not_run" for m in spec["mutants"]},
-          "error": "import failed: " + why(exc), "raised_in": raised_in(exc, os.getcwd())})
+          "error": "import failed: " + why(exc), "raised_frames": raised_frames(exc, os.getcwd())})
     sys.exit(0)
 try:
     _dispatch = importlib.import_module("app.dispatch")
@@ -617,7 +644,7 @@ if len(sent) == 1 or canon(sent[0]) == canon(sent[1]):
         answer = original(dict(sent[0]))
     except BaseException as exc:
         emit({"two_input": False, "mutants": {m: "not_run" for m in spec["mutants"]},
-              "error": why(exc), "raised_in": raised_in(exc, os.getcwd()),
+              "error": why(exc), "raised_frames": raised_frames(exc, os.getcwd()),
               "inputs": sent[:1], "corrections": corrections})
         sys.exit(0)
     failure = pilot_failure(spec["capability"].replace("-", "_"), answer)
@@ -647,7 +674,7 @@ except BaseException as exc:
     # A handle that raises or exits answered nothing: never ok, mutants prove nothing.
     out["two_input"] = False
     out["error"] = why(exc)
-    out["raised_in"] = raised_in(exc, os.getcwd())
+    out["raised_frames"] = raised_frames(exc, os.getcwd())
 if not out.get("error"):
     a1, a2 = runs[0][1], runs[2][1]
     out["answers"] = [canon(a1), canon(a2)]
@@ -760,7 +787,7 @@ def run_function(fn: GradedFunction, workspace: Path, *, python: str = sys.execu
         passed = data["one_input"] is True
         one = FunctionResult(fn.capability_id, False, killed, survived,
                              ONE_INPUT if passed else str(data.get("failure")),
-                             one_input_passed=passed, raised_in=str(data.get("raised_in") or ""))
+                             one_input_passed=passed)
         if not one.ok:
             one.probe = _probe(fn, data.get("answers") or [], data)
         return one
@@ -771,10 +798,20 @@ def run_function(fn: GradedFunction, workspace: Path, *, python: str = sys.execu
     )
     result = FunctionResult(fn.capability_id, data["two_input"] is True, killed, survived, detail,
                             depends_on=[str(n) for n in data.get("depends_on") or []],
-                            raised_in=str(data.get("raised_in") or ""))
+                            **_raised(data))
     if not result.ok:
         result.probe = _probe(fn, data.get("answers") or [], data)
     return result
+
+
+def _raised(data: Mapping[str, Any]) -> Dict[str, Any]:
+    """``raised_frames`` and ``raised_in`` from the probe's record; only
+    well-formed ``[path, "import" | "call"]`` pairs are kept."""
+    frames = [
+        [str(p[0]), str(p[1])] for p in data.get("raised_frames") or []
+        if isinstance(p, (list, tuple)) and len(p) == 2 and p[0] and p[1] in ("import", "call")
+    ]
+    return {"raised_frames": frames, "raised_in": frames[-1][0] if frames else ""}
 
 
 def not_judgeable_detail(cannot: Mapping[str, str]) -> str:
