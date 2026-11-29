@@ -45,6 +45,7 @@ from typing import Any, Callable, Dict, FrozenSet, List, Mapping, Optional, Sequ
 logger = logging.getLogger("cerebrumdev.factory.runner")
 
 from app.factory.build.failure_kinds import failure_kind
+from app.factory.build.port_mask import PORT_MARK, mask_port
 from app.factory.build.coder_session_status import (
     OwnerStopped,
     check_owner,
@@ -340,35 +341,27 @@ UNCHANGED_NOTE = (
 )
 
 
-#: Stands in a comparison key where the round's own port number stood.
-PORT_MARK = "<grader-port>"
-
-
 def failure_key(text: Any, port: Optional[int]) -> str:
     """The comparison key of one grader finding: ``text`` with the round's
     own ``port`` number replaced by ``PORT_MARK`` wherever it stands as a
     whole number (no digit either side). The grading boot takes a fresh port
-    each round, and the port is in every form a failure can quote the
-    address in, so two rounds that failed the same way have the same key.
-    Only a key is changed; the finding itself is handed on as written.
-    ``text`` unchanged when no port is known (None, or 0, which no boot
-    grades on)."""
-    text = str(text)
-    if not port:
-        return text
-    mark = str(int(port))
-    out: List[str] = []
-    start = 0
-    while True:
-        at = text.find(mark, start)
-        if at < 0:
-            out.append(text[start:])
-            return "".join(out)
-        end = at + len(mark)
-        whole = not text[at - 1:at].isdigit() and not text[end:end + 1].isdigit()
-        out.append(text[start:at])
-        out.append(PORT_MARK if whole else mark)
-        start = end
+    each round, so two rounds that failed the same way have the same key
+    wherever the port stands whole in ``text``. It does not stand whole in a
+    text that was cut inside it: the UI grader masks a failure text before
+    it cuts it, and the verdict hands that as the item's ``key_texts`` entry
+    (:func:`item_keys`). Only a key is changed; the finding itself is handed
+    on as written. ``text`` unchanged when no port is known (None, or 0,
+    which no boot grades on)."""
+    return mask_port(text, port)
+
+
+def item_keys(verdict: Any) -> List[str]:
+    """One comparison key per writer item of ``verdict``: the item's own
+    ``key_texts`` entry when the grader gave one (its text with the port
+    masked before the cut), else the item, with the round's port masked."""
+    port = getattr(verdict, "port", None)
+    texts = getattr(verdict, "key_texts", None) or {}
+    return [failure_key(texts.get(str(i), i), port) for i in getattr(verdict, "writer_items", ()) or ()]
 
 
 def mark_unchanged(
@@ -4148,8 +4141,7 @@ class RoleRunner:
                         for event in grader_events:
                             previous.update(round_keys(event.payload or {}))
                         items = tuple(grade_verdict.writer_items)
-                        port = getattr(grade_verdict, "port", None)
-                        keys = [failure_key(i, port) for i in items]
+                        keys = item_keys(grade_verdict)
                         last_round = (
                             round_keys(grader_events[-1].payload or {}) if grader_events else []
                         )

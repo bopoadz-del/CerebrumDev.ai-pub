@@ -298,3 +298,179 @@ def test_a_round_recorded_before_keys_still_compares_on_its_names(smoke_blueprin
     assert reworks[0] == (item,)
     assert all(h == (item + runner_mod.UNCHANGED_NOTE,) for h in reworks[1:]) and len(reworks) >= 2
     assert all(e.payload["failure_keys"] == [item] for e in _grader_reworks(r))
+
+
+# --- a failure text longer than the grader keeps: the key is made before the cut
+
+def _long_say(pad, path="/dock_board"):
+    """A Playwright call log long enough that the grader's cut lands in or
+    around the address, moved one character at a time by ``pad``."""
+    def say(url):
+        head = ("Error: page.goto: Timeout 30000ms exceeded. Call log: "
+                + "- waiting for navigation to finish " * 9)[:-16] + "x" * pad
+        return head + f' - navigating to "{url}{path}", waiting until "load"'
+    return say
+
+
+def _graded_round(tmp_path, monkeypatch, base_url, message_for, bp=BPS[0]):
+    """One grader round whose UI layer is the real ``grade_ui`` (its run
+    stood in): the verdict ``run_grader`` gives the runner."""
+    ui, _items = _ui_round(bp, tmp_path / "ui", base_url, message_for)
+    monkeypatch.setattr(grader, "_grade_ui", lambda blueprint, root, gradroot, base_url, brief=None: (ui, True, ""))
+    (tmp_path / "ws").mkdir(parents=True, exist_ok=True)
+    ws = _workspace(tmp_path / "ws", {i: READS_INPUT for i in IDS})
+    return grader.run_grader(
+        plan_capabilities=IDS, blueprint=_bp(IDS), workspace=ws, product_id="invented-product",
+        writer_run=WRITER_RUN,
+    )
+
+
+def _two_rounds(tmp_path, monkeypatch, ports, say1, say2=None):
+    v1 = _graded_round(tmp_path / "r1", monkeypatch, f"http://127.0.0.1:{ports[0]}", say1)
+    v2 = _graded_round(tmp_path / "r2", monkeypatch, f"http://127.0.0.1:{ports[1]}", say2 or say1)
+    handed, unchanged = runner_mod.mark_unchanged(v2.writer_items, runner_mod.item_keys(v1), runner_mod.item_keys(v2))
+    return v1, v2, handed, unchanged
+
+
+@pytest.mark.parametrize("ports", [(51734, 55239), (9998, 10007)])
+@pytest.mark.parametrize("pad", list(range(12)))
+def test_a_long_failure_cut_anywhere_in_the_address_is_marked_unchanged(
+    tmp_path, independent_grader, monkeypatch, pad, ports  # noqa: F811
+):
+    """The 502b89c grade: the grader cuts a failure text to FAILURE_CHARS, and
+    for pads 8, 9, 10 the cut lands inside the port. The repeat is still the
+    same finding, on two ports of one length and of two lengths."""
+    v1, v2, handed, unchanged = _two_rounds(tmp_path, monkeypatch, ports, _long_say(pad))
+    ui_items = [i for i in v2.writer_items if i.startswith("UI step FAIL")]
+    assert len(ui_items) == 1 and (v1.port, v2.port) == ports
+    assert ui_items[0] in unchanged
+    assert ui_items[0] + runner_mod.UNCHANGED_NOTE in handed
+    # the finding is the run's own words, cut as before: nothing is masked in it
+    saw = ui_items[0].split("saw: ", 1)[1]
+    assert len(saw) == ug.FAILURE_CHARS and MARK not in ui_items[0]
+    assert saw == _long_say(pad)(f"http://127.0.0.1:{ports[1]}")[:ug.FAILURE_CHARS]
+
+
+@pytest.mark.parametrize("ports", [(51734, 55239), (9998, 10007)])
+@pytest.mark.parametrize("pad", [0, 9])
+def test_a_different_long_failure_on_a_fresh_port_is_not_marked(
+    tmp_path, independent_grader, monkeypatch, pad, ports  # noqa: F811
+):
+    """The other side: the two rounds failed differently before the cut."""
+    def other(url):
+        return _long_say(pad)(url).replace("Timeout 30000ms", "Timeout 45000ms")
+    _v1, v2, handed, unchanged = _two_rounds(tmp_path, monkeypatch, ports, _long_say(pad), other)
+    ui_items = [i for i in v2.writer_items if i.startswith("UI step FAIL")]
+    assert len(ui_items) == 1 and ui_items[0] not in unchanged
+    assert ui_items[0] in handed
+
+
+@pytest.mark.parametrize("pad, port", [(9, 51734), (10, 55239)])
+def test_a_cut_inside_the_port_is_what_the_key_text_is_for(tmp_path, independent_grader, monkeypatch, pad, port):  # noqa: F811
+    """What the verdict hands the runner for such a finding: the item as
+    written (its tail is part of the port), and beside it the same item made
+    from the text masked before the cut. Without the second the item's own
+    key keeps the port's digits."""
+    v = _graded_round(tmp_path, monkeypatch, f"http://127.0.0.1:{port}", _long_say(pad))
+    item = next(i for i in v.writer_items if i.startswith("UI step FAIL"))
+    part = item.rsplit(":", 1)[1]
+    assert part and part != str(port) and str(port).startswith(part)   # the cut left part of the port
+    assert runner_mod.failure_key(item, port) == item                  # nothing stands whole to mask
+    keyed = v.key_texts[item]
+    key_part = keyed.rsplit(":", 1)[1]
+    assert key_part and MARK.startswith(key_part)                      # the mark stood there before the cut
+    assert keyed.rsplit(":", 1)[0] == item.rsplit(":", 1)[0]           # the same finding up to the port
+    assert runner_mod.item_keys(v)[list(v.writer_items).index(item)] == keyed
+
+
+@pytest.mark.parametrize("message, port, keyed", [
+    ('navigating to "http://127.0.0.1:51734/"', 51734, True),
+    ('navigating to "http://127.0.0.1:6021/"', 6021, True),
+    ('navigating to "http://127.0.0.1:51734/"', None, False),     # no port known
+    ("the heading was not found", 51734, False),                  # the address is not quoted
+    ("row 60211 was not found", 6021, False),                     # the port does not stand whole
+])
+def test_a_step_row_carries_a_key_text_only_when_masking_changes_it(message, port, keyed):
+    bp = BPS[0]
+    names = [st.name for st in ug.ui_plan(bp, NO_DOCS)]
+    results = {n: [{"status": "passed"}] for n in names}
+    results[names[0]] = _failed(message)
+    g = ug.parse_report(_report(results), bp, NO_DOCS, port=port)
+    row = next(r for r in g.steps if r["name"] == names[0])
+    assert row["saw"] == message
+    assert ("saw_key" in row) is keyed
+    if keyed:
+        assert row["saw_key"] == message.replace(str(port), MARK)
+        assert ug.step_key_evidence(row) == ug.step_evidence(row).replace(str(port), MARK)
+    else:
+        assert ug.step_key_evidence(row) == ug.step_evidence(row)
+
+
+@pytest.mark.parametrize("message", ["x" * 900, "y" * 401])
+def test_the_cut_text_and_the_whole_text_are_the_same_reading(message):
+    """``report_failures`` is ``failure_texts`` cut: one reading, two lengths."""
+    bp = BPS[1]
+    names = [st.name for st in ug.ui_plan(bp, NO_DOCS)]
+    report = _report({names[0]: _failed("\x1b[31m" + message + "\x1b[0m   tail")})
+    whole = ug.failure_texts(report)
+    assert whole == {names[0]: message + " tail"}
+    assert ug.report_failures(report) == {names[0]: message[:ug.FAILURE_CHARS]}
+
+
+def _cut_items(ports, pad=9):
+    """The findings two rounds hand on for one long failure, and their one key."""
+    items, keys = [], []
+    for port in ports:
+        text = _long_say(pad)(f"http://127.0.0.1:{port}")
+        items.append("UI step FAIL: load:/ -- saw: " + text[:ug.FAILURE_CHARS])
+        keys.append("UI step FAIL: load:/ -- saw: " + runner_mod.failure_key(text, port)[:ug.FAILURE_CHARS])
+    return items, keys
+
+
+@pytest.mark.parametrize("ports", [[51734, 55239, 52011, 52300], [51802, 55901, 57100, 57200]])
+def test_the_runner_marks_and_stops_on_a_repeat_whose_cut_is_inside_the_port(
+    smoke_blueprint, tmp_path, monkeypatch, ports  # noqa: F811
+):
+    items, keys = _cut_items(ports)
+    assert len(set(items)) == len(items) and len(set(keys)) == 1   # four findings, one key
+    verdicts = [
+        grader.GraderVerdict(tier=grader.NOT_CERTIFIED, items=(i,), writer_items=(i,), port=p, key_texts={i: k})
+        for i, k, p in zip(items, keys, ports)
+    ]
+    verdicts += [verdicts[-1]] * 3
+    r, handed, outcome = _run_rounds(monkeypatch, tmp_path, smoke_blueprint, verdicts)
+    reworks = [h for h in handed if h]
+    assert len(reworks) >= 2 and reworks[0] == (items[0],)
+    for n, h in enumerate(reworks[1:], start=1):
+        assert h == (items[n] + runner_mod.UNCHANGED_NOTE,)
+    for n, e in enumerate(_grader_reworks(r)):
+        assert e.payload["failure_names"] == [items[n]]
+        assert e.payload["failure_keys"] == [keys[0]]
+    assert "same failing items again" in outcome.detail
+
+
+@pytest.mark.parametrize("ports", [[51734, 55239, 52011, 52300, 53400, 54500], [51802, 55901, 57100, 57200, 58300, 59400]])
+def test_without_the_key_text_the_same_cut_findings_are_not_the_same(
+    smoke_blueprint, tmp_path, monkeypatch, ports  # noqa: F811
+):
+    """The other side, and why the key text is carried: the cut findings
+    alone differ in the port's own digits, so they compare as different."""
+    items, _keys = _cut_items(ports)
+    verdicts = [_nc(i, p) for i, p in zip(items, ports)]
+    _r, handed, outcome = _run_rounds(monkeypatch, tmp_path, smoke_blueprint, verdicts)
+    reworks = [h for h in handed if h]
+    assert len(reworks) >= 2
+    assert not any(runner_mod.UNCHANGED_NOTE in i for h in reworks for i in h)
+    assert "same failing items again" not in outcome.detail
+
+
+@pytest.mark.parametrize("port", [51734, None])
+def test_a_refused_grade_still_carries_the_ui_port_and_key_texts(tmp_path, independent_grader, monkeypatch, port):  # noqa: F811
+    """The 502b89c grade's test debt: the refusal return of ``run_grader``."""
+    monkeypatch.setattr(grader, "graded_writer_refusal", lambda *a, **k: "independence refused: same writer")
+    base = f"http://127.0.0.1:{port}" if port else "http://127.0.0.1"
+    v = _graded_round(tmp_path, monkeypatch, base, _long_say(9))
+    assert v.tier == grader.NOT_CERTIFIED and v.items[0].startswith("independence refused")
+    assert v.port == port
+    item = next(i for i in v.writer_items if i.startswith("UI step FAIL"))
+    assert (item in v.key_texts) is bool(port)
