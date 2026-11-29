@@ -19,7 +19,6 @@ from pathlib import Path
 import pytest
 
 import app.factory.build.grader as grader
-import app.factory.build.product_grader.function_grader as fg
 import app.factory.build.product_grader.ui_grader as ug
 from app.factory.build import runner as runner_mod
 from tests.factory.test_a_grader import (  # noqa: F401
