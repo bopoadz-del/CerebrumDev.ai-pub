@@ -132,3 +132,62 @@ def test_the_same_failure_twice_still_stops(tmp_path, stub_coder, monkeypatch):
     assert not outcome.ok
     assert outcome.outcome is Outcome.FAILED_GATE
     assert "SAME_FAILURE_TWICE" in outcome.detail, outcome.detail
+
+
+# --- several failing checks of one pass: each part keyed on its own ----------
+
+
+def _parts(*verdicts: GateResult) -> GateResult:
+    from app.factory.build.gates import _together
+
+    return _together(list(verdicts), [])
+
+
+def _first_rework_keys(runner):
+    reworks = [e for e in runner.ledger.events() if e.kind is EventKind.REWORK]
+    return list((reworks[0].payload or {}).get("failure_names") or [])
+
+
+@pytest.mark.parametrize(
+    "a, b",
+    [
+        (_verdict("zorblat_money_reason", "m"), _verdict("zorblat_image_reason", "i")),
+        (_verdict("zorblat_ui_reason", "u", finding_shape="zorblat_ui_shape"), _verdict("zorblat_block_reason", "b")),
+    ],
+)
+def test_a_round_with_several_failures_keys_each_part(tmp_path, stub_coder, monkeypatch, a, b):
+    """The REWORK round is opened for every part's own key -- never the
+    first part's reason stamped on every check."""
+    _writer_gate_sequence(monkeypatch, [_parts(a, b)])
+    runner = RoleRunner(load_blueprint(SMOKE), tmp_path / "build", roles=_recording_writer([]), brief='{"ask": "Count the items on hand.", "documents": {"file_types": [], "uploads": false}}')
+    runner.run()
+
+    assert _first_rework_keys(runner) == sorted(set(_failure_keys(a)) | set(_failure_keys(b)))
+
+
+def test_two_rounds_with_no_failure_in_common_are_not_the_same_failure(tmp_path, stub_coder, monkeypatch):
+    r1 = _parts(_verdict("zorblat_money_reason", "m1"), _verdict("zorblat_ui_reason", "u1"))
+    r2 = _parts(_verdict("zorblat_image_reason", "i2"), _verdict("zorblat_block_reason", "b2"))
+    _writer_gate_sequence(monkeypatch, [r1, r2])
+    runner = RoleRunner(load_blueprint(SMOKE), tmp_path / "build", roles=_recording_writer([]), brief='{"ask": "Count the items on hand.", "documents": {"file_types": [], "uploads": false}}')
+    outcome = runner.run()
+
+    assert "SAME_FAILURE_TWICE" not in (outcome.detail or ""), outcome.detail
+    reworks = [e for e in runner.ledger.events() if e.kind is EventKind.REWORK]
+    assert len(reworks) >= 2, [e.detail for e in reworks]
+
+
+@pytest.mark.parametrize("repeat_first", [True, False])
+def test_one_part_repeating_is_the_same_failure_twice(tmp_path, stub_coder, monkeypatch, repeat_first):
+    money = _verdict("zorblat_money_reason", "m1")
+    r1 = _parts(money, _verdict("zorblat_ui_reason", "u1"))
+    again = _verdict("zorblat_money_reason", "m2 worded differently")
+    fresh = _verdict("zorblat_image_reason", "i2")
+    r2 = _parts(again, fresh) if repeat_first else _parts(fresh, again)
+    _writer_gate_sequence(monkeypatch, [r1, r2])
+    runner = RoleRunner(load_blueprint(SMOKE), tmp_path / "build", roles=_recording_writer([]), brief='{"ask": "Count the items on hand.", "documents": {"file_types": [], "uploads": false}}')
+    outcome = runner.run()
+
+    assert outcome.outcome is Outcome.FAILED_GATE
+    assert "SAME_FAILURE_TWICE" in outcome.detail, outcome.detail
+    assert "zorblat_money_reason" in outcome.detail, outcome.detail

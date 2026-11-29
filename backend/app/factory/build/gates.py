@@ -23,7 +23,7 @@ import subprocess
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path, PurePath
-from typing import Any, Callable, Dict, List, Mapping, Optional, Protocol
+from typing import Any, Callable, Dict, List, Mapping, Optional, Protocol, Tuple
 
 from app.factory.build.authority import BuildRole
 from app.factory.build.brief_gates import WORKSPACE_COMPILES_CHECK, WRITER_CONTRACT_CHECK
@@ -55,6 +55,9 @@ class GateResult:
     #: capability_id, file, line and finding_shape.
     findings: List[str] = field(default_factory=list)
     payload: Mapping[str, Any] = field(default_factory=dict)
+    #: Every failing check of one writer pass, each as it was emitted, when two
+    #: or more fail; empty otherwise. Each part keeps its own reason and key.
+    parts: Tuple["GateResult", ...] = ()
 
     def __post_init__(self) -> None:
         from app.factory.build.findings import coerce
@@ -83,6 +86,7 @@ class GateResult:
             "findings": [str(f) for f in self.findings],
             TYPED_KEY: typed(self.findings),
             "payload": dict(self.payload),
+            **({"parts": [part.to_json() for part in self.parts]} if self.parts else {}),
         }
 
 
@@ -943,6 +947,41 @@ def gate_writer_formulas(ctx: GateContext) -> GateResult:
     )
 
 
+def _owed(failed: List[GateResult], not_checked: List[Dict[str, str]], check: str, exc: Exception) -> Any:
+    """A writer check that raised. After an earlier check of the same pass
+    failed it is "not checked, owed" (``None``) and the writer still hears
+    that failure; with no earlier failure the raise goes up as before."""
+    if not failed:
+        raise exc
+    not_checked.append({"check": check, "raised": type(exc).__name__})
+    return None
+
+
+def _together(failed: List[GateResult], not_checked: List[Dict[str, str]]) -> GateResult:
+    """Every failing writer check of one pass. One failure with nothing owed
+    is returned as it was emitted. Otherwise the first failure's own verdict
+    carries every finding (each naming its own check), the owed checks, and
+    the failures themselves in ``parts`` -- each with its own reason and key."""
+    first = failed[0]
+    if len(failed) == 1 and not not_checked:
+        return first
+    # A part with no finding line is heard by its own detail, under its own check.
+    findings = [f for part in failed for f in list(part.findings) or GateResult(
+        ok=False, gate=part.gate, reason=part.reason, findings=[part.detail or part.reason], payload=part.payload
+    ).findings]
+    owed = ", ".join(f"{row['check']} ({row['raised']})" for row in not_checked)
+    payload = {**dict(first.payload), "finding_checks": [f.check_id for f in findings]}
+    return GateResult(
+        ok=False,
+        gate=first.gate,
+        reason=first.reason,
+        detail="; ".join(part.detail for part in failed if part.detail) + (f"; not checked, owed: {owed}" if owed else ""),
+        findings=findings,
+        payload={**payload, "not_checked": not_checked} if not_checked else payload,
+        parts=tuple(failed) if len(failed) > 1 else (),
+    )
+
+
 def gate_writer_contract(ctx: GateContext) -> GateResult:
     """WRITER: the workspace parses *and* fails closed when a block fails.
 
@@ -999,21 +1038,32 @@ def gate_writer_contract(ctx: GateContext) -> GateResult:
     compiled = gate_workspace_compiles(ctx)
     if not compiled.ok:
         return compiled
+    # The three checks above stop the pass. Every check below runs on every
+    # pass, and the writer hears each failure as its own GateResult (``parts``)
+    # in one rework round instead of one round per failure.
+    failed: List[GateResult] = []
+    not_checked: List[Dict[str, str]] = []
     behaviour = gate_writer_behaviour(ctx)
     if not behaviour.ok:
-        return behaviour
-    surface = gate_ui_surface(ctx)
-    if not surface.ok:
-        return surface
+        failed.append(behaviour)
+    try:
+        surface = gate_ui_surface(ctx)
+    except Exception as exc:
+        surface = _owed(failed, not_checked, "ui_surface", exc)
+    if surface is not None and not surface.ok:
+        failed.append(surface)
     # gate_ui_surface checks the files exist. This one checks they work: the
     # served UI drives more than one capability, every route it calls answers,
     # the formulas ship reachable, an answer carries its authority label, and
     # the pilot serves ONE UI rather than a live console beside dead source.
     from app.factory.build.ui_e2e import gate_ui_end_to_end
 
-    ui_live = gate_ui_end_to_end(ctx)
-    if not ui_live.ok:
-        return ui_live
+    try:
+        ui_live = gate_ui_end_to_end(ctx)
+    except Exception as exc:
+        ui_live = _owed(failed, not_checked, "ui_end_to_end", exc)
+    if ui_live is not None and not ui_live.ok:
+        failed.append(ui_live)
     # A platform that computes money may not invent the country it computes
     # for. The writer prompt says so; this is the check behind it, because an
     # instruction the factory does not verify is a suggestion. FinOps
@@ -1025,22 +1075,28 @@ def gate_writer_contract(ctx: GateContext) -> GateResult:
     # but no currency was declared -- never a frozen guess.
     from app.factory.build.money_contract import MONEY_ASSUMED, money_verdict
 
-    money = money_verdict(ctx.workspace)
-    if money.status == "FAIL":
-        return GateResult(
+    try:
+        money = money_verdict(ctx.workspace)
+    except Exception as exc:
+        money = _owed(failed, not_checked, "money_contract", exc)
+    if money is not None and money.status == "FAIL":
+        failed.append(GateResult(
             ok=False,
             gate=WRITER_CONTRACT_CHECK,
             reason=MONEY_ASSUMED,
             detail=f"{MONEY_ASSUMED}: {money.findings[0]}",
             findings=list(money.findings),
             payload={"money_contract": "FAIL", "money_findings": len(money.findings)},
-        )
+        ))
     # K-F7/F-9c + ORDERS_08NOV_0250Z B: the writer's formula findings were
     # graded during the writer pass; a re-written or unlabelled formula is a
     # gate failure here, never a silent NOTE.
-    formulas = gate_writer_formulas(ctx)
-    if not formulas.ok:
-        return formulas
+    try:
+        formulas = gate_writer_formulas(ctx)
+    except Exception as exc:
+        formulas = _owed(failed, not_checked, "writer_formulas", exc)
+    if formulas is not None and not formulas.ok:
+        failed.append(formulas)
     # The image the product's Dockerfile builds must carry what the app loads
     # at runtime (live: cycle 2 smoke B shipped an image with no vendor/ and
     # a gate that judged the checkout certified it). Emulated -- the live
@@ -1048,9 +1104,12 @@ def gate_writer_contract(ctx: GateContext) -> GateResult:
     # .dockerignore; the writer hears it here, before any gate dispatch.
     from app.factory.build.image_sufficiency import check as image_check
 
-    image = image_check(ctx.workspace)
-    if image.misloaded:
-        return GateResult(
+    try:
+        image = image_check(ctx.workspace)
+    except Exception as exc:
+        image = _owed(failed, not_checked, "image_sufficiency", exc)
+    if image is not None and image.misloaded:
+        failed.append(GateResult(
             ok=False,
             gate=WRITER_CONTRACT_CHECK,
             reason="locked_block_loaded_elsewhere",
@@ -1061,9 +1120,9 @@ def gate_writer_contract(ctx: GateContext) -> GateResult:
                 for line in image.misloaded
             ],
             payload={"misloaded": list(image.misloaded)},
-        )
-    if not image.ok:
-        return GateResult(
+        ))
+    elif image is not None and not image.ok:
+        failed.append(GateResult(
             ok=False,
             gate=WRITER_CONTRACT_CHECK,
             reason="image_missing_runtime_path",
@@ -1074,7 +1133,9 @@ def gate_writer_contract(ctx: GateContext) -> GateResult:
                 for path in image.missing
             ] or [image.detail],
             payload={"image_missing": list(image.missing)},
-        )
+        ))
+    if failed:
+        return _together(failed, not_checked)
     money_line = (
         f"money_contract WITHHELD({money.reason})"
         if money.status == "WITHHELD"

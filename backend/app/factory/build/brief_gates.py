@@ -131,6 +131,10 @@ def narrowed(verdict: Any, split: FailureSplit) -> Any:
     payload["finding_checks"] = [check for check, _ in split.defined]
     if split.invented:
         payload["advisory_checks"] = split.invented_checks
+    if getattr(verdict, "parts", ()):
+        # A failing check moved to advisory is never keyed for same-failure-twice.
+        kept = set(split.defined_checks)
+        verdict = replace(verdict, parts=tuple(p for p in verdict.parts if any(c in kept for c, _ in failure_checks(p))))
     return replace(verdict, findings=split.defined_findings, payload=payload)
 
 
