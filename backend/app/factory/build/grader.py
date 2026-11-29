@@ -924,6 +924,11 @@ class GraderVerdict:
     #: Build notes that change no tier (e.g. which writer identity the
     #: independence check used).
     notes: Tuple[str, ...] = ()
+    #: The port the UI layer graded on this round (``UiGrade.port``). The
+    #: grading boot takes a fresh one each round, so the runner compares two
+    #: rounds' findings with it masked (``runner.failure_key``). None when
+    #: the UI layer graded no address.
+    port: Optional[int] = None
 
     @property
     def ok(self) -> bool:
@@ -1265,6 +1270,7 @@ def run_grader(
             writer_items=tuple(items),
             factory_owed=tuple(factory_owed),
             notes=notes,
+            port=getattr(ui, "port", None),
         )
 
     # A Layer 2 that never answered is an outage -- a verdict about the run
@@ -1290,5 +1296,6 @@ def run_grader(
             writer_items=tuple(items),
             factory_owed=tuple(factory_owed),
             notes=notes,
+            port=getattr(ui, "port", None),
         )
     return GraderVerdict(tier=CERTIFIED, grade=grade, notes=notes)

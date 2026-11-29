@@ -1,0 +1,298 @@
+"""A failure that repeats on a fresh grading port is marked unchanged.
+
+The grading boot takes a fresh port every round, so a failure text that
+quotes the product's address never matched the round before. Nothing shown
+to the writer or stored as its finding is rewritten: "the same finding" is
+decided on a comparison key, the finding with the one thing the grader
+itself changed between rounds -- its own port number -- masked wherever that
+number stands whole. The port is a fact the grader holds; nothing is read
+from the failure's wording.
+
+Every host, port, path, step and message below is invented.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+import app.factory.build.grader as grader
+import app.factory.build.product_grader.function_grader as fg
+import app.factory.build.product_grader.ui_grader as ug
+from app.factory.build import runner as runner_mod
+from tests.factory.test_a_grader import (  # noqa: F401
+    IDS,
+    READS_INPUT,
+    WRITER_RUN,
+    _bp,
+    _fake_pass,
+    _fake_pass_harness,
+    _workspace,
+    independent_grader,
+    smoke_blueprint,
+)
+
+BPS = [
+    {"product_id": "quillon-desk", "product_name": "Quillon Desk", "summary": "parcel files",
+     "ui_modules": ["dock_board"], "capabilities": [{"id": "parcel_tally", "description": "Tally parcels."}]},
+    {"product_id": "verrin_ops", "product_name": "Verrin Ops", "summary": "kiln logs",
+     "ui_modules": ["kiln_wall", "map"], "capabilities": [{"id": "kiln_cycle", "description": "Log kiln cycles."}]},
+]
+NO_DOCS = {"ask": "Run the floor.", "documents": {"file_types": [], "uploads": False}}
+MARK = runner_mod.PORT_MARK
+
+
+def _report(results_by_title):
+    return {"suites": [{"specs": [
+        {"title": title, "tests": [{"results": results}]} for title, results in results_by_title.items()
+    ]}]}
+
+
+def _failed(message):
+    return [{"status": "failed", "error": {"message": message}}]
+
+
+# --- failure_key: the port masked in every form, nothing else ---------------
+
+@pytest.mark.parametrize("text, port, want", [
+    # with a scheme
+    ('navigating to "http://127.0.0.1:51734/", waiting', 51734, f'navigating to "http://127.0.0.1:{MARK}/", waiting'),
+    # bare, as a refused connection names it
+    ("connect ECONNREFUSED 127.0.0.1:6021", 6021, f"connect ECONNREFUSED 127.0.0.1:{MARK}"),
+    # another scheme
+    ("WebSocket ws://127.0.0.1:51734/live failed", 51734, f"WebSocket ws://127.0.0.1:{MARK}/live failed"),
+    # percent-encoded, as a redirect carries it
+    ("next=http%3A%2F%2F127.0.0.1%3A6021%2Fdash", 6021, f"next=http%3A%2F%2F127.0.0.1%3A{MARK}%2Fdash"),
+    # twice in one text, and at the very start and end
+    ("6021 then 127.0.0.1:6021", 6021, f"{MARK} then 127.0.0.1:{MARK}"),
+])
+def test_the_rounds_own_port_is_masked_wherever_it_stands_whole(text, port, want):
+    assert runner_mod.failure_key(text, port) == want
+
+
+@pytest.mark.parametrize("text, port", [
+    # a longer number holding the port's digits is not the port
+    ("connect ECONNREFUSED 127.0.0.1:517349", 51734),
+    ("ws://127.0.0.1:60211/live", 6021),
+    ("waited 16021 ms", 6021),
+    # no port in the text, or no port known
+    ("Expected: 200 Received: 404", 6021),
+    ("navigating to http://127.0.0.1:51734/", None),
+])
+def test_text_without_the_port_standing_whole_keeps_its_key(text, port):
+    assert runner_mod.failure_key(text, port) == text
+
+
+@pytest.mark.parametrize("say", [
+    lambda p: f'page.goto: net::ERR_ABORTED; navigating to "http://127.0.0.1:{p}/", waiting until "load"',
+    lambda p: f"apiRequestContext.fetch: connect ECONNREFUSED 127.0.0.1:{p} Call log: GET /api/x",
+    lambda p: f"redirected to /login?next=http%3A%2F%2F127.0.0.1%3A{p}%2Fdash",
+    lambda p: f"WebSocket wss://127.0.0.1:{p}/live closed",
+])
+@pytest.mark.parametrize("ports", [(51734, 51802), (6021, 60211)])
+def test_the_same_failure_on_two_ports_has_one_key(say, ports):
+    a, b = ports
+    assert say(a) != say(b)
+    assert runner_mod.failure_key(say(a), a) == runner_mod.failure_key(say(b), b)
+
+
+@pytest.mark.parametrize("ports", [(51734, 51802), (6021, 7044)])
+def test_the_other_rounds_port_held_as_data_is_not_masked(ports):
+    # Round 2's text quotes round 1's port as data: it is not round 2's own
+    # port, so the keys differ and nothing is marked unchanged.
+    a, b = ports
+    first = f"GET http://127.0.0.1:{a}/x -> 500"
+    second = f"GET http://127.0.0.1:{b}/x -> 500 (stale link to :{a})"
+    assert runner_mod.failure_key(first, a) != runner_mod.failure_key(second, b)
+
+
+# --- mark_unchanged on keys: the handed text is the text as written ---------
+
+@pytest.mark.parametrize("ports", [(51734, 51802), (6021, 60211)])
+def test_mark_unchanged_compares_keys_and_hands_the_text_as_written(ports):
+    a, b = ports
+    first = [f"UI step FAIL: load:/ -- saw: goto http://127.0.0.1:{a}/ refused", "UI step FAIL: bind:name -- saw: x"]
+    second = [f"UI step FAIL: load:/ -- saw: goto http://127.0.0.1:{b}/ refused", "UI step FAIL: bind:name -- saw: y"]
+    last = [runner_mod.failure_key(i, a) for i in first]
+    handed, unchanged = runner_mod.mark_unchanged(second, last, [runner_mod.failure_key(i, b) for i in second])
+    assert unchanged == [second[0]]
+    assert handed == [second[0] + runner_mod.UNCHANGED_NOTE, second[1]]
+    assert str(b) in handed[0]
+
+
+@pytest.mark.parametrize("items, last", [(["A", "B"], ["A"]), (["C"], ["C"])])
+def test_mark_unchanged_without_keys_compares_the_items(items, last):
+    _, unchanged = runner_mod.mark_unchanged(items, last)
+    assert unchanged == [i for i in items if i in last]
+
+
+@pytest.mark.parametrize("payload, want", [
+    ({"failure_keys": ["k1"], "failure_names": ["n1"]}, ["k1"]),
+    ({"failure_keys": [], "failure_names": ["n2"]}, []),
+    ({"failure_names": ["n3", "n4"]}, ["n3", "n4"]),
+    ({}, []),
+])
+def test_a_round_compares_on_its_stored_keys_or_its_names_before_keys(payload, want):
+    assert runner_mod.round_keys(payload) == want
+
+
+# --- the grade carries the port it graded on ---------------------------------
+
+@pytest.mark.parametrize("url, want", [
+    ("http://127.0.0.1:51734", 51734), ("http://127.0.0.1:6021/", 6021),
+    ("http://x", None), ("http://127.0.0.1:notaport", None), ("", None),
+])
+def test_port_of_reads_the_port_written_in_the_address(url, want):
+    assert ug.port_of(url) == want
+
+
+def _ui_round(bp, tmp_path, base_url, message_for):
+    """grade_ui against ``base_url`` with a run that fails the first planned
+    step with ``message_for(base_url)``: the grade and its writer items."""
+    names = [st.name for st in ug.ui_plan(bp, NO_DOCS)]
+
+    def fake(cmd, **kw):
+        env = kw["env"]
+        results = {n: [{"status": "passed"}] for n in names}
+        results[names[0]] = _failed(message_for(env["BASE_URL"]))
+        Path(env["PLAYWRIGHT_JSON_OUTPUT_NAME"]).write_text(json.dumps(_report(results)), encoding="utf-8")
+
+    g = ug.grade_ui(bp, tmp_path, base_url=base_url, run=fake, brief=NO_DOCS)
+    rows = {r["name"]: r for r in g.steps}
+    items = [grader._with_evidence(f"UI step FAIL: {n}", ug.step_evidence(rows[n]))
+             for n in names if not rows[n]["passed"]]
+    return g, items
+
+
+@pytest.mark.parametrize("bp, ports", [(BPS[0], (51734, 51802)), (BPS[1], (6021, 60211))])
+def test_two_grade_ui_rounds_on_fresh_ports_are_marked_unchanged(tmp_path, bp, ports):
+    def say(url):
+        hostport = url.split("://", 1)[1]
+        return f'connect ECONNREFUSED {hostport}; navigating to "{url}/"'
+
+    g1, first = _ui_round(bp, tmp_path / "r1", f"http://127.0.0.1:{ports[0]}", say)
+    g2, second = _ui_round(bp, tmp_path / "r2", f"http://127.0.0.1:{ports[1]}", say)
+    assert (g1.port, g2.port) == ports
+    # the findings are the run's own words, address and all
+    assert str(ports[0]) in first[0] and str(ports[1]) in second[0]
+    last = [runner_mod.failure_key(i, g1.port) for i in first]
+    handed, unchanged = runner_mod.mark_unchanged(second, last, [runner_mod.failure_key(i, g2.port) for i in second])
+    assert unchanged == second
+    assert handed[0] == second[0] + runner_mod.UNCHANGED_NOTE
+
+
+@pytest.mark.parametrize("bp, paths", [(BPS[0], ("/", "/dock")), (BPS[1], ("/v1/kiln", "/v1/kilns"))])
+def test_a_different_failure_on_a_fresh_port_is_not_marked(tmp_path, bp, paths):
+    g1, first = _ui_round(bp, tmp_path / "r1", "http://127.0.0.1:6100", lambda url: f"navigating to {url}{paths[0]}")
+    g2, second = _ui_round(bp, tmp_path / "r2", "http://127.0.0.1:6200", lambda url: f"navigating to {url}{paths[1]}")
+    last = [runner_mod.failure_key(i, g1.port) for i in first]
+    handed, unchanged = runner_mod.mark_unchanged(second, last, [runner_mod.failure_key(i, g2.port) for i in second])
+    assert unchanged == []
+    assert handed == second
+
+
+@pytest.mark.parametrize("port", [51734, None])
+def test_run_grader_puts_the_ui_port_on_its_verdict(tmp_path, independent_grader, monkeypatch, port):  # noqa: F811
+    step = "load:/"
+    row = {"name": step, "status": "failed", "expected": "the page loads", "saw": f"goto :{port} refused"}
+
+    class _Ui:
+        ran = True
+        errors: list = []
+        ok = False
+        failing = [step]
+        not_run: list = []
+        steps = [row]
+
+        def to_dict(self):
+            return {"ok": False, "ran": True, "failing": [step], "steps": self.steps}
+
+    ui = _Ui()
+    ui.port = port
+    monkeypatch.setattr(grader, "_grade_ui", lambda blueprint, root, gradroot, base_url, brief=None: (ui, True, ""))
+    ws = _workspace(tmp_path, {i: READS_INPUT for i in IDS})
+    verdict = grader.run_grader(
+        plan_capabilities=IDS, blueprint=_bp(IDS), workspace=ws, product_id="invented-product",
+        writer_run=WRITER_RUN,
+    )
+    assert verdict.tier == grader.NOT_CERTIFIED and verdict.writer_items
+    assert verdict.port == port
+
+
+# --- the runner: rounds on fresh ports, end to end ---------------------------
+
+def _run_rounds(monkeypatch, tmp_path, blueprint, verdicts):
+    from app.factory.build.authority import BuildRole
+    from app.factory.build.runner import RoleRunner
+
+    monkeypatch.delenv(grader.DISABLE_ENV, raising=False)
+    seq = iter(verdicts)
+    monkeypatch.setattr(grader, "run_grader", lambda **kw: next(seq))
+    roles = _fake_pass_harness(monkeypatch)
+    handed: list = []
+
+    def writer(ctx):
+        handed.append(tuple(str(i) for i in ctx.work_list))
+        return _fake_pass(ctx)
+
+    roles[BuildRole.WRITER] = writer
+    r = RoleRunner(blueprint, tmp_path / "build", roles=roles,
+                   brief='{"ask": "Count the items on hand.", "documents": {"file_types": [], "uploads": false}}')
+    outcome = r.run()
+    return r, handed, outcome
+
+
+def _nc(item, port):
+    return grader.GraderVerdict(tier=grader.NOT_CERTIFIED, items=(item,), writer_items=(item,), port=port)
+
+
+def _grader_reworks(r):
+    from app.factory.build.ledger import EventKind
+
+    return [e for e in r.ledger.events() if e.kind is EventKind.REWORK
+            and (e.payload or {}).get("gate") == grader.GRADER_GATE]
+
+
+@pytest.mark.parametrize("say, ports", [
+    (lambda p: f"UI step FAIL: load:/ -- saw: navigating to \"http://127.0.0.1:{p}/\"", [51734, 51802, 52011, 52300]),
+    (lambda p: f"UI step FAIL: route:/v1/x -- saw: connect ECONNREFUSED 127.0.0.1:{p}", [6021, 60211, 7100, 7200]),
+])
+def test_a_repeat_on_fresh_ports_is_handed_back_marked_and_stored_with_its_key(
+    smoke_blueprint, tmp_path, monkeypatch, say, ports  # noqa: F811
+):
+    verdicts = [_nc(say(p), p) for p in ports] + [_nc(say(ports[-1]), ports[-1])] * 3
+    r, handed, outcome = _run_rounds(monkeypatch, tmp_path, smoke_blueprint, verdicts)
+    reworks = [h for h in handed if h]
+    assert len(reworks) >= 2
+    assert reworks[0] == (say(ports[0]),)
+    # handed as the run wrote it, with that round's own port, marked unchanged
+    for n, h in enumerate(reworks[1:], start=1):
+        assert h == (say(ports[n]) + runner_mod.UNCHANGED_NOTE,)
+    events = _grader_reworks(r)
+    for n, e in enumerate(events):
+        assert e.payload["failure_names"] == [say(ports[n])]
+        assert e.payload["failure_keys"] == [say(MARK)]
+    # the stop names the repeat as the same failing item again
+    assert "same failing items again" in outcome.detail
+
+
+@pytest.mark.parametrize("stem", ["UI step FAIL: load:/ -- saw: goto :{p} code ", "UI step FAIL: bind:name -- saw: {p}/"])
+def test_a_changed_failure_on_fresh_ports_is_never_marked(smoke_blueprint, tmp_path, monkeypatch, stem):  # noqa: F811
+    verdicts = [_nc(stem.format(p=6000 + n) + str(n), 6000 + n) for n in range(6)]
+    r, handed, outcome = _run_rounds(monkeypatch, tmp_path, smoke_blueprint, verdicts)
+    reworks = [h for h in handed if h]
+    assert len(reworks) >= 2
+    assert not any(runner_mod.UNCHANGED_NOTE in i for h in reworks for i in h)
+    assert "same failing items again" not in outcome.detail
+
+
+@pytest.mark.parametrize("item", ["UI step FAIL: load:/ -- saw: refused", "function grade FAIL: cap_q -- why: rc=1"])
+def test_a_round_recorded_before_keys_still_compares_on_its_names(smoke_blueprint, tmp_path, monkeypatch, item):  # noqa: F811
+    # A verdict with no port: its key is its text, as before.
+    r, handed, _ = _run_rounds(monkeypatch, tmp_path, smoke_blueprint, [_nc(item, None)] * 6)
+    reworks = [h for h in handed if h]
+    assert reworks[0] == (item,)
+    assert all(h == (item + runner_mod.UNCHANGED_NOTE,) for h in reworks[1:]) and len(reworks) >= 2
+    assert all(e.payload["failure_keys"] == [item] for e in _grader_reworks(r))

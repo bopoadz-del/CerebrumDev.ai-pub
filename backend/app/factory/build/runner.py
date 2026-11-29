@@ -340,14 +340,60 @@ UNCHANGED_NOTE = (
 )
 
 
-def mark_unchanged(items: Sequence[str], last_round: Sequence[str]) -> Tuple[List[str], List[str]]:
-    """``items`` as handed to the writer -- each one also in ``last_round``
-    (the findings the writer was handed last time) marked with
-    ``UNCHANGED_NOTE`` -- and the unchanged items themselves."""
+#: Stands in a comparison key where the round's own port number stood.
+PORT_MARK = "<grader-port>"
+
+
+def failure_key(text: Any, port: Optional[int]) -> str:
+    """The comparison key of one grader finding: ``text`` with the round's
+    own ``port`` number replaced by ``PORT_MARK`` wherever it stands as a
+    whole number (no digit either side). The grading boot takes a fresh port
+    each round, and the port is in every form a failure can quote the
+    address in, so two rounds that failed the same way have the same key.
+    Only a key is changed; the finding itself is handed on as written.
+    ``text`` unchanged when ``port`` is None."""
+    text = str(text)
+    if port is None:
+        return text
+    mark = str(int(port))
+    out: List[str] = []
+    start = 0
+    while True:
+        at = text.find(mark, start)
+        if at < 0:
+            out.append(text[start:])
+            return "".join(out)
+        end = at + len(mark)
+        whole = not text[at - 1:at].isdigit() and not text[end:end + 1].isdigit()
+        out.append(text[start:at])
+        out.append(PORT_MARK if whole else mark)
+        start = end
+
+
+def mark_unchanged(
+    items: Sequence[str], last_round: Sequence[str], keys: Optional[Sequence[str]] = None
+) -> Tuple[List[str], List[str]]:
+    """``items`` as handed to the writer -- each one whose comparison key is
+    also in ``last_round`` (the keys of the findings the writer was handed
+    last time) marked with ``UNCHANGED_NOTE`` -- and the unchanged items
+    themselves. ``keys`` holds one key per item (:func:`failure_key`); an
+    item is its own key when ``keys`` is not given."""
     last = {str(i) for i in last_round or ()}
-    unchanged = [str(i) for i in items if str(i) in last]
-    handed = [str(i) + UNCHANGED_NOTE if str(i) in last else str(i) for i in items]
+    texts = [str(i) for i in items]
+    keyed = [str(k) for k in keys] if keys is not None else texts
+    same = [k in last for k in keyed]
+    unchanged = [t for t, s in zip(texts, same) if s]
+    handed = [t + UNCHANGED_NOTE if s else t for t, s in zip(texts, same)]
     return handed, unchanged
+
+
+def round_keys(payload: Mapping[str, Any]) -> List[str]:
+    """The comparison keys a recorded grader round stored; a round recorded
+    before keys were stored compares on its failure names."""
+    keys = payload.get("failure_keys")
+    if keys is None:
+        keys = payload.get("failure_names")
+    return [str(k) for k in keys or ()]
 
 
 def _test_defect_items(defects: Sequence[Dict[str, Any]]) -> list:
@@ -4093,15 +4139,20 @@ class RoleRunner:
                             if (e.payload or {}).get("gate") == GRADER_GATE
                         ]
                         rounds = len(grader_events)
+                        # "The same finding" is decided on comparison keys:
+                        # the round's own grading port masked (failure_key),
+                        # so a failure that quotes the address still matches
+                        # the round before. The findings are handed as written.
                         previous = set()
                         for event in grader_events:
-                            previous.update((event.payload or {}).get("failure_names") or [])
+                            previous.update(round_keys(event.payload or {}))
                         items = tuple(grade_verdict.writer_items)
+                        port = getattr(grade_verdict, "port", None)
+                        keys = [failure_key(i, port) for i in items]
                         last_round = (
-                            (grader_events[-1].payload or {}).get("failure_names") or []
-                            if grader_events else []
+                            round_keys(grader_events[-1].payload or {}) if grader_events else []
                         )
-                        handed, unchanged = mark_unchanged(items, last_round)
+                        handed, unchanged = mark_unchanged(items, last_round, keys)
                         # The ceiling is asked FIRST: when the grader's last
                         # round is also the build's last, the build has no fix
                         # round left, and the stop must say so (rounds_spent,
@@ -4135,7 +4186,9 @@ class RoleRunner:
                                 decision=ceiling.record,
                             )
                         if rounds >= REWORK_BUDGET:
-                            repeated = sorted(set(items) & previous)
+                            repeated = sorted(
+                                {i for i, k in zip(items, keys) if k in previous}
+                            )
                             stop_reason = (
                                 "same failing items again: " + "; ".join(repeated)[:300]
                                 if repeated
@@ -4196,6 +4249,7 @@ class RoleRunner:
                                 "findings": list(handed),
                                 "work_list": list(handed),
                                 "failure_names": list(items),
+                                "failure_keys": list(keys),
                                 "round": rounds + 1,
                                 "round_build": build_rounds + 1,
                                 "grader_tier": NOT_CERTIFIED,

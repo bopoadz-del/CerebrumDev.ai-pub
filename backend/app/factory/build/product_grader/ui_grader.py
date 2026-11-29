@@ -40,7 +40,7 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Tuple
-from urllib.parse import quote, urlsplit
+from urllib.parse import urlsplit
 
 from app.factory.build.authority import capability_route
 from app.factory.build.image_sufficiency import GATE_RUN_ENV, GATE_TOKEN_VAR
@@ -128,6 +128,9 @@ class UiGrade:
     errors: List[str] = field(default_factory=list)
     not_applicable: List[Dict[str, Any]] = field(default_factory=list)
     brief_note: str = ""
+    #: The port of the address this run graded (the grader's own fact; the
+    #: grading boot takes a fresh one each round). None when not known.
+    port: Optional[int] = None
 
     @property
     def ran(self) -> bool:
@@ -504,50 +507,10 @@ def _result_error(result: Mapping[str, Any]) -> str:
     return ""
 
 
-def _reduce_copies(text: str, copy: str, root: str) -> str:
-    """``text`` with each ``copy`` reduced to what follows it, led by
-    ``root`` when what follows does not already start with it. A copy
-    followed by a digit is a different port and is kept as written."""
-    pieces = text.split(copy)
-    out = pieces[0]
-    for piece in pieces[1:]:
-        if piece[:1].isdigit():
-            out += copy + piece
-        elif piece.startswith(root):
-            out += piece
-        else:
-            out += root + piece
-    return out
-
-
-def drop_origin(text: str, base_url: str) -> str:
-    """``text`` with the grader's own ``base_url`` taken out of it. The
-    grading boot takes a fresh port every round, so a failure that quotes
-    the address would never read the same twice. The whole address, and its
-    percent-encoded copy as a redirect carries it, becomes the path after it
-    (``/`` when nothing follows); the host:port left over after that (a
-    refused connection names it bare, another scheme such as ``ws://`` leads
-    it) is dropped. A copy followed by a digit is a different port and is
-    kept as written. Unchanged when ``base_url`` is empty."""
-    base = str(base_url or "").rstrip("/")
-    if not base:
-        return text
-    out = _reduce_copies(text, base, "/")
-    out = _reduce_copies(out, quote(base, safe=""), quote("/", safe=""))
-    host = urlsplit(base).netloc
-    if host:
-        out = _reduce_copies(out, host, "")
-        out = _reduce_copies(out, quote(host, safe=""), "")
-    return out
-
-
-def report_failures(report: Mapping[str, Any], secret: str = "", base_url: str = "") -> Dict[str, str]:
+def report_failures(report: Mapping[str, Any], secret: str = "") -> Dict[str, str]:
     """Every test title in a Playwright JSON report whose results recorded a
-    failure -> the first such failure text: colour codes dropped, ``secret``
-    redacted, the grader's own ``base_url`` taken out (:func:`drop_origin`),
-    ``secret`` redacted again (taking the address out can join two pieces),
-    whitespace collapsed, cut to ``FAILURE_CHARS``. The secret goes first,
-    so taking the address out never cuts a bearer short of its redaction."""
+    failure -> the first such failure text: colour codes dropped, whitespace
+    collapsed, ``secret`` redacted, cut to ``FAILURE_CHARS``."""
     seen: Dict[str, str] = {}
     if not isinstance(report, Mapping):
         return seen
@@ -558,8 +521,7 @@ def report_failures(report: Mapping[str, Any], secret: str = "", base_url: str =
             for result in results:
                 text = _result_error(result) if isinstance(result, Mapping) else ""
                 if text:
-                    bare = drop_origin(redact(_ANSI.sub("", text), secret), base_url)
-                    clean = " ".join(redact(bare, secret).split())
+                    clean = " ".join(redact(_ANSI.sub("", text), secret).split())
                     seen[str(spec.get("title"))] = clean[:FAILURE_CHARS]
                     break
         for child in suite.get("suites") or []:
@@ -720,7 +682,7 @@ def run_was_cut(report: Any, limit_ms: int) -> bool:
 
 def parse_report(
     report: Mapping[str, Any], blueprint: Mapping[str, Any], brief: Any = _UNSET,
-    *, limit_ms: Optional[int] = None, secret: str = "", base_url: str = "",
+    *, limit_ms: Optional[int] = None, secret: str = "",
 ) -> UiGrade:
     """Playwright JSON reporter -> UiGrade. A planned step absent from the
     report is a failed step (a skipped step is not a passed one). A chain
@@ -732,14 +694,12 @@ def parse_report(
     and failed before it is still a failure. A brief that cannot be read is a
     block: no step is graded. A step that ran and failed carries what it
     expected and the failure text the run recorded for it (``secret``
-    redacted, the run's own ``base_url`` reduced to its path), so the
-    finding handed on says what to change and reads the same in two rounds
-    that failed the same way."""
+    redacted), so the finding handed on says what to change."""
     run, skip, block = _split_plan(blueprint, brief)
     if block:
         return _unreadable_block()
     seen = report_statuses(report)
-    failures = report_failures(report, secret, base_url)
+    failures = report_failures(report, secret)
     cut = run_was_cut(report, run_limit_ms(RUN_TIMEOUT_S) if limit_ms is None else limit_ms)
     steps: List[Dict[str, Any]] = []
     # The chain step that failed first: the chain steps Playwright skipped
@@ -900,6 +860,15 @@ def toolchain_check(*, run: Any = subprocess.run, which: Any = shutil.which) -> 
     return ToolchainStatus(False, f"playwright could not render a page: {_exit_detail(proc)}")
 
 
+def port_of(base_url: Any) -> Optional[int]:
+    """The port number written in ``base_url``; None when it names none or
+    cannot be read."""
+    try:
+        return urlsplit(str(base_url or "")).port
+    except ValueError:
+        return None
+
+
 def grade_ui(
     blueprint: Mapping[str, Any],
     workdir: Path | str,
@@ -956,4 +925,6 @@ def grade_ui(
             shutil.rmtree(scratch, ignore_errors=True)
     if not report_text.strip():
         return UiGrade([], [f"UI run did not happen: no playwright report: {_exit_detail(proc, token)}"])
-    return parse_report(json.loads(report_text), blueprint, brief, secret=token, base_url=base_url)
+    graded = parse_report(json.loads(report_text), blueprint, brief, secret=token)
+    graded.port = port_of(base_url)
+    return graded
