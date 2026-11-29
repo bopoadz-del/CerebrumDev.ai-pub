@@ -116,6 +116,16 @@ def test_two_failing_checks_come_back_as_two_parts(checks, tmp_path, first, seco
     assert [p["reason"] for p in result.to_json()["parts"]] == [p.reason for p in result.parts]
 
 
+@pytest.mark.parametrize("missing", [["vendor/"], ["data/", "seed/"]])
+def test_an_image_both_misloaded_and_missing_is_one_part(checks, tmp_path, missing):
+    """The image check gives one verdict a pass: a misloaded block wins over a missing path."""
+    checks["behaviour"] = lambda _ctx: _bad("writer_behaviour", "swallow_blat", "route keeps blat")
+    checks["image"] = lambda _ws: _image(ok=False, misloaded=["app/x.py:1"], missing=missing)
+    result = _run(checks, tmp_path)
+
+    assert [p.reason for p in result.parts] == ["swallow_blat", "locked_block_loaded_elsewhere"]
+
+
 @pytest.mark.parametrize("which", ["ui", "formulas"])
 def test_one_failing_check_is_returned_as_emitted(checks, tmp_path, which):
     """Negative: one failure, nothing owed -- no parts, the check's own verdict."""
