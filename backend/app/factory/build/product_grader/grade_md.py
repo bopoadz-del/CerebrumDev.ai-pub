@@ -70,7 +70,7 @@ def render_md(grade: Mapping[str, Any]) -> str:
         if isinstance(row, Mapping)
     ]
     na = [
-        str(s.get("name") or "")
+        str(s.get("name") or "") + (f" ({s.get('why')})" if s.get("why") else "")
         for s in (ui.get("not_applicable") or [])
         if isinstance(s, Mapping) and str(s.get("name") or "")
     ]

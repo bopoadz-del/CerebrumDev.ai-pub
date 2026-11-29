@@ -286,7 +286,7 @@ UI (a pilot is deployed and tested, so what it serves must work):
 
 {acceptance_floor}
 
-{formula_sources}DEPTH (the gates are the bar, and you can reach them yourself):
+{ui_checks}{formula_sources}DEPTH (the gates are the bar, and you can reach them yourself):
 - Run the self-check before you yield: ``python scripts/factory_checks.py``
   from this checkout root. It runs the WRITER gate's own probe (F1/F11/schema)
   and the targeted tests for the files YOU changed -- nothing else. Do NOT run
@@ -561,6 +561,7 @@ def render_writer_prompt(
     findings: Sequence[str] = (),
     dispatched_specialists: Sequence[str] = (),
     done_section: str = "",
+    ui_checks: str = "",
 ) -> str:
     """Fill the template from the brief. Deterministic by construction.
 
@@ -591,6 +592,10 @@ def render_writer_prompt(
     (kernel definition_index(), formula_resolution.store_coverage_index(),
     store_pin) and rendered as FORMULA SOURCES in resolution order.
 
+    ``ui_checks`` is the UI plan the grader will run, in words
+    (``ui_grader.plan_for_writer``), read by the caller so the writer is told
+    every check it is graded on before its first round.
+
     ``findings`` are the work list a rework round was handed (grader / gate
     findings); when non-empty they render as REWORK FINDINGS telling the
     agent to patch in place and fix only those. A first pass passes none.
@@ -610,6 +615,7 @@ def render_writer_prompt(
         summary=summary,
         brief=(brief or "").strip(),
         rework_findings=_rework_findings_section(findings),
+        ui_checks=str(ui_checks or ""),
         specialist_workers=max(1, int(specialist_workers or 1)),
         factory_owned=_factory_owned_lines(),
         build_context=_build_context_section(runtime_paths),
