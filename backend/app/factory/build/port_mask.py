@@ -24,17 +24,15 @@ def _whole_quotes(text: str, mark: str) -> List[int]:
     """Where ``mark`` stands in ``text`` as a whole number (no digit either
     side), left to right."""
     found: List[int] = []
-    start = 0
-    while True:
-        at = text.find(mark, start)
-        if at < 0:
-            return found
+    at = text.find(mark)
+    while at >= 0:
         end = at + len(mark)
-        if not text[at - 1:at].isdigit() and not text[end:end + 1].isdigit():
+        whole = not text[at - 1:at].isdigit() and not text[end:end + 1].isdigit()
+        if whole:
             found.append(at)
-            start = end
-        else:
-            start = at + 1
+        # The search always moves on: no change to the rule above can stall it.
+        at = text.find(mark, end if whole else at + 1)
+    return found
 
 
 def mask_port(text: Any, port: Optional[int]) -> str:
