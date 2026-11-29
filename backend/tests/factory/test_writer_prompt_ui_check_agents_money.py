@@ -128,8 +128,9 @@ def test_a_money_value_the_brief_does_not_give_fails_closed_and_the_rule_has_one
     section = money_contract.money_prompt_section()
     line = next(ln for ln in section.splitlines() if "never assumed" in ln)
     for part in ("a tax, a fee, a commission", "default price", "never assumed, typed in or defaulted",
-                 money_contract.MONEY_SETTINGS_MODULE, "MoneySettingMissing", "fails closed (HTTP 503 naming the missing setting)",
-                 "never answers with a figure", "Do not catch it to substitute a value"):
+                 money_contract.MONEY_SETTINGS_MODULE, "MoneySettingMissing",
+                 "answer HTTP 503 naming the missing setting", "where your handler calls the accessor",
+                 "never answer with a figure", "Do not catch it to substitute a value"):
         assert part in line, part
     # the prompt carries the section whole, from that one function
     assert section.strip() in render_writer_prompt(bp)

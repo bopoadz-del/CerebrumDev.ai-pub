@@ -28,7 +28,8 @@ from app.factory.build.acceptance_floor import (
 #:   AFTER the writer, so on a first pass the file is not in the checkout
 #:   (build 1's tree never had it). The writer is now told to make the
 #:   gate's check by hand every pass, and to run the file when it is there;
-#:   the UI is wired after the routes it calls exist. (b) Seven specialists ran at once, 83 to 88
+#:   the UI is wired to the routes the BRIEF's capability ids fix, while the
+#:   handlers are written. (b) Seven specialists ran at once, 83 to 88
 #:   minutes each: the fan-out is one agent per hat, so every capability
 #:   handler was written by the one BACKEND agent, one after another. BACKEND
 #:   now shares the capabilities out across agents, within the same budget.

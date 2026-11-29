@@ -163,9 +163,10 @@ def money_prompt_section() -> str:
         "default price, a threshold in money) is never assumed, typed in or "
         "defaulted, whatever is usual for the country or the trade. Read it from "
         f"{MONEY_SETTINGS_MODULE}; when it is not set the accessor raises "
-        "MoneySettingMissing. Let that stop the request: it fails closed (HTTP "
-        "503 naming the missing setting), and never answers with a figure. Do "
-        "not catch it to substitute a value.",
+        "MoneySettingMissing. Let that stop the request and answer HTTP 503 "
+        "naming the missing setting (turn the error into that response where "
+        "your handler calls the accessor); never answer with a figure. Do not "
+        "catch it to substitute a value.",
     ]
     lines.extend(f"- {r.rule}" for r in MONEY_RULES)
     return "\n".join(lines) + "\n"
