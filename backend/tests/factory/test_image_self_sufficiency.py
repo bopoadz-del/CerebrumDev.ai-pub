@@ -441,3 +441,74 @@ def test_the_factory_rendered_scaffold_carries_exactly_the_locked_blocks(tmp_pat
     verdict = image_sufficiency.check(none)
     assert verdict.ok and not verdict.judged
     assert "no locked block" in verdict.detail
+
+
+# The writer gate now runs this check on every pass, including one whose
+# behaviour check already failed. An app that does not import ANYWHERE is the
+# code's failure, never a missing image path: the image is to blame only for
+# what the checkout itself can do and the image cannot.
+_NEEDS_DATA = (
+    "from pathlib import Path\n"
+    "if not (Path(__file__).resolve().parents[1] / 'data.txt').is_file():\n"
+    "    {fail}\n"
+)
+
+
+@pytest.mark.parametrize("main", [
+    "raise RuntimeError('the app is broken in its own code')\n",
+    "VALUE = name_the_writer_never_defined\n",
+])
+def test_an_app_that_does_not_load_outside_the_image_either_is_not_the_images(tmp_path, main):
+    verdict = image_sufficiency.check(_product(tmp_path, FULL, main=main))
+    assert verdict.ok and not verdict.judged, verdict.detail
+    assert verdict.detail.startswith("not the image's to answer: the app does not load outside the image either: ")
+    assert verdict.missing == [] and verdict.misloaded == []
+
+
+@pytest.mark.parametrize("main", [
+    "import os\nos._exit(3)\n",
+    "raise SystemExit(4)\n",
+])
+def test_an_app_that_dies_unreported_everywhere_is_not_the_images(tmp_path, main):
+    verdict = image_sufficiency.check(_product(tmp_path, FULL, main=main))
+    assert verdict.ok and not verdict.judged, verdict.detail
+    assert verdict.detail.startswith("not the image's to answer")
+
+
+@pytest.mark.parametrize("fail, shown", [
+    ("raise RuntimeError('no data here')", "image cannot load the app: RuntimeError: no data here"),
+    ("raise LookupError('data absent')", "image cannot load the app: LookupError: data absent"),
+])
+def test_an_app_that_loads_in_the_checkout_but_not_the_image_is_still_the_images(tmp_path, fail, shown):
+    root = _product(tmp_path, APP_ONLY + "COPY vendor ./vendor\n", main=_NEEDS_DATA.format(fail=fail))
+    (root / "data.txt").write_text("d\n", encoding="utf-8")
+    verdict = image_sufficiency.check(root)
+    assert not verdict.ok and verdict.judged, verdict.detail
+    assert verdict.detail == shown
+
+
+@pytest.mark.parametrize("fail", ["import os; os._exit(3)", "raise SystemExit(5)"])
+def test_an_app_that_runs_in_the_checkout_but_dies_unreported_in_the_image_is_the_images(tmp_path, fail):
+    root = _product(tmp_path, APP_ONLY + "COPY vendor ./vendor\n", main=_NEEDS_DATA.format(fail=fail))
+    (root / "data.txt").write_text("d\n", encoding="utf-8")
+    verdict = image_sufficiency.check(root)
+    assert not verdict.ok and verdict.judged, verdict.detail
+    assert verdict.detail.startswith("image cannot run the app")
+
+
+@pytest.mark.parametrize("timeout_s", [7, 11])
+def test_a_checkout_probe_past_its_timeout_is_not_charged_to_the_image(tmp_path, monkeypatch, timeout_s):
+    import subprocess
+
+    root = _product(tmp_path, FULL, main="raise RuntimeError('broken')\n")
+    real = subprocess.run
+
+    def run(cmd, **kw):
+        if kw.get("cwd") == str(root):
+            raise subprocess.TimeoutExpired(cmd, kw.get("timeout"))
+        return real(cmd, **kw)
+
+    monkeypatch.setattr(image_sufficiency.subprocess, "run", run)
+    verdict = image_sufficiency.check(root, timeout_s=timeout_s)
+    assert verdict.ok and not verdict.judged
+    assert verdict.detail.endswith(f"the probe timed out after {timeout_s}s in the checkout")

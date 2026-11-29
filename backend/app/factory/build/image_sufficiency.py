@@ -518,6 +518,9 @@ def check(root: Path | str, *, python: str = sys.executable, timeout_s: int = PR
         out = (proc.stdout or "") + "\n" + (proc.stderr or "")
         result = _probe_result(proc.stdout or "")
         if result is None:
+            outside = _checkout_cannot_load(root, blocks, python, timeout_s)
+            if outside is not None:
+                return _not_the_image(outside)
             last = next((ln for ln in reversed(out.strip().splitlines()) if ln.strip()), "")
             return Verdict(ok=False, judged=True, detail=f"image cannot run the app: {_in_image(last, image)[:300]}")
         misloaded = _misloaded(result, image, root)
@@ -542,5 +545,36 @@ def check(root: Path | str, *, python: str = sys.executable, timeout_s: int = PR
             )
         if not judgeable:
             return Verdict(ok=True, judged=False, detail="not judgeable here: a third-party package is not installed")
+        outside = _checkout_cannot_load(root, blocks, python, timeout_s)
+        if outside is not None:
+            return _not_the_image(outside)
         last = (result["traces"][-1].strip().splitlines() or [""])[-1]
         return Verdict(ok=False, judged=True, detail=f"image cannot load the app: {_in_image(last, image)[:300]}")
+
+
+def _checkout_cannot_load(root: Path, blocks: List[str], python: str, timeout_s: int) -> Optional[str]:
+    """The checkout's own failure when the same probe fails OUTSIDE the image
+    too, else ``None``. The image is to blame only for what it, and not the
+    checkout, cannot do: an app that does not import anywhere is the code's
+    failure, which another check owns, never a missing image path."""
+    try:
+        proc = subprocess.run(
+            [python, "-c", _PROBE, json.dumps(blocks)],
+            cwd=str(root), env=_probe_env(root), capture_output=True, text=True, timeout=timeout_s,
+        )
+    except subprocess.TimeoutExpired:
+        return f"the probe timed out after {timeout_s}s in the checkout"
+    result = _probe_result(proc.stdout or "")
+    if result is not None and not result.get("traces"):
+        return None
+    if result is None:
+        out = (proc.stdout or "") + "\n" + (proc.stderr or "")
+        return next((ln for ln in reversed(out.strip().splitlines()) if ln.strip()), "no probe report")
+    return (result["traces"][-1].strip().splitlines() or [""])[-1]
+
+
+def _not_the_image(outside: str) -> Verdict:
+    return Verdict(
+        ok=True, judged=False,
+        detail=f"not the image's to answer: the app does not load outside the image either: {outside[:300]}",
+    )
