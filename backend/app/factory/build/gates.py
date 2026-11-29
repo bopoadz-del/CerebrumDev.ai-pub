@@ -943,6 +943,50 @@ def gate_writer_formulas(ctx: GateContext) -> GateResult:
     )
 
 
+def _one_list(failed: List[GateResult]) -> GateResult:
+    """Every failing check of one writer pass as ONE verdict.
+
+    One failure is returned as it was emitted. Two or more become one
+    verdict: the first failure's reason, every detail, and every finding
+    still naming the check that found it. A failure that carried no finding
+    line becomes one, from its own detail, so no check is lost in the fold.
+    """
+    from app.factory.build.findings import Finding
+
+    if len(failed) == 1:
+        return failed[0]
+    findings: List[Any] = []
+    for result in failed:
+        own = str((result.payload or {}).get("check") or result.gate)
+        lines = list(result.findings) or [
+            Finding(
+                result.detail or result.reason or own,
+                gate=result.gate,
+                check_id=own,
+                finding_shape=(result.payload or {}).get("finding_shape") or result.reason,
+            )
+        ]
+        # Each finding keeps the check id it was emitted under; the folded
+        # verdict's own check must not overwrite it.
+        findings.extend(f.with_fields(check_id=f.check_id) for f in lines)
+    payload: Dict[str, Any] = {}
+    for result in reversed(failed):
+        payload.update(result.payload or {})
+    for key in ("check", "finding_checks", "finding_shape"):
+        payload.pop(key, None)
+    payload["failed_checks"] = [
+        {"gate": result.gate, "reason": result.reason} for result in failed
+    ]
+    return GateResult(
+        ok=False,
+        gate=WRITER_CONTRACT_CHECK,
+        reason=failed[0].reason,
+        detail="; ".join(result.detail for result in failed if result.detail),
+        findings=findings,
+        payload=payload,
+    )
+
+
 def gate_writer_contract(ctx: GateContext) -> GateResult:
     """WRITER: the workspace parses *and* fails closed when a block fails.
 
@@ -999,12 +1043,18 @@ def gate_writer_contract(ctx: GateContext) -> GateResult:
     compiled = gate_workspace_compiles(ctx)
     if not compiled.ok:
         return compiled
+    # The three checks above stop the pass: nothing below can be judged on a
+    # tree the Factory had to repair, the template wrote, or that does not
+    # parse. Every check below runs on every pass and the writer hears ALL of
+    # their failures in one list -- stopping at the first failure cost a whole
+    # writer round per further failure the same tree already had.
+    failed: List[GateResult] = []
     behaviour = gate_writer_behaviour(ctx)
     if not behaviour.ok:
-        return behaviour
+        failed.append(behaviour)
     surface = gate_ui_surface(ctx)
     if not surface.ok:
-        return surface
+        failed.append(surface)
     # gate_ui_surface checks the files exist. This one checks they work: the
     # served UI drives more than one capability, every route it calls answers,
     # the formulas ship reachable, an answer carries its authority label, and
@@ -1013,7 +1063,7 @@ def gate_writer_contract(ctx: GateContext) -> GateResult:
 
     ui_live = gate_ui_end_to_end(ctx)
     if not ui_live.ok:
-        return ui_live
+        failed.append(ui_live)
     # A platform that computes money may not invent the country it computes
     # for. The writer prompt says so; this is the check behind it, because an
     # instruction the factory does not verify is a suggestion. FinOps
@@ -1027,20 +1077,20 @@ def gate_writer_contract(ctx: GateContext) -> GateResult:
 
     money = money_verdict(ctx.workspace)
     if money.status == "FAIL":
-        return GateResult(
+        failed.append(GateResult(
             ok=False,
             gate=WRITER_CONTRACT_CHECK,
             reason=MONEY_ASSUMED,
             detail=f"{MONEY_ASSUMED}: {money.findings[0]}",
             findings=list(money.findings),
             payload={"money_contract": "FAIL", "money_findings": len(money.findings)},
-        )
+        ))
     # K-F7/F-9c + ORDERS_08NOV_0250Z B: the writer's formula findings were
     # graded during the writer pass; a re-written or unlabelled formula is a
     # gate failure here, never a silent NOTE.
     formulas = gate_writer_formulas(ctx)
     if not formulas.ok:
-        return formulas
+        failed.append(formulas)
     # The image the product's Dockerfile builds must carry what the app loads
     # at runtime (live: cycle 2 smoke B shipped an image with no vendor/ and
     # a gate that judged the checkout certified it). Emulated -- the live
@@ -1050,7 +1100,7 @@ def gate_writer_contract(ctx: GateContext) -> GateResult:
 
     image = image_check(ctx.workspace)
     if image.misloaded:
-        return GateResult(
+        failed.append(GateResult(
             ok=False,
             gate=WRITER_CONTRACT_CHECK,
             reason="locked_block_loaded_elsewhere",
@@ -1061,9 +1111,9 @@ def gate_writer_contract(ctx: GateContext) -> GateResult:
                 for line in image.misloaded
             ],
             payload={"misloaded": list(image.misloaded)},
-        )
-    if not image.ok:
-        return GateResult(
+        ))
+    elif not image.ok:
+        failed.append(GateResult(
             ok=False,
             gate=WRITER_CONTRACT_CHECK,
             reason="image_missing_runtime_path",
@@ -1074,7 +1124,9 @@ def gate_writer_contract(ctx: GateContext) -> GateResult:
                 for path in image.missing
             ] or [image.detail],
             payload={"image_missing": list(image.missing)},
-        )
+        ))
+    if failed:
+        return _one_list(failed)
     money_line = (
         f"money_contract WITHHELD({money.reason})"
         if money.status == "WITHHELD"
