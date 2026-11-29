@@ -1049,11 +1049,29 @@ def gate_writer_contract(ctx: GateContext) -> GateResult:
     # their failures in one list -- stopping at the first failure cost a whole
     # writer round per further failure the same tree already had.
     failed: List[GateResult] = []
+    # A check that raises AFTER an earlier check already failed is not
+    # judged: it is named "not checked, owed" and the earlier failures come
+    # back. When the gate stopped at its first failure such a check never
+    # ran, so its raise (a probe past its timeout, say) must not turn the
+    # writer's own failure into a platform crash. With no earlier failure
+    # the raise goes up exactly as it always did.
+    not_checked: List[Dict[str, str]] = []
+
+    def judged(check: Callable[..., Any], *args: Any) -> Any:
+        try:
+            return check(*args)
+        except Exception as exc:
+            if not failed:
+                raise
+            name = f"{check.__module__.rsplit('.', 1)[-1]}.{check.__name__}"
+            not_checked.append({"check": name, "raised": type(exc).__name__})
+            return None
+
     behaviour = gate_writer_behaviour(ctx)
     if not behaviour.ok:
         failed.append(behaviour)
-    surface = gate_ui_surface(ctx)
-    if not surface.ok:
+    surface = judged(gate_ui_surface, ctx)
+    if surface is not None and not surface.ok:
         failed.append(surface)
     # gate_ui_surface checks the files exist. This one checks they work: the
     # served UI drives more than one capability, every route it calls answers,
@@ -1061,8 +1079,8 @@ def gate_writer_contract(ctx: GateContext) -> GateResult:
     # the pilot serves ONE UI rather than a live console beside dead source.
     from app.factory.build.ui_e2e import gate_ui_end_to_end
 
-    ui_live = gate_ui_end_to_end(ctx)
-    if not ui_live.ok:
+    ui_live = judged(gate_ui_end_to_end, ctx)
+    if ui_live is not None and not ui_live.ok:
         failed.append(ui_live)
     # A platform that computes money may not invent the country it computes
     # for. The writer prompt says so; this is the check behind it, because an
@@ -1075,8 +1093,8 @@ def gate_writer_contract(ctx: GateContext) -> GateResult:
     # but no currency was declared -- never a frozen guess.
     from app.factory.build.money_contract import MONEY_ASSUMED, money_verdict
 
-    money = money_verdict(ctx.workspace)
-    if money.status == "FAIL":
+    money = judged(money_verdict, ctx.workspace)
+    if money is not None and money.status == "FAIL":
         failed.append(GateResult(
             ok=False,
             gate=WRITER_CONTRACT_CHECK,
@@ -1088,8 +1106,8 @@ def gate_writer_contract(ctx: GateContext) -> GateResult:
     # K-F7/F-9c + ORDERS_08NOV_0250Z B: the writer's formula findings were
     # graded during the writer pass; a re-written or unlabelled formula is a
     # gate failure here, never a silent NOTE.
-    formulas = gate_writer_formulas(ctx)
-    if not formulas.ok:
+    formulas = judged(gate_writer_formulas, ctx)
+    if formulas is not None and not formulas.ok:
         failed.append(formulas)
     # The image the product's Dockerfile builds must carry what the app loads
     # at runtime (live: cycle 2 smoke B shipped an image with no vendor/ and
@@ -1098,8 +1116,8 @@ def gate_writer_contract(ctx: GateContext) -> GateResult:
     # .dockerignore; the writer hears it here, before any gate dispatch.
     from app.factory.build.image_sufficiency import check as image_check
 
-    image = image_check(ctx.workspace)
-    if image.misloaded:
+    image = judged(image_check, ctx.workspace)
+    if image is not None and image.misloaded:
         failed.append(GateResult(
             ok=False,
             gate=WRITER_CONTRACT_CHECK,
@@ -1112,7 +1130,7 @@ def gate_writer_contract(ctx: GateContext) -> GateResult:
             ],
             payload={"misloaded": list(image.misloaded)},
         ))
-    elif not image.ok:
+    elif image is not None and not image.ok:
         failed.append(GateResult(
             ok=False,
             gate=WRITER_CONTRACT_CHECK,
@@ -1126,7 +1144,18 @@ def gate_writer_contract(ctx: GateContext) -> GateResult:
             payload={"image_missing": list(image.missing)},
         ))
     if failed:
-        return _one_list(failed)
+        verdict = _one_list(failed)
+        if not not_checked:
+            return verdict
+        owed = ", ".join(f"{row['check']} ({row['raised']})" for row in not_checked)
+        return GateResult(
+            ok=False,
+            gate=verdict.gate,
+            reason=verdict.reason,
+            detail=f"{verdict.detail}; not checked, owed: {owed}",
+            findings=list(verdict.findings),
+            payload={**dict(verdict.payload), "not_checked": not_checked},
+        )
     money_line = (
         f"money_contract WITHHELD({money.reason})"
         if money.status == "WITHHELD"
