@@ -57,8 +57,8 @@ def _passed(names):
     ("Expected: 200\nReceived: 404", "Expected: 200 Received: 404"),
 ])
 def test_failure_text_is_the_runs_own_message_cleaned(message, want):
-    report = _report({"bind:tenant": [{"status": "failed", "error": {"message": message}}]})
-    assert ug.report_failures(report) == {"bind:tenant": want}
+    report = _report({"bind:name": [{"status": "failed", "error": {"message": message}}]})
+    assert ug.report_failures(report) == {"bind:name": want}
 
 
 @pytest.mark.parametrize("field", ["error", "errors"])
@@ -84,9 +84,9 @@ def test_failure_text_is_cut_at_the_boundary(extra):
 
 
 @pytest.mark.parametrize("report", [
-    _report(_passed(["load:/", "bind:tenant"])),
-    _report({"bind:tenant": [{"status": "failed"}]}),          # failed, no message
-    _report({"bind:tenant": [{"status": "failed", "error": {"message": "   "}}]}),
+    _report(_passed(["load:/", "bind:name"])),
+    _report({"bind:name": [{"status": "failed"}]}),          # failed, no message
+    _report({"bind:name": [{"status": "failed", "error": {"message": "   "}}]}),
     [],
     "not a report",
 ])
@@ -110,14 +110,14 @@ def test_failure_text_first_failing_result_wins_and_nested_suites_are_read(first
 def test_a_failed_step_row_carries_expected_and_saw(bp):
     names = [s.name for s in ug.ui_plan(bp, NO_DOCS)]
     statuses = _passed(names)
-    statuses["bind:tenant"] = [{"status": "failed", "error": {"message": f"no text {bp['product_id']}"}}]
+    statuses["bind:name"] = [{"status": "failed", "error": {"message": f"no text {bp['product_id']}"}}]
     grade = ug.parse_report(_report(statuses), bp, NO_DOCS)
     rows = {r["name"]: r for r in grade.steps}
-    assert rows["bind:tenant"]["expected"] == f"the first page shows the text {bp['product_id']} " \
-        "(case-insensitive; - and _ match any character)"
-    assert rows["bind:tenant"]["saw"] == f"no text {bp['product_id']}"
+    assert rows["bind:name"]["expected"] == f"the first page shows the product name '{bp['product_name']}' " \
+        "as text a user can read (case-insensitive; any run of spaces matches)"
+    assert rows["bind:name"]["saw"] == f"no text {bp['product_id']}"
     for name, row in rows.items():
-        if name != "bind:tenant":
+        if name != "bind:name":
             assert "expected" not in row and "saw" not in row, name
 
 
@@ -217,7 +217,7 @@ def test_grade_evidence_is_for_failing_functions_only(bad_id, detail):
 # --- the item and its row ---------------------------------------------------
 
 @pytest.mark.parametrize("item, evidence, rule, where", [
-    ("UI step FAIL: bind:tenant", "expected: the first page shows the text qq; saw: none", "screen_walk", "bind:tenant"),
+    ("UI step FAIL: bind:name", "expected: the first page shows the text qq; saw: none", "screen_walk", "bind:name"),
     ("UI step FAIL: route:/v1/kiln_cycle", "expected: GET /v1/kiln_cycle answers 200", "screen_walk",
      "route:/v1/kiln_cycle"),
     ("function grade FAIL: parcel_tally", "why: two inputs gave one result", "function_check", "parcel_tally"),
@@ -296,7 +296,7 @@ def _nc(item):
 
 
 @pytest.mark.parametrize("item", [
-    "UI step FAIL: bind:tenant -- expected: the first page shows the text zz; saw: not visible",
+    "UI step FAIL: bind:name -- expected: the first page shows the text zz; saw: not visible",
     "function grade FAIL: plinket_check -- why: two inputs gave one result",
 ])
 def test_a_finding_repeated_word_for_word_is_handed_back_marked_and_logged(
@@ -315,7 +315,7 @@ def test_a_finding_repeated_word_for_word_is_handed_back_marked_and_logged(
     assert len(notes) == len(reworks) - 1 and notes[0].payload["unchanged"] == [item]
 
 
-@pytest.mark.parametrize("stem", ["UI step FAIL: bind:tenant -- saw: ", "function grade FAIL: plinket_check -- answered: "])
+@pytest.mark.parametrize("stem", ["UI step FAIL: bind:name -- saw: ", "function grade FAIL: plinket_check -- answered: "])
 def test_a_finding_whose_observation_changed_is_not_marked(smoke_blueprint, tmp_path, monkeypatch, stem):  # noqa: F811
     from app.factory.build.ledger import EventKind
 
@@ -324,7 +324,8 @@ def test_a_finding_whose_observation_changed_is_not_marked(smoke_blueprint, tmp_
     reworks = [h for h in handed if h]
     assert len(reworks) >= 2
     assert not any(runner_mod.UNCHANGED_NOTE in i for h in reworks for i in h)
-    assert not [e for e in r.ledger.events() if e.kind is EventKind.NOTE and (e.payload or {}).get("unchanged")]
+    # No round had an unchanged finding: no NOTE carries the key at all.
+    assert not [e for e in r.ledger.events() if e.kind is EventKind.NOTE and "unchanged" in (e.payload or {})]
 
 
 # --- run_grader: the public path ------------------------------------------
@@ -402,3 +403,73 @@ def test_unchanged_is_against_the_round_just_before_not_an_older_one(
     r, handed = _run_rounds(monkeypatch, tmp_path, smoke_blueprint, [_nc(a), _nc(b), _nc(a), _nc(a)] + [_nc(a)] * 2)
     reworks = [h for h in handed if h]
     assert reworks[:3] == [(a,), (b,), (a,)]
+
+
+# --- test debt named by the #324 verdicts -----------------------------------
+
+@pytest.mark.parametrize("secret, message, want", [
+    ("tok-XYZ", "Bearer tok-\x1b[2mXYZ", "Bearer {}"),
+    ("dev-local-token", "sent dev-\x1b[1mlocal-token\x1b[22m twice", "sent {} twice"),
+])
+def test_a_bearer_split_by_a_colour_code_is_still_redacted(secret, message, want):
+    got = ug.report_failures(_report({"s": [{"status": "failed", "error": {"message": message}}]}), secret)
+    assert got == {"s": want.format(ug.REDACTED)}
+
+
+@pytest.mark.parametrize("first, other", [("E", "S"), ("from error", "from errors")])
+def test_the_error_field_wins_over_the_errors_list(first, other):
+    result = {"status": "failed", "error": {"message": first}, "errors": [{"message": other}]}
+    assert ug.report_failures(_report({"s": [result]})) == {"s": first}
+
+
+#: Each kind's sentence must say what its body checks: a fragment of the
+#: Playwright body and the words for it in the sentence.
+@pytest.mark.parametrize("kind, js, words", [
+    ("load", "toBe(200)", "answers 200"),
+    ("load", "expect(errs).toEqual([])", "no console error"),
+    ("screen", "toBe(200)", "answers 200"),
+    ("route", "toBe(200)", "answers 200"),
+    ("parsed", "timeout: 60000", "within 60 s"),
+    ("cited_answer", "timeout: 90000", "within 90 s"),
+    ("attach_pdf", "name: '+'", "'+' button"),
+    ("attach_xlsx", "setInputFiles", "file input"),
+])
+def test_each_kinds_sentence_says_what_its_body_checks(kind, js, words):
+    assert js in ug.KIND_JS[kind]
+    assert words in ug.expectation(ug.UiStep("n", kind, "/t"))
+
+
+@pytest.mark.parametrize("target", ["/v1/parcel_tally", "/v1/kiln_cycle"])
+def test_the_honest_error_sentence_names_the_statuses_its_body_accepts(target):
+    said = ug.expectation(ug.UiStep("n", "honest_error", target))
+    assert said.startswith(f"POST {target} ")
+    assert " or ".join(str(c) for c in ug.HONEST_ERROR_STATUSES) in said
+    assert all(str(c) in ug.KIND_JS["honest_error"] for c in ug.HONEST_ERROR_STATUSES)
+    assert said.endswith("never 200") and "answers 200" not in said
+
+
+@pytest.mark.parametrize("detail, want", [
+    ("line one\n\n   line two", "why: line one line two"),
+    ("tab\tseparated\t\tdetail\n", "why: tab separated detail"),
+])
+def test_function_evidence_collapses_whitespace(detail, want):
+    assert fg.function_evidence(fg.FunctionResult("cap_w", False, [], [], detail)) == want
+
+
+@pytest.mark.parametrize("cap, detail", [("cap_ok", "stale detail"), ("cap_fine", "rc=0 earlier")])
+def test_a_passing_function_has_no_evidence_even_with_a_detail_and_probe(cap, detail):
+    good = fg.FunctionResult(cap, True, ["m"], [], detail, probe={"inputs": [{"a": 1}], "answers": ["2"]})
+    assert fg.FunctionGrade([good], min_functions=1).evidence(cap) == ""
+
+
+@pytest.mark.parametrize("length", [401, 700])
+def test_the_unchanged_note_is_cut_but_its_payload_is_whole(smoke_blueprint, tmp_path, monkeypatch, length):  # noqa: F811
+    from app.factory.build.ledger import EventKind
+
+    stem = "UI step FAIL: load:/ -- saw: "
+    item = stem + "q" * (length - len(stem))
+    r, _handed = _run_rounds(monkeypatch, tmp_path, smoke_blueprint, [_nc(item)] * 6)
+    notes = [e for e in r.ledger.events() if e.kind is EventKind.NOTE and "unchanged" in (e.payload or {})]
+    assert notes and all(n.payload["unchanged"] == [item] for n in notes)
+    head = "GRADER: 1 finding(s) unchanged two rounds running, handed back marked as unchanged: "
+    assert all(n.detail == head + item[:400] for n in notes)
