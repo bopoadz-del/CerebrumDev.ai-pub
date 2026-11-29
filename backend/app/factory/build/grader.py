@@ -50,7 +50,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, FrozenSet, List, Mapping, Optional, Sequence, Tuple
 from urllib.parse import urlparse
@@ -929,12 +929,6 @@ class GraderVerdict:
     #: rounds' findings with it masked (``runner.failure_key``). None when
     #: the UI layer graded no address.
     port: Optional[int] = None
-    #: For a writer item whose text the grader cut: the same item made from
-    #: the text with the round's port masked BEFORE the cut. The runner
-    #: compares rounds on this in place of the item (a cut that lands inside
-    #: the port leaves digits that can no longer be masked). An item that is
-    #: not here is compared on itself.
-    key_texts: Mapping[str, str] = field(default_factory=dict)
 
     @property
     def ok(self) -> bool:
@@ -1222,7 +1216,6 @@ def run_grader(
     # Deterministic reds, computed once and quoted whatever the tier. Every
     # red is the writer's except a finding in a file the Factory wrote.
     items: List[str] = []
-    key_texts: Dict[str, str] = {}
     factory_owed: List[str] = []
     fn_failing = list(functions.failing)
     # A failing function or screen step is handed on with what was checked
@@ -1234,12 +1227,8 @@ def run_grader(
     if ui_ran:
         rows = {str(r.get("name")): r for r in getattr(ui, "steps", None) or []}
         for name in ui_failing:
-            row = rows.get(name) or {}
-            item = _with_evidence(f"UI step FAIL: {name}", _ui_steps.step_evidence(row))
-            items.append(item)
-            keyed = _with_evidence(f"UI step FAIL: {name}", _ui_steps.step_key_evidence(row))
-            if keyed != item:
-                key_texts[item] = keyed
+            evidence = _ui_steps.step_evidence(rows.get(name) or {})
+            items.append(_with_evidence(f"UI step FAIL: {name}", evidence))
         # A step that did not run is a gap in the grade, not a finding about
         # the tree: it blocks certification and is not handed to the writer.
         for row in getattr(ui, "not_run", None) or []:
@@ -1282,7 +1271,6 @@ def run_grader(
             factory_owed=tuple(factory_owed),
             notes=notes,
             port=getattr(ui, "port", None),
-            key_texts=dict(key_texts),
         )
 
     # A Layer 2 that never answered is an outage -- a verdict about the run
@@ -1309,6 +1297,5 @@ def run_grader(
             factory_owed=tuple(factory_owed),
             notes=notes,
             port=getattr(ui, "port", None),
-            key_texts=dict(key_texts),
         )
     return GraderVerdict(tier=CERTIFIED, grade=grade, notes=notes)

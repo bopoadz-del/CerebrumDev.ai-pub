@@ -44,7 +44,7 @@ from typing import Any, Dict, List, Mapping, Optional, Tuple
 from urllib.parse import urlsplit
 
 from app.factory.build.authority import capability_route
-from app.factory.build.port_mask import mask_port
+from app.factory.build.port_mask import cut_for_port
 from app.factory.build.image_sufficiency import GATE_RUN_ENV, GATE_TOKEN_VAR
 
 RUN_TIMEOUT_S = 600
@@ -575,10 +575,10 @@ def report_failures(report: Mapping[str, Any], secret: str = "") -> Dict[str, st
 
 
 def failure_texts(report: Mapping[str, Any], secret: str = "") -> Dict[str, str]:
-    """``report_failures`` before the cut: each failure text whole. A
-    comparison key is made from this, never from the cut text: a cut that
-    lands inside the round's port leaves part of a number that no longer
-    stands whole, so it could not be masked."""
+    """``report_failures`` before the cut: each failure text whole.
+    ``parse_report`` cuts from this with the round's port in hand
+    (``cut_for_port``): a plain cut at ``FAILURE_CHARS`` can land inside the
+    port and leave part of a number that no longer stands whole."""
     seen: Dict[str, str] = {}
     if not isinstance(report, Mapping):
         return seen
@@ -628,13 +628,6 @@ def step_evidence(row: Mapping[str, Any]) -> str:
     if row.get("saw"):
         parts.append(f"saw: {row['saw']}")
     return "; ".join(parts)
-
-
-def step_key_evidence(row: Mapping[str, Any]) -> str:
-    """``step_evidence`` as two rounds are compared on it: what the run saw
-    is read from ``saw_key`` (the failure text with the round's port masked
-    before the cut) when the row carries one."""
-    return step_evidence({**row, "saw": row.get("saw_key") or row.get("saw")})
 
 
 def render_spec(blueprint: Mapping[str, Any], brief: Any = _UNSET) -> str:
@@ -775,10 +768,11 @@ def parse_report(
     pass is not run instead, blocked by the first of them: its failure
     cannot be told from one the grader caused, so it carries no finding. A
     step that passed is still a pass, and a chain step skipped after an
-    earlier one keeps that step as what blocked it. With the round's
-    ``port``, a failed step whose failure text quotes it also carries
-    ``saw_key``: that text with the port masked and THEN cut, which is what
-    two rounds are compared on (``saw`` stays as the run recorded it)."""
+    earlier one keeps that step as what blocked it. The failure text a
+    step carries (``saw``) is the run's own text from its first character,
+    cut by ``cut_for_port`` with the round's ``port``: the cut never falls
+    inside a quote of that port and does not move with its digits, so the
+    same failure on two fresh ports is cut after the same words."""
     run, skip, block = _split_plan(blueprint, brief)
     if block:
         return _unreadable_block()
@@ -812,10 +806,7 @@ def parse_report(
             else:
                 row["expected"] = expectation(st)
                 whole = failures.get(st.name) or ""
-                row["saw"] = whole[:FAILURE_CHARS] or NO_FAILURE_TEXT
-                key = mask_port(whole, port)[:FAILURE_CHARS]
-                if key and key != row["saw"]:
-                    row["saw_key"] = key
+                row["saw"] = cut_for_port(whole, port, FAILURE_CHARS) or NO_FAILURE_TEXT
         steps.append(row)
     errors = [] if seen else ["playwright report has no results"]
     return UiGrade(steps, errors, not_applicable=[_not_applicable_row(st) for st in skip])

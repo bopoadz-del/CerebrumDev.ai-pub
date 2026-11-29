@@ -346,22 +346,13 @@ def failure_key(text: Any, port: Optional[int]) -> str:
     own ``port`` number replaced by ``PORT_MARK`` wherever it stands as a
     whole number (no digit either side). The grading boot takes a fresh port
     each round, so two rounds that failed the same way have the same key
-    wherever the port stands whole in ``text``. It does not stand whole in a
-    text that was cut inside it: the UI grader masks a failure text before
-    it cuts it, and the verdict hands that as the item's ``key_texts`` entry
-    (:func:`item_keys`). Only a key is changed; the finding itself is handed
-    on as written. ``text`` unchanged when no port is known (None, or 0,
-    which no boot grades on)."""
+    wherever the port stands whole in ``text``. The UI grader cuts a long
+    failure text so that a quote of the port is never split and the cut does
+    not move with the port's digits (``port_mask.cut_for_port``), so the
+    port stands whole in every finding it hands on. Only a key is changed;
+    the finding itself is handed on as written. ``text`` unchanged when no
+    port is known (None, or 0, which no boot grades on)."""
     return mask_port(text, port)
-
-
-def item_keys(verdict: Any) -> List[str]:
-    """One comparison key per writer item of ``verdict``: the item's own
-    ``key_texts`` entry when the grader gave one (its text with the port
-    masked before the cut), else the item, with the round's port masked."""
-    port = getattr(verdict, "port", None)
-    texts = getattr(verdict, "key_texts", None) or {}
-    return [failure_key(texts.get(str(i), i), port) for i in getattr(verdict, "writer_items", ()) or ()]
 
 
 def mark_unchanged(
@@ -4141,7 +4132,8 @@ class RoleRunner:
                         for event in grader_events:
                             previous.update(round_keys(event.payload or {}))
                         items = tuple(grade_verdict.writer_items)
-                        keys = item_keys(grade_verdict)
+                        port = getattr(grade_verdict, "port", None)
+                        keys = [failure_key(i, port) for i in items]
                         last_round = (
                             round_keys(grader_events[-1].payload or {}) if grader_events else []
                         )
