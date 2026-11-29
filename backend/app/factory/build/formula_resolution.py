@@ -33,10 +33,6 @@ ORDER = (LAYER_KERNEL, LAYER_STORE, LAYER_IMPROVISED)
 #: and the new-domain candidates it raises (named to it in the prompt).
 WRITER_DEFINITIONS_REL = "app/formulas/writer_definitions.jsonl"
 WRITER_CANDIDATES_REL = "app/formulas/new_domain_candidates.jsonl"
-#: The writer's source records: the files its cited sources live in. Layer 2
-#: renders them whole (``grader.render_product``), because the grounding
-#: question checks every number against them.
-SOURCE_RECORD_RELS = (WRITER_DEFINITIONS_REL,)
 #: The Factory's record of this pass's formula findings (rework reads it).
 FORMULA_FINDINGS_REL = ".factory/writer_formula_findings.json"
 #: The product module the writer puts its formula functions in (named to it

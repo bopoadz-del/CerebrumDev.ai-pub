@@ -1,6 +1,7 @@
 """The backend task's size is declared in the repo and the deploy applies it.
 
-Owner decision 2026-10-08: 2 vCPU / 4 GB. The size used to live only in the
+Owner decision 2026-11-29: 8 vCPU / 32 GB (2 vCPU / 4 GB from 2026-10-08
+until then). The size used to live only in the
 live task definition (cerebrumdev-backend:4, 1024/2048) -- deploy-aws.yml
 force-rolled whatever revision was live, so no repo change could resize it.
 """
@@ -126,13 +127,19 @@ def test_the_cli_writes_nothing_when_unchanged(tmp_path, capsys):
     assert "unchanged" in capsys.readouterr().out
 
 
-def test_the_repo_declares_two_vcpu_four_gb_and_the_2c4g_profile():
-    declared = json.loads(DECLARED.read_text(encoding="utf-8"))
-    assert (declared["cpu"], declared["memory"]) == ("2048", "4096")
-    assert declared["environment"]["FACTORY_WORKER_PROFILE"] == "2c-4g"
+@pytest.mark.parametrize("field,value", [
+    # Owner decision 29 Nov 2026 (was 2 vCPU / 4 GB, profile 2c-4g, since 8 Oct).
+    ("cpu", "8192"),
+    ("memory", "32768"),
+    ("FACTORY_WORKER_PROFILE", "8c-32g"),
     # The writer's DeepSeek SSE stream fails over HTTP/2 on the worker network;
     # force HTTP/1.1 so a live pilot is not failed by a network-layer error.
-    assert declared["environment"]["CODEWHALE_FORCE_HTTP1"] == "1"
+    ("CODEWHALE_FORCE_HTTP1", "1"),
+])
+def test_the_repo_declares_eight_vcpu_thirty_two_gb_and_the_8c32g_profile(field, value):
+    declared = json.loads(DECLARED.read_text(encoding="utf-8"))
+    held = declared if field in declared else declared["environment"]
+    assert held[field] == value
     import sys
 
     sys.path.insert(0, str(REPO_ROOT / "backend"))

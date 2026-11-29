@@ -100,14 +100,6 @@ _STRUCTURED_FIELDS = ("client", "project")
 #: environment scaffolding, not product source).
 _RENDER_EXCLUDED_DIRS = ("__pycache__", ".venv", "node_modules", ".git")
 
-#: Non-Python files rendered from the product's ``app/`` and ``frontend/``
-#: trees. ``.jsonl`` is not among them: the only JSON-lines files rendered
-#: are the writer's source records (``formula_resolution.SOURCE_RECORD_RELS``),
-#: admitted by exact path. Any other ``.jsonl`` is data, and a large data file
-#: whose path names a capability would otherwise join that capability's lead
-#: and push its handler out of the call.
-_RENDER_TEXT_SUFFIXES = (".ts", ".tsx", ".js", ".jsx", ".css", ".html", ".json", ".md")
-
 #: Document-shaped tokens (a basename with a document extension) in the
 #: brief. Exact-token membership against this closed vocabulary is a contract
 #: check (the suffix IS the token), not a vocabulary scan over text.
@@ -293,19 +285,17 @@ class RenderedProduct(str):
     in view is read from structure, never parsed back out of the text."""
 
     files: Dict[str, str]
-    #: Files the grounding question must read that are in the tree but are
-    #: not in this render: a writer's source record (the file its cited
-    #: sources live in) that did not fit whole, or a file the writer wrote
-    #: that the budget crowded out. A question that must read them cannot be
-    #: judged from this render.
-    withheld: Tuple[str, ...]
+    #: Files in the tree that the grounding question reads but this render
+    #: does not show (path -> why): the writer's source record or one of the
+    #: writer's own files, which did not fit whole or could not be read.
+    withheld: Dict[str, str]
 
     def __new__(
-        cls, text: str, files: Mapping[str, str], withheld: Sequence[str] = ()
+        cls, text: str, files: Mapping[str, str], withheld: Mapping[str, str] | None = None
     ) -> "RenderedProduct":
         obj = super().__new__(cls, text)
         obj.files = dict(files)
-        obj.withheld = tuple(withheld)
+        obj.withheld = dict(withheld or {})
         return obj
 
 
@@ -324,17 +314,14 @@ def render_product(workspace: Path | str, first: Sequence[str] = ()) -> Rendered
     grades the writer on are never crowded out by files the writer did
     not write.
 
-    The writer's source records (``formula_resolution.SOURCE_RECORD_RELS``,
-    one source) are what the grounding question checks every number
-    against, so a row past a cut would be a citation the grader was never
-    shown. They never take room from what the writer wrote: they render
-    after the lead and the writer's own files, exempt from the per-file cap,
-    and only if each fits whole in what the total cap has left; one that
-    does not is not shown at all and is listed in ``withheld``. So no record
-    size changes which of the writer's files a render shows. A writer's own
-    file the budget cannot hold is listed there too: the numbers in it are
-    ones the grounding question was never shown."""
-    from app.factory.build.formula_resolution import SOURCE_RECORD_RELS
+    The writer's source record (``formula_resolution.WRITER_DEFINITIONS_REL``)
+    holds the citations the grounding question checks numbers against, so it
+    is shown whole or not at all: after the writer's files, exempt from the
+    per-file cap, only if it fits in what the total cap has left. The record
+    or a writer's file that is not shown -- it does not fit, or it cannot be
+    read (read strictly, so no character of a number is replaced) -- is
+    listed in ``withheld`` with why."""
+    from app.factory.build.formula_resolution import WRITER_DEFINITIONS_REL
     from app.factory.build.runner import rework_seed_paths
 
     root = Path(workspace)
@@ -342,17 +329,16 @@ def render_product(workspace: Path | str, first: Sequence[str] = ()) -> Rendered
     files = sorted(root.rglob("*"))
     lead = [p for p in files if any(s in p.relative_to(root).as_posix() for s in stems)]
     lead_set = set(lead)
-    whole = [p for p in files if p not in lead_set and p.relative_to(root).as_posix() in SOURCE_RECORD_RELS]
-    whole_set = set(whole)
     writers = set(rework_seed_paths(root))
-    rest = [p for p in files if p not in lead_set and p not in whole_set]
+    record = [p for p in files if p not in lead_set and p.relative_to(root).as_posix() == WRITER_DEFINITIONS_REL]
+    rest = [p for p in files if p not in lead_set and p not in record]
     own = [p for p in rest if p.relative_to(root).as_posix() in writers]
     own_set = set(own)
     blocks: List[str] = []
     shown: Dict[str, str] = {}
-    withheld: List[str] = []
+    withheld: Dict[str, str] = {}
     budget = _TOTAL_CHARS
-    for py in [*lead, *own, *whole, *(p for p in rest if p not in own_set)]:
+    for py in [*lead, *own, *record, *(p for p in rest if p not in own_set)]:
         # Non-files (directories) reach read_text and raise OSError, which
         # the except skips -- one exclusion path, no redundant guard.
         rel_parts = py.relative_to(root).parts
@@ -360,20 +346,24 @@ def render_product(workspace: Path | str, first: Sequence[str] = ()) -> Rendered
             continue
         top = rel_parts[0] if len(rel_parts) > 1 else ""
         rel = py.relative_to(root).as_posix()
-        if py.suffix != ".py" and rel not in SOURCE_RECORD_RELS and not (
-            top in ("app", "frontend") and py.suffix in _RENDER_TEXT_SUFFIXES
+        whole = rel == WRITER_DEFINITIONS_REL
+        if py.suffix != ".py" and not whole and not (
+            top in ("app", "frontend") and py.suffix in (".ts", ".tsx", ".js", ".jsx", ".css", ".html", ".json", ".md")
         ):
             continue
+        must_read = whole or rel in writers
         try:
-            text = py.read_text("utf-8", "replace")
-        except OSError:
+            text = py.read_text("utf-8", "strict" if must_read else "replace")
+        except (OSError, UnicodeDecodeError) as exc:
+            if must_read:
+                withheld[rel] = f"cannot be read: {type(exc).__name__}"
             continue
-        if py not in lead_set and py not in whole_set and len(text) > _FILE_CHARS:
+        if py not in lead_set and not whole and len(text) > _FILE_CHARS:
             text = text[:_FILE_CHARS] + "\n# ... truncated by the grader\n"
         block = f"## file: {rel}\n{text}\n"
         if len(block) > budget:
-            if py in whole_set or py in own_set:
-                withheld.append(rel)
+            if must_read:
+                withheld[rel] = "does not fit whole in the render"
             continue
         budget -= len(block)
         blocks.append(block)
@@ -958,6 +948,11 @@ class GraderVerdict:
     #: Build notes that change no tier (e.g. which writer identity the
     #: independence check used).
     notes: Tuple[str, ...] = ()
+    #: The port the UI layer graded on this round (``UiGrade.port``). The
+    #: grading boot takes a fresh one each round, so the runner compares two
+    #: rounds' findings with it masked (``runner.failure_key``). None when
+    #: the UI layer graded no address.
+    port: Optional[int] = None
 
     @property
     def ok(self) -> bool:
@@ -1299,6 +1294,7 @@ def run_grader(
             writer_items=tuple(items),
             factory_owed=tuple(factory_owed),
             notes=notes,
+            port=getattr(ui, "port", None),
         )
 
     # A Layer 2 that never answered is an outage -- a verdict about the run
@@ -1324,5 +1320,6 @@ def run_grader(
             writer_items=tuple(items),
             factory_owed=tuple(factory_owed),
             notes=notes,
+            port=getattr(ui, "port", None),
         )
     return GraderVerdict(tier=CERTIFIED, grade=grade, notes=notes)
