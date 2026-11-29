@@ -283,11 +283,11 @@ def test_nested_report_suites_are_read(depth):  # U5
 
 
 @pytest.mark.parametrize("i,served,ok", [(0, 0, True), (1, 1, True), (0, 1, False), (1, 0, False)])
-def test_bind_needs_the_products_own_id_on_the_page(tmp_path, i, served, ok):  # U12
+def test_bind_needs_the_products_own_name_on_the_page(tmp_path, i, served, ok):  # U12
     bp = BPS[i]
-    with h.server({}, bodies={"/": f"<h1>tenant {BPS[served]['product_id']}</h1>"}) as base:
+    with h.server({}, bodies={"/": f"<h1>welcome to {BPS[served]['product_name']}</h1>"}) as base:
         got = h.run_spec(ug.render_spec(bp), tmp_path, base, only_kinds=("load", "bind"))
-    assert got["load:/"] == "passed" and (got["bind:tenant"] == "passed") is ok
+    assert got["load:/"] == "passed" and (got["bind:name"] == "passed") is ok
 
 
 @pytest.mark.parametrize("i", [0, 1])
@@ -376,7 +376,7 @@ def _flow(tmp_path, bp, *, page="", upload="parsed ok", answer="total 1,240 [1]"
 
 @pytest.mark.parametrize("bp", BPS)
 def test_full_flow_passes_on_a_product_that_answers(tmp_path, bp):
-    got, seen, fx = _flow(tmp_path, bp, page=f"tenant {bp['product_id']}")
+    got, seen, fx = _flow(tmp_path, bp, page=f"welcome to {bp['product_name']}")
     assert set(got.values()) == {"passed"}, got
     uploads = [(k, b) for k, b in seen if k.startswith("/__upload")]
     assert [k for k, _ in uploads] == ["/__upload?name=fixture.pdf", "/__upload?name=fixture.xlsx"]  # N6
@@ -388,9 +388,9 @@ def test_full_flow_passes_on_a_product_that_answers(tmp_path, bp):
 
 
 @pytest.mark.parametrize("bp", BPS)
-def test_bind_fails_without_the_product_id(tmp_path, bp):  # N4
-    got, _, _ = _flow(tmp_path, bp, page="tenant somebody-else")
-    assert got["bind:tenant"].startswith("failed")
+def test_bind_fails_without_the_product_name(tmp_path, bp):  # N4
+    got, _, _ = _flow(tmp_path, bp, page="welcome to somebody else")
+    assert got["bind:name"].startswith("failed")
 
 
 @pytest.mark.parametrize("upload", ["", "upload received"])
@@ -474,7 +474,7 @@ def test_not_run_steps_reach_the_reasons_and_grade_md_as_not_run(failed_step, sk
     assert [line for line in md.splitlines() if line.startswith("  - FAIL: ")] == [f"  - FAIL: {failed_step}"]
 
 
-@pytest.mark.parametrize("name", ["bind:tenant", "screen", "route"])
+@pytest.mark.parametrize("name", ["bind:name", "screen", "route"])
 def test_a_skipped_step_outside_the_chain_is_still_a_failure(name):
     """Only a chain step can be blocked by another step. Any other step that
     Playwright reports as skipped did not pass and nothing explains it."""
@@ -515,8 +515,8 @@ def test_screens_and_routes_are_observed_when_bind_fails(tmp_path, bp):
     bind fails, and every other step still reports what it saw."""
     with h.server({}, bodies={"/": "<h1>welcome</h1>"}) as base:
         got = h.run_spec(ug.render_spec(bp), tmp_path, base, only_kinds=("load", "bind", "screen", "route"))
-    assert got["bind:tenant"].startswith("failed")
-    others = [name for name in got if name != "bind:tenant"]
+    assert got["bind:name"].startswith("failed")
+    others = [name for name in got if name != "bind:name"]
     assert others and all(got[name] == "passed" for name in others)
 
 
@@ -530,18 +530,18 @@ def test_a_whole_file_serial_spec_would_hide_screens_and_routes(tmp_path, bp):
     )
     with h.server({}, bodies={"/": "<h1>welcome</h1>"}) as base:
         got = h.run_spec(serial_file, tmp_path, base, only_kinds=("load", "bind", "screen", "route"))
-    after = [name for name in got if name not in ("load:/", "bind:tenant")]
-    assert got["bind:tenant"].startswith("failed")
+    after = [name for name in got if name not in ("load:/", "bind:name")]
+    assert got["bind:name"].startswith("failed")
     assert after and all(got[name] == "skipped" for name in after)
 
 
 @pytest.mark.parametrize("bp", BPS)
 def test_bind_opens_the_front_page_itself(tmp_path, bp):
     """bind does not rely on the load step having run before it."""
-    page = f"<h1>{bp['product_id']}</h1>"
+    page = f"<h1>{bp['product_name']}</h1>"
     with h.server({}, bodies={"/": page}) as base:
         got = h.run_spec(ug.render_spec(bp), tmp_path, base, only_kinds=("bind",))
-    assert got == {"bind:tenant": "passed"}
+    assert got == {"bind:name": "passed"}
 
 
 # --- the steps call the product with the grading boot's bearer --------------
@@ -1045,7 +1045,7 @@ def test_an_upload_reaches_a_protected_product_whole_and_signed(tmp_path, bp):
     route.fetch does, loses the file: see the harness.)"""
     token = "the-boot-token"
     fx = ug.write_fixtures(bp, tmp_path / "fx")
-    with h.server({}, bodies={"/": f"tenant {bp['product_id']}", "POST /__upload": "parsed ok", "POST /__ask": "total 1,240 [1]"},
+    with h.server({}, bodies={"/": f"tenant {bp['product_name']}", "POST /__upload": "parsed ok", "POST /__ask": "total 1,240 [1]"},
                   token=token) as base:
         got = h.run_spec(ug.render_spec(bp), tmp_path, base, fixtures=fx["pdf"].parent, bearer=token,
                          only_kinds=("load", "bind", "attach_pdf", "attach_xlsx", "parsed", "cited_answer"))
@@ -1551,3 +1551,27 @@ def test_grade_ui_drops_the_scratch_folder_when_the_kept_copy_raises(tmp_path, m
     with pytest.raises(type(exc)):
         ug.grade_ui(BP, tmp_path / "kept", base_url="http://127.0.0.1:9", run=_all_passed_run(names))
     assert len(made) == 1 and not made[0].exists()
+
+
+@pytest.mark.parametrize("bp", BPS)
+def test_bind_fails_on_a_page_that_shows_only_the_product_id(tmp_path, bp):
+    """The id is a key no user reads: a page showing only it has not shown
+    the product's name."""
+    with h.server({}, bodies={"/": f"<h1>{bp['product_id']}</h1>"}) as base:
+        got = h.run_spec(ug.render_spec(bp), tmp_path, base, only_kinds=("bind",))
+    assert got[ug.BIND_STEP].startswith("failed")
+
+
+@pytest.mark.parametrize("name, page, ok", [
+    ("Ledger (Beta) + Co.", "<h1>LEDGER (beta) + co.</h1>", True),
+    ("Ledger (Beta) + Co.", "<h1>Ledger Beta Co</h1>", False),
+    ("Quay   Board", "<h1>quay\n board</h1>", True),
+    ("Quay Board", "<h1>QuayBoard</h1>", False),
+])
+def test_bind_reads_the_name_as_a_user_would(tmp_path, name, page, ok):
+    """Characters a pattern treats specially are literal; case and the width
+    of a gap between words do not matter; a missing gap does."""
+    bp = dict(BPS[0], product_name=name)
+    with h.server({}, bodies={"/": page}) as base:
+        got = h.run_spec(ug.render_spec(bp), tmp_path, base, only_kinds=("bind",))
+    assert (got[ug.BIND_STEP] == "passed") is ok

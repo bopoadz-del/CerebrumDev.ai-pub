@@ -5,7 +5,8 @@ declares (``ui_modules``) and the routes its capabilities imply
 (``/v1/<capability_id>``). Fixtures (a PDF and an XLSX) are written from the
 blueprint's own summary and capability text -- nothing canned.
 
-Steps (ORDERS_1730Z Layer 1): app loads; login/tenant bind; chat-box "+"
+Steps (ORDERS_1730Z Layer 1): app loads; the first page shows the
+product's name as the blueprint gives it (no name, no step); chat-box "+"
 attach a real PDF and XLSX; parsed status appears; a cited answer with a
 number renders; an invalid request is answered honestly with 422/503 (never
 a 200); every declared route returns 200 and renders with no console errors.
@@ -66,6 +67,18 @@ NOT_APPLICABLE = "not_applicable"
 #: Returned when a value was given and it is not a customer brief. The UI
 #: grade does not guess which steps apply.
 BRIEF_UNREADABLE = "brief unreadable"
+
+#: Why a step is not applicable, kept on its row and shown in GRADE.md and in
+#: the plan the writer is told.
+NOT_IN_BRIEF = "the brief's documents field does not turn it on"
+NO_PRODUCT_NAME = "the blueprint gives no product name, so there is no name to look for"
+
+#: The step that checks the first page shows the product's name.
+BIND_STEP = "bind:name"
+
+#: A kind with nothing to check when its target is empty -> why it is then
+#: not planned. Such a step is never graded against a stand-in target.
+_NEEDS_TARGET: Dict[str, str] = {"bind": NO_PRODUCT_NAME}
 
 _UNSET: Any = object()
 
@@ -214,7 +227,7 @@ def _candidate_steps(blueprint: Mapping[str, Any]) -> List[UiStep]:
     first = caps[0] if caps else ""
     steps = [
         UiStep("load:/", "load", "/"),
-        UiStep("bind:tenant", "bind", str(blueprint.get("product_id") or "")),
+        UiStep(BIND_STEP, "bind", str(blueprint.get("product_name") or "").strip()),
         UiStep("attach:pdf", "attach_pdf", "fixture.pdf"),
         UiStep("attach:xlsx", "attach_xlsx", "fixture.xlsx"),
         UiStep("parsed:status", "parsed", "fixture.pdf"),
@@ -266,6 +279,9 @@ def _split_plan(
     run: List[UiStep] = []
     skip: List[UiStep] = []
     for step in _candidate_steps(blueprint):
+        if step.kind in _NEEDS_TARGET and not step.target:
+            skip.append(step)
+            continue
         document_kind = step.kind in _KIND_FILE_TYPE or step.kind == "cited_answer"
         if allowed is not None and document_kind:
             (run if step.kind in allowed else skip).append(step)
@@ -287,6 +303,7 @@ def _not_applicable_row(step: UiStep) -> Dict[str, Any]:
         "target": step.target,
         "applicable": False,
         "status": NOT_APPLICABLE,
+        "why": _NEEDS_TARGET[step.kind] if step.kind in _NEEDS_TARGET and not step.target else NOT_IN_BRIEF,
     }
 
 
@@ -461,7 +478,10 @@ KIND_JS: Dict[str, str] = {
     "load": _PAGE_OK,
     "screen": _PAGE_OK,
     "route": "const r = await call(request, 'GET', s.target); expect(r.status()).toBe(200);",
-    "bind": "await expect(page.getByText(new RegExp(s.target.replace(/[-_]/g, '.'), 'i')).first()).toBeVisible();",
+    "bind": (
+        "const name = s.target.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\$&').replace(/\\s+/g, '\\\\s+');\n"
+        "await expect(page.getByText(new RegExp(name, 'i')).first()).toBeVisible();"
+    ),
     "attach_pdf": (
         "await page.getByRole('button', { name: '+' }).first().click();\n"
         "await page.locator('input[type=file]').first().setInputFiles(process.env.GRADE_FIXTURES + '/' + s.target);"
@@ -486,12 +506,16 @@ KIND_EXPECTS: Dict[str, str] = {
     "load": "GET {target} answers 200, and the page settles with no console error",
     "screen": "GET {target} answers 200, and the page settles with no console error",
     "route": "GET {target} with the grading bearer answers 200",
-    "bind": "the first page shows the text {target} (case-insensitive; - and _ match any character)",
+    "bind": "the first page shows the product name '{target}' as text a user can read (case-insensitive; any run of spaces matches)",
     "attach_pdf": "the first page has a '+' button that opens a file input, and the file {target} is attached through it",
     "attach_xlsx": "the first page has a '+' button that opens a file input, and the file {target} is attached through it",
     "parsed": "after the upload the page shows the word 'parsed' within 60 s",
     "cited_answer": "a question typed in the first text box and sent with Enter is answered with a citation ([1], 'source' or 'citation') and a number within 90 s",
-    "honest_error": "POST {target} with a JSON body that is not an object answers 422 or 503, never 200",
+    "honest_error": (
+        "POST {target} with a JSON body that is not an object answers "
+        + " or ".join(str(code) for code in HONEST_ERROR_STATUSES)
+        + ", never 200"
+    ),
 }
 
 #: How much of a step's recorded failure text a finding keeps.
@@ -542,6 +566,26 @@ def report_failures(report: Mapping[str, Any], secret: str = "") -> Dict[str, st
     for s in report.get("suites") or []:
         walk(s)
     return seen
+
+
+#: The head of the writer's UI CHECKS section.
+WRITER_PLAN_HEAD = "UI CHECKS -- after your pass the grader opens the product in a real browser"
+
+
+def plan_for_writer(blueprint: Mapping[str, Any], brief: Any = _UNSET) -> str:
+    """The UI plan the grader will run, in words, for the writer's prompt:
+    each planned step with the sentence it is graded by, then each step not
+    planned with why. Empty when the brief cannot be read (no step runs)."""
+    run, skip, block = _split_plan(_as_mapping(blueprint), brief)
+    if block or not (run or skip):
+        return ""
+    lines = [
+        WRITER_PLAN_HEAD,
+        "and runs these steps, each graded exactly as written here:",
+    ]
+    lines += [f"- {step.name}: {expectation(step)}" for step in run]
+    lines += [f"- {row['name']}: not planned: {row['why']}" for row in map(_not_applicable_row, skip)]
+    return "\n".join(lines) + "\n\n"
 
 
 def step_evidence(row: Mapping[str, Any]) -> str:
