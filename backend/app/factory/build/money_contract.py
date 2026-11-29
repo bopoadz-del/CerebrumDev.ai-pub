@@ -159,6 +159,13 @@ def money_prompt_section() -> str:
         f"{RATE_ENV_PREFIX}<NAME>) first, then the declared record, with no "
         "default value. List every such setting your code needs in README.md as "
         "a value the operator must set before use.",
+        "- A money value the BRIEF does not give (a tax, a fee, a commission, a "
+        "default price, a threshold in money) is never assumed, typed in or "
+        "defaulted, whatever is usual for the country or the trade. Read it from "
+        f"{MONEY_SETTINGS_MODULE}; when it is not set the accessor raises "
+        "MoneySettingMissing. Let that stop the request: it fails closed (HTTP "
+        "503 naming the missing setting), and never answers with a figure. Do "
+        "not catch it to substitute a value.",
     ]
     lines.extend(f"- {r.rule}" for r in MONEY_RULES)
     return "\n".join(lines) + "\n"

@@ -17,6 +17,21 @@ from app.factory.build.acceptance_floor import (
 )
 
 #: Version log.
+#: v19 -- THE UI TEST IS NAMED, THE HANDLERS ARE SHARED OUT, MONEY FAILS CLOSED.
+#:   Build 1 of 29 Nov (sess_f328b8e6fe0d4d3e, 22 capabilities) lost its first
+#:   94-minute round to ui_not_wired_end_to_end and its second to
+#:   money_assumed_without_a_brief. Three things in this prompt let it:
+#:   (a) TESTER stamps tests/test_ui_operator_flow.py so the agent can see a
+#:   UI failure in-pass, on the assumption that the prompt tells it to run
+#:   ``pytest -m "not pilot"``; DEPTH has since told it NOT to run that
+#:   suite, so nothing told it to run the UI test at all. The file is now
+#:   named and run alone before yielding, and the UI is wired after the
+#:   routes it calls exist. (b) Seven specialists ran at once, 83 to 88
+#:   minutes each: the fan-out is one agent per hat, so every capability
+#:   handler was written by the one BACKEND agent, one after another. BACKEND
+#:   now shares the capabilities out across agents, within the same budget.
+#:   (c) The MONEY section said where a value comes from and not what to do
+#:   when the brief gives none; money_contract's section now says it.
 #: v17 -- SOURCE OF RECORD + REQUIREMENTS COVERAGE. The grader returned
 #:   NOT_CERTIFIED on contract_and_boq_source_of_record and
 #:   claim_review_and_dispute_resolution: the writer only ever received
@@ -129,7 +144,7 @@ from app.factory.build.acceptance_floor import (
 #:   full INFRA/BACKEND/DEVOPS/FRONTEND/SECURITY rebuild). REWORK FINDINGS
 #:   now renders the work list (grader / gate findings) when one is set, and
 #:   states the checkout is not a blank slate.
-PROMPT_VERSION = "writer_worker_prompt.v18"
+PROMPT_VERSION = "writer_worker_prompt.v19"
 
 _TEMPLATE = """You are the WRITER role of the CerebrumDev factory, manufacturing a
 governed platform. Work headless in this checkout. Produce real, runnable
@@ -279,6 +294,17 @@ UI (a pilot is deployed and tested, so what it serves must work):
   route (a route for a capability that is not in this product, like /v1/x or
   /v1/foo) -- the ui_end_to_end gate fails it, so replace it with a real
   capability route before you yield.
+- WIRING: every control you ship in frontend/ (a form that submits, a button
+  that acts, a table or panel that loads) calls a real capability route of
+  this product, sends the fields that route takes and shows what it answers.
+  Nothing is left unconnected and nothing is shown from a constant. Wire the
+  UI AFTER the capability routes it calls exist: a screen written against a
+  route that is not there yet is the unwired UI the gate sends back.
+- RUN THE UI TEST BEFORE YOU YIELD: ``python -m pytest
+  tests/test_ui_operator_flow.py -q`` from this checkout root. The Factory
+  stamped that file for you; it asserts exactly what the ui_end_to_end gate
+  treats as fatal, so red there is the gate's refusal one round early. Do not
+  yield while it is red.
 - The formulas you ship are reachable from it: a capability the UI drives uses
   app/formulas.
 - An answer the UI asks for carries its authority label, so an operator can
@@ -292,7 +318,10 @@ UI (a pilot is deployed and tested, so what it serves must work):
   and the targeted tests for the files YOU changed -- nothing else. Do NOT run
   the code-phase suite (``python -m pytest -m "not pilot" -q``) or TESTER's
   product suites: those are the gates' own checks and they run after your
-  pass; re-running them here is what times you out. Fix what the self-check
+  pass; re-running them here is what times you out. The one exception is
+  the UI test named in the UI section (``tests/test_ui_operator_flow.py``):
+  run that file alone, after the self-check, every time you change the UI or
+  a route it calls. Fix what the self-check
   reports and run it again. Then exercise each capability the way the harness
   will: POST a record, GET it back, confirm it persisted for the caller's
   tenant. A failure you find is a failure you fix; a failure you leave costs a
@@ -351,7 +380,16 @@ previous agent left. Name the specialist in your progress log
   import, so a missing variable fails at boot with its own name in the
   message, not at 3am inside a request.
 - BACKEND: capabilities, persistence, tenancy, the domain decisions the
-  brief asked for. This is the pass DEPTH above is written about.
+  brief asked for. This is the pass DEPTH above is written about. It is
+  also the largest by far, and one agent writing every capability in turn is
+  what makes a pass slow. Where a CONCURRENCY limit is stated for you below,
+  SHARE THE CAPABILITIES OUT: give each BACKEND agent its own set of
+  capabilities (a capability's handler under app/actions/ and its tests
+  belong to exactly one agent), and keep for yourself the files they all
+  touch (the entity schema, app/formulas.py, the definition rows) so two
+  agents never write the same file. Name the set in the progress log
+  (``STEP n [BACKEND 2 of 4: <capability ids>]: ...``). Where no limit is
+  stated for you, start no agents: write the capabilities yourself.
 - FRONTEND: the console shell at app/static/index.html is the Factory's and
   is already present when you start -- it reads /v1/capabilities at load and
   builds a route per declared capability, so it drives whatever the product
@@ -373,7 +411,10 @@ That number is this instance's agent-child budget, not a style preference —
 exceeding it spends memory the factory has already admitted other builds
 against, and taking the box down mid-build costs those customers their
 builds as well as your pass. Within that budget, parallelise freely:
-INFRA, BACKEND and FRONTEND touch mostly separate trees.
+INFRA and BACKEND touch mostly separate trees, and the BACKEND agents each
+hold their own capabilities. Spend the budget there first: with N slots,
+INFRA takes one and the BACKEND sets take the rest. FRONTEND wires screens
+to routes, so it starts when the routes it calls exist, not before.
 Two orderings are not negotiable whatever the budget allows: DEVOPS
 packages what the other three wrote, and SECURITY reviews it. Both need a
 tree that has stopped moving, so run them last and in that order. You have
