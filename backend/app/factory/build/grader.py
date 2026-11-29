@@ -101,12 +101,12 @@ _STRUCTURED_FIELDS = ("client", "project")
 _RENDER_EXCLUDED_DIRS = ("__pycache__", ".venv", "node_modules", ".git")
 
 #: Non-Python files rendered from the product's ``app/`` and ``frontend/``
-#: trees. ``.jsonl`` is among them because the Factory has the writer record
-#: each formula it authored, with its cited source, as JSON lines
-#: (``formula_resolution.WRITER_DEFINITIONS_REL``). For a capability with no
-#: kernel or Store formula, that row is the only source a number can be
-#: grounded in, so Layer 2's grounding question must be able to see it.
-_RENDER_TEXT_SUFFIXES = (".ts", ".tsx", ".js", ".jsx", ".css", ".html", ".json", ".jsonl", ".md")
+#: trees. ``.jsonl`` is not among them: the only JSON-lines files rendered
+#: are the writer's source records (``formula_resolution.SOURCE_RECORD_RELS``),
+#: admitted by exact path. Any other ``.jsonl`` is data, and a large data file
+#: whose path names a capability would otherwise join that capability's lead
+#: and push its handler out of the call.
+_RENDER_TEXT_SUFFIXES = (".ts", ".tsx", ".js", ".jsx", ".css", ".html", ".json", ".md")
 
 #: Document-shaped tokens (a basename with a document extension) in the
 #: brief. Exact-token membership against this closed vocabulary is a contract
@@ -359,7 +359,8 @@ def render_product(workspace: Path | str, first: Sequence[str] = ()) -> Rendered
         if set(rel_parts) & set(_RENDER_EXCLUDED_DIRS):
             continue
         top = rel_parts[0] if len(rel_parts) > 1 else ""
-        if py.suffix != ".py" and not (
+        rel = py.relative_to(root).as_posix()
+        if py.suffix != ".py" and rel not in SOURCE_RECORD_RELS and not (
             top in ("app", "frontend") and py.suffix in _RENDER_TEXT_SUFFIXES
         ):
             continue
@@ -367,7 +368,6 @@ def render_product(workspace: Path | str, first: Sequence[str] = ()) -> Rendered
             text = py.read_text("utf-8", "replace")
         except OSError:
             continue
-        rel = py.relative_to(root).as_posix()
         if py not in lead_set and py not in whole_set and len(text) > _FILE_CHARS:
             text = text[:_FILE_CHARS] + "\n# ... truncated by the grader\n"
         block = f"## file: {rel}\n{text}\n"

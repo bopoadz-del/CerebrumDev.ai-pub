@@ -7,8 +7,9 @@ that row is the only thing a number can be grounded in. The render Layer 2
 reads used to skip ``.jsonl``, so the grader was asked "is every number
 grounded in a kernel computation or a cited source?" without being shown the
 citations. These tests pin that the rows are rendered, that the grounding
-question's own call carries them, and that the widening reaches no file
-outside the product's ``app/`` and ``frontend/`` trees.
+question's own call carries them, and that the widening reaches no other
+file: the source records are admitted by exact path, and any other
+``.jsonl`` stays unrendered, so a data file cannot join a capability's lead.
 """
 
 from __future__ import annotations
@@ -36,10 +37,10 @@ def _row(fid: str, source: str) -> str:
     ("rel", "fid", "source"),
     [
         ("app/formulas/writer_definitions.jsonl", "tank_volume", "Handbook of Tanks, 3rd ed., table 4"),
-        ("frontend/data/rates.jsonl", "daily_rate", "Regional tariff notice 2025-11"),
+        ("app/formulas/writer_definitions.jsonl", "daily_rate", "Regional tariff notice 2025-11"),
     ],
 )
-def test_a_jsonl_file_in_the_product_tree_is_rendered_whole(tmp_path, rel, fid, source):
+def test_the_source_record_is_rendered_whole(tmp_path, rel, fid, source):
     _write(tmp_path, "app/main.py", "X = 1\n")
     _write(tmp_path, rel, _row(fid, source))
     view = grader.render_product(tmp_path)
@@ -55,6 +56,8 @@ def test_a_jsonl_file_in_the_product_tree_is_rendered_whole(tmp_path, rel, fid, 
         ".factory/writer_formula_findings.jsonl",  # the Factory's own record
         "app/formulas/writer_definitions.csv",  # a suffix the render does not read
         "app/node_modules/pkg/rows.jsonl",  # an excluded scaffold directory
+        "frontend/data/rates.jsonl",  # a .jsonl that is not a source record
+        "app/data/tank_volume_table.jsonl",  # nor is a data file in app/
     ],
 )
 def test_a_cited_row_outside_the_rendered_set_is_not_shown(tmp_path, rel):
@@ -141,26 +144,43 @@ def test_every_cited_row_of_a_long_source_record_reaches_every_call(tmp_path, n)
 @pytest.mark.parametrize(
     "rel", ["frontend/data/rates.jsonl", "app/formulas/new_domain_candidates.jsonl"]
 )
-def test_a_long_jsonl_that_is_not_a_source_record_is_still_cut(tmp_path, rel):
-    """The whole-render is for the source records only: any other long
-    .jsonl keeps the per-file cap and its marker."""
-    text = _rows(60)
+def test_a_jsonl_that_is_not_a_source_record_is_not_rendered_anywhere(tmp_path, rel):
+    """Only the source records are rendered among .jsonl files: any other
+    is shown neither in the plain render nor in a call whose lead its path
+    names, and withholds nothing."""
     _write(tmp_path, "app/main.py", "X = 1\n")
-    _write(tmp_path, rel, text)
-    view = grader.render_product(tmp_path)
-    assert view.files[rel].endswith(_MARK + "\n")
-    assert "Cited work 59" not in view.files[rel]
-    assert view.withheld == ()
+    _write(tmp_path, rel, _rows(60))
+    stem = Path(rel).stem
+    for view in (grader.render_product(tmp_path), grader.render_product(tmp_path, first=[stem])):
+        assert rel not in view.files and f"## file: {rel}" not in view
+        assert "Cited work" not in view and view.withheld == ()
+        assert "app/main.py" in view.files
 
 
-@pytest.mark.parametrize("rel", [_SOURCES_REL, "frontend/data/rates.jsonl"])
-def test_a_short_jsonl_is_rendered_verbatim_with_no_marker(tmp_path, rel):
-    text = _rows(3)
+@pytest.mark.parametrize("n", [3, 7])
+def test_a_short_source_record_is_rendered_verbatim_with_no_marker(tmp_path, n):
+    text = _rows(n)
     _write(tmp_path, "app/main.py", "X = 1\n")
-    _write(tmp_path, rel, text)
+    _write(tmp_path, _SOURCES_REL, text)
     view = grader.render_product(tmp_path)
-    assert view.files[rel] == text
+    assert view.files[_SOURCES_REL] == text
     assert _MARK not in view
+
+
+@pytest.mark.parametrize("cap", ["rate_calc", "tank_volume"])
+def test_a_capability_named_data_jsonl_never_pushes_the_handler_out_of_its_call(tmp_path, cap):
+    """A 58,000-char data file ``app/data/<cap>_table.jsonl`` beside the
+    handler ``app/<cap>.py``: the capability's own call carries the handler
+    and not the data file, and nothing is withheld or left unasked."""
+    _write(tmp_path, f"app/{cap}.py", f"def {cap}(a, b):\n    return a * b  # HANDLER_{cap}\n")
+    _write(tmp_path, f"app/data/{cap}_table.jsonl", "#" * 58_000 + "\n")
+    view = grader.render_product(tmp_path, first=[cap])
+    assert list(view.files) == [f"app/{cap}.py"] and view.withheld == ()
+    out, sent = _sent_by(tmp_path, {"capabilities": [{"id": cap, "description": "compute"}], "ui_modules": []})
+    own = [b for b in sent if any(cap in q["text"] for q in b["questions"])]
+    assert own and all(f"HANDLER_{cap}" in b["rendered_product"] for b in own)
+    assert all(f"{cap}_table.jsonl" not in b["rendered_product"] for b in sent)
+    assert out["unasked"] == [] and out["ran"] is True
 
 
 @pytest.mark.parametrize("n", [700, 1000])
