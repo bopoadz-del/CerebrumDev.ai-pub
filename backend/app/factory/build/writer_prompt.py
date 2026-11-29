@@ -36,7 +36,8 @@ from app.factory.build.acceptance_floor import (
 #:   when the brief gives none; money_contract's section now says it.
 #:   (d) "You have agents -- use them" never said how: an agent starts with
 #:   none of this prompt, so the section now says what its brief must carry
-#:   and that a round's agents are started together.
+#:   and that a round's agents are started together, in the background,
+#:   while the writer does its own work (owner, 29 Nov: no waiting, no idle).
 #: v17 -- SOURCE OF RECORD + REQUIREMENTS COVERAGE. The grader returned
 #:   NOT_CERTIFIED on contract_and_boq_source_of_record and
 #:   claim_review_and_dispute_resolution: the writer only ever received
@@ -302,9 +303,11 @@ UI (a pilot is deployed and tested, so what it serves must work):
 - WIRING: every control you ship in frontend/ (a form that submits, a button
   that acts, a table or panel that loads) calls a real capability route of
   this product, sends the fields that route takes and shows what it answers.
-  Nothing is left unconnected and nothing is shown from a constant. Wire the
-  UI AFTER the capability routes it calls exist: a screen written against a
-  route that is not there yet is the unwired UI the gate sends back.
+  Nothing is left unconnected and nothing is shown from a constant. Wire
+  each screen to the route of the capability it is for (the routes come
+  from the BRIEF's capability ids, so they are known before the handlers
+  are written); a screen left pointing at a route this product does not
+  ship is the unwired UI the gate sends back.
 - RUN THE UI CHECK BEFORE YOU YIELD. The ui_end_to_end gate boots your
   product and reads the UI it serves: every route that UI calls must be a
   real capability route of this product and must answer, and the UI must
@@ -424,8 +427,8 @@ against, and taking the box down mid-build costs those customers their
 builds as well as your pass. Within that budget, parallelise freely:
 INFRA and BACKEND touch mostly separate trees, and the BACKEND agents each
 hold their own capabilities. Spend the budget there first: with N slots,
-INFRA takes one and the BACKEND sets take the rest. FRONTEND wires screens
-to routes, so it starts when the routes it calls exist, not before.
+INFRA takes one and the BACKEND sets take the rest. The UI wiring and the
+integration are yours: do them while the agents run, not after.
 Two orderings are not negotiable whatever the budget allows: DEVOPS
 packages what the other three wrote, and SECURITY reviews it. Both need a
 tree that has stopped moving, so run them last and in that order. You have
@@ -433,9 +436,23 @@ the wall — use the time the parallelism buys you to go deeper, not to
 finish early.
 BRIEFING AN AGENT (an agent you start sees none of this prompt and none of
 your work so far -- only what you hand it):
-- Start every agent of a round in the same step, then wait for them
-  together. Starting one, waiting for it and then starting the next is the
-  serial pass with extra steps.
+- Start every agent of a round in the same step and in the background. Do
+  not use a call that returns only when the agent has finished, and do not
+  start one, wait for it and then start the next: that is the serial pass
+  with extra steps.
+- DO NOT WAIT AND DO NOT SIT IDLE. The moment the agents are started, do
+  your own work: the files they all touch, the UI wiring and the
+  integration between capabilities. The routes are fixed by the BRIEF's
+  capability ids before a single handler exists, so the UI can be wired to
+  them while the handlers are being written. A pass in which you started
+  agents and then did nothing until they returned is a wasted wall.
+- Have each agent write one line to docs/writer_progress.log when it is
+  done (``STEP n [<its name>] DONE: <files written>``). You do not poll and
+  you do not loop: when your own work is finished, read that file once. For
+  an agent that has not reported, go on with useful work of your own (the
+  self-check, the UI check, reading what the finished agents wrote) and read
+  the file again after it. You do not yield until every agent you started
+  has reported: their work is part of your pass.
 - Hand each one a brief it can finish alone: its hat, or its capability
   ids; the files it owns and the files it must not touch (yours, the other
   agents', and every Factory-owned file listed above); the contracts it
