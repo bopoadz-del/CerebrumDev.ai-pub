@@ -24,9 +24,11 @@ from app.factory.build.acceptance_floor import (
 #:   (a) TESTER stamps tests/test_ui_operator_flow.py so the agent can see a
 #:   UI failure in-pass, on the assumption that the prompt tells it to run
 #:   ``pytest -m "not pilot"``; DEPTH has since told it NOT to run that
-#:   suite, so nothing told it to run the UI test at all. The file is now
-#:   named and run alone before yielding, and the UI is wired after the
-#:   routes it calls exist. (b) Seven specialists ran at once, 83 to 88
+#:   suite, so nothing told it to run the UI test at all; and TESTER runs
+#:   AFTER the writer, so on a first pass the file is not in the checkout
+#:   (build 1's tree never had it). The writer is now told to make the
+#:   gate's check by hand every pass, and to run the file when it is there;
+#:   the UI is wired after the routes it calls exist. (b) Seven specialists ran at once, 83 to 88
 #:   minutes each: the fan-out is one agent per hat, so every capability
 #:   handler was written by the one BACKEND agent, one after another. BACKEND
 #:   now shares the capabilities out across agents, within the same budget.
@@ -303,11 +305,17 @@ UI (a pilot is deployed and tested, so what it serves must work):
   Nothing is left unconnected and nothing is shown from a constant. Wire the
   UI AFTER the capability routes it calls exist: a screen written against a
   route that is not there yet is the unwired UI the gate sends back.
-- RUN THE UI TEST BEFORE YOU YIELD: ``python -m pytest
-  tests/test_ui_operator_flow.py -q`` from this checkout root. The Factory
-  stamped that file for you; it asserts exactly what the ui_end_to_end gate
-  treats as fatal, so red there is the gate's refusal one round early. Do not
-  yield while it is red.
+- RUN THE UI CHECK BEFORE YOU YIELD. The ui_end_to_end gate boots your
+  product and reads the UI it serves: every route that UI calls must be a
+  real capability route of this product and must answer, and the UI must
+  drive at least two capabilities. Check exactly that yourself, every pass:
+  boot the app, list every route your UI's code calls, call each one, and fix
+  any that is missing, a placeholder or unanswered. When
+  ``tests/test_ui_operator_flow.py`` is in your checkout, run it as well
+  (``python -m pytest tests/test_ui_operator_flow.py -q``): the Factory
+  stamps it once TESTER has run, so it is there on a rework round and not on
+  a first pass, and it asserts exactly what the gate treats as fatal. Do not
+  yield while either is red: red here is the gate's refusal one round early.
 - The formulas you ship are reachable from it: a capability the UI drives uses
   app/formulas.
 - An answer the UI asks for carries its authority label, so an operator can
@@ -322,9 +330,9 @@ UI (a pilot is deployed and tested, so what it serves must work):
   the code-phase suite (``python -m pytest -m "not pilot" -q``) or TESTER's
   product suites: those are the gates' own checks and they run after your
   pass; re-running them here is what times you out. The one exception is
-  the UI test named in the UI section (``tests/test_ui_operator_flow.py``):
-  run that file alone, after the self-check, every time you change the UI or
-  a route it calls. Fix what the self-check
+  the UI test named in the UI section (``tests/test_ui_operator_flow.py``,
+  when it is in your checkout): run that file alone, after the self-check,
+  every time you change the UI or a route it calls. Fix what the self-check
   reports and run it again. Then exercise each capability the way the harness
   will: POST a record, GET it back, confirm it persisted for the caller's
   tenant. A failure you find is a failure you fix; a failure you leave costs a
