@@ -126,10 +126,11 @@ def test_the_cli_writes_nothing_when_unchanged(tmp_path, capsys):
     assert "unchanged" in capsys.readouterr().out
 
 
-def test_the_repo_declares_two_vcpu_four_gb_and_the_2c4g_profile():
+def test_the_repo_declares_eight_vcpu_thirty_two_gb_and_the_8c32g_profile():
+    # Owner decision 29 Nov 2026 (was 2 vCPU / 4 GB, profile 2c-4g, since 8 Oct).
     declared = json.loads(DECLARED.read_text(encoding="utf-8"))
-    assert (declared["cpu"], declared["memory"]) == ("2048", "4096")
-    assert declared["environment"]["FACTORY_WORKER_PROFILE"] == "2c-4g"
+    assert (declared["cpu"], declared["memory"]) == ("8192", "32768")
+    assert declared["environment"]["FACTORY_WORKER_PROFILE"] == "8c-32g"
     # The writer's DeepSeek SSE stream fails over HTTP/2 on the worker network;
     # force HTTP/1.1 so a live pilot is not failed by a network-layer error.
     assert declared["environment"]["CODEWHALE_FORCE_HTTP1"] == "1"
