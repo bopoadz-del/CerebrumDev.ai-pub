@@ -96,6 +96,7 @@ def layer2_questions(blueprint: Mapping[str, Any]) -> List[Dict[str, str]]:
     out.append({
         "capability": "",
         "about": "",
+        "reads_sources": True,
         "text": "Is every number the product shows grounded in a kernel computation or a cited source?",
     })
     for n, q in enumerate(out, 1):
@@ -128,17 +129,25 @@ def _collect(
     return clean, [q["text"] for q in questions if q["id"] not in seen]
 
 
-def unanswerable(view: Any, about: str) -> bool:
-    """FG-6: a question about ``about`` is not answerable from ``view`` when
-    the view carries the files it shows (``grader.RenderedProduct.files``)
-    and none of them has that name in its path or its text. The grader
-    cannot judge what it was not shown, so the question is not asked. A
-    view that does not say what it shows (a fixed render) and a question
-    about nothing in particular are always asked."""
+def unanswerable(view: Any, about: str, reads_sources: bool = False) -> str:
+    """FG-6: why a question about ``about`` is not answerable from ``view``
+    ("" when it is). It is not when the view carries the files it shows
+    (``grader.RenderedProduct.files``) and none of them has that name in its
+    path or its text, or when the question reads the writer's sources and
+    files (``reads_sources``) and the view lists any of them as withheld
+    (``grader.RenderedProduct.withheld``: in the tree, not shown whole). The
+    grader cannot judge what it was not shown, so the question is not asked.
+    A view that does not say what it shows (a fixed render) and a question
+    about nothing in particular are otherwise always asked."""
+    withheld = getattr(view, "withheld", None) or {}
+    if reads_sources and withheld:
+        return "files it reads not shown whole: " + ", ".join(f"{p} ({why})" for p, why in withheld.items())
     files = getattr(view, "files", None)
     if not about or files is None:
-        return False
-    return not any(about in rel or about in text for rel, text in files.items())
+        return ""
+    if any(about in rel or about in text for rel, text in files.items()):
+        return ""
+    return f"no rendered file is about '{about}'"
 
 
 def run_layer2(
@@ -175,8 +184,10 @@ def run_layer2(
         view = dict(inputs)
         if render is not None and about:
             view["rendered_product"] = render([about])
-        if unanswerable(view.get("rendered_product"), about):
-            unasked += [f"layer 2 not asked (no rendered file is about '{about}'): {q['text']}" for q in group]
+        why = {q["id"]: unanswerable(view.get("rendered_product"), about, bool(q.get("reads_sources"))) for q in group}
+        unasked += [f"layer 2 not asked ({why[q['id']]}): {q['text']}" for q in group if why[q["id"]]]
+        group = [q for q in group if not why[q["id"]]]
+        if not group:
             continue
         try:
             parsed = json.loads(_strip_fences(complete(layer2_messages(view, group))))
