@@ -134,3 +134,73 @@ def test_a_different_failure_on_a_new_port_is_not_marked_unchanged(tmp_path, bp,
     handed, unchanged = runner_mod.mark_unchanged(second, first)
     assert unchanged == []
     assert handed == second
+
+
+# --- the address in its other forms -------------------------------------------
+
+@pytest.mark.parametrize("text, base, want", [
+    # a refused API request names the host:port bare, with no scheme
+    ("apiRequestContext.fetch: connect ECONNREFUSED 127.0.0.1:51734 Call log: GET /api/x",
+     "http://127.0.0.1:51734", "apiRequestContext.fetch: connect ECONNREFUSED  Call log: GET /api/x"),
+    ("connect ECONNREFUSED 127.0.0.1:6021", "http://127.0.0.1:6021/", "connect ECONNREFUSED "),
+    # another scheme leads the same host:port
+    ("WebSocket ws://127.0.0.1:51734/live failed", "http://127.0.0.1:51734", "WebSocket ws:///live failed"),
+    ("wss://127.0.0.1:6021 closed", "http://127.0.0.1:6021", "wss:// closed"),
+    # a redirect carries the whole address percent-encoded
+    ("at /login?next=http%3A%2F%2F127.0.0.1%3A51734%2Fdash", "http://127.0.0.1:51734", "at /login?next=%2Fdash"),
+    ("back=http%3A%2F%2F127.0.0.1%3A6021 end", "http://127.0.0.1:6021", "back=%2F end"),
+    # and the host:port alone percent-encoded
+    ("host=127.0.0.1%3A6021&x=1", "http://127.0.0.1:6021", "host=&x=1"),
+])
+def test_every_form_of_the_graders_address_is_taken_out(text, base, want):
+    assert ug.drop_origin(text, base) == want
+
+
+@pytest.mark.parametrize("text, base", [
+    # a longer port in each form is a different address
+    ("connect ECONNREFUSED 127.0.0.1:517349", "http://127.0.0.1:51734"),
+    ("ws://127.0.0.1:60211/live", "http://127.0.0.1:6021"),
+    ("next=http%3A%2F%2F127.0.0.1%3A60211%2Fdash", "http://127.0.0.1:6021"),
+    ("host=127.0.0.1%3A60211", "http://127.0.0.1:6021"),
+    # the same port on another host is not the grader's
+    ("connect ECONNREFUSED 10.0.0.9:6021", "http://127.0.0.1:6021"),
+])
+def test_another_address_in_any_form_is_kept(text, base):
+    assert ug.drop_origin(text, base) == text
+
+
+@pytest.mark.parametrize("bp, ports", [(BPS[0], (51734, 51802)), (BPS[1], (6021, 60211))])
+def test_a_refused_request_on_a_new_port_is_marked_unchanged(tmp_path, bp, ports):
+    def say(url):
+        hostport = url.split("://", 1)[1]
+        return f"apiRequestContext.fetch: connect ECONNREFUSED {hostport}\nCall log:\n  - GET {url}/api/x"
+
+    first = _round(bp, tmp_path / "r1", f"http://127.0.0.1:{ports[0]}", say)
+    second = _round(bp, tmp_path / "r2", f"http://127.0.0.1:{ports[1]}", say)
+    assert first and first == second
+    assert all(str(p) not in first[0] for p in ports)
+    handed, unchanged = runner_mod.mark_unchanged(second, first)
+    assert unchanged == second
+    assert handed[0].endswith(runner_mod.UNCHANGED_NOTE)
+
+
+# --- the bearer is redacted before the address is taken out --------------------
+
+@pytest.mark.parametrize("secret, port", [("abcdh", 51734), ("q9-zh", 6021)])
+def test_a_bearer_against_the_address_is_redacted_whole(secret, port):
+    # The bearer's tail runs into the address with no separator: taking the
+    # address out first would cut the bearer and leave its head unredacted.
+    base = f"http://127.0.0.1:{port}"
+    got = ug.report_failures(_report({"load:/": _failed(f"tok={secret}ttp://127.0.0.1:{port}/x")}), secret, base)
+    assert secret[:-1] not in got["load:/"]
+    assert got["load:/"].startswith(f"tok={ug.REDACTED}")
+
+
+@pytest.mark.parametrize("secret, port", [("ab", 51734), ("kz", 6021)])
+def test_a_bearer_joined_by_taking_the_address_out_is_redacted(secret, port):
+    # The two halves of the bearer sit either side of the address; taking
+    # the address out joins them, and the joined bearer is redacted too.
+    base = f"http://127.0.0.1:{port}"
+    text = f"x {secret[0]}127.0.0.1:{port}{secret[1]} y"
+    got = ug.report_failures(_report({"load:/": _failed(text)}), secret, base)
+    assert got == {"load:/": f"x {ug.REDACTED} y"}

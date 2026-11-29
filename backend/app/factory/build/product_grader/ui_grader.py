@@ -39,6 +39,7 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Tuple
+from urllib.parse import quote, urlsplit
 
 from app.factory.build.authority import capability_route
 from app.factory.build.image_sufficiency import GATE_RUN_ENV, GATE_TOKEN_VAR
@@ -479,32 +480,50 @@ def _result_error(result: Mapping[str, Any]) -> str:
     return ""
 
 
-def drop_origin(text: str, base_url: str) -> str:
-    """``text`` with each copy of the grader's own ``base_url`` reduced to
-    the path after it (``/`` when nothing follows). The grading boot takes a
-    fresh port every round, so a failure that quotes the address would never
-    read the same twice. A copy followed by a digit is a different port and
-    is kept as written. Unchanged when ``base_url`` is empty."""
-    base = str(base_url or "").rstrip("/")
-    if not base:
-        return text
-    pieces = text.split(base)
+def _reduce_copies(text: str, copy: str, root: str) -> str:
+    """``text`` with each ``copy`` reduced to what follows it, led by
+    ``root`` when what follows does not already start with it. A copy
+    followed by a digit is a different port and is kept as written."""
+    pieces = text.split(copy)
     out = pieces[0]
     for piece in pieces[1:]:
         if piece[:1].isdigit():
-            out += base + piece
-        elif piece.startswith("/"):
+            out += copy + piece
+        elif piece.startswith(root):
             out += piece
         else:
-            out += "/" + piece
+            out += root + piece
+    return out
+
+
+def drop_origin(text: str, base_url: str) -> str:
+    """``text`` with the grader's own ``base_url`` taken out of it. The
+    grading boot takes a fresh port every round, so a failure that quotes
+    the address would never read the same twice. The whole address, and its
+    percent-encoded copy as a redirect carries it, becomes the path after it
+    (``/`` when nothing follows); the host:port left over after that (a
+    refused connection names it bare, another scheme such as ``ws://`` leads
+    it) is dropped. A copy followed by a digit is a different port and is
+    kept as written. Unchanged when ``base_url`` is empty."""
+    base = str(base_url or "").rstrip("/")
+    if not base:
+        return text
+    out = _reduce_copies(text, base, "/")
+    out = _reduce_copies(out, quote(base, safe=""), quote("/", safe=""))
+    host = urlsplit(base).netloc
+    if host:
+        out = _reduce_copies(out, host, "")
+        out = _reduce_copies(out, quote(host, safe=""), "")
     return out
 
 
 def report_failures(report: Mapping[str, Any], secret: str = "", base_url: str = "") -> Dict[str, str]:
     """Every test title in a Playwright JSON report whose results recorded a
-    failure -> the first such failure text: colour codes dropped, the
-    grader's own ``base_url`` reduced to its path (:func:`drop_origin`),
-    whitespace collapsed, ``secret`` redacted, cut to ``FAILURE_CHARS``."""
+    failure -> the first such failure text: colour codes dropped, ``secret``
+    redacted, the grader's own ``base_url`` taken out (:func:`drop_origin`),
+    ``secret`` redacted again (taking the address out can join two pieces),
+    whitespace collapsed, cut to ``FAILURE_CHARS``. The secret goes first,
+    so taking the address out never cuts a bearer short of its redaction."""
     seen: Dict[str, str] = {}
     if not isinstance(report, Mapping):
         return seen
@@ -515,7 +534,8 @@ def report_failures(report: Mapping[str, Any], secret: str = "", base_url: str =
             for result in results:
                 text = _result_error(result) if isinstance(result, Mapping) else ""
                 if text:
-                    clean = " ".join(redact(drop_origin(_ANSI.sub("", text), base_url), secret).split())
+                    bare = drop_origin(redact(_ANSI.sub("", text), secret), base_url)
+                    clean = " ".join(redact(bare, secret).split())
                     seen[str(spec.get("title"))] = clean[:FAILURE_CHARS]
                     break
         for child in suite.get("suites") or []:
