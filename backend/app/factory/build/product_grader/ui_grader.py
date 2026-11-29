@@ -474,6 +474,21 @@ _PAGE_OK = (
     "expect(r?.status()).toBe(200);\n"
     "await page.waitForLoadState('networkidle'); expect(errs).toEqual([]);"
 )
+#: The time one step's test has when its body declares no wait of its own
+#: (Playwright's own default, stated so every step's limit is one rule).
+STEP_TIMEOUT_MS = 30_000
+#: The longest a kind's body waits for the product to answer. One source:
+#: the body's wait, the sentence the writer is handed and the limit of the
+#: step's own test all read it, so no wait outlives the test it runs in.
+KIND_WAIT_MS: Dict[str, int] = {"parsed": 60_000, "cited_answer": 90_000}
+
+
+def step_timeout_ms(kind: str) -> int:
+    """The limit of one step's test: the time any step has, plus the longest
+    wait its kind's body declares."""
+    return STEP_TIMEOUT_MS + KIND_WAIT_MS.get(kind, 0)
+
+
 KIND_JS: Dict[str, str] = {
     "load": _PAGE_OK,
     "screen": _PAGE_OK,
@@ -486,10 +501,11 @@ KIND_JS: Dict[str, str] = {
         "await page.getByRole('button', { name: '+' }).first().click();\n"
         "await page.locator('input[type=file]').first().setInputFiles(process.env.GRADE_FIXTURES + '/' + s.target);"
     ),
-    "parsed": "await expect(page.getByText(/parsed/i).first()).toBeVisible({ timeout: 60000 });",
+    "parsed": f"await expect(page.getByText(/parsed/i).first()).toBeVisible({{ timeout: {KIND_WAIT_MS['parsed']} }});",
     "cited_answer": (
         "const box = page.getByRole('textbox').first(); await box.fill(QUESTION); await box.press('Enter');\n"
-        "await expect(page.getByText(/\\[\\d+\\]|source|citation/i).first()).toBeVisible({ timeout: 90000 });\n"
+        "await expect(page.getByText(/\\[\\d+\\]|source|citation/i).first())"
+        f".toBeVisible({{ timeout: {KIND_WAIT_MS['cited_answer']} }});\n"
         "await expect(page.getByText(/\\d/).last()).toBeVisible();"
     ),
     "honest_error": (
@@ -509,8 +525,11 @@ KIND_EXPECTS: Dict[str, str] = {
     "bind": "the first page shows the product name '{target}' as text a user can read (case-insensitive; any run of spaces matches)",
     "attach_pdf": "the first page has a '+' button that opens a file input, and the file {target} is attached through it",
     "attach_xlsx": "the first page has a '+' button that opens a file input, and the file {target} is attached through it",
-    "parsed": "after the upload the page shows the word 'parsed' within 60 s",
-    "cited_answer": "a question typed in the first text box and sent with Enter is answered with a citation ([1], 'source' or 'citation') and a number within 90 s",
+    "parsed": f"after the upload the page shows the word 'parsed' within {KIND_WAIT_MS['parsed'] // 1000} s",
+    "cited_answer": (
+        "a question typed in the first text box and sent with Enter is answered with a citation "
+        f"([1], 'source' or 'citation') and a number within {KIND_WAIT_MS['cited_answer'] // 1000} s"
+    ),
     "honest_error": (
         "POST {target} with a JSON body that is not an object answers "
         + " or ".join(str(code) for code in HONEST_ERROR_STATUSES)
@@ -617,6 +636,7 @@ def render_spec(blueprint: Mapping[str, Any], brief: Any = _UNSET) -> str:
         f"const CHAIN = {json.dumps(list(CHAIN_KINDS))};\n"
         f"const ON_PAGE = {json.dumps(list(ON_PAGE_KINDS))};\n"
         f"const QUESTION = {json.dumps(_question(blueprint, brief))};\n"
+        f"const LIMIT = {json.dumps({k: step_timeout_ms(k) for k in KIND_JS})};\n"
         + BASE_JS +
         "const errs: string[] = [];\n"
         "let page: any;\n"
@@ -634,7 +654,7 @@ def render_spec(blueprint: Mapping[str, Any], brief: Any = _UNSET) -> str:
         "test.describe('steps', () => {\n"
         "  test.beforeAll(async ({ browser }) => { page = await open(browser); });\n"
         "  for (const s of PLAN.filter((s: any) => !CHAIN.includes(s.kind))) {\n"
-        "    test(s.name, async ({ request }) => { await run(s, request); });\n"
+        "    test(s.name, async ({ request }) => { test.setTimeout(LIMIT[s.kind]); await run(s, request); });\n"
         "  }\n"
         "});\n"
         # The document chain: each step needs the page the one before left,
@@ -644,7 +664,7 @@ def render_spec(blueprint: Mapping[str, Any], brief: Any = _UNSET) -> str:
         "  test.describe.configure({ mode: 'serial' });\n"
         "  test.beforeAll(async ({ browser }) => { page = await open(browser); });\n"
         "  for (const s of PLAN.filter((s: any) => CHAIN.includes(s.kind))) {\n"
-        "    test(s.name, async ({ request }) => { await run(s, request); });\n"
+        "    test(s.name, async ({ request }) => { test.setTimeout(LIMIT[s.kind]); await run(s, request); });\n"
         "  }\n"
         "});\n"
     )

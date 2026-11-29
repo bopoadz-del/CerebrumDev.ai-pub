@@ -1402,6 +1402,24 @@ def test_an_own_errors_file_that_cannot_be_written_still_ends_the_step(tmp_path,
     assert f"Fetch.continueRequest refused for {base}/: {refusal}" in own
 
 
+@pytest.mark.parametrize("folder,flat", [("alpha\nbeta", "alpha beta"), ("gamma\r\n\tdelta", "gamma delta")])
+def test_a_write_error_over_several_lines_is_one_marked_line_whole_to_its_end(tmp_path, folder, flat):
+    """The df45f95 grade's test debt: the own-errors file cannot be written
+    and the write's own error spans lines (the path it names holds line
+    breaks). The fallback is still ONE marked line, whole to its end, and
+    the grade reads it back."""
+    token = "the-boot-token"
+    missing = tmp_path / folder / "own.txt"
+    with h.server({}, token=token) as base:
+        got = h.run_spec(ug.render_spec(BP), tmp_path, base, only_kinds=("load",), bearer=token,
+                         cdp_refuses="Invalid header value", own_path=missing, keep_stderr=True)
+    assert "__error__" not in got, got
+    own = ug.own_errors_in_output(got["__stderr__"])
+    not_written = [line for line in own if line.startswith("own-errors file not written: ")]
+    assert not_written, own
+    assert all(flat in line and "own.txt" in line.split(flat, 1)[1] for line in not_written), not_written
+
+
 @pytest.mark.parametrize("refusal,flat", [("refused\nhere", "refused here"), ("refused\r\n\there", "refused here")])
 def test_a_refusal_over_several_lines_is_one_own_error_line(tmp_path, refusal, flat):
     """A refusal whose text runs over several lines is written down as one
