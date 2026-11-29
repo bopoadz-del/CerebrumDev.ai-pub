@@ -79,6 +79,9 @@ def test_the_rounds_own_port_is_masked_wherever_it_stands_whole(text, port, want
     # no port in the text, or no port known
     ("Expected: 200 Received: 404", 6021),
     ("navigating to http://127.0.0.1:51734/", None),
+    # port 0 is no port: a whole 0 in the text is data
+    ("Expected: 200 Received: 0", 0),
+    ("retries left: 0 of 3", 0),
 ])
 def test_text_without_the_port_standing_whole_keeps_its_key(text, port):
     assert runner_mod.failure_key(text, port) == text

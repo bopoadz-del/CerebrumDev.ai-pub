@@ -351,9 +351,10 @@ def failure_key(text: Any, port: Optional[int]) -> str:
     each round, and the port is in every form a failure can quote the
     address in, so two rounds that failed the same way have the same key.
     Only a key is changed; the finding itself is handed on as written.
-    ``text`` unchanged when ``port`` is None."""
+    ``text`` unchanged when no port is known (None, or 0, which no boot
+    grades on)."""
     text = str(text)
-    if port is None:
+    if not port:
         return text
     mark = str(int(port))
     out: List[str] = []
