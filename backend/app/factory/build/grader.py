@@ -285,10 +285,17 @@ class RenderedProduct(str):
     in view is read from structure, never parsed back out of the text."""
 
     files: Dict[str, str]
+    #: Files in the tree that the grounding question reads but this render
+    #: does not show (path -> why): the writer's source record or one of the
+    #: writer's own files, which did not fit whole or could not be read.
+    withheld: Dict[str, str]
 
-    def __new__(cls, text: str, files: Mapping[str, str]) -> "RenderedProduct":
+    def __new__(
+        cls, text: str, files: Mapping[str, str], withheld: Mapping[str, str] | None = None
+    ) -> "RenderedProduct":
         obj = super().__new__(cls, text)
         obj.files = dict(files)
+        obj.withheld = dict(withheld or {})
         return obj
 
 
@@ -305,7 +312,16 @@ def render_product(workspace: Path | str, first: Sequence[str] = ()) -> Rendered
     files (``runner.rework_seed_paths``, the one derivation of them) are
     rendered before the Factory's and vendored files, so the files Layer 2
     grades the writer on are never crowded out by files the writer did
-    not write."""
+    not write.
+
+    The writer's source record (``formula_resolution.WRITER_DEFINITIONS_REL``)
+    holds the citations the grounding question checks numbers against, so it
+    is shown whole or not at all: after the writer's files, exempt from the
+    per-file cap, only if it fits in what the total cap has left. The record
+    or a writer's file that is not shown -- it does not fit, or it cannot be
+    read (read strictly, so no character of a number is replaced) -- is
+    listed in ``withheld`` with why."""
+    from app.factory.build.formula_resolution import WRITER_DEFINITIONS_REL
     from app.factory.build.runner import rework_seed_paths
 
     root = Path(workspace)
@@ -314,37 +330,45 @@ def render_product(workspace: Path | str, first: Sequence[str] = ()) -> Rendered
     lead = [p for p in files if any(s in p.relative_to(root).as_posix() for s in stems)]
     lead_set = set(lead)
     writers = set(rework_seed_paths(root))
-    rest = [p for p in files if p not in lead_set]
+    record = [p for p in files if p not in lead_set and p.relative_to(root).as_posix() == WRITER_DEFINITIONS_REL]
+    rest = [p for p in files if p not in lead_set and p not in record]
     own = [p for p in rest if p.relative_to(root).as_posix() in writers]
     own_set = set(own)
     blocks: List[str] = []
     shown: Dict[str, str] = {}
+    withheld: Dict[str, str] = {}
     budget = _TOTAL_CHARS
-    for py in [*lead, *own, *(p for p in rest if p not in own_set)]:
+    for py in [*lead, *own, *record, *(p for p in rest if p not in own_set)]:
         # Non-files (directories) reach read_text and raise OSError, which
         # the except skips -- one exclusion path, no redundant guard.
         rel_parts = py.relative_to(root).parts
         if set(rel_parts) & set(_RENDER_EXCLUDED_DIRS):
             continue
         top = rel_parts[0] if len(rel_parts) > 1 else ""
-        if py.suffix != ".py" and not (
+        rel = py.relative_to(root).as_posix()
+        whole = rel == WRITER_DEFINITIONS_REL
+        if py.suffix != ".py" and not whole and not (
             top in ("app", "frontend") and py.suffix in (".ts", ".tsx", ".js", ".jsx", ".css", ".html", ".json", ".md")
         ):
             continue
+        must_read = whole or rel in writers
         try:
-            text = py.read_text("utf-8", "replace")
-        except OSError:
+            text = py.read_text("utf-8", "strict" if must_read else "replace")
+        except (OSError, UnicodeDecodeError) as exc:
+            if must_read:
+                withheld[rel] = f"cannot be read: {type(exc).__name__}"
             continue
-        rel = py.relative_to(root).as_posix()
-        if py not in lead_set and len(text) > _FILE_CHARS:
+        if py not in lead_set and not whole and len(text) > _FILE_CHARS:
             text = text[:_FILE_CHARS] + "\n# ... truncated by the grader\n"
         block = f"## file: {rel}\n{text}\n"
         if len(block) > budget:
+            if must_read:
+                withheld[rel] = "does not fit whole in the render"
             continue
         budget -= len(block)
         blocks.append(block)
         shown[rel] = text
-    return RenderedProduct("\n".join(blocks), shown)
+    return RenderedProduct("\n".join(blocks), shown, withheld)
 
 
 def _free_port() -> int:
