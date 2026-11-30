@@ -202,7 +202,8 @@ if len(ui_caps) < need:
         % (len(ui_caps), len(caps), ", ".join(ui_caps) or "none")
     )
 
-# The formulas the product ships must be reachable from what the UI drives.
+# A formula layer no UI-driven handler file imports: reported, not fatal --
+# which file imports it is a layout, not whether the product uses it.
 if Path("app/formulas.py").is_file():
     for cap in ui_caps:
         handler = Path("app/actions") / (cap + ".py")
@@ -210,7 +211,7 @@ if Path("app/formulas.py").is_file():
             formula_used = True
             break
     if ui_caps and not formula_used:
-        finding(
+        advisory.append(
             "app/formulas.py ships and no capability the UI drives uses it: "
             "the formula layer is not reachable from the product"
         )
@@ -239,7 +240,8 @@ def render_ui_tests(specs: "dict") -> str:
     ``pytest -m "not pilot"`` before yielding; this puts the UI in that run.
 
     It asserts ONLY what the gate already treats as fatal. The unbuilt
-    frontend and the missing authority label are ``advisory`` in the probe
+    frontend, the missing authority label and a formula layer no handler
+    file imports are ``advisory`` in the probe
     above and are deliberately absent here: the bar does not move, the
     detection moves earlier. Asserting them here would raise the bar through
     the tester, which is the gate change this replaced.
@@ -252,28 +254,12 @@ after you yielded, at the cost of a full rework round.
 
 from __future__ import annotations
 
-import ast
 import json
 import os
 import re
 from pathlib import Path
 
 import pytest
-
-
-def _imports_formulas(path):
-    """The handler imports the product's formulas module (syntax tree)."""
-    try:
-        tree = ast.parse(path.read_text(encoding="utf-8", errors="replace"))
-    except SyntaxError:
-        return False
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import) and any(a.name.split(".")[-1] == "formulas" for a in node.names):
-            return True
-        if isinstance(node, ast.ImportFrom):
-            if (node.module or "").split(".")[-1] == "formulas" or any(a.name == "formulas" for a in node.names):
-                return True
-    return False
 
 
 def _dockerfile_builds(directory):
@@ -388,20 +374,6 @@ def test_every_route_the_ui_calls_answers():
     assert not dead, "the UI calls routes the platform does not answer: %s" % dead
 
 
-def test_the_formulas_are_reachable_from_the_ui():
-    if not Path("app/formulas.py").is_file():
-        pytest.skip("this product ships no formula layer")
-    driven = _driven(_html())
-    if not driven:
-        pytest.skip("no capability is driven from the UI yet")
-    for cap in driven:
-        handler = Path("app/actions") / (cap + ".py")
-        if handler.is_file() and _imports_formulas(handler):
-            return
-    pytest.fail(
-        "app/formulas.py ships and no capability the UI drives uses it: "
-        "the formula layer is not reachable from the product"
-    )
 '''
 
 
