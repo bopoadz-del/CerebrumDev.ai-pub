@@ -218,3 +218,134 @@ def test_dispatch_on_one_filesystem_keeps_the_cli_home_and_reports(
     assert "STORAGE_PATH" not in seen["env"]
     assert seen["scratch"] is None
     assert f"writer scratch not moved: scratch root {local} is on the checkout's filesystem" in notes
+
+
+# The second writer path: the compiled-brief coding CLI (coder_session).
+
+
+class _ExitedProc:
+    """A coding CLI that has already exited 0 with no output."""
+
+    pid = 0
+    stdout = None
+    stdin = None
+    returncode = 0
+
+    def poll(self):
+        return 0
+
+    def wait(self, timeout=None):
+        return 0
+
+
+def _session(tmp_path, monkeypatch, *, dev_root, dev_cwd, popen, confine_raises=False):
+    from app.factory.build import coder_session
+    from app.factory.build.brief_compiler import compile_brief
+    from tests.factory.test_coder_session import _ctx
+
+    local = tmp_path / "local"
+    local.mkdir()
+    cli = tmp_path / "coder-cli"
+    cli.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    cli.chmod(0o755)
+    monkeypatch.setenv("FACTORY_CODE_CLI", str(cli))
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    monkeypatch.setattr(
+        "app.factory.code_cli.kimi_prompt_argv",
+        lambda c, brief, model=None: [c, "--prompt", "x"],
+    )
+    monkeypatch.setattr(
+        "app.factory.code_cli.kimi_prompt_log_argv",
+        lambda c, n, model=None: ["$", c],
+    )
+    ctx = _ctx(tmp_path)
+    root = coder_session._workspace_root(ctx)
+    monkeypatch.setattr(
+        codewhale_worker,
+        "local_scratch",
+        functools.partial(
+            local_scratch, root=str(local), device_of=_devices({local: dev_root, root: dev_cwd})
+        ),
+    )
+    seen = {}
+
+    def confine(cwd, cli, extras=(), scratch=None):
+        seen["scratch"] = scratch
+        if confine_raises:
+            raise agent_confine.ConfinementUnavailable("no landlock in test")
+        return {}
+
+    def fake_popen(argv, **kw):
+        seen["env"] = dict(kw.get("env") or {})
+        seen["scratch_existed"] = Path(seen["env"].get("TMPDIR", "")).is_dir()
+        return popen()
+
+    monkeypatch.setattr(agent_confine, "confinement_popen_kwargs", confine)
+    monkeypatch.setattr(subprocess, "Popen", fake_popen)
+    compiled = compile_brief(ctx.blueprint, ctx.plan, store_ids={"analytics"})
+    ctx.workspace.write_text(Path("docs") / "coder_brief.md", compiled.text)
+    ctx.workspace.write_text(Path("docs") / "coder_session.log", "")
+    result = coder_session._run_cli_session(ctx, compiled, timeout_s=60.0)
+    log = (root / coder_session.LOG_REL).read_text(encoding="utf-8")
+    return seen, local, root, log, result
+
+
+def _not_found():
+    raise FileNotFoundError("coder-cli")
+
+
+@pytest.mark.parametrize(
+    "dev_root,dev_cwd,popen",
+    [(1, 2, _not_found), (8, 5, _ExitedProc)],
+)
+def test_coding_cli_runs_on_the_scratch_and_removes_it(
+    tmp_path, monkeypatch, dev_root, dev_cwd, popen
+):
+    seen, local, root, log, _ = _session(
+        tmp_path, monkeypatch, dev_root=dev_root, dev_cwd=dev_cwd, popen=popen
+    )
+    scratch = Path(seen["env"]["TMPDIR"])
+    assert scratch.parent == local
+    assert seen["scratch_existed"] is True
+    assert seen["env"]["STORAGE_PATH"] == str(scratch / "storage")
+    assert seen["env"]["TMP"] == seen["env"]["TEMP"] == str(scratch)
+    assert Path(seen["scratch"]) == scratch
+    assert root not in scratch.parents
+    assert not (root / ".agent-tmp").exists()
+    assert f"writer scratch: local {scratch}" in log
+    # The session ended (could not start, or exited): its scratch is gone.
+    assert not scratch.exists() and list(local.iterdir()) == []
+
+
+@pytest.mark.parametrize("dev", [4, 12])
+def test_coding_cli_on_one_filesystem_keeps_the_old_scratch_and_reports(
+    tmp_path, monkeypatch, dev
+):
+    seen, local, root, log, _ = _session(
+        tmp_path, monkeypatch, dev_root=dev, dev_cwd=dev, popen=_not_found
+    )
+    assert seen["env"]["TMPDIR"] == str(root / ".agent-tmp")
+    assert "STORAGE_PATH" not in seen["env"]
+    assert seen["scratch"] is None
+    assert (
+        f"writer scratch not moved: scratch root {local} is on the checkout's filesystem"
+        in log
+    )
+    assert list(local.iterdir()) == []
+
+
+@pytest.mark.parametrize("dev_root,dev_cwd", [(1, 2), (30, 6)])
+def test_coding_cli_refused_by_confinement_removes_the_scratch(
+    tmp_path, monkeypatch, dev_root, dev_cwd
+):
+    seen, local, _, _, result = _session(
+        tmp_path,
+        monkeypatch,
+        dev_root=dev_root,
+        dev_cwd=dev_cwd,
+        popen=_not_found,
+        confine_raises=True,
+    )
+    assert result.ok is False and "no landlock" in result.detail
+    assert Path(seen["scratch"]).parent == local
+    assert list(local.iterdir()) == []

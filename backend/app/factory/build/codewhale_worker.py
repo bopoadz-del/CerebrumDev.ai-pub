@@ -247,7 +247,7 @@ def local_scratch(
     return made, ""
 
 
-def _drop_scratch(scratch: Optional[Path]) -> None:
+def drop_scratch(scratch: Optional[Path]) -> None:
     """Remove one pass's scratch directory; nothing to do when none was made."""
     if scratch is not None:
         shutil.rmtree(scratch, ignore_errors=True)
@@ -2166,7 +2166,7 @@ def run_worker_job(
                 else confinement_popen_kwargs(cwd, cli, scratch=scratch)
             )
         except ConfinementUnavailable as exc:
-            _drop_scratch(scratch)
+            drop_scratch(scratch)
             raise WorkerError(f"{WORKER_EXEC_FAILED}: {exc}") from exc
         child_env = _child_env(session_id, cli_home)
         if scratch is not None:
@@ -2191,7 +2191,7 @@ def run_worker_job(
         try:
             child_env.update(stamp_policy(cli_home, cwd))
         except OSError as exc:
-            _drop_scratch(scratch)
+            drop_scratch(scratch)
             raise WorkerError(
                 f"worker_policy_unwritable: could not stamp the pytest policy: {exc}"
             ) from exc
@@ -2221,7 +2221,7 @@ def run_worker_job(
         try:
             check_owner()
         except OwnerStopped:
-            _drop_scratch(scratch)
+            drop_scratch(scratch)
             raise
         try:
             proc = subprocess.Popen(
@@ -2239,7 +2239,7 @@ def run_worker_job(
                 **agent_popen_kwargs(),
             )
         except OSError as exc:
-            _drop_scratch(scratch)
+            drop_scratch(scratch)
             raise WorkerError(
                 f"{WORKER_EXEC_FAILED}: could not start {cli}: {exc}"
             ) from exc
@@ -2559,7 +2559,7 @@ def run_worker_job(
                             )
         finally:
             # The scratch is this pass's own; the next pass gets a fresh one.
-            _drop_scratch(scratch)
+            drop_scratch(scratch)
             # Drain the remainder so no authored evidence is lost.
             stdout_reader.join(timeout=5)
             stderr_reader.join(timeout=5)
