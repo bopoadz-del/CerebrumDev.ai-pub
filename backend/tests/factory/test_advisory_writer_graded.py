@@ -297,3 +297,48 @@ def test_the_split_before_the_writer_grader_is_computed_only_for_a_failed_writer
         e for e in runner.ledger.events() if (e.payload or {}).get("brief_checks_unavailable")
     ]
     assert [e.payload["brief_checks_unavailable"] for e in unavailable] == [f"ValueError: no brief for {check}"]
+
+
+@pytest.mark.parametrize(
+    "checks",
+    [("zorblat_writer_check",), ("zorblat_writer_check", "plinket_writer_check")],
+)
+def test_split_by_brief_is_computed_once_per_failed_writer_verdict(
+    smoke_blueprint, tmp_path, monkeypatch, checks  # noqa: F811
+):
+    """``RoleRunner._split_by_brief``: the grader block and decide() read the
+    same split of one WRITER verdict, so an uncompilable brief is noted once
+    per failed round -- and a new verdict in the next round is split anew."""
+    from app.factory.build import brief_gates
+    from app.factory.build import runner as runner_mod
+    from app.factory.build.authority import BuildRole
+
+    def uncompilable(*args, **kwargs):
+        raise ValueError("no brief")
+
+    monkeypatch.setattr(brief_gates, "brief_defined_checks", uncompilable)
+    roles = _fake_pass_harness(monkeypatch)
+    green = runner_mod.gate_for
+    calls = {"writer": 0}
+
+    def gate_for(role):
+        gate = green(role)
+        if BuildRole(role) is not BuildRole.WRITER:
+            return gate
+
+        def writer_gate(ctx):
+            calls["writer"] += 1
+            if calls["writer"] <= len(checks):
+                return _invented(checks[calls["writer"] - 1], "invented finding")
+            return gate(ctx)
+
+        return writer_gate
+
+    monkeypatch.setattr(runner_mod, "gate_for", gate_for)
+    runner = runner_mod.RoleRunner(smoke_blueprint, tmp_path / "build", roles=roles, brief=BRIEF)
+    runner.run()
+
+    unavailable = [
+        e for e in runner.ledger.events() if (e.payload or {}).get("brief_checks_unavailable")
+    ]
+    assert len(unavailable) == len(checks)

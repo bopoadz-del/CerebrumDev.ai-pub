@@ -1869,12 +1869,17 @@ class RoleRunner:
             return None
 
     def _split_by_brief(self, verdict: GateResult) -> Any:
+        """Computed once per verdict object: the grader block and decide()
+        read the same split, and an uncompilable brief is noted once."""
         from app.factory.build import brief_gates
 
+        memo = getattr(self, "_split_memo", None)
+        if memo is not None and memo[0] is verdict:
+            return memo[1]
         defined = self._brief_defined_checks()
-        if defined is None:
-            return None
-        return brief_gates.split_failures(verdict, defined)
+        split = None if defined is None else brief_gates.split_failures(verdict, defined)
+        self._split_memo = (verdict, split)
+        return split
 
     def _record_advisory(self, role: BuildRole, verdict: GateResult, split: Any) -> None:
         """One ledger event per round: which checks went advisory, and why."""
