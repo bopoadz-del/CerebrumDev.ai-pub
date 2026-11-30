@@ -25,14 +25,15 @@ FORMULA_LINE = (
 )
 
 
-def _tree(root: Path, caps, *, formulas=True, handler_source="", extra_html=""):
+def _tree(root: Path, caps, *, formulas=True, handler_source="", extra_html="", discover=True):
     """A product tree whose console discovers ``caps`` and whose main app
     answers the discovery route; ``handler_source`` is every handler file."""
     (root / "app" / "static").mkdir(parents=True)
     (root / "app" / "actions").mkdir(parents=True)
     (root / "app" / "static" / "index.html").write_text(
-        "<html><body><script>fetch('/v1/capabilities');"
-        'const u = "/v1/" + cap;' + extra_html + "</script></body></html>",
+        "<html><body><script>"
+        + ("fetch('/v1/capabilities');" 'const u = "/v1/" + cap;' if discover else "")
+        + extra_html + "</script></body></html>",
         encoding="utf-8",
     )
     for cap in caps:
@@ -101,3 +102,11 @@ def test_render_ui_tests_does_not_fail_on_the_advisory_formula_line(specs):
     assert "def test_the_formulas_are_reachable_from_the_ui" not in source
     assert "the formula layer is not reachable" not in source
     compile(source, "test_ui_operator_flow.py", "exec")
+
+
+@pytest.mark.parametrize("caps", [(), ("alpha", "beta")])
+def test_gate_ui_end_to_end_states_no_formula_line_when_the_ui_drives_no_capability(tmp_path, caps):
+    result = gate_ui_end_to_end(_tree(tmp_path, caps, discover=False))
+    assert result.ok is (not caps), result
+    assert FORMULA_LINE not in (result.payload.get("advisory") or [])
+    assert FORMULA_LINE not in [str(f) for f in result.findings]
