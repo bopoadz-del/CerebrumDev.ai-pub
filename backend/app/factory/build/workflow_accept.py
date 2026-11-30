@@ -18,7 +18,6 @@ from app.factory.build.schema_accept import (
     CHANNEL_SAMPLE,
     DATETIME_SAMPLE,
     DATE_SAMPLE,
-    ENVELOPE_STATUS_SAMPLE,
     GENERIC_STR_SAMPLE,
     TIME_SAMPLE,
 )
@@ -896,7 +895,6 @@ def workflow_accept_rules_text(
             *bound_lines,
             "PRODUCT schema-sample rules (roles_handlers._sample_payload):",
             "- CONSTRAINTS.allowed_values[0] when declared",
-            f"- status / *_status → {ENVELOPE_STATUS_SAMPLE}",
             f"- channel / *_channel → {CHANNEL_SAMPLE} (never the word "
             f"{GENERIC_STR_SAMPLE})",
             f"- datetime / *_at / *_datetime → {DATETIME_SAMPLE}",

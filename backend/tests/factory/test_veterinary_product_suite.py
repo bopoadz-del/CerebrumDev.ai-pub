@@ -48,7 +48,6 @@ from app.factory.build.block_inputs import (
 )
 from app.factory.build.block_obligations import (
     ENVELOPE_STATUS_VALUES,
-    augment_model_spec,
     ensure_record_envelope,
 )
 from app.factory.build.data_lifecycle import first_entity_sample
@@ -196,34 +195,14 @@ def _run_guard(spec: dict, payload: dict) -> dict:
     return ns["handle"](payload)
 
 
-def test_llm_veterinary_specs_fail_product_guard_until_envelope():
-    """Live miss: schema-built samples omitted ``reference``; PRODUCT refused."""
-    for cid, entity, _blocks, domain in _VETCARE_CAPS:
-        raw = _llm_spec(entity, domain)
-        # Obligation augment must stay identity when no schema obligation
-        # applies — envelope is a separate seam.
-        assert augment_model_spec(raw, ["workflow"]) is raw
-        sample = _sample_payload(raw)
-        assert "reference" not in sample
-        enveloped, added = ensure_record_envelope(raw)
-        assert "reference" in added, cid
-        if "status" not in domain:
-            assert "status" in added, cid
-        refused = _run_guard(enveloped, sample)
-        assert refused.get("ok") is False, (cid, sample, refused)
-        assert "reference" in refused.get("error", ""), (cid, refused)
-        accepted = _run_guard(enveloped, _sample_payload(enveloped))
-        assert accepted.get("ok") is True, (cid, accepted)
-        assert _sample_payload(enveloped)["reference"]
-
-
 def test_veterinary_product_prepare_repairs_live_product_symptoms():
     """Each live PRODUCT symptom is constructible from a domain record."""
     for cid, entity, roster, domain in _VETCARE_CAPS:
         enveloped, _ = ensure_record_envelope(_llm_spec(entity, domain))
         payload = _sample_payload(enveloped)
-        assert payload["reference"]
-        assert payload["status"] == "open"
+        # Only what the spec declares (Corrects #308/#313).
+        assert "reference" not in payload
+        assert ("status" in payload) == ("status" in domain)
 
         db = prepare_block_input("database", payload, entity=entity, roster=roster)
         assert db["table"] == entity
@@ -411,7 +390,7 @@ def test_sess_5dfb4a3_s12_sample_follows_default_capability_not_first_entity():
     sample = _assign_from_source(src, "SAMPLE")
     assert sample["pet_name"] == "s10-row"
     assert sample["owner_name"] == "s10-row"
-    assert "reference" in sample
+    assert "reference" not in sample
     assert "veterinarian_name" not in sample
     # Old SAMPLE vs the row create actually persists: create_persists red.
     persisted = {"id": 1, **sample}
@@ -504,77 +483,6 @@ def test_sess_5dfb4a3_accept_payload_records_list_shape_instead_of_keyerror(tmp_
 _FACTORY_STATUS = ("open", "in_progress", "closed")
 _LIVE_STATUS_ERROR = "status must be one of: open, in_progress, closed"
 _LIVE_BYTES_ERROR = "Object of type bytes is not JSON serializable"
-
-
-def test_sess_5dfb4a3_appointment_status_vocab_follows_the_handler_guard():
-    """Live accept-payload: LLM status vocab lost to the factory envelope.
-
-    Caps on the run: appointment_scheduling (this class), plus
-    client_pet_records, staff_dashboard, visit_notes, automated_reminders.
-
-    #311 aligned the handler after the fact. sess_1fd1d54c on tip a626167
-    showed that is too late: the envelope itself must rewrite the LLM list
-    so ``_constraint_guard`` and ``_sample_payload`` agree before TESTER
-    bakes the accept-payload.
-    """
-    llm = {
-        "entity": "appointment",
-        "fields": [
-            {"name": "pet_name", "type": "str", "required": True},
-            {"name": "appointment_date", "type": "str", "required": True},
-            {
-                "name": "status",
-                "type": "str",
-                "required": True,
-                "allowed_values": ["scheduled", "completed", "cancelled"],
-            },
-        ],
-    }
-    stale = _sample_payload(llm)
-    assert stale["status"] == "scheduled"
-    refused = _run_guard(
-        {
-            **llm,
-            "fields": [
-                {**f, "allowed_values": list(_FACTORY_STATUS)}
-                if f.get("name") == "status"
-                else f
-                for f in llm["fields"]
-            ],
-        },
-        stale,
-    )
-    assert refused.get("ok") is False
-    assert _LIVE_STATUS_ERROR in refused.get("error", "")
-
-    llm, _ = ensure_record_envelope(llm)
-    sample = _sample_payload(llm)
-    assert sample["status"] == "open"
-    accepted = _run_guard(llm, sample)
-    assert accepted.get("ok") is True, (sample, accepted)
-
-    handler = (
-        "def handle(payload):\n"
-        "    if payload.get('status') not in ('open', 'in_progress', 'closed'):\n"
-        "        return {'ok': False, 'error': "
-        f"'{_LIVE_STATUS_ERROR}'}}\n"
-        "    return {'ok': True}\n"
-    )
-    aligned, _changed = align_spec_to_handler_source(llm, handler)
-    sample = _sample_payload(aligned)
-    assert sample["status"] == "open"
-    accepted = _run_guard(aligned, sample)
-    assert accepted.get("ok") is True, (sample, accepted)
-
-
-def test_sess_5dfb4a3_bare_status_samples_open_not_the_word_sample():
-    """The record envelope DECLARES the status vocabulary; the sample follows
-    the declaration, never the field's name."""
-    field = {"name": "status", "type": "str", "required": True}
-    spec, _ = ensure_record_envelope({"fields": [field]})
-    assert _sample_payload(spec)["status"] == "open"
-    # Undeclared, a name samples neutrally -- whatever it is called.
-    assert _sample_value({"name": "job_status", "type": "str"}) == "sample"
 
 
 def test_sess_5dfb4a3_e2e_smoke_dumps_bytes_without_typeerror(tmp_path):
@@ -721,46 +629,6 @@ def test_sess_1fd1d54c_route_factory_status_wins_over_llm_schema_sample():
     ) == list(ENVELOPE_STATUS_VALUES)
 
 
-def test_sess_1fd1d54c_veterinarian_availability_same_status_class():
-    """UI truncated a second capability starting with veterinarian_…"""
-    llm = {
-        "entity": "availability",
-        "fields": [
-            {"name": "veterinarian_name", "type": "str", "required": True},
-            {
-                "name": "status",
-                "type": "str",
-                "required": True,
-                "allowed_values": ["scheduled", "booked", "blocked"],
-            },
-        ],
-    }
-    stale = _sample_payload(llm)
-    assert stale["status"] == "scheduled"
-    enveloped, added = ensure_record_envelope(llm)
-    assert "reference" in added
-    sample = _sample_payload(enveloped)
-    assert sample["status"] == "open"
-    assert sample["veterinarian_name"]
-    accepted = _run_guard(enveloped, sample)
-    assert accepted.get("ok") is True, (sample, accepted)
-    from app.factory.build.data_lifecycle import sample_for_spec
-
-    # The status vocabulary is DECLARED by the record envelope; the lifecycle
-    # sample follows the declaration, never the field's name.
-    lifecycle_spec, _added = ensure_record_envelope(
-        {"fields": [{"name": "status", "type": "str", "required": True}]}
-    )
-    lifecycle = sample_for_spec(lifecycle_spec, placeholder="s10-row")
-    assert lifecycle["status"] == "open"
-    assert lifecycle["status"] != "s10-row"
-    bare = sample_for_spec(
-        {"fields": [{"name": "status", "type": "str", "required": True}]},
-        placeholder="s10-row",
-    )
-    assert bare["status"] == "s10-row"  # undeclared: the placeholder
-
-
 def test_sess_1fd1d54c_tester_bakes_open_from_route_constraints(tmp_path):
     """TESTER late-align must read routes.py, not only the handler."""
     from app.factory.build.authority import BuildRole
@@ -834,29 +702,6 @@ def test_sess_1fd1d54c_tester_bakes_open_from_route_constraints(tmp_path):
     assert "'status': 'open'" in baked
     assert "'status': 'scheduled'" not in baked
     assert "test_every_capability_route_accepts_payload" in baked
-
-
-def test_sess_f1fe691_clinic_dashboard_envelope_adds_status():
-    """Live clinic_dashboard: Missing required field: status.
-
-    #312 rewrote an existing status vocabulary. The LLM clinic_dashboard
-    spec omitted the column, so the schema sample never sent status.
-    """
-    raw = _llm_spec("dashboard", {"clinic_name": "VetCare Hub", "metric": "visits"})
-    stale = _sample_payload(raw)
-    assert "status" not in stale
-    enveloped, added = ensure_record_envelope(raw)
-    assert "status" in added
-    sample = _sample_payload(enveloped)
-    assert sample["status"] == "open"
-    almost = {k: v for k, v in sample.items() if k != "status"}
-    refused = _run_guard(enveloped, almost)
-    assert refused.get("ok") is False
-    assert refused.get("error") == "Missing required field: status"
-    accepted = _run_guard(enveloped, sample)
-    assert accepted.get("ok") is True, (sample, accepted)
-    dash = prepare_block_input("dashboard", {"clinic_name": "VetCare Hub"})
-    assert dash["status"] == "open"
 
 
 def test_sess_f1fe691_reminders_result_key_is_not_required_on_envelope():
@@ -1021,7 +866,7 @@ def test_sess_4fba2a2_appointment_schema_sample_through_coder_workflow_steps():
     }
     enveloped, _ = ensure_record_envelope(llm)
     sample = _sample_payload(enveloped)
-    assert sample["status"] == "open"
+    assert "status" not in sample
     assert sample["pet_name"]
 
     stale_steps = [

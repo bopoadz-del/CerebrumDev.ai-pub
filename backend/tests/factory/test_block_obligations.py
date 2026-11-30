@@ -17,7 +17,6 @@ import pytest
 from app.factory.build.block_obligations import (
     BlockObligationError,
     DISTRIBUTIONS,
-    ENVELOPE_STATUS_VALUES,
     resource_obligations,
     schema_obligations,
     assert_feedable,
@@ -104,46 +103,54 @@ def test_a_block_with_no_obligation_changes_nothing():
     assert audit_capability("cap", ["workflow", "auth"], spec) == []
 
 
-def test_ensure_record_envelope_adds_reference_when_llm_spec_omits_it():
-    """Live sess_66a387b: veterinary-care LLM specs omitted ``reference``.
-
-    PRODUCT then refused schema-built payloads. Envelope is not a block
-    obligation — augment_model_spec still changes nothing for workflow-only.
-    """
-    spec = _spec("pet_name", "appointment_date")
-    assert augment_model_spec(spec, ["workflow"]) is spec
-    enveloped, added = ensure_record_envelope(spec)
-    assert added == ["reference", "status"]
-    names = [f["name"] for f in enveloped["fields"]]
-    assert names[:2] == ["pet_name", "appointment_date"]
-    assert "reference" in names
-    assert "status" in names
-    again, added_again = ensure_record_envelope(enveloped)
-    assert added_again == []
-    assert [f["name"] for f in again["fields"]] == names
+@pytest.mark.parametrize(
+    "fields",
+    [
+        [{"name": "pet_name", "type": "str"}, {"name": "visit_date", "type": "date"}],
+        [{"name": "job_id", "type": "str", "required": True}],
+    ],
+)
+def test_the_spec_gets_no_field_it_did_not_declare(fields):
+    """Corrects #308/#313: no ``reference`` or ``status`` is added to a spec
+    whose model never declared one. Kills: re-adding either append."""
+    spec = {"entity": "e", "fields": fields}
+    out, added = ensure_record_envelope(spec)
+    assert added == []
+    assert out is spec
+    assert [f["name"] for f in out["fields"]] == [f["name"] for f in fields]
 
 
-def test_ensure_record_envelope_rewrites_llm_status_vocab():
-    """sess_1fd1d54c: envelope kept scheduled; route guard used factory."""
+@pytest.mark.parametrize(
+    "vocab",
+    [["scheduled", "completed", "cancelled"], ["held", "released"]],
+)
+def test_a_declared_status_keeps_the_product_s_own_words(vocab):
+    """Corrects #312: a declared ``status`` vocabulary is the product's and is
+    not rewritten to the Factory's. Kills: re-adding the status rewrite."""
     spec = {
-        "entity": "appointment",
+        "entity": "e",
         "fields": [
-            {
-                "name": "status",
-                "type": "str",
-                "required": True,
-                "allowed_values": ["scheduled", "completed", "cancelled"],
-            },
+            {"name": "status", "type": "str", "required": True, "allowed_values": list(vocab)},
             {"name": "reference", "type": "str", "required": True},
         ],
     }
     out, added = ensure_record_envelope(spec)
     assert added == []
-    by_name = {f["name"]: f for f in out["fields"]}
-    assert by_name["status"]["allowed_values"] == list(ENVELOPE_STATUS_VALUES)
-    again, added_again = ensure_record_envelope(out)
-    assert added_again == []
-    assert again["fields"] == out["fields"]
+    assert out["fields"][0]["allowed_values"] == vocab
+
+
+@pytest.mark.parametrize(
+    "fields, kept",
+    [
+        ([{"name": "API_KEY"}, {"name": "amount", "type": "float"}], ["amount"]),
+        ([{"name": "note"}, {"name": "BASE_URL"}, {"name": "TOKEN"}], ["note"]),
+    ],
+)
+def test_configuration_keys_are_still_dropped(fields, kept):
+    """The one thing the function still does (a different origin) still fires."""
+    out, added = ensure_record_envelope({"entity": "e", "fields": fields})
+    assert added == []
+    assert [f["name"] for f in out["fields"]] == kept
 
 
 def test_unassigned_blocks_impose_nothing():
