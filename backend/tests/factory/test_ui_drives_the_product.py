@@ -113,7 +113,9 @@ class TestThePromptStatesTheBarTheGateEnforces:
 
         src = inspect.getsource(gates.gate_writer_contract)
         assert "gate_ui_end_to_end(ctx)" in src
-        assert "if not ui_live.ok" in src
+        # A failing UI verdict joins the writer's other failures as its own part.
+        assert "not ui_live.ok" in src
+        assert "failed.append(ui_live)" in src
 
 
 class TestTheGateJudgesWhatIsServed:

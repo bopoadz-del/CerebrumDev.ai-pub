@@ -2558,7 +2558,9 @@ class RoleRunner:
         if role is BuildRole.WRITER and getattr(verdict, "reason", "") == WRITER_AUTHORED_FACTORY_FILE:
             return self._reprompt_factory_files(role, verdict, factory_file_reprompts, handed)
 
-        current = _failure_keys(verdict, [d["nodeid"] for d in defects])
+        # Several failing writer checks: each part is keyed on its own, never on the first's reason.
+        parts = getattr(verdict, "parts", None) or (verdict,)
+        current = sorted(set().union(*(_failure_keys(p, [d["nodeid"] for d in defects]) for p in parts)))
         again = failure_owner.repeated(self._all_rework_failures(), current)
         if again:
             return self._stop(
