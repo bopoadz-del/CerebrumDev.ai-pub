@@ -1479,34 +1479,35 @@ class RoleRunner:
 
     def _grader_factory_fault(self, grade_verdict: Any, rework_used: int) -> Optional[BuildOutcome]:
         """FG-1: end the run when a NOT_CERTIFIED verdict holds no writer-owned
-        row. The Factory is named as the owner (the TESTER's FACTORY_FAULT
-        shape), the writer is not dispatched, and the tier is never CERTIFIED.
+        row, or the verdict is an ERROR (the grader could not grade). The
+        Factory is named as the owner (the TESTER's FACTORY_FAULT shape), the
+        writer is not dispatched, and the tier is never CERTIFIED.
         Returns None when the writer has rows to repair."""
-        if grade_verdict.writer_items:
-            return None
         from app.factory.build import failure_owner
-        from app.factory.build.grader import GRADER_GATE, NOT_CERTIFIED
+        from app.factory.build.grader import ERROR, GRADER_GATE
 
-        owed = list(grade_verdict.factory_owed) + list(grade_verdict.ungraded)
-        if not owed:
-            owed = list(grade_verdict.items)
+        tier = grade_verdict.tier
+        if grade_verdict.writer_items and tier != ERROR:
+            return None
+        owed = [] if tier == ERROR else list(grade_verdict.factory_owed) + list(grade_verdict.ungraded)
+        owed = owed or list(grade_verdict.items)
         self.ledger.append(
             EventKind.NOTE,
             role=BuildRole.WRITER,
-            detail=f"GRADER: {NOT_CERTIFIED} -- FACTORY_FAULT: " + ("; ".join(owed)[:400] or "-"),
+            detail=f"GRADER: {tier} -- FACTORY_FAULT: " + ("; ".join(owed)[:400] or "-"),
             payload={
                 "grader_gate": GRADER_GATE,
                 "owner": failure_owner.FACTORY,
-                "grader_tier": NOT_CERTIFIED,
+                "grader_tier": tier,
                 "factory_owed": list(grade_verdict.factory_owed),
                 "grader_ungraded": list(grade_verdict.ungraded),
                 "writer_dispatched": False,
             },
         )
-        self._grader_stop(grade_verdict, "grader_factory_fault")
+        self._grader_stop(grade_verdict, "grader_error" if tier == ERROR else "grader_factory_fault")
         return self._finish(
             Outcome.FAILED_GATE,
-            f"GRADER: {NOT_CERTIFIED} -- FACTORY_FAULT (no writer round): "
+            f"GRADER: {tier} -- FACTORY_FAULT (no writer round): "
             + ("; ".join(owed)[:400] or "-"),
             phase=BuildRole.WRITER,
             rework=rework_used,
@@ -4102,23 +4103,14 @@ class RoleRunner:
                 if verdict.ok and role is BuildRole.WRITER:
                     grade_verdict = self._writer_grader()
                     if grade_verdict is not None:
-                        from app.factory.build.grader import ERROR, GRADER_GATE, NOT_CERTIFIED
+                        from app.factory.build.grader import GRADER_GATE, NOT_CERTIFIED
 
-                        if grade_verdict.tier == ERROR:
-                            self._grader_stop(grade_verdict, "grader_error")
-                            return self._finish(
-                                Outcome.FAILED_GATE,
-                                "GRADER: ERROR: "
-                                + ("; ".join(grade_verdict.items)[:500] or "-"),
-                                phase=role,
-                                rework=rework_used,
-                                findings=list(grade_verdict.items),
-                            )
-                        # FG-1: a NOT_CERTIFIED verdict with nothing the
-                        # writer authored to repair spends no writer round:
-                        # what remains is owed by the Factory (a stamped or
-                        # vendored file) or is a run-level gap, so the run
-                        # ends naming the Factory -- never billed to the writer.
+                        # FG-1: an ERROR verdict (the grader could not grade),
+                        # or a NOT_CERTIFIED one with nothing the writer
+                        # authored to repair, spends no writer round: what
+                        # remains is owed by the Factory (its grader, or a
+                        # stamped or vendored file) or is a run-level gap, so
+                        # the run ends naming the Factory -- never the writer.
                         owed = self._grader_factory_fault(grade_verdict, rework_used)
                         if owed is not None:
                             return owed
