@@ -213,6 +213,8 @@ def test_narrowed_drops_the_parts_of_advisory_checks(advisory):
 
     assert narrow.parts == (kept,)
     assert [str(f) for f in narrow.findings] == ["app/a.py:1: 0.2"]
+    assert narrow.payload["advisory_checks"] == [advisory]
+    assert narrow.payload["finding_checks"] == [WC]
 
 
 @pytest.mark.parametrize("other", ["ui_end_to_end", "writer_formulas"])
@@ -223,6 +225,7 @@ def test_narrowed_keeps_every_part_when_all_are_defined(other):
     verdict = _together([a, b], [])
     narrow = brief_gates.narrowed(verdict, brief_gates.split_failures(verdict, frozenset({WC, other})))
     assert narrow.parts == (a, b)
+    assert "advisory_checks" not in narrow.payload
 
 
 @pytest.mark.parametrize("lines", [("a", "b"), ("only",)])
