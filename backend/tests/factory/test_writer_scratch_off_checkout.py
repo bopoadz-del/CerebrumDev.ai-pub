@@ -124,9 +124,10 @@ def test_confinement_refuses_a_scratch_that_is_not_its_own(tmp_path, where):
     assert narrow_rw_roots(cwd, scratch=scratch) == [str(cwd.resolve())]
 
 
-def test_confinement_refuses_a_broad_scratch(tmp_path, monkeypatch):
+@pytest.mark.parametrize("name", ["local", "shared-tmp"])
+def test_confinement_refuses_a_broad_scratch(tmp_path, monkeypatch, name):
     cwd = tmp_path / "vol" / "build"
-    broad = tmp_path / "local"
+    broad = tmp_path / name
     cwd.mkdir(parents=True)
     broad.mkdir()
     monkeypatch.setattr(
