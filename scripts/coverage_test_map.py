@@ -22,6 +22,7 @@ import ast
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 from collections.abc import Sequence
@@ -86,11 +87,20 @@ def _digest(text: str) -> str:
 
 class _ImportTimeCode(ast.NodeTransformer):
     """Keep only what runs when the module is imported: each ``def`` shrinks
-    to its name and decorators, so adding, removing, renaming or re-decorating
-    a function (which can shadow a name or register a handler) still counts."""
+    to its name, decorators, default values and annotations, so adding,
+    removing, renaming or re-decorating a function (which can shadow a name or
+    register a handler) or changing a default still counts."""
 
     def visit_FunctionDef(self, node):
-        return ast.Expr(value=ast.Tuple(elts=[ast.Constant(node.name), *node.decorator_list], ctx=ast.Load()))
+        args = node.args
+        every_arg = [*args.posonlyargs, *args.args, *args.kwonlyargs, *filter(None, [args.vararg, args.kwarg])]
+        at_import = [
+            *node.decorator_list,
+            *args.defaults,
+            *filter(None, args.kw_defaults),
+            *filter(None, [node.returns, *(a.annotation for a in every_arg)]),
+        ]
+        return ast.Expr(value=ast.Tuple(elts=[ast.Constant(node.name), *at_import], ctx=ast.Load()))
 
     visit_AsyncFunctionDef = visit_FunctionDef
 
@@ -114,9 +124,16 @@ def source_fingerprint(text: str) -> dict:
     return {"module": _digest(ast.dump(_ImportTimeCode().visit(tree))), "functions": functions}
 
 
+def is_test_module(path: str) -> bool:
+    """A test module by name; a ``conftest.py`` is not one (it runs for every test)."""
+    name = Path(path).name
+    return name.endswith(".py") and (name.startswith("test_") or name.endswith("_test.py"))
+
+
 def repo_fingerprint(repo: Path, src_roots: Sequence[str]) -> dict:
-    """Blob id of every tracked file, plus a source fingerprint of each
-    ``.py`` file under the source roots."""
+    """Blob id of every tracked file, a source fingerprint of each ``.py``
+    file under the source roots, and for each test module the other ``.py``
+    files that name it (``uses``): a test can import helpers from another."""
     out = subprocess.run(["git", "ls-files", "-s", "-z"], cwd=repo, check=True, capture_output=True, text=True).stdout
     files: dict[str, str] = {}
     for entry in out.split("\x00"):
@@ -124,12 +141,19 @@ def repo_fingerprint(repo: Path, src_roots: Sequence[str]) -> dict:
             meta, path = entry.split("\t", 1)
             files[path] = meta.split()[1]
     prefixes = tuple(r.rstrip("/") + "/" for r in src_roots)
-    sources = {
-        p: source_fingerprint((repo / p).read_text("utf-8", "replace"))
-        for p in sorted(files)
-        if p.endswith(".py") and p.startswith(prefixes) and (repo / p).is_file()
-    }
-    return {"files": files, "sources": sources}
+    texts = {p: (repo / p).read_text("utf-8", "replace") for p in sorted(files) if p.endswith(".py") and (repo / p).is_file()}
+    sources = {p: source_fingerprint(t) for p, t in texts.items() if p.startswith(prefixes)}
+    stems: dict[str, list[str]] = {}
+    for p in texts:
+        if is_test_module(p):
+            stems.setdefault(Path(p).stem, []).append(p)
+    uses: dict[str, list[str]] = {}
+    for p, text in texts.items():
+        for word in set(re.findall(r"\w+", text)) & set(stems):
+            for named in stems[word]:
+                if named != p:
+                    uses.setdefault(named, []).append(p)
+    return {"files": files, "sources": sources, "uses": uses}
 
 
 def _is_fingerprint(fp: object) -> bool:
@@ -144,25 +168,29 @@ def select_tests(
 
     A test that runs a gate target at head either ran the same code at the
     baseline up to its first difference, which is a changed function (whose
-    baseline tests are picked), a changed test file (picked), or code this
-    cannot follow (full run); or it ran identically, so the baseline already
-    lists it under that target (picked).
+    baseline tests are picked), a changed test module or a test module that
+    names one (picked), or anything else, data files included (full run); or
+    it ran identically, so the baseline already lists it under that target
+    (picked).
     """
     if not baseline_map or not _is_fingerprint(baseline_fp):
         return None, "no usable baseline map"
     known = set(test_files)
     old_files, new_files = baseline_fp["files"], head_fp["files"]
     old_src, new_src = baseline_fp["sources"], head_fp["sources"]
+    uses: dict[str, set[str]] = {}
+    for fp in (baseline_fp, head_fp):
+        for named, users in (fp.get("uses") or {}).items():
+            uses.setdefault(named, set()).update(users)
     picked: set[str] = set()
+    changed_tests: list[str] = []
     for path in sorted(set(old_files) | set(new_files)):
         if old_files.get(path) == new_files.get(path):
             continue
-        if path in known:
-            picked.add(path)
-        elif path.endswith(".md") or Path(path).name.startswith("test_") and path.endswith(".py"):
-            continue
+        if is_test_module(path):
+            changed_tests.append(path)
         elif path not in old_src and path not in new_src:
-            return None, f"{path} changed and is not a source function, a test file or a .md file"
+            return None, f"{path} changed and is not a source function or a test module"
         elif path not in old_src or path not in new_src or old_src[path].get("module") != new_src[path].get("module"):
             return None, f"import-time code of {path} changed"
         else:
@@ -170,6 +198,17 @@ def select_tests(
             for name in set(before) | set(after):
                 if before.get(name) != after.get(name):
                     picked.update((baseline_map.get(path) or {}).get(name) or [])
+    seen: set[str] = set()
+    while changed_tests:
+        path = changed_tests.pop()
+        if path in seen:
+            continue
+        seen.add(path)
+        picked.add(path)
+        for user in sorted(uses.get(path, ())):
+            if not is_test_module(user):
+                return None, f"{user} names the changed test module {path}"
+            changed_tests.append(user)
     for path, name in gate_targets:
         picked.update((baseline_map.get(path) or {}).get(name) or [])
     selected = sorted(picked & known)

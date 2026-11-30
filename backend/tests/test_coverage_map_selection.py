@@ -67,10 +67,33 @@ def test_comments_and_blank_lines_change_nothing(edited):
         SRC.replace("def tax", "@register\ndef tax"),  # a decorator runs at import
         SRC.replace("def tax", "def levy"),  # a rename
         "class K:\n    def fee(self):\n        return 1\n",  # a method appears
+        SRC.replace("def fee(x)", "def fee(x=1)"),  # a default is evaluated at import
+        SRC.replace("def tax(x)", "def tax(x, *, k=[])"),  # a keyword-only default
+        SRC.replace("def fee(x)", "def fee(x: int)"),  # an annotation can run at import
+        SRC.replace("def tax(x)", "def tax(x) -> float"),  # so can the return one
     ],
 )
 def test_import_time_changes_change_the_module_hash(edited):
     assert cm.source_fingerprint(edited)["module"] != cm.source_fingerprint(SRC)["module"]
+
+
+@pytest.mark.parametrize("default", ["1", "2"])
+def test_a_default_change_changes_the_module_hash_and_a_body_change_does_not(default):
+    with_default = SRC.replace("def fee(x)", f"def fee(x={default})")
+    other = SRC.replace("def fee(x)", f"def fee(x={default}9)")
+    body = with_default.replace("x + 1", "x + 7")
+    assert cm.source_fingerprint(other)["module"] != cm.source_fingerprint(with_default)["module"]
+    assert cm.source_fingerprint(body)["module"] == cm.source_fingerprint(with_default)["module"]
+
+
+TWO_CLASSES = "class A:\n    def run(self):\n        return 1\n\n\nclass B:\n    def run(self):\n        return 2\n"
+
+
+@pytest.mark.parametrize("old,new", [("return 1", "return 3"), ("return 2", "return 4")])
+def test_either_of_two_same_named_methods_changes_the_function_hash(old, new):
+    before, after = cm.source_fingerprint(TWO_CLASSES), cm.source_fingerprint(TWO_CLASSES.replace(old, new))
+    assert before["functions"]["run"] != after["functions"]["run"]
+    assert before["module"] == after["module"]
 
 
 @pytest.mark.parametrize("text", ["def broken(:\n", "x = (\n"])
@@ -126,19 +149,55 @@ def test_a_changed_function_picks_its_baseline_tests(edited, want):
     "files,want",
     [
         ({"t/test_e.py": "y"}, ["t/test_e.py"]),  # a changed test file is traced
-        ({"t/test_e.py": "y", "README.md": "z"}, ["t/test_e.py"]),  # a .md is not
-        ({"README.md": "z"}, []),
+        ({"t/test_d.py": "y", "t/test_e.py": "y"}, ["t/test_d.py", "t/test_e.py"]),
         ({"backend/tests/test_elsewhere.py": "n"}, []),  # a test outside the roots
     ],
 )
-def test_changed_tests_are_picked_and_docs_are_not(files, want):
+def test_changed_tests_are_picked(files, want):
     assert cm.select_tests(MAP, BASE_FP, _head(files), [], TESTS)[0] == want
+
+
+@pytest.mark.parametrize(
+    "uses,changed,want",
+    [
+        ({"t/test_e.py": ["t/test_a.py"]}, "t/test_e.py", ["t/test_a.py", "t/test_e.py"]),
+        # followed through: e is named by b, b by c
+        ({"t/test_e.py": ["t/test_b.py"], "t/test_b.py": ["t/test_c.py"]}, "t/test_e.py", ["t/test_b.py", "t/test_c.py", "t/test_e.py"]),
+        # a helper outside the traced roots still pulls in the traced test that names it
+        ({"x/test_helper.py": ["t/test_d.py"]}, "x/test_helper.py", ["t/test_d.py"]),
+        # a module named by nothing pulls in nothing (the rule must not fire)
+        ({"t/test_a.py": ["t/test_b.py"]}, "t/test_e.py", ["t/test_e.py"]),
+    ],
+)
+def test_a_changed_test_module_picks_every_test_that_names_it(uses, changed, want):
+    head = _head({changed: "new"}) | {"uses": uses}
+    assert cm.select_tests(MAP, BASE_FP, head, [], TESTS)[0] == want
+
+
+@pytest.mark.parametrize("on", ["baseline", "head"])
+@pytest.mark.parametrize("user", ["t/test_a.py", "t/test_c.py"])
+def test_who_names_a_test_module_is_read_from_both_fingerprints(on, user):
+    """A helper deleted at head is still named in the baseline's record."""
+    uses = {"t/test_e.py": [user]}
+    base = BASE_FP | {"uses": uses} if on == "baseline" else BASE_FP
+    head = _head({"t/test_e.py": "new"}) | ({"uses": uses} if on == "head" else {})
+    assert cm.select_tests(MAP, base, head, [], TESTS)[0] == sorted([user, "t/test_e.py"])
+
+
+@pytest.mark.parametrize("user", ["src/m.py", "t/conftest.py"])
+def test_a_test_module_named_by_a_non_test_runs_full(user):
+    head = _head({"t/test_e.py": "new"}) | {"uses": {"t/test_e.py": ["t/test_a.py", user]}}
+    picked, why = cm.select_tests(MAP, BASE_FP, head, [], TESTS)
+    assert picked is None
+    assert why == f"{user} names the changed test module t/test_e.py"
 
 
 @pytest.mark.parametrize(
     "head",
     [
         _head({"store.pin": "new"}),  # a data / pin file
+        _head({"README.md": "new"}),  # product code can read a .md
+        _head({"t/test_e.py": "y", "src/BRIEF.md": "z"}),  # next to a test change
         _head({"t/conftest.py": "new"}),  # a conftest is not a test file
         _head({"scripts/x.py": "new"}),  # a .py outside the source roots
     ],
@@ -146,7 +205,7 @@ def test_changed_tests_are_picked_and_docs_are_not(files, want):
 def test_a_change_the_selection_cannot_follow_runs_full(head):
     picked, why = cm.select_tests(MAP, BASE_FP, head, [], TESTS)
     assert picked is None
-    assert "is not a source function" in why
+    assert "is not a source function or a test module" in why
 
 
 @pytest.mark.parametrize(
@@ -319,3 +378,96 @@ def test_main_saves_a_baseline_only_from_a_full_run(repo, tmp_path_factory, monk
         assert json.loads((out_dir / "map.json").read_text("utf-8")) == {"src/m.py": {"fee": ["t/test_a.py"]}}
     else:
         assert json.loads((out_dir / "map.json").read_text("utf-8")) == {}
+
+
+# --- the faults a selection must not hide, on a real git repository ------------
+
+
+@pytest.mark.parametrize(
+    "helper_text,users",
+    [
+        ("from t.test_b import helper\n\ndef test_a():\n    helper()\n", {"t/test_b.py": ["t/test_a.py"]}),
+        ("import t.test_b as tb\n\ndef test_a():\n    tb.helper()\n", {"t/test_b.py": ["t/test_a.py"]}),
+        ("def test_a():\n    assert 1\n", {}),  # names nothing: nothing recorded
+    ],
+)
+def test_repo_fingerprint_records_who_names_a_test_module(repo, helper_text, users):
+    _commit(repo, "t/test_a.py", helper_text)
+    assert cm.repo_fingerprint(repo, ["src"])["uses"] == users
+
+
+@pytest.mark.parametrize("gone", ["src/m.py", "t/test_a.py"])
+def test_a_tracked_file_missing_from_the_tree_is_not_read(repo, gone):
+    (repo / gone).unlink()
+    fp = cm.repo_fingerprint(repo, ["src"])
+    assert gone in fp["files"]  # still tracked
+    assert gone not in fp["sources"]
+
+
+@pytest.mark.parametrize("name", ["test_m.py", "m_test.py"])
+def test_a_test_module_under_a_source_root_is_not_a_gate_target(repo, name):
+    base = _git(repo, "rev-parse", "HEAD")
+    (repo / "src" / name).write_text("def check():\n    return 1\n", "utf-8")
+    _commit(repo, "src/m.py", SRC.replace("x + 1", "x + 9"))
+    assert cm.gate_targets(repo, base, ["src"]) == [("src/m.py", "fee")]
+
+
+@pytest.mark.parametrize("broken", ["def fee(x:\n    return x\n", "def fee(x):\n    return (x\n"])
+def test_plan_runs_full_when_a_changed_source_does_not_parse(repo, broken):
+    base = _git(repo, "rev-parse", "HEAD")
+    bdir = str(_save_baseline(repo, REPO_MAP))
+    _commit(repo, "src/m.py", broken)
+    mode, selected, why = cm.plan_run(repo, ["src"], TEST_FILES, base, bdir, cm.repo_fingerprint(repo, ["src"]))
+    assert (mode, selected) == ("full", TEST_FILES)
+    assert why == "the gate's diff could not be read (SyntaxError)"
+
+
+@pytest.mark.parametrize("edit", ["x + 1", "x * 2"])
+def test_plan_runs_full_with_a_baseline_but_no_head_fingerprint(repo, edit):
+    base = _git(repo, "rev-parse", "HEAD")
+    bdir = str(_save_baseline(repo, REPO_MAP))
+    _commit(repo, "src/m.py", SRC.replace(edit, edit + " + 0"))
+    mode, selected, why = cm.plan_run(repo, ["src"], TEST_FILES, base, bdir, None)
+    assert (mode, selected, why) == ("full", TEST_FILES, "no baseline given")
+
+
+@pytest.mark.parametrize(
+    "a_names_b,want",
+    [
+        (True, ["t/test_a.py", "t/test_b.py"]),  # test_a uses test_b's helper: both
+        (False, ["t/test_b.py"]),  # nobody names test_b: only itself
+    ],
+)
+def test_plan_traces_the_tests_that_use_a_changed_helper(repo, a_names_b, want):
+    """The helper change reroutes test_a into ``tax``; the baseline listed only
+    test_b under ``tax``, so test_a must be traced too."""
+    if a_names_b:
+        _commit(repo, "t/test_a.py", "from t.test_b import helper\n\n\ndef test_a():\n    helper()\n")
+    base = _git(repo, "rev-parse", "HEAD")
+    baseline = _save_baseline(repo, REPO_MAP)
+    (repo / "t" / "test_b.py").write_text("def helper():\n    return 2\n\n\ndef test_b():\n    pass\n", "utf-8")
+    _commit(repo, "src/m.py", SRC.replace("x * 2", "x * 4"))
+    known = [*TEST_FILES, "t/test_c.py", "t/test_d.py"]  # 2 of 4 stays under the full-run share
+    mode, selected, _ = cm.plan_run(repo, ["src"], known, base, str(baseline), cm.repo_fingerprint(repo, ["src"]))
+    assert (mode, selected) == ("selective", want)
+
+
+@pytest.mark.parametrize("data", ["src/flag.md", "src/rates.json"])
+def test_plan_runs_full_when_a_data_file_changes_with_a_function(repo, data):
+    base = _git(repo, "rev-parse", "HEAD")
+    baseline = _save_baseline(repo, REPO_MAP)
+    (repo / data).write_text("on\n", "utf-8")
+    _commit(repo, "src/m.py", SRC.replace("x + 1", "x + 3"))
+    mode, selected, why = cm.plan_run(repo, ["src"], TEST_FILES, base, str(baseline), cm.repo_fingerprint(repo, ["src"]))
+    assert (mode, selected) == ("full", TEST_FILES)
+    assert why == f"{data} changed and is not a source function or a test module"
+
+
+@pytest.mark.parametrize("other_dir", ["t2", "t/deep"])
+def test_two_test_modules_with_one_name_are_both_recorded(repo, other_dir):
+    (repo / other_dir).mkdir(parents=True)
+    (repo / other_dir / "test_b.py").write_text("def test_b2():\n    pass\n", "utf-8")
+    _commit(repo, "t/test_a.py", "import test_b\n\n\ndef test_a():\n    pass\n")
+    uses = cm.repo_fingerprint(repo, ["src"])["uses"]
+    # t/test_b.py says "test_b" too, so it may import the other one: recorded (more, never fewer)
+    assert uses == {"t/test_b.py": ["t/test_a.py"], f"{other_dir}/test_b.py": ["t/test_a.py", "t/test_b.py"]}
