@@ -353,10 +353,12 @@ jobs:
 
       # The map is traced only for the tests whose run can differ from the
       # last full map (master's, or this PR's own earlier full run). No
-      # baseline, or a change the selection cannot follow, traces everything
-      # as before; a PR that changes no function under backend/app traces
-      # nothing, because the gate looks nothing up. A smaller map can only
-      # leave a mutant with fewer killers: red, never a pass.
+      # baseline, or a change the selection cannot follow (any changed file
+      # that is not Python, a test module named by a non-test), traces
+      # everything as before; a PR that changes no function under backend/app
+      # traces nothing, because the gate looks nothing up. A changed test
+      # module also traces every test module that names it, so each function
+      # the gate looks up gets the same tests a full map would list.
       - name: Restore the last full coverage map
         uses: actions/cache/restore@v4
         with:
