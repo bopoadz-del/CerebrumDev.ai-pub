@@ -13,6 +13,7 @@ no other filesystem is observed, nothing moves and the reason is reported.
 from __future__ import annotations
 
 import functools
+import io
 import subprocess
 from pathlib import Path
 
@@ -45,9 +46,7 @@ def test_scratch_is_made_on_another_filesystem(tmp_path, dev_root, dev_cwd):
     root, cwd = tmp_path / "local", tmp_path / "volume"
     root.mkdir()
     cwd.mkdir()
-    made, reason = local_scratch(
-        cwd, str(root), device_of=_devices({root: dev_root, cwd: dev_cwd})
-    )
+    made, reason = local_scratch(cwd, str(root), device_of=_devices({root: dev_root, cwd: dev_cwd}))
     assert reason == ""
     assert made.parent == root and made.is_dir()
     assert (made / "storage").is_dir()
@@ -130,9 +129,7 @@ def test_confinement_refuses_a_broad_scratch(tmp_path, monkeypatch, name):
     broad = tmp_path / name
     cwd.mkdir(parents=True)
     broad.mkdir()
-    monkeypatch.setattr(
-        agent_confine, "_BROAD_RW", frozenset({agent_confine._real(broad)})
-    )
+    monkeypatch.setattr(agent_confine, "_BROAD_RW", frozenset({agent_confine._real(broad)}))
     assert narrow_rw_roots(cwd, scratch=broad) == [str(cwd.resolve())]
 
 
@@ -147,7 +144,16 @@ class _NullSlot:
         return False
 
 
-def _dispatch(tmp_path, monkeypatch, *, dev_root, dev_cwd, popen):
+def _dispatch(
+    tmp_path,
+    monkeypatch,
+    *,
+    dev_root,
+    dev_cwd,
+    popen,
+    raises=WorkerError,
+    confine_raises=False,
+):
     local = tmp_path / "local"
     local.mkdir()
     out = tmp_path / "out"
@@ -155,6 +161,8 @@ def _dispatch(tmp_path, monkeypatch, *, dev_root, dev_cwd, popen):
 
     def confine(cwd, cli, scratch=None):
         seen["scratch"] = scratch
+        if confine_raises:
+            raise agent_confine.ConfinementUnavailable("no landlock in test")
         return {}
 
     def fake_popen(argv, **kw):
@@ -177,10 +185,19 @@ def _dispatch(tmp_path, monkeypatch, *, dev_root, dev_cwd, popen):
     monkeypatch.setattr(codewhale_worker, "worker_job_slot", lambda *a, **k: _NullSlot())
     monkeypatch.setattr(subprocess, "Popen", fake_popen)
     notes = []
-    with pytest.raises(WorkerError):
-        codewhale_worker.run_worker_job(
-            "brief", out, timeout_s=60.0, progress=lambda line, f: notes.append(line)
-        )
+    if raises is None:
+        try:
+            codewhale_worker.run_worker_job(
+                "brief", out, timeout_s=60.0, progress=lambda line, f: notes.append(line)
+            )
+        except WorkerError as exc:
+            seen["error"] = str(exc)
+    else:
+        with pytest.raises(raises) as caught:
+            codewhale_worker.run_worker_job(
+                "brief", out, timeout_s=60.0, progress=lambda line, f: notes.append(line)
+            )
+        seen["error"] = str(caught.value)
     return seen, local, out, notes
 
 
@@ -208,16 +225,112 @@ def test_dispatch_runs_the_writer_on_the_scratch_and_removes_it(
 
 
 @pytest.mark.parametrize("dev", [4, 12])
-def test_dispatch_on_one_filesystem_keeps_the_cli_home_and_reports(
-    tmp_path, monkeypatch, dev
-):
+def test_dispatch_on_one_filesystem_keeps_the_cli_home_and_reports(tmp_path, monkeypatch, dev):
     seen, local, out, notes = _dispatch(
         tmp_path, monkeypatch, dev_root=dev, dev_cwd=dev, popen=_no_start
     )
     assert seen["env"]["TMPDIR"] == str(out / WORKER_CLI_HOME_DIR)
     assert "STORAGE_PATH" not in seen["env"]
     assert seen["scratch"] is None
-    assert f"writer scratch not moved: scratch root {local} is on the checkout's filesystem" in notes
+    assert (
+        f"writer scratch not moved: scratch root {local} is on the checkout's filesystem" in notes
+    )
+
+
+class _DoneProc:
+    """A writer CLI that has already exited ``code`` with no output."""
+
+    pid = 0
+    stdin = None
+
+    def __init__(self, code):
+        self.returncode = code
+        self.stdout = io.StringIO("")
+        self.stderr = io.StringIO("")
+
+    def poll(self):
+        return self.returncode
+
+    def wait(self, timeout=None):
+        return self.returncode
+
+
+@pytest.mark.parametrize("dev_root,dev_cwd,code", [(1, 2, 0), (8, 5, 3)])
+def test_a_pass_that_runs_to_its_end_removes_its_scratch(
+    tmp_path, monkeypatch, dev_root, dev_cwd, code
+):
+    seen, local, out, notes = _dispatch(
+        tmp_path,
+        monkeypatch,
+        dev_root=dev_root,
+        dev_cwd=dev_cwd,
+        popen=lambda: _DoneProc(code),
+        raises=None,
+    )
+    scratch = Path(seen["env"]["TMPDIR"])
+    assert scratch.parent == local and seen["scratch_existed"] is True
+    assert f"writer scratch: local {scratch}" in notes
+    # The CLI ran and exited: the pass's scratch went with it.
+    assert not scratch.exists() and list(local.iterdir()) == []
+
+
+def _owner_stopped():
+    raise codewhale_worker.OwnerStopped("owner pressed stop")
+
+
+def _policy_unwritable(*a, **k):
+    raise OSError("read-only policy dir")
+
+
+@pytest.mark.parametrize(
+    "where,dev_root,dev_cwd",
+    [("owner", 1, 2), ("owner", 8, 5), ("policy", 1, 2), ("policy", 30, 6)],
+)
+def test_a_pass_ended_before_the_cli_starts_removes_its_scratch(
+    tmp_path, monkeypatch, where, dev_root, dev_cwd
+):
+    from app.factory.build import pytest_policy
+
+    if where == "owner":
+        monkeypatch.setattr(codewhale_worker, "check_owner", _owner_stopped)
+        raises = codewhale_worker.OwnerStopped
+    else:
+        monkeypatch.setattr(pytest_policy, "stamp_policy", _policy_unwritable)
+        raises = WorkerError
+    started = []
+    seen, local, out, _ = _dispatch(
+        tmp_path,
+        monkeypatch,
+        dev_root=dev_root,
+        dev_cwd=dev_cwd,
+        popen=lambda: started.append(1) or _DoneProc(0),
+        raises=raises,
+    )
+    assert started == []
+    assert Path(seen["scratch"]).parent == local
+    if where == "policy":
+        assert seen["error"].startswith("worker_policy_unwritable:")
+    assert list(local.iterdir()) == []
+
+
+@pytest.mark.parametrize("dev_root,dev_cwd", [(1, 2), (30, 6)])
+def test_a_pass_refused_by_confinement_removes_its_scratch(
+    tmp_path, monkeypatch, dev_root, dev_cwd
+):
+    started = []
+    seen, local, out, _ = _dispatch(
+        tmp_path,
+        monkeypatch,
+        dev_root=dev_root,
+        dev_cwd=dev_cwd,
+        popen=lambda: started.append(1) or _DoneProc(0),
+        confine_raises=True,
+    )
+    assert started == []
+    assert seen["error"].startswith("worker_exec_failed:")
+    assert "no landlock in test" in seen["error"]
+    assert Path(seen["scratch"]).parent == local
+    assert list(local.iterdir()) == []
 
 
 # The second writer path: the compiled-brief coding CLI (coder_session).
@@ -318,19 +431,14 @@ def test_coding_cli_runs_on_the_scratch_and_removes_it(
 
 
 @pytest.mark.parametrize("dev", [4, 12])
-def test_coding_cli_on_one_filesystem_keeps_the_old_scratch_and_reports(
-    tmp_path, monkeypatch, dev
-):
+def test_coding_cli_on_one_filesystem_keeps_the_old_scratch_and_reports(tmp_path, monkeypatch, dev):
     seen, local, root, log, _ = _session(
         tmp_path, monkeypatch, dev_root=dev, dev_cwd=dev, popen=_not_found
     )
     assert seen["env"]["TMPDIR"] == str(root / ".agent-tmp")
     assert "STORAGE_PATH" not in seen["env"]
     assert seen["scratch"] is None
-    assert (
-        f"writer scratch not moved: scratch root {local} is on the checkout's filesystem"
-        in log
-    )
+    assert f"writer scratch not moved: scratch root {local} is on the checkout's filesystem" in log
     assert list(local.iterdir()) == []
 
 
@@ -348,4 +456,83 @@ def test_coding_cli_refused_by_confinement_removes_the_scratch(
     )
     assert result.ok is False and "no landlock" in result.detail
     assert Path(seen["scratch"]).parent == local
+    assert list(local.iterdir()) == []
+
+
+# The public compiled-brief path: dispatch_compiled_brief opens the session on
+# the scratch, not on the checkout.
+
+
+def _public_dispatch(tmp_path, monkeypatch, *, dev_root, dev_cwd, gaps):
+    from app.factory.build import coder_session
+    from app.factory.build.brief_compiler import compile_brief
+    from tests.factory.test_cbrief_announce_dispatch_start import _Blueprint, _Cap, _Plan
+    from app.factory.build.authority import BuildRole
+    from app.factory.build.roles import RoleContext
+    from app.factory.build.workspace import RoleWorkspace
+
+    plan = _Plan(*(_Cap(g) for g in gaps))
+    ctx = RoleContext(
+        role=BuildRole.WRITER,
+        workspace=RoleWorkspace(BuildRole.WRITER, tmp_path / "build"),
+        blueprint=_Blueprint(),
+        plan=plan,
+        state={},
+    )
+    root = coder_session._workspace_root(ctx)
+    root.mkdir(parents=True, exist_ok=True)
+    local = tmp_path / "local"
+    local.mkdir()
+    monkeypatch.setattr(
+        codewhale_worker,
+        "local_scratch",
+        functools.partial(
+            local_scratch, root=str(local), device_of=_devices({local: dev_root, root: dev_cwd})
+        ),
+    )
+    for name, value in (
+        ("deepseek_cli_ready", False),
+        ("cli_available", True),
+        ("brief_requires_cli", True),
+        ("cli_credentials_ok", True),
+        ("cli_default_model_ok", True),
+    ):
+        monkeypatch.setattr(coder_session, name, lambda *a, _v=value, **k: _v)
+    seen = {}
+
+    def session(ctx_, compiled_, *, timeout_s, moved=None):
+        seen["moved"] = moved
+        seen["storage"] = moved is not None and (moved / "storage").is_dir()
+        return coder_session.DispatchResult(via="cli", ok=False, detail="test stop")
+
+    monkeypatch.setattr(coder_session, "_run_cli_session", session)
+    compiled = compile_brief(_Blueprint(), plan, store_ids=set())
+    result = coder_session.dispatch_compiled_brief(ctx, compiled)
+    log = (root / coder_session.LOG_REL).read_text(encoding="utf-8")
+    return seen, local, root, log, result
+
+
+@pytest.mark.parametrize("dev_root,dev_cwd,gaps", [(1, 2, ["gap_one"]), (8, 5, ["gap_a", "gap_b"])])
+def test_public_dispatch_opens_the_session_on_the_scratch(
+    tmp_path, monkeypatch, dev_root, dev_cwd, gaps
+):
+    seen, local, root, log, result = _public_dispatch(
+        tmp_path, monkeypatch, dev_root=dev_root, dev_cwd=dev_cwd, gaps=gaps
+    )
+    moved = seen["moved"]
+    assert moved is not None and moved.parent == local
+    assert seen["storage"] is True
+    assert root not in moved.parents
+    assert f"writer scratch: local {moved}" in log
+    assert result.ok is False and result.detail == "test stop"
+    assert not moved.exists() and list(local.iterdir()) == []
+
+
+@pytest.mark.parametrize("dev", [4, 12])
+def test_public_dispatch_on_one_filesystem_opens_the_session_unmoved(tmp_path, monkeypatch, dev):
+    seen, local, root, log, _ = _public_dispatch(
+        tmp_path, monkeypatch, dev_root=dev, dev_cwd=dev, gaps=["gap_one"]
+    )
+    assert "moved" in seen and seen["moved"] is None
+    assert f"writer scratch not moved: scratch root {local} is on the checkout's filesystem" in log
     assert list(local.iterdir()) == []
