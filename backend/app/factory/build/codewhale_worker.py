@@ -45,6 +45,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from contextlib import contextmanager
@@ -208,6 +209,58 @@ STALL_RETRY_BACKOFF_S = 120.0
 #: the CLI's own home, resetting the idle clock so the 480s stall never
 #: fired and only the 1800s wall ended the pass).
 WORKER_CLI_HOME_DIR = ".codewhale-home"
+#: Prefix of the writer's per-pass scratch directory: its temp root (pytest
+#: basetemp, tempfile) and the product's run/test data (``STORAGE_PATH``).
+#: It is made under the server's own temp root, never under the checkout:
+#: the checkout sits on the shared build volume, where a SQLite database in
+#: WAL mode and pytest's temp tree held a writer command for 480s until the
+#: stall watchdog ended the pass (live 2026-11-30: ``.rundata/platform.db-wal``
+#: 4.1 MB, last output 08:29:11Z, stall at 08:37:14Z).
+WRITER_SCRATCH_PREFIX = "writer-scratch-"
+
+
+def local_scratch(
+    cwd: Path | str,
+    root: Optional[str] = None,
+    *,
+    device_of: Callable[[str], int] = lambda p: os.stat(p).st_dev,
+) -> Tuple[Optional[Path], str]:
+    """A fresh scratch directory for one writer pass, off the checkout's disk.
+
+    Returns ``(path, "")``, or ``(None, reason)`` when no other filesystem
+    was observed: the temp root is unreadable, unwritable, or sits on the
+    same device as the checkout (moving there would change nothing). The
+    caller then keeps the scratch in the CLI home and reports the reason.
+    """
+    base = str(root or tempfile.gettempdir())
+    try:
+        same = device_of(base) == device_of(str(cwd))
+    except OSError as exc:
+        return None, f"scratch root {base} unreadable: {exc}"
+    if same:
+        return None, f"scratch root {base} is on the checkout's filesystem"
+    try:
+        made = Path(tempfile.mkdtemp(prefix=WRITER_SCRATCH_PREFIX, dir=base))
+        (made / "storage").mkdir()
+    except OSError as exc:
+        return None, f"scratch root {base} unwritable: {exc}"
+    return made, ""
+
+
+def drop_scratch(scratch: Optional[Path]) -> None:
+    """Remove one pass's scratch directory; nothing to do when none was made."""
+    if scratch is not None:
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
+def scratch_env(scratch: Path) -> Dict[str, str]:
+    """The writer env entries that point its temp root and run data at ``scratch``."""
+    return {
+        "TMPDIR": str(scratch),
+        "TMP": str(scratch),
+        "TEMP": str(scratch),
+        "STORAGE_PATH": str(scratch / "storage"),
+    }
 
 #: Kept for the existing operator contract: this env var has always named
 #: the PROCESS cap and still does.
@@ -2105,11 +2158,28 @@ def run_worker_job(
             confinement_popen_kwargs,
         )
 
+        scratch, scratch_reason = local_scratch(cwd)
         try:
-            confine_kw = confinement_popen_kwargs(cwd, cli)
+            confine_kw = (
+                confinement_popen_kwargs(cwd, cli)
+                if scratch is None
+                else confinement_popen_kwargs(cwd, cli, scratch=scratch)
+            )
         except ConfinementUnavailable as exc:
+            drop_scratch(scratch)
             raise WorkerError(f"{WORKER_EXEC_FAILED}: {exc}") from exc
         child_env = _child_env(session_id, cli_home)
+        if scratch is not None:
+            child_env.update(scratch_env(scratch))
+            scratch_line = f"writer scratch: local {scratch}"
+        else:
+            scratch_line = f"writer scratch not moved: {scratch_reason}"
+        logger.info("%s session=%s", scratch_line, session_id)
+        if progress is not None:
+            try:
+                progress(scratch_line[:400], {})
+            except Exception:  # noqa: BLE001 -- telemetry never fails the build
+                pass
         turn_secs = cli_turn_wall_secs(timeout, turn_wall_s)
         child_env[CLI_TURN_WALL_ENV] = str(turn_secs)
         # F-S2a: the pytest tool policy rides the WRITER's env only (the
@@ -2121,6 +2191,7 @@ def run_worker_job(
         try:
             child_env.update(stamp_policy(cli_home, cwd))
         except OSError as exc:
+            drop_scratch(scratch)
             raise WorkerError(
                 f"worker_policy_unwritable: could not stamp the pytest policy: {exc}"
             ) from exc
@@ -2147,7 +2218,11 @@ def run_worker_job(
                 pass
         # F-U1a: no CLI (and so no model call) starts once the owner has
         # pressed Stop.
-        check_owner()
+        try:
+            check_owner()
+        except OwnerStopped:
+            drop_scratch(scratch)
+            raise
         try:
             proc = subprocess.Popen(
                 argv,
@@ -2164,6 +2239,7 @@ def run_worker_job(
                 **agent_popen_kwargs(),
             )
         except OSError as exc:
+            drop_scratch(scratch)
             raise WorkerError(
                 f"{WORKER_EXEC_FAILED}: could not start {cli}: {exc}"
             ) from exc
@@ -2482,6 +2558,8 @@ def run_worker_job(
                                 narration["steps"],
                             )
         finally:
+            # The scratch is this pass's own; the next pass gets a fresh one.
+            drop_scratch(scratch)
             # Drain the remainder so no authored evidence is lost.
             stdout_reader.join(timeout=5)
             stderr_reader.join(timeout=5)

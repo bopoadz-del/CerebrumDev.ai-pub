@@ -2962,11 +2962,32 @@ def _pulse_stage_inspect(ctx: Any) -> None:
             logger.exception("FACTORY_CODE_CLI stage inspect pulse failed")
 
 
+def _run_cli_session_on_scratch(ctx: Any, compiled: Any, *, timeout_s: float) -> DispatchResult:
+    """One CLI session whose temp root and run data sit off the checkout's disk.
+
+    The checkout is on the shared build volume, where they stalled writer
+    commands. With no other disk observed, the in-checkout scratch stays and
+    the reason is logged. The scratch is removed when the session ends.
+    """
+    from app.factory.build.codewhale_worker import drop_scratch, local_scratch
+
+    root = _workspace_root(ctx)
+    moved, reason = local_scratch(root)
+    line = f"writer scratch: local {moved}" if moved else f"writer scratch not moved: {reason}"
+    logger.info("%s", line)
+    _append_log(root / LOG_REL, line)
+    try:
+        return _run_cli_session(ctx, compiled, timeout_s=timeout_s, moved=moved)
+    finally:
+        drop_scratch(moved)
+
+
 def _run_cli_session(
     ctx: Any,
     compiled: Any,
     *,
     timeout_s: float,
+    moved: Optional[Path] = None,
 ) -> DispatchResult:
     from app.factory.code_cli import (
         KimiPromptEmpty,
@@ -3036,12 +3057,13 @@ def _run_cli_session(
         confinement_popen_kwargs,
         scoped_child_env,
     )
+    from app.factory.build.codewhale_worker import scratch_env
 
     extra_env: Dict[str, str] = {}
     if deepseek_coder_selected(cli):
         extra_env.update(deepseek_cli_environ())
     home = root / ".agent-home"
-    scratch = root / ".agent-tmp"
+    scratch = moved if moved is not None else root / ".agent-tmp"
     try:
         home.mkdir(parents=True, exist_ok=True)
         scratch.mkdir(parents=True, exist_ok=True)
@@ -3056,6 +3078,8 @@ def _run_cli_session(
     session_env = scoped_child_env(
         os.environ, extra_env, home=home, tmp=scratch
     )
+    if moved is not None:
+        session_env.update(scratch_env(moved))
     logger.info(
         "FACTORY_CODE_CLI C-BRIEF dispatch via=cli command=%s "
         "gaps=%s work=%s reuse=%s timeout_s=%.0f",
@@ -3096,7 +3120,7 @@ def _run_cli_session(
     rw_extra = agent_rw_extras(getattr(ctx, "workspace", None))
     try:
         popen_kw.update(
-            confinement_popen_kwargs(root, str(cmd[0]) if cmd else "", rw_extra)
+            confinement_popen_kwargs(root, str(cmd[0]) if cmd else "", rw_extra, scratch=moved)
         )
         proc = track_agent(subprocess.Popen(cmd, **popen_kw))
     except ConfinementUnavailable as exc:
@@ -3551,7 +3575,7 @@ def dispatch_compiled_brief(ctx: Any, compiled: Any) -> DispatchResult:
             blocker=NAMED_BLOCKER_CLI_NO_MODEL,
         )
     elif cli_available():
-        result = _run_cli_session(ctx, compiled, timeout_s=timeout_s)
+        result = _run_cli_session_on_scratch(ctx, compiled, timeout_s=timeout_s)
         hung = result.blocker == NAMED_BLOCKER_CLI_HUNG_KILLED_BY_WALL
         if result.ok or hung:
             # #318 keep-path: prefer on-disk workflow/event_bus steps over a

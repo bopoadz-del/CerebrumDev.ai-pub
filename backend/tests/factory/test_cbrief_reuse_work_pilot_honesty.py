@@ -307,7 +307,7 @@ def test_hung_cli_still_harvests_keepable_reuse(tmp_path, monkeypatch):
         lambda **kw: {"specs": {}, "handlers": {}, "model": "x"},
     )
 
-    def _hung(ctx, compiled, timeout_s=0):
+    def _hung(ctx, compiled, timeout_s=0, moved=None):
         root = tmp_path / "build"
         actions = root / "app" / "actions"
         actions.mkdir(parents=True, exist_ok=True)

@@ -305,3 +305,102 @@ def test_scoped_env_passes_resolver_and_proxy_through(key, value):
     env = scoped_child_env(parent, {}, home="/srv/x", tmp="/srv/x")
     assert env[key] == value
     assert "SMOKE_GATE_TOKEN" not in env
+
+
+# The writer's scratch (temp root and run data on another disk) is granted by a
+# real Landlock ruleset: a confined child writes there, and nowhere beside it.
+
+_SCRATCH_WRITER = """
+import os, sqlite3, sys, tempfile
+mode, target, name, body = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+try:
+    with open(os.path.join(target, name), "w", encoding="utf-8") as fh:
+        fh.write(body)
+    if mode == "run":
+        made = tempfile.mkdtemp()
+        con = sqlite3.connect(os.path.join(target, "storage", "run.db"))
+        con.execute("pragma journal_mode=wal")
+        con.execute("create table t (x text)")
+        con.execute("insert into t values (?)", (body,))
+        con.commit()
+        con.close()
+        sys.stdout.write("TEMP %s\\n" % made)
+except (OSError, sqlite3.Error) as exc:
+    sys.stdout.write("DENIED %s\\n" % getattr(exc, "errno", exc))
+    raise SystemExit(0)
+sys.stdout.write("WROTE\\n")
+"""
+
+
+def _scratch_layout(tmp: Path, tag: str):
+    from app.factory.build.codewhale_worker import local_scratch
+
+    cwd = tmp / "sessions" / "one" / "build"
+    local = tmp / "local"
+    cwd.mkdir(parents=True)
+    local.mkdir()
+    devices = {str(local): 1, str(cwd): 2}
+
+    def device_of(path):
+        return devices[str(path)]
+
+    scratch, reason = local_scratch(cwd, str(local), device_of=device_of)
+    assert reason == "" and scratch is not None
+    other = local / f"other-{tag}"
+    other.mkdir()
+    (cwd / "writer.py").write_text(_SCRATCH_WRITER, encoding="utf-8")
+    return cwd, scratch, other
+
+
+def _spawn_writer(cwd: Path, target: Path, mode: str, name: str, body: str, *, scratch=None):
+    from app.factory.build.codewhale_worker import scratch_env
+
+    env = scoped_child_env({"PATH": os.environ.get("PATH", "")}, {}, home=cwd, tmp=cwd)
+    if scratch is not None:
+        env.update(scratch_env(scratch))
+        kwargs = confinement_popen_kwargs(cwd, sys.executable, scratch=scratch)
+    else:
+        kwargs = confinement_popen_kwargs(cwd, sys.executable)
+    return subprocess.run(
+        [sys.executable, str(cwd / "writer.py"), mode, str(target), name, body],
+        cwd=str(cwd),
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        **kwargs,
+    )
+
+
+@pytest.mark.parametrize("name,body", [("note-a.txt", "alpha-run"), ("note-b.txt", "beta-run")])
+def test_granted_scratch_takes_the_writers_temp_root_and_run_db(tmp_path, name, body):
+    import sqlite3
+
+    cwd, scratch, _ = _scratch_layout(tmp_path, name)
+    proc = _spawn_writer(cwd, scratch, "run", name, body, scratch=scratch)
+    assert proc.stdout.splitlines()[-1] == "WROTE", proc.stdout + proc.stderr
+    assert (scratch / name).read_text(encoding="utf-8") == body
+    made = Path(proc.stdout.split()[1])
+    assert made.parent == scratch and made.is_dir()
+    con = sqlite3.connect(str(scratch / "storage" / "run.db"))
+    try:
+        assert con.execute("select x from t").fetchall() == [(body,)]
+    finally:
+        con.close()
+    assert not (cwd / "storage").exists()
+
+
+@pytest.mark.parametrize("name,body", [("leak-a.txt", "gamma-run"), ("leak-b.txt", "delta-run")])
+def test_scratch_grant_does_not_open_the_directory_beside_it(tmp_path, name, body):
+    cwd, scratch, other = _scratch_layout(tmp_path, name)
+    proc = _spawn_writer(cwd, other, "file", name, body, scratch=scratch)
+    assert proc.stdout.split()[0] == "DENIED", proc.stdout + proc.stderr
+    assert not (other / name).exists()
+
+
+@pytest.mark.parametrize("name,body", [("plain-a.txt", "eta-run"), ("plain-b.txt", "theta-run")])
+def test_without_the_grant_the_scratch_is_denied(tmp_path, name, body):
+    cwd, scratch, _ = _scratch_layout(tmp_path, name)
+    proc = _spawn_writer(cwd, scratch, "file", name, body)
+    assert proc.stdout.split()[0] == "DENIED", proc.stdout + proc.stderr
+    assert not (scratch / name).exists()
