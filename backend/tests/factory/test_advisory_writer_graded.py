@@ -258,13 +258,13 @@ def test_writer_grader_does_not_run_on_an_advisory_only_tester_verdict(
     "check",
     ["zorblat_tester_check", "plinket_tester_check"],
 )
-def test_the_split_before_the_writer_grader_is_computed_only_for_a_failed_writer_verdict(
+def test_the_split_before_the_writer_grader_is_computed_only_for_a_failed_verdict(
     smoke_blueprint, tmp_path, monkeypatch, check  # noqa: F811
 ):
-    """Must NOT fire: the brief split is computed before the grader block only
-    for a failed WRITER verdict. With the brief uncompilable, every split
-    writes one "brief checks unavailable" note, so a passing WRITER and a
-    failed TESTER round add none beyond decide()'s own one."""
+    """Must NOT fire: the brief split before the grader block is computed only
+    for a failed verdict, and decide() reuses it. With the brief uncompilable,
+    every split writes one "brief checks unavailable" note, so a passing
+    WRITER adds none and a failed TESTER round adds exactly one."""
     from app.factory.build import brief_gates
     from app.factory.build import runner as runner_mod
     from app.factory.build.authority import BuildRole
