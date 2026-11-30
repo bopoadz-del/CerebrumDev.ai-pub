@@ -4099,8 +4099,12 @@ class RoleRunner:
                 # items back to the WRITER for repair in this build (the
                 # grader's OWN REWORK_BUDGET rounds -- never the TESTER's budget, never
                 # its work list); a third failure, or an ERROR verdict, ends
-                # the run with the quoted items.
-                if verdict.ok and role is BuildRole.WRITER:
+                # the run with the quoted items. A WRITER verdict whose every
+                # failure is one the brief never defined (decide() makes it
+                # advisory, no writer round) is graded the same way first.
+                split = None if verdict.ok or role is not BuildRole.WRITER else self._split_by_brief(verdict)
+                advisory_only = split is not None and not split.defined
+                if (verdict.ok or advisory_only) and role is BuildRole.WRITER:
                     grade_verdict = self._writer_grader()
                     if grade_verdict is not None:
                         from app.factory.build.grader import GRADER_GATE, NOT_CERTIFIED

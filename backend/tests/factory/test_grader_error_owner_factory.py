@@ -76,6 +76,7 @@ def test_a_grader_error_ends_the_run_owned_by_the_factory(
     assert payload["grader_ungraded"] == list(ungraded)
     # The outage itself is what is quoted, never only the unrun layers.
     assert outage in notes[0].detail
+    assert notes[0].detail.startswith(f"GRADER: {grader_mod.ERROR} -- FACTORY_FAULT: ")
     assert outcome.detail.startswith(f"GRADER: {grader_mod.ERROR} -- FACTORY_FAULT (no writer round): {outage}")
     stop = [e for e in runner.ledger.events() if (e.payload or {}).get("gate") == grader_mod.GRADER_GATE]
     assert [e.payload["reason"] for e in stop] == ["grader_error"]
