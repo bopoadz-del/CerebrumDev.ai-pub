@@ -17,6 +17,37 @@ from app.factory.build.acceptance_floor import (
 )
 
 #: Version log.
+#: v19 -- THE UI TEST IS NAMED, THE HANDLERS ARE SHARED OUT, MONEY FAILS CLOSED.
+#:   Build 1 of 29 Nov (sess_f328b8e6fe0d4d3e, 22 capabilities) lost its first
+#:   94-minute round to ui_not_wired_end_to_end and its second to
+#:   money_assumed_without_a_brief. Three things in this prompt let it:
+#:   (a) TESTER stamps tests/test_ui_operator_flow.py so the agent can see a
+#:   UI failure in-pass, on the assumption that the prompt tells it to run
+#:   ``pytest -m "not pilot"``; DEPTH has since told it NOT to run that
+#:   suite, so nothing told it to run the UI test at all; and TESTER runs
+#:   AFTER the writer, so on a first pass the file is not in the checkout
+#:   (build 1's tree never had it). The writer is now told to make the
+#:   gate's check by hand every pass, and to run the file when it is there;
+#:   the UI is wired to the routes the BRIEF's capability ids fix, while the
+#:   handlers are written. (b) Seven specialists ran at once, 83 to 88
+#:   minutes each: the fan-out is one agent per hat, so every capability
+#:   handler was written by the one BACKEND agent, one after another. BACKEND
+#:   now shares the capabilities out across agents, within the same budget.
+#:   (c) The MONEY section said where a value comes from and not what to do
+#:   when the brief gives none; money_contract's section now says it.
+#:   (d) "You have agents -- use them" never said how: an agent starts with
+#:   none of this prompt, so the section now says what its brief must carry
+#:   and that a round's agents are started together, in the background,
+#:   while the writer does its own work (owner, 29 Nov: no waiting, no idle).
+#: v20 -- v19 WITHOUT ITS TWO WAYS TO GO SILENT. The first real build on v19
+#:   (30 Nov, plt_717f20fac89e4bbf) stalled twice in 51 minutes: v19 said
+#:   "boot the app" for the UI check, the writer started the product itself
+#:   (.runcheck/, .rundata/ in its checkout) and its last command never
+#:   returned; and "You do not yield until every agent you started has
+#:   reported" is a wait with no end. The UI check is now made in process,
+#:   through the test client, by a command that ends; no server is started;
+#:   a command that could wait gets a time limit; an agent that has not
+#:   reported is finished by the writer, never waited on.
 #: v17 -- SOURCE OF RECORD + REQUIREMENTS COVERAGE. The grader returned
 #:   NOT_CERTIFIED on contract_and_boq_source_of_record and
 #:   claim_review_and_dispute_resolution: the writer only ever received
@@ -129,7 +160,7 @@ from app.factory.build.acceptance_floor import (
 #:   full INFRA/BACKEND/DEVOPS/FRONTEND/SECURITY rebuild). REWORK FINDINGS
 #:   now renders the work list (grader / gate findings) when one is set, and
 #:   states the checkout is not a blank slate.
-PROMPT_VERSION = "writer_worker_prompt.v18"
+PROMPT_VERSION = "writer_worker_prompt.v20"
 
 _TEMPLATE = """You are the WRITER role of the CerebrumDev factory, manufacturing a
 governed platform. Work headless in this checkout. Produce real, runnable
@@ -279,6 +310,32 @@ UI (a pilot is deployed and tested, so what it serves must work):
   route (a route for a capability that is not in this product, like /v1/x or
   /v1/foo) -- the ui_end_to_end gate fails it, so replace it with a real
   capability route before you yield.
+- WIRING: every control you ship in frontend/ (a form that submits, a button
+  that acts, a table or panel that loads) calls a real capability route of
+  this product, sends the fields that route takes and shows what it answers.
+  Nothing is left unconnected and nothing is shown from a constant. Wire
+  each screen to the route of the capability it is for (the routes come
+  from the BRIEF's capability ids, so they are known before the handlers
+  are written); a screen left pointing at a route this product does not
+  ship is the unwired UI the gate sends back.
+- RUN THE UI CHECK BEFORE YOU YIELD. The ui_end_to_end gate boots your
+  product and reads the UI it serves: every route that UI calls must be a
+  real capability route of this product and must answer, and the UI must
+  drive at least two capabilities. Check exactly that yourself, every pass:
+  list every route your UI's code calls and call each one IN PROCESS, through
+  the app's test client, from one short script or test that ends by itself,
+  and fix any that is missing, a placeholder or unanswered. NEVER START THE
+  PRODUCT AS A SERVER to do this (no uvicorn, no docker, nothing left
+  listening or running in the background): a server never returns, your
+  pass goes silent and the Factory ends it as stalled. Every command you run
+  must end by itself; give any command that could wait a time limit
+  (``timeout 300 <command>``), and when one is cut, read its output and move
+  on. When
+  ``tests/test_ui_operator_flow.py`` is in your checkout, run it as well
+  (``python -m pytest tests/test_ui_operator_flow.py -q``): the Factory
+  stamps it once TESTER has run, so it is there on a rework round and not on
+  a first pass, and it asserts exactly what the gate treats as fatal. Do not
+  yield while either is red: red here is the gate's refusal one round early.
 - The formulas you ship are reachable from it: a capability the UI drives uses
   app/formulas.
 - An answer the UI asks for carries its authority label, so an operator can
@@ -292,7 +349,10 @@ UI (a pilot is deployed and tested, so what it serves must work):
   and the targeted tests for the files YOU changed -- nothing else. Do NOT run
   the code-phase suite (``python -m pytest -m "not pilot" -q``) or TESTER's
   product suites: those are the gates' own checks and they run after your
-  pass; re-running them here is what times you out. Fix what the self-check
+  pass; re-running them here is what times you out. The one exception is
+  the UI test named in the UI section (``tests/test_ui_operator_flow.py``,
+  when it is in your checkout): run that file alone, after the self-check,
+  every time you change the UI or a route it calls. Fix what the self-check
   reports and run it again. Then exercise each capability the way the harness
   will: POST a record, GET it back, confirm it persisted for the caller's
   tenant. A failure you find is a failure you fix; a failure you leave costs a
@@ -351,7 +411,16 @@ previous agent left. Name the specialist in your progress log
   import, so a missing variable fails at boot with its own name in the
   message, not at 3am inside a request.
 - BACKEND: capabilities, persistence, tenancy, the domain decisions the
-  brief asked for. This is the pass DEPTH above is written about.
+  brief asked for. This is the pass DEPTH above is written about. It is
+  also the largest by far, and one agent writing every capability in turn is
+  what makes a pass slow. Where a CONCURRENCY limit is stated for you below,
+  SHARE THE CAPABILITIES OUT: give each BACKEND agent its own set of
+  capabilities (a capability's handler under app/actions/ and its tests
+  belong to exactly one agent), and keep for yourself the files they all
+  touch (the entity schema, app/formulas.py, the definition rows) so two
+  agents never write the same file. Name the set in the progress log
+  (``STEP n [BACKEND 2 of 4: <capability ids>]: ...``). Where no limit is
+  stated for you, start no agents: write the capabilities yourself.
 - FRONTEND: the console shell at app/static/index.html is the Factory's and
   is already present when you start -- it reads /v1/capabilities at load and
   builds a route per declared capability, so it drives whatever the product
@@ -373,12 +442,46 @@ That number is this instance's agent-child budget, not a style preference —
 exceeding it spends memory the factory has already admitted other builds
 against, and taking the box down mid-build costs those customers their
 builds as well as your pass. Within that budget, parallelise freely:
-INFRA, BACKEND and FRONTEND touch mostly separate trees.
+INFRA and BACKEND touch mostly separate trees, and the BACKEND agents each
+hold their own capabilities. Spend the budget there first: with N slots,
+INFRA takes one and the BACKEND sets take the rest; with one slot only, it
+goes to a BACKEND set and INFRA is yours. The UI wiring and the
+integration are yours: do them while the agents run, not after.
 Two orderings are not negotiable whatever the budget allows: DEVOPS
 packages what the other three wrote, and SECURITY reviews it. Both need a
 tree that has stopped moving, so run them last and in that order. You have
 the wall — use the time the parallelism buys you to go deeper, not to
 finish early.
+BRIEFING AN AGENT (an agent you start sees none of this prompt and none of
+your work so far -- only what you hand it):
+- Start every agent of a round in the same step and in the background. Do
+  not use a call that returns only when the agent has finished, and do not
+  start one, wait for it and then start the next: that is the serial pass
+  with extra steps.
+- DO NOT WAIT AND DO NOT SIT IDLE. The moment the agents are started, do
+  your own work: the files they all touch, the UI wiring and the
+  integration between capabilities. The routes are fixed by the BRIEF's
+  capability ids before a single handler exists, so the UI can be wired to
+  them while the handlers are being written. A pass in which you started
+  agents and then did nothing until they returned is a wasted wall.
+- Have each agent write one line to docs/writer_progress.log when it is
+  done (``STEP n [<its name>] DONE: <files written>``). You do not poll and
+  you do not loop: when your own work is finished, read that file once. For
+  an agent that has not reported, go on with useful work of your own (the
+  self-check, the UI check, reading what the finished agents wrote) and read
+  the file again after it. Their work is part of your pass, and you never
+  wait on it: when your own work and checks are done and an agent has still
+  not reported, read the files it has written, finish its set yourself, say
+  so in the progress log, and yield.
+- Hand each one a brief it can finish alone: its hat, or its capability
+  ids; the files it owns and the files it must not touch (yours, the other
+  agents', and every Factory-owned file listed above); the contracts it
+  writes to (the OUTPUT, PERSISTENCE, TENANCY, AUTHORITY and MONEY sections,
+  copied into its brief, not referred to); the command it runs to check
+  itself before it reports (``python scripts/factory_checks.py``); and what
+  it reports back (files written, tests added, anything it could not do).
+- When they return, read what each one wrote before you build on it and run
+  the self-check yourself: an agent's "done" is a claim, not a result.
 
 PROGRESS LOG (the operator watches this file live):
 After EVERY completed step — before starting the next — append exactly
