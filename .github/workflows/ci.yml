@@ -351,13 +351,40 @@ jobs:
           echo "Store head: $(git rev-parse HEAD)  ($(ls block_registry | wc -l) blocks)"
           echo "CEREBRUM_BLOCKS_ROOT=$RUNNER_TEMP/Cerebrum-Blocks" >> "$GITHUB_ENV"
 
+      # The map is traced only for the tests whose run can differ from the
+      # last full map (master's, or this PR's own earlier full run). No
+      # baseline, or a change the selection cannot follow (any changed file
+      # that is not Python, a test module named by a non-test), traces
+      # everything as before; a PR that changes no function under backend/app
+      # traces nothing, because the gate looks nothing up. A changed test
+      # module also traces every test module that names it, so each function
+      # the gate looks up gets the same tests a full map would list.
+      - name: Restore the last full coverage map
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/cim-baseline
+          key: cim-map-v1-${{ github.event.pull_request.base.sha }}
+          restore-keys: cim-map-v1-
+
       - name: Generate the coverage-derived test mapping
+        id: cim_map
         working-directory: .
         run: |
           set -euo pipefail
+          BASE="${{ github.event.pull_request.base.sha }}"
+          git fetch --no-tags origin "$BASE"
           python3 scripts/coverage_test_map.py \
             --src backend/app --tests backend/tests/factory \
-            --out "$RUNNER_TEMP/mutation_test_map.json" --workdir backend
+            --out "$RUNNER_TEMP/mutation_test_map.json" --workdir backend \
+            --gate-base "$BASE" --baseline-dir "$RUNNER_TEMP/cim-baseline" \
+            --save-dir "$RUNNER_TEMP/cim-save"
+
+      - name: Save this full coverage map as the next baseline
+        if: steps.cim_map.outputs.mode == 'full'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/cim-save
+          key: cim-map-v1-${{ github.sha }}
 
       - name: Mutants on changed functions (CI-M-a)
         working-directory: .
