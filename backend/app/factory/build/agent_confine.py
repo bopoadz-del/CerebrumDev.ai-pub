@@ -207,11 +207,21 @@ def _is_broad(path: str) -> bool:
     return _real(path) in _BROAD_RW
 
 
-def narrow_rw_roots(cwd: Path | str, extras: Iterable[Path | str] = ()) -> list[str]:
+def narrow_rw_roots(
+    cwd: Path | str,
+    extras: Iterable[Path | str] = (),
+    *,
+    scratch: Optional[Path | str] = None,
+) -> list[str]:
     """Read-write roots for one build: its cwd, plus a same-parent sibling.
 
     An ancestor of the cwd (the session directory, ``/``, a home directory)
     is not granted. A path inside the cwd is already covered.
+
+    ``scratch`` is the one directory the worker made for this pass on another
+    disk (its temp root and run data). It is granted on its own: it must be
+    an existing directory, not a broad root, and neither inside nor above the
+    cwd; anything else is not granted.
     """
     cwd_r = Path(_real(cwd))
     if _is_broad(str(cwd_r)) or not cwd_r.is_dir():
@@ -232,6 +242,17 @@ def narrow_rw_roots(cwd: Path | str, extras: Iterable[Path | str] = ()) -> list[
             continue
         if er not in chosen:
             chosen.append(er)
+    if scratch is not None:
+        sr = Path(_real(scratch))
+        if (
+            sr.is_dir()
+            and not _is_broad(str(sr))
+            and sr != cwd_r
+            and cwd_r not in sr.parents
+            and sr not in cwd_r.parents
+            and sr not in chosen
+        ):
+            chosen.append(sr)
     return [str(p) for p in chosen]
 
 
@@ -430,13 +451,14 @@ def confinement_popen_kwargs(
     extras: Iterable[Path | str] = (),
     *,
     handled: int = 0,
+    scratch: Optional[Path | str] = None,
 ) -> dict:
     """Keyword arguments that enforce confinement.
 
     Raises :class:`ConfinementUnavailable` instead of returning an unconfined spawn.
     """
     require_landlock()
-    rw = narrow_rw_roots(cwd, extras)
+    rw = narrow_rw_roots(cwd, extras, scratch=scratch)
     rx = system_rx_paths(executable)
     return {
         "close_fds": True,
