@@ -258,7 +258,7 @@ def test_writer_grader_does_not_run_on_an_advisory_only_tester_verdict(
     "check",
     ["zorblat_tester_check", "plinket_tester_check"],
 )
-def test_the_split_before_the_writer_grader_is_computed_only_for_a_failed_verdict(
+def test_split_by_brief_is_never_called_on_an_ok_verdict_and_once_per_failed_tester_round(
     smoke_blueprint, tmp_path, monkeypatch, check  # noqa: F811
 ):
     """Must NOT fire: the brief split before the grader block is computed only
