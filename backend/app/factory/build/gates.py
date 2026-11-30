@@ -1054,8 +1054,8 @@ def gate_writer_contract(ctx: GateContext) -> GateResult:
         failed.append(surface)
     # gate_ui_surface checks the files exist. This one checks they work: the
     # served UI drives more than one capability, every route it calls answers,
-    # the formulas ship reachable, an answer carries its authority label, and
-    # the pilot serves ONE UI rather than a live console beside dead source.
+    # an answer carries its authority label, and the pilot serves ONE UI
+    # rather than a live console beside dead source.
     from app.factory.build.ui_e2e import gate_ui_end_to_end
 
     try:
