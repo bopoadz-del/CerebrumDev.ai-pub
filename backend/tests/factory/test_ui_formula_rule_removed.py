@@ -1,38 +1,35 @@
-"""``gate_ui_end_to_end``: a formula layer no handler file imports is reported
-as an advisory, never a fatal finding.
+"""``gate_ui_end_to_end`` says nothing about a product's formula layer.
 
-Whether a product uses its formula layer is a judgment about the product, not
-something a syntax test of one file layout observes: a live build that ran
-every derived field through ``formulas.evaluate`` from its route layer was
-refused twice because the import sat in the route file, not in a handler. The
-gate states the line as an advisory, the stamped UI suite no longer fails on
-it, and every fatal finding of the gate is untouched.
+The gate used to look for an import of a module named ``formulas`` in one
+folder of handler files. A rule keyed on a file name, a folder and a module
+name is a layout check, not a fact about whether the product uses its
+formulas: a live build that ran every derived field through its formula layer
+from the route file was refused for it. The rule is removed whole -- not
+fatal, not advisory, not in the stamped UI suite. Every other finding of the
+gate is untouched.
 """
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
 
+from app.factory.build import ui_e2e
 from app.factory.build.authority import BuildRole
 from app.factory.build.gates import GateContext
 from app.factory.build.ui_e2e import gate_ui_end_to_end, render_ui_tests
 
-FORMULA_LINE = (
-    "app/formulas.py ships and no capability the UI drives uses it: "
-    "the formula layer is not reachable from the product"
-)
 
-
-def _tree(root: Path, caps, *, formulas=True, handler_source="", extra_html="", discover=True):
+def _tree(root: Path, caps, *, formulas=True, handler_source="", extra_html=""):
     """A product tree whose console discovers ``caps`` and whose main app
     answers the discovery route; ``handler_source`` is every handler file."""
     (root / "app" / "static").mkdir(parents=True)
     (root / "app" / "actions").mkdir(parents=True)
     (root / "app" / "static" / "index.html").write_text(
         "<html><body><script>"
-        + ("fetch('/v1/capabilities');" 'const u = "/v1/" + cap;' if discover else "")
+        "fetch('/v1/capabilities');" 'const u = "/v1/" + cap;'
         + extra_html + "</script></body></html>",
         encoding="utf-8",
     )
@@ -51,42 +48,48 @@ def _tree(root: Path, caps, *, formulas=True, handler_source="", extra_html="", 
     return GateContext(workspace=root, role=BuildRole.WRITER, timeout_s=120)
 
 
+def _speaks_of_formulas(result) -> bool:
+    text = json.dumps(
+        {"detail": result.detail, "findings": [str(f) for f in result.findings], "payload": result.payload},
+        default=str,
+    )
+    return "formula" in text.lower()
+
+
 @pytest.mark.parametrize("caps", [("alpha", "beta"), ("intake", "dispatch", "settle")])
-def test_gate_ui_end_to_end_passes_with_the_formula_line_as_advisory(tmp_path, caps):
+def test_a_formula_layer_no_handler_imports_passes_and_is_not_mentioned(tmp_path, caps):
     result = gate_ui_end_to_end(_tree(tmp_path, caps))
     assert result.ok, result
     assert result.reason == ""
-    assert FORMULA_LINE in result.payload["advisory"], result.payload
     assert "%d capability(ies)" % len(caps) in result.detail
+    assert not _speaks_of_formulas(result), result.payload
 
 
 @pytest.mark.parametrize(
     "handler_source",
     ["from app import formulas\n", "import app.formulas as formulas\n"],
 )
-def test_gate_ui_end_to_end_states_no_formula_line_when_a_handler_imports_it(tmp_path, handler_source):
+def test_a_handler_that_imports_the_formula_layer_passes_the_same_way(tmp_path, handler_source):
     result = gate_ui_end_to_end(_tree(tmp_path, ("alpha", "beta"), handler_source=handler_source))
     assert result.ok, result
-    assert FORMULA_LINE not in result.payload["advisory"]
-    assert FORMULA_LINE not in [str(f) for f in result.findings]
+    assert not _speaks_of_formulas(result), result.payload
 
 
 @pytest.mark.parametrize("caps", [("alpha", "beta"), ("intake", "dispatch")])
-def test_gate_ui_end_to_end_states_no_formula_line_without_a_formula_layer(tmp_path, caps):
+def test_a_product_without_a_formula_layer_passes_the_same_way(tmp_path, caps):
     result = gate_ui_end_to_end(_tree(tmp_path, caps, formulas=False))
     assert result.ok, result
-    assert FORMULA_LINE not in result.payload["advisory"]
+    assert not _speaks_of_formulas(result), result.payload
 
 
 @pytest.mark.parametrize("dead", ["/v1/alpha/nothing/here", "/v1/beta/x/y/z"])
-def test_gate_ui_end_to_end_still_fails_a_route_the_ui_calls_that_answers_404(tmp_path, dead):
-    ctx = _tree(tmp_path, ("alpha", "beta"), extra_html="fetch('%s');" % dead)
-    result = gate_ui_end_to_end(ctx)
+def test_a_route_the_ui_calls_that_answers_404_still_fails(tmp_path, dead):
+    result = gate_ui_end_to_end(_tree(tmp_path, ("alpha", "beta"), extra_html="fetch('%s');" % dead))
     assert not result.ok
     assert result.reason == "ui_not_wired_end_to_end"
     assert str(result.findings[0]) == "the UI calls %s and the platform answers 404" % dead
-    assert FORMULA_LINE in result.payload["advisory"]
     assert [s["route"] for s in result.payload["structured"]] == [dead]
+    assert not _speaks_of_formulas(result), result.payload
 
 
 @pytest.mark.parametrize(
@@ -96,17 +99,14 @@ def test_gate_ui_end_to_end_still_fails_a_route_the_ui_calls_that_answers_404(tm
         {"open_case": {"entity": "case", "fields": []}, "close_case": {"entity": "case", "fields": []}},
     ],
 )
-def test_render_ui_tests_does_not_fail_on_the_advisory_formula_line(specs):
+def test_the_stamped_ui_suite_asserts_nothing_about_formulas(specs):
     source = render_ui_tests(specs)
     assert "def test_every_route_the_ui_calls_answers" in source
-    assert "def test_the_formulas_are_reachable_from_the_ui" not in source
-    assert "the formula layer is not reachable" not in source
+    assert "formula" not in source.lower()
     compile(source, "test_ui_operator_flow.py", "exec")
 
 
-@pytest.mark.parametrize("caps", [(), ("alpha", "beta")])
-def test_gate_ui_end_to_end_states_no_formula_line_when_the_ui_drives_no_capability(tmp_path, caps):
-    result = gate_ui_end_to_end(_tree(tmp_path, caps, discover=False))
-    assert result.ok is (not caps), result
-    assert FORMULA_LINE not in (result.payload.get("advisory") or [])
-    assert FORMULA_LINE not in [str(f) for f in result.findings]
+@pytest.mark.parametrize("source", [ui_e2e.UI_E2E_PROBE, ui_e2e._render_probe()])
+def test_the_gate_probe_carries_no_formula_rule(source):
+    assert "formula" not in source.lower()
+    compile(source, "ui_probe.py", "exec")
