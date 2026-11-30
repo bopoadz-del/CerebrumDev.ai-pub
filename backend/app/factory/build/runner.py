@@ -1869,12 +1869,17 @@ class RoleRunner:
             return None
 
     def _split_by_brief(self, verdict: GateResult) -> Any:
+        """Computed once per verdict object: the grader block and decide()
+        read the same split, and an uncompilable brief is noted once."""
         from app.factory.build import brief_gates
 
+        memo = getattr(self, "_split_memo", None)
+        if memo is not None and memo[0] is verdict:
+            return memo[1]
         defined = self._brief_defined_checks()
-        if defined is None:
-            return None
-        return brief_gates.split_failures(verdict, defined)
+        split = None if defined is None else brief_gates.split_failures(verdict, defined)
+        self._split_memo = (verdict, split)
+        return split
 
     def _record_advisory(self, role: BuildRole, verdict: GateResult, split: Any) -> None:
         """One ledger event per round: which checks went advisory, and why."""
@@ -4099,8 +4104,12 @@ class RoleRunner:
                 # items back to the WRITER for repair in this build (the
                 # grader's OWN REWORK_BUDGET rounds -- never the TESTER's budget, never
                 # its work list); a third failure, or an ERROR verdict, ends
-                # the run with the quoted items.
-                if verdict.ok and role is BuildRole.WRITER:
+                # the run with the quoted items. A WRITER verdict whose every
+                # failure is one the brief never defined (decide() makes it
+                # advisory, no writer round) is graded the same way first.
+                split = None if verdict.ok else self._split_by_brief(verdict)
+                advisory_only = split is not None and not split.defined
+                if (verdict.ok or advisory_only) and role is BuildRole.WRITER:
                     grade_verdict = self._writer_grader()
                     if grade_verdict is not None:
                         from app.factory.build.grader import GRADER_GATE, NOT_CERTIFIED
