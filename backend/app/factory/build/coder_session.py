@@ -2962,11 +2962,32 @@ def _pulse_stage_inspect(ctx: Any) -> None:
             logger.exception("FACTORY_CODE_CLI stage inspect pulse failed")
 
 
+def _run_cli_session_on_scratch(ctx: Any, compiled: Any, *, timeout_s: float) -> DispatchResult:
+    """One CLI session whose temp root and run data sit off the checkout's disk.
+
+    The checkout is on the shared build volume, where they stalled writer
+    commands. With no other disk observed, the in-checkout scratch stays and
+    the reason is logged. The scratch is removed when the session ends.
+    """
+    from app.factory.build.codewhale_worker import drop_scratch, local_scratch
+
+    root = _workspace_root(ctx)
+    moved, reason = local_scratch(root)
+    line = f"writer scratch: local {moved}" if moved else f"writer scratch not moved: {reason}"
+    logger.info("%s", line)
+    _append_log(root / LOG_REL, line)
+    try:
+        return _run_cli_session(ctx, compiled, timeout_s=timeout_s, moved=moved)
+    finally:
+        drop_scratch(moved)
+
+
 def _run_cli_session(
     ctx: Any,
     compiled: Any,
     *,
     timeout_s: float,
+    moved: Optional[Path] = None,
 ) -> DispatchResult:
     from app.factory.code_cli import (
         KimiPromptEmpty,
@@ -3036,169 +3057,148 @@ def _run_cli_session(
         confinement_popen_kwargs,
         scoped_child_env,
     )
+    from app.factory.build.codewhale_worker import scratch_env
 
     extra_env: Dict[str, str] = {}
     if deepseek_coder_selected(cli):
         extra_env.update(deepseek_cli_environ())
     home = root / ".agent-home"
-    # The agent's temp root and run data (STORAGE_PATH) go to a fresh
-    # directory on the server's own disk when one is observed; the checkout
-    # sits on the shared build volume, where they stalled writer commands.
-    # Otherwise the old in-checkout scratch stays and the reason is logged.
-    from app.factory.build.codewhale_worker import (
-        drop_scratch,
-        local_scratch,
-        scratch_env,
-    )
-
-    moved, scratch_reason = local_scratch(root)
     scratch = moved if moved is not None else root / ".agent-tmp"
     try:
-        try:
-            home.mkdir(parents=True, exist_ok=True)
-            scratch.mkdir(parents=True, exist_ok=True)
-        except OSError as exc:
-            return DispatchResult(
-                via="cli",
-                ok=False,
-                detail=f"coding-agent workspace is not writable: {exc}",
-                blocker=NAMED_BLOCKER_CLI_FAILED,
-                model=cli,
-            )
-        session_env = scoped_child_env(
-            os.environ, extra_env, home=home, tmp=scratch
+        home.mkdir(parents=True, exist_ok=True)
+        scratch.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        return DispatchResult(
+            via="cli",
+            ok=False,
+            detail=f"coding-agent workspace is not writable: {exc}",
+            blocker=NAMED_BLOCKER_CLI_FAILED,
+            model=cli,
         )
-        if moved is not None:
-            session_env.update(scratch_env(moved))
-            scratch_line = f"writer scratch: local {moved}"
-        else:
-            scratch_line = f"writer scratch not moved: {scratch_reason}"
-        logger.info("%s", scratch_line)
-        _append_log(log_path, scratch_line)
-        logger.info(
-            "FACTORY_CODE_CLI C-BRIEF dispatch via=cli command=%s "
-            "gaps=%s work=%s reuse=%s timeout_s=%.0f",
-            cli,
-            inventory_gap_ids(compiled),
-            cbrief_work_ids(compiled, root),
-            reuse_inventory_ids(compiled),
-            timeout_s,
+    session_env = scoped_child_env(
+        os.environ, extra_env, home=home, tmp=scratch
+    )
+    if moved is not None:
+        session_env.update(scratch_env(moved))
+    logger.info(
+        "FACTORY_CODE_CLI C-BRIEF dispatch via=cli command=%s "
+        "gaps=%s work=%s reuse=%s timeout_s=%.0f",
+        cli,
+        inventory_gap_ids(compiled),
+        cbrief_work_ids(compiled, root),
+        reuse_inventory_ids(compiled),
+        timeout_s,
+    )
+    dispatch_payload: Dict[str, Any] = {
+        "stage": "dispatch",
+        "model_call": True,
+        "source": SOURCE_CODER_CLI,
+        "done": 0,
+        "total": 1,
+    }
+    if timeout_s > 0:
+        dispatch_payload["deadline_s"] = float(timeout_s)
+    ctx.note(
+        f"dispatching compiled brief via FACTORY_CODE_CLI ({cli})",
+        **dispatch_payload,
+    )
+    popen_kw: Dict[str, Any] = {
+        "cwd": str(root),
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.STDOUT,
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+        "bufsize": 1,
+        "env": session_env,
+        # The agent's shell gets its own process group: a group-wide signal
+        # it sends can never reach the Factory server (agent_process).
+        **agent_popen_kwargs(),
+    }
+    if stdin_payload is not None:
+        popen_kw["stdin"] = subprocess.PIPE
+    rw_extra = agent_rw_extras(getattr(ctx, "workspace", None))
+    try:
+        popen_kw.update(
+            confinement_popen_kwargs(root, str(cmd[0]) if cmd else "", rw_extra, scratch=moved)
         )
-        dispatch_payload: Dict[str, Any] = {
-            "stage": "dispatch",
-            "model_call": True,
-            "source": SOURCE_CODER_CLI,
-            "done": 0,
-            "total": 1,
-        }
-        if timeout_s > 0:
-            dispatch_payload["deadline_s"] = float(timeout_s)
-        ctx.note(
-            f"dispatching compiled brief via FACTORY_CODE_CLI ({cli})",
-            **dispatch_payload,
+        proc = track_agent(subprocess.Popen(cmd, **popen_kw))
+    except ConfinementUnavailable as exc:
+        return DispatchResult(
+            via="cli",
+            ok=False,
+            detail=str(exc),
+            blocker=NAMED_BLOCKER_CLI_FAILED,
+            model=cli,
         )
-        popen_kw: Dict[str, Any] = {
-            "cwd": str(root),
-            "stdout": subprocess.PIPE,
-            "stderr": subprocess.STDOUT,
-            "text": True,
-            "encoding": "utf-8",
-            "errors": "replace",
-            "bufsize": 1,
-            "env": session_env,
-            # The agent's shell gets its own process group: a group-wide signal
-            # it sends can never reach the Factory server (agent_process).
-            **agent_popen_kwargs(),
-        }
-        if stdin_payload is not None:
-            popen_kw["stdin"] = subprocess.PIPE
-        rw_extra = agent_rw_extras(getattr(ctx, "workspace", None))
-        try:
-            popen_kw.update(
-                confinement_popen_kwargs(
-                    root, str(cmd[0]) if cmd else "", rw_extra, scratch=moved
-                )
-            )
-            proc = track_agent(subprocess.Popen(cmd, **popen_kw))
-        except ConfinementUnavailable as exc:
-            return DispatchResult(
-                via="cli",
-                ok=False,
-                detail=str(exc),
-                blocker=NAMED_BLOCKER_CLI_FAILED,
-                model=cli,
-            )
-        except FileNotFoundError:
-            return DispatchResult(
-                via="unavailable",
-                ok=False,
-                detail=f"{cli} not found on PATH",
-                blocker=NAMED_BLOCKER_CLI,
-            )
-        if stdin_payload is not None:
-            _feed_cli_stdin(proc, stdin_payload)
+    except FileNotFoundError:
+        return DispatchResult(
+            via="unavailable",
+            ok=False,
+            detail=f"{cli} not found on PATH",
+            blocker=NAMED_BLOCKER_CLI,
+        )
+    if stdin_payload is not None:
+        _feed_cli_stdin(proc, stdin_payload)
 
-        clock = _cli_clock(ctx)
-        started_mono = float(clock())
-        deadline = _cli_live_deadline(ctx, timeout_s, started_mono)
-        stopped = False
-        hung_killed = False
-        try:
-            while True:
-                _pulse_stage_inspect(ctx)
-                deadline = _cli_live_deadline(ctx, timeout_s, started_mono)
-                action = wait_if_paused(root, deadline=deadline, clock=clock)
-                if action == CONTROL_STOP:
-                    stopped = True
-                    _append_log(log_path, "[owner STOP]")
-                    terminate_agent_tree(proc)
-                    try:
-                        proc.wait(timeout=5)
-                    except subprocess.TimeoutExpired:
-                        kill_agent_tree(proc)
-                    break
-                if deadline is not None and clock() >= deadline:
-                    hung_killed = True
-                    _append_log(
-                        log_path,
-                        f"[{NAMED_BLOCKER_CLI_HUNG_KILLED_BY_WALL}] "
-                        "budget wall — stopping CLI session",
-                    )
-                    terminate_agent_tree(proc)
-                    try:
-                        proc.wait(timeout=5)
-                    except subprocess.TimeoutExpired:
-                        kill_agent_tree(proc)
-                    break
-                if proc.poll() is not None:
-                    break
-                if proc.stdout is None:
-                    time.sleep(0.1)
-                    continue
-                line = proc.stdout.readline()
-                if line:
-                    _append_log(log_path, line.rstrip("\n"))
-                    ctx.note(line.strip()[:200], stage="dispatch", source="coder CLI")
-                else:
-                    time.sleep(0.05)
-            # Drain remainder.
-            if proc.stdout is not None:
-                rest = proc.stdout.read() or ""
-                if rest.strip():
-                    _append_log(log_path, rest.rstrip("\n"))
-            code = proc.wait(timeout=2) if proc.poll() is None else proc.returncode
-        except Exception as exc:  # noqa: BLE001
-            if proc.poll() is None:
-                kill_agent_tree(proc)
-            return DispatchResult(
-                via="cli",
-                ok=False,
-                detail=f"CLI session crashed: {exc}",
-                blocker="CODER_SESSION_CRASHED",
-            )
-    finally:
-        # The scratch is this pass's own; the next pass gets a fresh one.
-        drop_scratch(moved)
+    clock = _cli_clock(ctx)
+    started_mono = float(clock())
+    deadline = _cli_live_deadline(ctx, timeout_s, started_mono)
+    stopped = False
+    hung_killed = False
+    try:
+        while True:
+            _pulse_stage_inspect(ctx)
+            deadline = _cli_live_deadline(ctx, timeout_s, started_mono)
+            action = wait_if_paused(root, deadline=deadline, clock=clock)
+            if action == CONTROL_STOP:
+                stopped = True
+                _append_log(log_path, "[owner STOP]")
+                terminate_agent_tree(proc)
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    kill_agent_tree(proc)
+                break
+            if deadline is not None and clock() >= deadline:
+                hung_killed = True
+                _append_log(
+                    log_path,
+                    f"[{NAMED_BLOCKER_CLI_HUNG_KILLED_BY_WALL}] "
+                    "budget wall — stopping CLI session",
+                )
+                terminate_agent_tree(proc)
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    kill_agent_tree(proc)
+                break
+            if proc.poll() is not None:
+                break
+            if proc.stdout is None:
+                time.sleep(0.1)
+                continue
+            line = proc.stdout.readline()
+            if line:
+                _append_log(log_path, line.rstrip("\n"))
+                ctx.note(line.strip()[:200], stage="dispatch", source="coder CLI")
+            else:
+                time.sleep(0.05)
+        # Drain remainder.
+        if proc.stdout is not None:
+            rest = proc.stdout.read() or ""
+            if rest.strip():
+                _append_log(log_path, rest.rstrip("\n"))
+        code = proc.wait(timeout=2) if proc.poll() is None else proc.returncode
+    except Exception as exc:  # noqa: BLE001
+        if proc.poll() is None:
+            kill_agent_tree(proc)
+        return DispatchResult(
+            via="cli",
+            ok=False,
+            detail=f"CLI session crashed: {exc}",
+            blocker="CODER_SESSION_CRASHED",
+        )
 
     if stopped or read_control(root) == CONTROL_STOP:
         return DispatchResult(
@@ -3575,7 +3575,7 @@ def dispatch_compiled_brief(ctx: Any, compiled: Any) -> DispatchResult:
             blocker=NAMED_BLOCKER_CLI_NO_MODEL,
         )
     elif cli_available():
-        result = _run_cli_session(ctx, compiled, timeout_s=timeout_s)
+        result = _run_cli_session_on_scratch(ctx, compiled, timeout_s=timeout_s)
         hung = result.blocker == NAMED_BLOCKER_CLI_HUNG_KILLED_BY_WALL
         if result.ok or hung:
             # #318 keep-path: prefer on-disk workflow/event_bus steps over a

@@ -285,7 +285,7 @@ def _session(tmp_path, monkeypatch, *, dev_root, dev_cwd, popen, confine_raises=
     compiled = compile_brief(ctx.blueprint, ctx.plan, store_ids={"analytics"})
     ctx.workspace.write_text(Path("docs") / "coder_brief.md", compiled.text)
     ctx.workspace.write_text(Path("docs") / "coder_session.log", "")
-    result = coder_session._run_cli_session(ctx, compiled, timeout_s=60.0)
+    result = coder_session._run_cli_session_on_scratch(ctx, compiled, timeout_s=60.0)
     log = (root / coder_session.LOG_REL).read_text(encoding="utf-8")
     return seen, local, root, log, result
 
