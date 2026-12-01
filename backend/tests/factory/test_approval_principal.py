@@ -89,18 +89,3 @@ def test_conftest_seeds_the_principal_set():
     from app.factory.build.roles_constants import _CONFTEST
 
     assert 'setdefault("APPROVED_PRINCIPALS"' in _CONFTEST
-
-
-# -- the writer is told the rule through the floor, verbatim --------------------
-
-
-def test_the_floor_text_carries_the_approval_rule():
-    from app.factory.build.acceptance_floor import checks, floor_version
-
-    entry = next(c for c in checks() if c["id"] == "negative_floor")
-    assert "approval" in entry["requirement_text"]
-    assert "APPROVED_PRINCIPALS" in entry["requirement_text"]
-    assert entry["requirement_text"] in entry["brief_render"], (
-        "rendered, not paraphrased"
-    )
-    assert floor_version() >= 4

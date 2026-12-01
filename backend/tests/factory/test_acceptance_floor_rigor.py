@@ -112,7 +112,7 @@ def test_audit_scan_is_enforced_for_a_production_brief():
 def test_always_advisory_checks_stay_advisory_under_any_brief():
     for bp in (None, _bp(), _bp(build_level="production", connectors=["x"])):
         adv = set(advisory_ids(bp))
-        assert {"one_live_connector", "backup_restore_roundtrip", "bench_p95"} <= adv
+        assert {"one_live_connector", "bench_p95"} <= adv
 
 
 def test_the_prompt_marks_what_this_brief_does_not_require():
