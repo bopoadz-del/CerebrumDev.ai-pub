@@ -407,7 +407,7 @@ def test_runner_enforces_the_plan_wall_even_when_inspect_sees_agent_work(tmp_pat
     decision = (terminal.payload or {}).get("decision") or {}
     # The rework round gets its own pass wall, so the writer's real failure
     # (zero output, twice) surfaces -- never masked by the wall.
-    assert decision.get("reason") == "SAME_FAILURE_TWICE: writer_contract:writer_no_output"
+    assert decision.get("reason") == "SAME_FAILURE_TWICE: writer_contract:writer_no_output:writer_no_output"
     # The plan wall is per-pass: the rework grant re-armed it (two passes).
     assert runner.budget.wall_clock_s == 2 * STAGE_1_S
     assert runner.ledger.pilot_ready() is False
@@ -649,7 +649,7 @@ def test_runner_inflight_cli_stage_1_fails_the_plan_wall(tmp_path, max_rework):
     # The inspect's 30->45 proposal stays a proposal: the per-pass plan
     # budget refuses it. The only wall growth is the rework grant re-arming
     # a second pass (2 * STAGE_1_S).
-    assert decision.get("reason") == "SAME_FAILURE_TWICE: writer_contract:writer_no_output"
+    assert decision.get("reason") == "SAME_FAILURE_TWICE: writer_contract:writer_no_output:writer_no_output"
     assert runner.budget.wall_clock_s == 2 * STAGE_1_S
     assert runner.ledger.pilot_ready() is False
 
