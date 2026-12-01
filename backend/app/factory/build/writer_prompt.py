@@ -221,10 +221,10 @@ is sent back to rework naming the file, and the Factory's version is kept.
 
 PERSISTENCE (the factory's data-lifecycle suite grades this contract):
 The factory writes the schema-independent substrate itself, after your
-pass, wherever you have not: app/migrations.py (alembic wrappers:
-upgrade_head, upgrade_to, downgrade, current_revision), app/backup.py,
-alembic.ini, alembic/env.py, alembic/script.py.mako,
-alembic/versions/0002_lifecycle_audit.py, scripts/entrypoint.sh. Do not
+pass, wherever you have not:
+{substrate_files}
+app/migrations.py carries the alembic wrappers (upgrade_head, upgrade_to,
+downgrade, current_revision). Do not
 create an app/migrations/ package -- it would shadow app/migrations.py.
 You own the two files that carry the entity schema:
 
@@ -570,6 +570,14 @@ def _factory_owned_lines() -> str:
     return "\n".join(f"- {rel}" for rel in factory_owned_paths())
 
 
+def _substrate_lines() -> str:
+    """The files the Factory backfills (data_lifecycle.platform_substrate),
+    one per line: the prompt names exactly what the backfill writes."""
+    from app.factory.build.data_lifecycle import platform_substrate
+
+    return "\n".join(f"- {rel}" for rel, _ in platform_substrate())
+
+
 def _build_context_section(runtime_paths: Sequence[str]) -> str:
     """What the image must carry that this checkout does not show.
 
@@ -721,6 +729,7 @@ def render_writer_prompt(
         ui_checks=str(ui_checks or ""),
         specialist_workers=max(1, int(specialist_workers or 1)),
         factory_owned=_factory_owned_lines(),
+        substrate_files=_substrate_lines(),
         build_context=_build_context_section(runtime_paths),
         locked_blocks=_locked_blocks_section(locked_blocks or {}),
         # The Store gate's own checklist, rendered from the file the gate

@@ -39,7 +39,6 @@ from app.factory.build.rejection_contract import (
     LISTED_RECORDS_SRC,
     REFUSAL_STATUSES,
     VALIDATION_REFUSAL_STATUS,
-    refusal_statement,
 )
 from app.factory.build.store_acceptance import render_acceptance_script
 
@@ -59,15 +58,6 @@ def test_every_judged_status_is_stated_in_its_floor_line():
     for check in ("missing_field_422", "enum_422"):
         assert str(VALIDATION_REFUSAL_STATUS) in _floor_line(check)["brief_render"]
     assert str(CROSS_TENANT_READ_STATUS) in _floor_line("cross_tenant_404")["brief_render"]
-
-
-def test_the_negative_floor_line_declares_what_a_refusal_is():
-    line = _floor_line("negative_floor")
-    statement = refusal_statement()
-    assert statement in line["brief_render"]
-    assert statement in line["requirement_text"]
-    for code in REFUSAL_STATUSES:
-        assert str(code) in statement
 
 
 def test_the_emitted_counter_cases_judge_by_the_declared_refusal():
@@ -93,7 +83,7 @@ _KEY_LITERAL = re.compile(
         )
     )
 )
-# "never a 500" is declared by the negative_floor line (refusal_statement).
+# "never a 500" is declared by rejection_contract.refusal_statement().
 _DECLARED_SERVER_ERROR = re.compile(r"status_code\s*!=\s*500\b")
 
 

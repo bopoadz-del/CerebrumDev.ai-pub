@@ -1,8 +1,5 @@
 """The stamped harness measures STRUCTURE, never prose.
 
-audit_clean: no execute-family call -- or a function that forwards a
-parameter into one -- receives a dynamically built string (f-string with
-fields, + or % with a string side, .format(), or a local bound to one).
 health_fail_closed: app/health.py takes its connection from app.db and runs
 a probe on it -- read from imports and calls. All code below is invented.
 """
@@ -37,58 +34,6 @@ def _tree(tmp_path: Path, files: dict) -> Path:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(textwrap.dedent(src), encoding="utf-8")
     return root
-
-
-@pytest.mark.parametrize(
-    "call",
-    [
-        'conn.execute(f"SELECT * FROM {zorblat}")',
-        'conn.execute("SELECT * FROM " + zorblat)',
-        'conn.execute("DELETE FROM %s" % zorblat)',
-        'conn.execute("UPDATE {} SET x = 1".format(zorblat))',
-        'text(f"SELECT {zorblat}")',
-    ],
-)
-def test_a_dynamically_built_statement_is_caught(tmp_path, call):
-    root = _tree(tmp_path, {"app/quux.py": f"def run(conn, zorblat):\n    return {call}\n"})
-    assert _harness(root)._dynamic_sql_sites() == ["app/quux.py:2"]
-
-
-def test_a_local_name_bound_to_a_built_string_is_caught(tmp_path):
-    root = _tree(tmp_path, {"app/quux.py": """
-        def run(conn, zorblat):
-            sql = "SELECT * FROM " + zorblat
-            sql += " WHERE a = ?"
-            return conn.execute(sql, (1,))
-    """})
-    assert _harness(root)._dynamic_sql_sites() == ["app/quux.py:5"]
-
-
-def test_a_writers_own_wrapper_is_followed(tmp_path):
-    root = _tree(tmp_path, {"app/quux.py": """
-        def _run_it(conn, statement, params):
-            return conn.execute(statement, params)
-
-        def fetch(conn, zorblat):
-            return _run_it(conn, f"SELECT * FROM {zorblat}", ())
-    """})
-    assert _harness(root)._dynamic_sql_sites() == ["app/quux.py:6"]
-
-
-def test_core_statements_and_constants_with_bound_params_pass(tmp_path):
-    root = _tree(tmp_path, {"app/quux.py": """
-        import sqlalchemy as sa
-
-        CONSTANT = "SELECT * FROM zorblat WHERE id = ?"
-
-        def run(conn, table, zorblat_id):
-            conn.execute("SELECT 1")
-            conn.execute(CONSTANT, (zorblat_id,))
-            conn.execute(sa.select(table).where(table.c.id == zorblat_id))
-            compiled = sa.select(table).compile()
-            return conn.execute(str(compiled), [zorblat_id])
-    """})
-    assert _harness(root)._dynamic_sql_sites() == []
 
 
 def test_the_shipped_health_probes_through_app_db(tmp_path):

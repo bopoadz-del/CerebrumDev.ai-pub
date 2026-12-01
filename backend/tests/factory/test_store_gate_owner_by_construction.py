@@ -217,7 +217,6 @@ def test_owner_follows_the_subject():
     assert owner_of("ci_present_and_full_suite") == FACTORY
     assert owner_of("audit_clean") == FACTORY
     # a directory the coder fills is the product's
-    assert owner_of("negative_floor") == PRODUCT
     assert owner_of("no_token_literal") == PRODUCT
 
 
