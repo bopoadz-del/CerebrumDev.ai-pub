@@ -92,12 +92,13 @@ def test_a_typed_finding_on_another_line_is_another_key(line_a, line_b):
     assert _failure_keys(at(line_a)) == _failure_keys(at(line_a))
 
 
-def test_a_verdict_with_no_findings_keys_on_its_detail():
-    a = GateResult(ok=False, gate=brief_gates.WRITER_CONTRACT_CHECK, reason="zorblat_r", detail="one thing")
-    b = GateResult(ok=False, gate=brief_gates.WRITER_CONTRACT_CHECK, reason="zorblat_r", detail="another thing")
+@pytest.mark.parametrize("detail_a, detail_b", [("one thing", "another thing"), ("app/zorblat.py:3: y", "app/zorblat.py:4: y")])
+def test_a_verdict_with_no_findings_keys_on_its_detail(detail_a, detail_b):
+    a = GateResult(ok=False, gate=brief_gates.WRITER_CONTRACT_CHECK, reason="zorblat_r", detail=detail_a)
+    b = GateResult(ok=False, gate=brief_gates.WRITER_CONTRACT_CHECK, reason="zorblat_r", detail=detail_b)
     assert set(_failure_keys(a)).isdisjoint(_failure_keys(b))
     assert _failure_keys(a) == _failure_keys(
-        GateResult(ok=False, gate=brief_gates.WRITER_CONTRACT_CHECK, reason="zorblat_r", detail="one thing")
+        GateResult(ok=False, gate=brief_gates.WRITER_CONTRACT_CHECK, reason="zorblat_r", detail=detail_a)
     )
 
 
