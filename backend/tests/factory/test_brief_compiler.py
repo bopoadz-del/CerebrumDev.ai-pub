@@ -8,7 +8,6 @@ import pytest
 
 from app.factory.blueprint import load_blueprint
 from app.factory.build.authorship import (
-    FULL_PILOT_MIN_AUTHORED_ACTIONS,
     full_pilot_authorship_acceptance_line,
     full_pilot_authorship_forbidden_lines,
     full_pilot_authorship_rules_text,
@@ -77,11 +76,10 @@ def test_compiled_brief_has_the_gated_shape():
     assert "dashboard_surface" in text
     assert "one handle()" in text.lower() or "not one handle()" in text.lower()
     assert "thin SUCCESS" in text
-    n_required = len(plan.capabilities)
-    n = min(FULL_PILOT_MIN_AUTHORED_ACTIONS, max(1, n_required))
-    assert n == 2
-    assert f"≥{n}" in text
-    assert "dynamic floor" in text
+    n_required = len(compiled.capabilities)
+    assert n_required == 2
+    assert f"≥{n_required} " in text
+    assert f"states {n_required} capabilities" in text
     assert "full-pilot authorship" in text
     assert "FACTORY_CODE_CLI_THIN_AUTHORSHIP" in text
     assert "cli_authored_ids" in text
@@ -206,9 +204,8 @@ def test_lettings_golden_is_unchanged_and_compiles():
     assert compiled.intake["schema_version"] == "intake_blueprint.v1"
     assert compiled.template_revision == TEMPLATE_REVISION
     assert full_pilot_authorship_rules_text(4) in compiled.text
-    assert "≥4" in compiled.text
-    assert "dynamic floor" in compiled.text
-    assert "4 required capabilities" in compiled.text
+    assert "≥4 " in compiled.text
+    assert "this build states 4 capabilities" in compiled.text
 
 
 def test_compiled_brief_names_the_full_pilot_authorship_floor():
@@ -226,7 +223,6 @@ def test_compiled_brief_names_the_full_pilot_authorship_floor():
     n = 2
     assert f"≥{n}" in text
     assert f"<{n}" in text
-    assert "dynamic floor" in text
     assert "full-pilot authorship" in text
     assert "app/actions/*.py" in text
     assert "cli_authored_ids" in text
@@ -241,30 +237,25 @@ def test_compiled_brief_names_the_full_pilot_authorship_floor():
     assert f"≥{n}" in build
     assert f"≥{n}" in acceptance
     assert f"<{n}" in forbidden
-    assert "dynamic floor" in forbidden
     assert "FACTORY_CODE_CLI_THIN_AUTHORSHIP" in forbidden
     assert lint_brief(compiled).ok, lint_brief(compiled).errors
 
 
-def test_six_cap_brief_keeps_absolute_floor_of_five():
-    """Products with ≥5 required caps still name need ≥5, not all six."""
+@pytest.mark.parametrize("n_caps", [6, 8])
+def test_brief_floor_is_every_stated_capability(n_caps):
+    """#387 part 2: the writer is held to every capability the build states,
+    the count the Store gate's authorship_floor reads; no cap at five."""
     compiled = compile_brief(
         _Blueprint(),
         _Plan(
-            *[_Cap(cid, ["event_bus"], "REUSE") for cid in (
-                "audit",
-                "workflow",
-                "team",
-                "document_engine",
-                "validation",
-                "notification",
-            )],
+            *[_Cap(f"cap_{i}", ["event_bus"], "REUSE") for i in range(n_caps)],
         ),
         store_ids={"event_bus"},
     )
-    assert "≥5" in compiled.text
-    assert "dynamic floor" not in compiled.text
-    assert full_pilot_authorship_rules_text(6) in compiled.text
+    assert len(compiled.capabilities) == n_caps
+    assert f"≥{n_caps} " in compiled.text
+    assert "≥5" not in compiled.text
+    assert full_pilot_authorship_rules_text(n_caps) in compiled.text
     assert lint_brief(compiled).ok, lint_brief(compiled).errors
 
 

@@ -892,3 +892,29 @@ def test_authorship_floor_stated_ids_outrank_a_recorded_count(tmp_path, n_ids, r
     status, detail = _authorship_on(tmp_path / "ids", rec, stamped=n_ids)
     assert status == "PASS" and f"need≥{n_ids}" in detail, detail
     assert _authorship_on(tmp_path / "under", rec, stamped=n_ids - 1)[0] == "FAIL"
+
+
+@pytest.mark.parametrize(
+    "blueprint_rel",
+    ["blueprints/examples/runner_smoke.yaml", "blueprints/lettings/residential_lettings.v1.yaml"],
+)
+def test_writer_brief_and_store_gate_hold_one_number(tmp_path, blueprint_rel):
+    """Corrects #387 part 2: the number the compiled brief gives the writer
+    is the number the Store gate's authorship_floor holds the product to,
+    both read from the capabilities the build states (the receipt list)."""
+    import re
+
+    from app.factory.blueprint import load_blueprint
+    from app.factory.build.brief_compiler import compile_brief
+    from app.factory.product_architect import plan_blueprint
+
+    bp = load_blueprint(Path(__file__).resolve().parents[3] / blueprint_rel)
+    compiled = compile_brief(bp, plan_blueprint(bp))
+    told = re.search(r"this build states (\d+) capabilities, so emit ≥(\d+) ", compiled.text)
+    assert told is not None and told.group(1) == told.group(2), compiled.text[-2000:]
+    n = int(told.group(1))
+    receipt = {"coder_receipt.json": {"capabilities": list(compiled.capabilities)}}
+    status, detail = _authorship_on(tmp_path / "met", receipt, stamped=n)
+    assert status == "PASS" and f"need≥{n}" in detail, detail
+    status, detail = _authorship_on(tmp_path / "short", receipt, stamped=n - 1)
+    assert status == "FAIL" and f"need≥{n}" in detail, detail
