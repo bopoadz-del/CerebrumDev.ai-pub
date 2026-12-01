@@ -373,15 +373,16 @@ def test_a_served_product_that_leaks_across_tenants_fails_for_the_leak(tmp_path,
     assert "401" not in result["detail"]
 
 
-def test_the_check_presents_the_tokens_this_run_bound():
-    # Two loads of the rendered harness bind different tokens; each load's
+@pytest.mark.parametrize("load_count", [2, 3])
+def test_the_check_presents_the_tokens_this_run_bound(load_count):
+    # Each load of the rendered harness binds fresh tokens; each load's
     # helper returns exactly its own tokens, in bound order.
     script = render_acceptance_script()
     loads = []
-    for _ in range(2):
+    for _ in range(load_count):
         ns: dict = {"__file__": "acceptance.py", "__name__": "acceptance_tokens"}
         exec(compile(script, "acceptance.py", "exec"), ns)
         bound = [pair.split(":", 1) for pair in ns["CHECK_TENANT_TOKENS"].split(",")]
         assert ns["_check_tenant_tokens"]() == [token for token, _tenant in bound]
         loads.append(ns["_check_tenant_tokens"]())
-    assert loads[0] != loads[1]
+    assert len({tuple(tokens) for tokens in loads}) == load_count
