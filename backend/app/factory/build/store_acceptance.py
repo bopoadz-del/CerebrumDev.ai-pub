@@ -43,7 +43,6 @@ AUTH_REL = Path("app") / "auth.py"
 from app.factory.build.acceptance_floor import advisory_ids as _floor_advisory_ids
 from app.factory.build.authorship import AGENT_SOURCE_EXACT as _AGENT_SOURCE_EXACT
 from app.factory.build.authorship import AGENT_SOURCE_PREFIXES as _AGENT_SOURCE_PREFIXES
-from app.factory.build.authorship import FULL_PILOT_MIN_AUTHORED_ACTIONS as _FULL_PILOT_MIN_AUTHORED
 from app.factory.build.authorship import RENDERED_MARKER_READER as _RENDERED_MARKER_READER
 from app.factory.build.acceptance_floor import check_ids as _floor_check_ids
 from app.factory.build.rejection_contract import (
@@ -2371,7 +2370,6 @@ def check_authorship_floor() -> Tuple[str, str]:
     # docstring sentence decides nothing.
     agent_prefixes = {tuple(_AGENT_SOURCE_PREFIXES)!r}
     agent_exact = {sorted(_AGENT_SOURCE_EXACT)!r}
-    floor_min = {_FULL_PILOT_MIN_AUTHORED}
     receipt = {{}}
     for rel in ("docs/coder_receipt.json", "docs/build_provenance.json"):
         path = SRC / rel
@@ -2389,15 +2387,22 @@ def check_authorship_floor() -> Tuple[str, str]:
             continue
         if source and (source.startswith(tuple(agent_prefixes)) or source.lower() in agent_exact):
             authored += 1
-    n_required = receipt.get("n_required") or receipt.get("n_required_capabilities")
+    # The count is the build's own: the capabilities its blueprint states
+    # (the receipt's capability ids, else the n_required it recorded). No
+    # number of its own: where the build states none, this line counts
+    # nothing and says so.
+    stated = receipt.get("capabilities")
+    ids = set(c.strip() for c in stated if isinstance(c, str) and c.strip()) if isinstance(stated, list) else set()
+    n_required = len(ids) or receipt.get("n_required") or receipt.get("n_required_capabilities")
     try:
         n_required = int(n_required) if n_required is not None else None
     except (TypeError, ValueError):
         n_required = None
-    need = floor_min if not n_required or n_required <= 0 else min(floor_min, max(1, n_required))
-    if authored >= need:
-        return "PASS", "authored=%s need≥%s" % (authored, need)
-    return "FAIL", "authored=%s below need≥%s" % (authored, need)
+    if not n_required or n_required <= 0:
+        return "SKIP", "authored=%s; the build states no required capabilities, nothing to count against" % authored
+    if authored >= n_required:
+        return "PASS", "authored=%s need≥%s" % (authored, n_required)
+    return "FAIL", "authored=%s below need≥%s" % (authored, n_required)
 
 
 #<<DEPLOY_TIME_SETTINGS>>

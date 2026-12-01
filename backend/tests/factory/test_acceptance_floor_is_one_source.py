@@ -15,6 +15,7 @@ either consumer grows its own copy, this goes red.
 
 from __future__ import annotations
 
+import json
 import pathlib
 
 import pytest
@@ -380,6 +381,12 @@ def _product(tmp_path, source=None, *, docstring_sentence="", n=5):
             f'CAPABILITY_ID = "cap_{i}"\n{marker}\n\ndef handle(payload):\n    return {{}}\n',
             encoding="utf-8",
         )
+    # The build states the capabilities these handlers are for: the count
+    # authorship_floor reads the stamps against.
+    (root / "docs").mkdir(parents=True, exist_ok=True)
+    (root / "docs" / "coder_receipt.json").write_text(
+        json.dumps({"capabilities": [f"cap_{i}" for i in range(n)]}), encoding="utf-8"
+    )
     (root / "scripts").mkdir(parents=True, exist_ok=True)
     return root
 

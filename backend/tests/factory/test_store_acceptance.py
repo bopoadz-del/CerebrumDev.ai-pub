@@ -746,6 +746,11 @@ def test_the_stamped_harness_judges_authorship_without_factory_code(tmp_path):
         assert out.returncode == 0, out.stderr[-600:]
         return out.stdout
 
+    # The build states five capabilities: the count the stamps are read against.
+    (product / "docs").mkdir()
+    (product / "docs" / "coder_receipt.json").write_text(
+        json.dumps({"capabilities": [f"zorblat_{i}" for i in range(5)]}), encoding="utf-8"
+    )
     # Only the old docstring sentence, no marker: authorship is not read
     # from prose, so this tree is below the floor.
     for i in range(5):
@@ -761,3 +766,118 @@ def test_the_stamped_harness_judges_authorship_without_factory_code(tmp_path):
             encoding="utf-8",
         )
     assert _run().startswith("PASS")
+
+
+def _authorship_on(tmp_path, receipt, stamped, unstamped=0):
+    """Run the stamped harness's authorship_floor on a product built here:
+    ``stamped`` handlers carry the writer's marker, ``unstamped`` do not."""
+    import subprocess
+    import sys
+
+    from app.factory.build.authorship import AGENT_SOURCE_PREFIXES
+    from app.factory.build.store_acceptance import render_acceptance_script
+
+    product = tmp_path / "product"
+    (product / "scripts").mkdir(parents=True)
+    (product / "scripts" / "acceptance.py").write_text(
+        render_acceptance_script(None), encoding="utf-8"
+    )
+    actions = product / "app" / "actions"
+    actions.mkdir(parents=True)
+    for i in range(stamped):
+        (actions / f"quillon_{i}.py").write_text(
+            f"AUTHORED_BY = {AGENT_SOURCE_PREFIXES[0] + ' y'!r}\n", encoding="utf-8"
+        )
+    for i in range(unstamped):
+        (actions / f"plain_{i}.py").write_text("X = 1\n", encoding="utf-8")
+    if receipt is not None:
+        (product / "docs").mkdir()
+        for rel, body in receipt.items():
+            (product / "docs" / rel).write_text(json.dumps(body), encoding="utf-8")
+    probe = (
+        "import importlib.util\n"
+        "spec = importlib.util.spec_from_file_location('acc', 'scripts/acceptance.py')\n"
+        "mod = importlib.util.module_from_spec(spec)\n"
+        "spec.loader.exec_module(mod)\n"
+        "print('|'.join(mod.check_authorship_floor()))\n"
+    )
+    out = subprocess.run(
+        [sys.executable, "-c", probe], cwd=product, capture_output=True, text=True,
+        env={
+            "PATH": "",
+            "SYSTEMROOT": __import__("os").environ.get("SYSTEMROOT", ""),
+            "PYTHONIOENCODING": "utf-8",
+        },
+        encoding="utf-8",
+    )
+    assert out.returncode == 0, out.stderr[-600:]
+    status, detail = out.stdout.strip().split("|", 1)
+    return status, detail
+
+
+@pytest.mark.parametrize("n_caps", [3, 8])
+def test_authorship_floor_counts_against_the_capabilities_the_build_states(tmp_path, n_caps):
+    """Corrects #387: the need is the number of capabilities the build's
+    blueprint states, not a fixed five. A 3-capability product with its
+    three handlers stamped passes (the fixed five failed it); an
+    8-capability product with five stamped fails (the fixed five passed it)."""
+    caps = {"coder_receipt.json": {"capabilities": [f"cap_{i}" for i in range(n_caps)]}}
+    status, detail = _authorship_on(tmp_path / "all", caps, stamped=n_caps)
+    assert status == "PASS", detail
+    assert f"need≥{n_caps}" in detail
+    status, detail = _authorship_on(tmp_path / "short", caps, stamped=n_caps - 1, unstamped=1)
+    assert status == "FAIL", detail
+    assert f"authored={n_caps - 1} below need≥{n_caps}" in detail
+
+
+@pytest.mark.parametrize("stamped", [5, 8])
+def test_authorship_floor_five_stamped_is_not_enough_for_eight_stated(tmp_path, stamped):
+    caps = {"coder_receipt.json": {"capabilities": [f"cap_{i}" for i in range(8)]}}
+    status, detail = _authorship_on(tmp_path, caps, stamped=stamped)
+    assert status == ("PASS" if stamped >= 8 else "FAIL"), detail
+
+
+@pytest.mark.parametrize("n_required", [2, 6])
+def test_authorship_floor_reads_a_recorded_count_when_no_ids_are_stated(tmp_path, n_required):
+    rec = {"build_provenance.json": {"n_required": n_required}}
+    assert _authorship_on(tmp_path / "met", rec, stamped=n_required)[0] == "PASS"
+    assert _authorship_on(tmp_path / "under", rec, stamped=n_required - 1)[0] == "FAIL"
+
+
+@pytest.mark.parametrize(
+    "receipt",
+    [
+        None,
+        {"coder_receipt.json": {"capabilities": []}},
+        {"coder_receipt.json": {"capabilities": ["", "  "], "n_required": 0}},
+        {"coder_receipt.json": {"capabilities": "cap_a", "n_required": "many"}},
+    ],
+    ids=["no-record", "empty-list", "blank-ids-zero", "wrong-types"],
+)
+@pytest.mark.parametrize("stamped", [0, 7])
+def test_authorship_floor_counts_nothing_when_the_build_states_no_capabilities(
+    tmp_path, receipt, stamped
+):
+    """Where the build states no capabilities the line checks nothing and
+    says so: never a PASS it did not measure, never a FAIL against a number
+    nobody stated."""
+    status, detail = _authorship_on(tmp_path, receipt, stamped=stamped)
+    assert status == "SKIP", detail
+    assert f"authored={stamped}" in detail
+    assert "states no required capabilities" in detail
+
+
+def test_authorship_floor_counts_each_stated_capability_once(tmp_path):
+    caps = {"coder_receipt.json": {"capabilities": ["cap_a", "cap_a", " cap_b ", "cap_b"]}}
+    status, detail = _authorship_on(tmp_path / "two", caps, stamped=2)
+    assert (status, "need≥2" in detail) == ("PASS", True), detail
+    assert _authorship_on(tmp_path / "one", caps, stamped=1)[0] == "FAIL"
+
+
+def test_authorship_floor_stated_ids_outrank_a_recorded_count(tmp_path):
+    rec = {
+        "coder_receipt.json": {"capabilities": ["cap_a", "cap_b", "cap_c"]},
+        "build_provenance.json": {"n_required": 1},
+    }
+    assert _authorship_on(tmp_path / "a", rec, stamped=1)[0] == "FAIL"
+    assert _authorship_on(tmp_path / "b", rec, stamped=3)[0] == "PASS"
