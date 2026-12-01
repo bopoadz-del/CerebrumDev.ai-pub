@@ -61,7 +61,7 @@ def test_a_formula_layer_no_handler_imports_passes_and_is_not_mentioned(tmp_path
     result = gate_ui_end_to_end(_tree(tmp_path, caps))
     assert result.ok, result
     assert result.reason == ""
-    assert "%d capability(ies)" % len(caps) in result.detail
+    assert result.payload["answered"] == ["/v1/capabilities"], result.payload
     assert not _speaks_of_formulas(result), result.payload
 
 
