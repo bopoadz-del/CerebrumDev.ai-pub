@@ -869,17 +869,26 @@ def test_authorship_floor_counts_nothing_when_the_build_states_no_capabilities(
     assert "states no required capabilities" in detail
 
 
-def test_authorship_floor_counts_each_stated_capability_once(tmp_path):
-    caps = {"coder_receipt.json": {"capabilities": ["cap_a", "cap_a", " cap_b ", "cap_b"]}}
-    status, detail = _authorship_on(tmp_path / "two", caps, stamped=2)
-    assert (status, "need≥2" in detail) == ("PASS", True), detail
-    assert _authorship_on(tmp_path / "one", caps, stamped=1)[0] == "FAIL"
+@pytest.mark.parametrize(
+    "stated, n_distinct",
+    [
+        (["cap_a", "cap_a", " cap_b ", "cap_b"], 2),
+        (["cap_x", "cap_y", "cap_y", "cap_z", " cap_x"], 3),
+    ],
+)
+def test_authorship_floor_counts_each_stated_capability_once(tmp_path, stated, n_distinct):
+    caps = {"coder_receipt.json": {"capabilities": stated}}
+    status, detail = _authorship_on(tmp_path / "all", caps, stamped=n_distinct)
+    assert (status, f"need≥{n_distinct}" in detail) == ("PASS", True), detail
+    assert _authorship_on(tmp_path / "short", caps, stamped=n_distinct - 1)[0] == "FAIL"
 
 
-def test_authorship_floor_stated_ids_outrank_a_recorded_count(tmp_path):
+@pytest.mark.parametrize("n_ids, recorded", [(3, 1), (2, 7)])
+def test_authorship_floor_stated_ids_outrank_a_recorded_count(tmp_path, n_ids, recorded):
     rec = {
-        "coder_receipt.json": {"capabilities": ["cap_a", "cap_b", "cap_c"]},
-        "build_provenance.json": {"n_required": 1},
+        "coder_receipt.json": {"capabilities": [f"cap_{i}" for i in range(n_ids)]},
+        "build_provenance.json": {"n_required": recorded},
     }
-    assert _authorship_on(tmp_path / "a", rec, stamped=1)[0] == "FAIL"
-    assert _authorship_on(tmp_path / "b", rec, stamped=3)[0] == "PASS"
+    status, detail = _authorship_on(tmp_path / "ids", rec, stamped=n_ids)
+    assert status == "PASS" and f"need≥{n_ids}" in detail, detail
+    assert _authorship_on(tmp_path / "under", rec, stamped=n_ids - 1)[0] == "FAIL"
