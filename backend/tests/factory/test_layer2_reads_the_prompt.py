@@ -142,7 +142,7 @@ def _workspace(root: Path, ids, long_id):
         path.parent.mkdir(parents=True, exist_ok=True)
         body = "def run(payload):\n    return payload\n"
         if cid == long_id:
-            body += "".join(f"# line {n:05d}\n" for n in range(grader._FILE_CHARS // 10)) + "TAIL_MARKER = 1\n"
+            body += "".join(f"# line {n:05d}\n" for n in range(2000)) + "TAIL_MARKER = 1\n"
         path.write_text(body)
     return root
 
@@ -163,9 +163,9 @@ def test_a_long_capability_file_is_whole_in_its_own_call_only(bp, tmp_path):
     l2.run_layer2(INPUTS, bp, complete, render=lambda stems: grader.render_product(root, first=stems))
     qs = l2.layer2_questions(bp)
     own, other = seen[qs[0]["id"]], seen[qs[1]["id"]]
-    assert "TAIL_MARKER" in own and "truncated by the grader" not in own
-    assert own.index(long_id.replace("-", "_")) < own.index(ids[1].replace("-", "_"))
-    assert "TAIL_MARKER" not in other and "truncated by the grader" in other
+    mods = [f"app/actions/{cid.replace('-', '_')}.py" for cid in ids]
+    assert "TAIL_MARKER" in own and mods[0] in own and mods[1] not in own
+    assert "TAIL_MARKER" not in other and mods[1] in other and mods[0] not in other
     tail = [q for q in qs if not q["capability"]]
     assert seen[tail[-1]["id"]] == INPUTS["rendered_product"]
 

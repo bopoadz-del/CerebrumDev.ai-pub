@@ -1,5 +1,5 @@
-"""FG-6: Layer 2 is shown the writer's own files first, each question leads
-with the files it is about, and only answerable questions are asked.
+"""FG-6: each Layer 2 question is shown the files it is about, whole and
+nothing else, and only answerable questions are asked.
 
 Every case runs on two inputs: two invented blueprints and two workspaces
 whose names differ, so no answer can come from a baked name.
@@ -60,27 +60,51 @@ def _blocks(view: str):
     return [line[len("## file: "):] for line in view.splitlines() if line.startswith("## file: ")]
 
 
-# --- the render budget goes by ownership ---------------------------------
+# --- each view holds the files its question is about, whole ---------------
 
 
 @pytest.mark.parametrize("writer_rel", ["zz_late/handler.py", "app/zeta/writer_mod.py"])
-def test_the_writers_files_are_rendered_before_the_factorys(writer_rel, tmp_path):
+def test_the_plain_view_holds_the_writers_files_and_not_the_factorys(writer_rel, tmp_path):
     _write(tmp_path, writer_rel, "def f():\n    return 1\n")
     _write(tmp_path, _factory_py(), "# factory\n")
-    order = _blocks(grader.render_product(tmp_path))
-    assert order.index(writer_rel) < order.index(_factory_py())
+    view = grader.render_product(tmp_path)
+    assert _blocks(view) == [writer_rel] and view.withheld == {}
 
 
-@pytest.mark.parametrize("writer_rel", ["zz_late/handler.py", "app/zeta/writer_mod.py"])
-def test_a_tight_budget_keeps_the_writers_file_and_drops_the_factorys(writer_rel, tmp_path, monkeypatch):
-    body = "def f():\n    return 1\n"
-    _write(tmp_path, writer_rel, body)
-    _write(tmp_path, _factory_py(), body)
-    # Room for exactly one of the two equal-sized blocks.
-    one = len(f"## file: {max(writer_rel, _factory_py(), key=len)}\n{body}\n")
-    monkeypatch.setattr(grader, "_TOTAL_CHARS", one)
-    order = _blocks(grader.render_product(tmp_path))
-    assert order == [writer_rel]
+@pytest.mark.parametrize(("stem", "other"), [("tally_bins", "route_vans"), ("route_vans", "tally_bins")])
+def test_a_named_view_holds_only_the_files_carrying_its_name(stem, other, tmp_path):
+    for name in (stem, other):
+        _write(tmp_path, f"app/actions/{name}.py", f"NAME = '{name}'\n")
+    _write(tmp_path, f"frontend/src/modules/{stem}.tsx", "export default function S() { return null; }\n")
+    view = grader.render_product(tmp_path, first=[stem])
+    assert _blocks(view) == [f"app/actions/{stem}.py", f"frontend/src/modules/{stem}.tsx"]
+    assert other not in view and view.withheld == {}
+
+
+@pytest.mark.parametrize("stem", ["rate_calc", "dock_log"])
+def test_a_directory_carrying_the_name_is_not_a_file_and_withholds_nothing(stem, tmp_path):
+    """Must not fire: a directory whose path carries the name is skipped,
+    not listed as withheld; the file inside it is shown."""
+    _write(tmp_path, f"app/{stem}.py/inner.py", "X = 1\n")
+    view = grader.render_product(tmp_path, first=[stem])
+    assert view.withheld == {} and _blocks(view) == [f"app/{stem}.py/inner.py"]
+
+
+@pytest.mark.parametrize("lines", [600, 30_000])
+def test_every_file_of_a_view_is_whole_whatever_its_size(lines, tmp_path):
+    """No count of characters cuts a file or drops one: twelve writer
+    modules of any size and the record all reach the plain view whole."""
+    bodies = {f"app/actions/m{i:02d}.py": f"PRICE_{i} = {100 + i}.5\n" + "# note\n" * lines + f"TAIL_{i} = 1\n" for i in range(12)}
+    for rel, body in bodies.items():
+        _write(tmp_path, rel, body)
+    _write(tmp_path, RECORD, _rows(lines // 10))
+    view = grader.render_product(tmp_path)
+    assert all(view.files[rel] == body for rel, body in bodies.items())
+    assert view.files[RECORD] == _rows(lines // 10) and view.withheld == {}
+    assert "truncated" not in view
+    out, sent = _grade(tmp_path, {"capabilities": [{"id": "m00", "description": "p"}], "ui_modules": []})
+    assert len(_grounding(sent)) == 1 and out["unasked"] == []
+    assert "TAIL_11 = 1" in _grounding(sent)[0]["rendered_product"]
 
 
 # --- each question leads with the files it is about -----------------------
@@ -241,11 +265,10 @@ def _grounding(sent):
     return [b for b in sent if any(q["text"] == GROUNDING for q in b["questions"])]
 
 
-@pytest.mark.parametrize("n", [80, 200])
-def test_a_record_past_the_file_cap_reaches_the_grounding_call_whole(tmp_path, n):
+@pytest.mark.parametrize("n", [80, 2000])
+def test_a_long_record_reaches_the_grounding_call_whole(tmp_path, n):
     _write(tmp_path, "app/actions/rate_calc.py", "def run(a, b):\n    return a * b\n")
     _write(tmp_path, RECORD, _rows(n))
-    assert len(_rows(n)) > grader._FILE_CHARS
     view = grader.render_product(tmp_path)
     assert view.files[RECORD] == _rows(n) and view.withheld == {}
     out, sent = _grade(tmp_path, {"capabilities": [{"id": "rate_calc", "description": "r"}], "ui_modules": []})
@@ -255,8 +278,8 @@ def test_a_record_past_the_file_cap_reaches_the_grounding_call_whole(tmp_path, n
 
 @pytest.mark.parametrize("rel", ["frontend/data/rates.jsonl", "app/data/rate_calc_table.jsonl"])
 def test_a_jsonl_that_is_not_the_record_is_not_rendered_and_withholds_nothing(tmp_path, rel):
-    """A 58,000-char data file whose path names the capability never joins
-    its lead and never pushes the handler out of the call."""
+    """A 58,000-char data file whose path names the capability is not a
+    source file: it never joins a view and withholds nothing."""
     _write(tmp_path, "app/rate_calc.py", "PRICE = 1\n")
     _write(tmp_path, rel, _rows(60) + "#" * 58_000 + "\n")
     for view in (grader.render_product(tmp_path), grader.render_product(tmp_path, first=["rate_calc"])):
@@ -273,57 +296,18 @@ def test_a_record_that_is_also_in_the_lead_renders_once(tmp_path, stem):
     assert view.files[RECORD] == _rows(80) and view.withheld == {}
 
 
-@pytest.mark.parametrize("filler", [57_000, 59_000])
-def test_a_crowded_out_file_the_writer_did_not_write_is_not_withheld(tmp_path, filler):
-    """Must not fire: a file outside the writer's files and the record that
-    the budget cannot hold is dropped as before and withholds nothing."""
+@pytest.mark.parametrize("rel", ["data/zz_seed.py", "data/vendor/blob.py"])
+def test_a_file_the_writer_did_not_write_is_not_in_the_plain_view(tmp_path, rel):
+    """Must not fire: a file outside the writer's files and the record is
+    not what the grounding question is about; it is not shown there and
+    withholds nothing."""
     from app.factory.build.runner import rework_seed_paths
 
-    _write(tmp_path, RECORD, "#" * filler + "\n")
-    _write(tmp_path, "data/zz_seed.py", "Z = 1\n" * 900)
-    assert "data/zz_seed.py" not in rework_seed_paths(tmp_path)
+    _write(tmp_path, "app/main.py", "X = 1\n")
+    _write(tmp_path, rel, "Z = 1\n" * 900)
+    assert rel not in rework_seed_paths(tmp_path)
     view = grader.render_product(tmp_path)
-    assert "data/zz_seed.py" not in view.files and view.withheld == {}
-    _write(tmp_path, RECORD, "#" * (filler // 100) + "\n")
-    assert "data/zz_seed.py" in grader.render_product(tmp_path).files
-
-
-@pytest.mark.parametrize(("rows", "fits"), [(0, True), (40, True), (500, False), (700, False)])
-def test_the_record_never_crowds_the_writers_files_and_one_that_cannot_fit_is_withheld(tmp_path, rows, fits, caplog):
-    """12 writer modules come first whatever the record size; a record that
-    does not fit whole after them is withheld, and the grounding question
-    goes to unasked naming it (the capability's question is still asked,
-    and the emptied tail is not sent)."""
-    for i in range(12):
-        _write(tmp_path, f"app/actions/m{i:02d}.py", f"PRICE_{i} = {100 + i}.5\n" + "# note\n" * 500)
-    _write(tmp_path, RECORD, _rows(rows))
-    view = grader.render_product(tmp_path)
-    assert all(f"app/actions/m{i:02d}.py" in view.files for i in range(12))
-    assert (RECORD in view.files) is fits
-    assert view.withheld == ({} if fits else {RECORD: "does not fit whole in the render"})
-    out, sent = _grade(tmp_path, {"capabilities": [{"id": "m00", "description": "p"}], "ui_modules": []})
-    assert any("m00" in q["text"] for b in sent for q in b["questions"])
-    if fits:
-        assert len(_grounding(sent)) == 1 and out["unasked"] == []
-    else:
-        assert "Cited work" not in view
-        assert _grounding(sent) == [] and len(sent) == 1 and "did not answer" not in caplog.text
-        assert out["unasked"] == [
-            f"layer 2 not asked (files it reads not shown whole: {RECORD} (does not fit whole in the render)): {GROUNDING}"
-        ]
-
-
-@pytest.mark.parametrize("lead_chars", [100, 2500])
-def test_a_record_exactly_filling_the_budget_is_shown_and_one_char_more_is_withheld(tmp_path, lead_chars):
-    lead = "#" * lead_chars + "\n"
-    _write(tmp_path, "app/actions/rate_calc.py", lead)
-    left = grader._TOTAL_CHARS - len(f"## file: app/actions/rate_calc.py\n{lead}\n") - len(f"## file: {RECORD}\n\n")
-    _write(tmp_path, RECORD, "#" * left)
-    view = grader.render_product(tmp_path, first=["rate_calc"])
-    assert view.files[RECORD] == "#" * left and view.withheld == {}
-    _write(tmp_path, RECORD, "#" * (left + 1))
-    view = grader.render_product(tmp_path, first=["rate_calc"])
-    assert RECORD not in view.files and view.withheld == {RECORD: "does not fit whole in the render"}
+    assert rel not in view.files and "app/main.py" in view.files and view.withheld == {}
 
 
 def _put(root: Path, rel: str, kind: str, readable: bool) -> None:
@@ -370,41 +354,34 @@ def test_an_unreadable_writer_file_is_withheld_and_its_readable_twin_is_shown(tm
         assert view.withheld == ({} if readable else {rel: "cannot be read: UnicodeDecodeError"})
     out, _sent = _grade(tmp_path, {"capabilities": [], "ui_modules": []})
     assert out["unasked"] == ([] if readable else [
-        f"layer 2 not asked (files it reads not shown whole: {rel} (cannot be read: UnicodeDecodeError)): {GROUNDING}"
+        f"layer 2 not asked (files it is about not shown whole: {rel} (cannot be read: UnicodeDecodeError)): {GROUNDING}"
     ])
 
 
 @pytest.mark.parametrize("rel", ["data/zz_seed.py", "data/vendor/blob.py"])
-def test_a_file_the_writer_did_not_write_never_withholds(tmp_path, rel):
-    """Must not fire: an unreadable file outside the writer's files and the
-    record is shown with replacement characters as before, withholds
-    nothing, and grounding is asked."""
-    from app.factory.build.runner import rework_seed_paths
-
+def test_an_unreadable_file_withholds_only_the_view_it_is_about(tmp_path, rel):
+    """An unreadable file outside the writer's files does not hold back the
+    grounding question (it is not about it), and is withheld from the view
+    whose name it carries, whoever owns it."""
     _write(tmp_path, "app/main.py", "X = 1\n")
     _put(tmp_path, rel, "bad_utf8", False)
-    assert rel not in rework_seed_paths(tmp_path)
     view = grader.render_product(tmp_path)
-    assert view.withheld == {} and "�" in view.files[rel]
+    assert view.withheld == {} and rel not in view.files
     out, sent = _grade(tmp_path, {"capabilities": [], "ui_modules": []})
     assert out["unasked"] == [] and len(_grounding(sent)) == 1
+    named = grader.render_product(tmp_path, first=[Path(rel).stem])
+    assert named.withheld == {rel: "cannot be read: UnicodeDecodeError"} and rel not in named.files
 
 
 @pytest.mark.parametrize(
-    ("withheld", "reads_sources", "expected"),
+    ("withheld", "about", "expected"),
     [
-        ({"app/a.py": "does not fit whole in the render"}, True, "files it reads not shown whole: app/a.py (does not fit whole in the render)"),
-        ({"x.jsonl": "cannot be read: OSError", "b.py": "r"}, True, "files it reads not shown whole: x.jsonl (cannot be read: OSError), b.py (r)"),
-        ({"app/a.py": "does not fit whole in the render"}, False, ""),
-        ({}, True, ""),
+        ({"app/a.py": "cannot be read: OSError"}, "", "files it is about not shown whole: app/a.py (cannot be read: OSError)"),
+        ({"x.jsonl": "cannot be read: OSError", "b.py": "r"}, "main", "files it is about not shown whole: x.jsonl (cannot be read: OSError), b.py (r)"),
+        ({}, "", ""),
+        ({}, "main", ""),
     ],
 )
-def test_only_a_question_that_reads_sources_is_held_back_by_withheld_files(withheld, reads_sources, expected):
+def test_any_withheld_file_holds_back_the_question_its_view_is_for(withheld, about, expected):
     view = grader.RenderedProduct("app/main.py\nX = 1\n", {"app/main.py": "X = 1"}, withheld)
-    assert l2.unanswerable(view, "", reads_sources) == expected
-
-
-@pytest.mark.parametrize("bp", BPS)
-def test_only_the_grounding_question_reads_sources(bp):
-    marked = [q["text"] for q in l2.layer2_questions(bp) if q.get("reads_sources")]
-    assert marked == [GROUNDING]
+    assert l2.unanswerable(view, about) == expected

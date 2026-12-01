@@ -82,11 +82,6 @@ GRADER_LLM_BASE_URL_ENV = "CEREBRUM_GRADER_LLM_BASE_URL"
 GRADER_LLM_MODEL_ENV = "CEREBRUM_GRADER_LLM_MODEL"
 GRADER_LLM_VERSION_ENV = "CEREBRUM_GRADER_LLM_VERSION"
 
-#: Per-file and total caps on the rendered product Layer 2 may see, so one
-#: huge generated file cannot crowd out the rest of the tree.
-_FILE_CHARS = 4000
-_TOTAL_CHARS = 60_000
-
 #: How long the grader waits for a booted product to answer /health.
 _BOOT_READY_TIMEOUT_S = 60.0
 
@@ -285,9 +280,8 @@ class RenderedProduct(str):
     in view is read from structure, never parsed back out of the text."""
 
     files: Dict[str, str]
-    #: Files in the tree that the grounding question reads but this render
-    #: does not show (path -> why): the writer's source record or one of the
-    #: writer's own files, which did not fit whole or could not be read.
+    #: Files the question is about that this render does not show (path ->
+    #: why): they could not be read.
     withheld: Dict[str, str]
 
     def __new__(
@@ -300,73 +294,54 @@ class RenderedProduct(str):
 
 
 def render_product(workspace: Path | str, first: Sequence[str] = ()) -> RenderedProduct:
-    """A bounded, deterministic render of the product source for Layer 2:
-    sorted relative paths, per-file and total caps, scaffold directories
-    excluded. Ordering and caps are structural -- no file is named.
+    """The files one Layer 2 question is about, each shown whole, sorted by
+    relative path, scaffold directories excluded. No file is cut and no
+    other file joins them, so no count of characters decides what the
+    grading model sees.
 
-    ``first`` are path stems (the capability under grade): files whose
-    relative path contains one are rendered before the rest and are exempt
-    from the per-file cap; the total cap still holds.
+    ``first`` are path stems (the capability or screen under grade): the
+    files are those whose relative path contains one. With no stem (the
+    grounding question, which is about the writer's sources as a whole)
+    they are the writer's own files (``runner.rework_seed_paths``, the one
+    derivation of them) and the writer's source record
+    (``formula_resolution.WRITER_DEFINITIONS_REL``).
 
-    FG-6: the budget goes by ownership. After the lead, the writer's own
-    files (``runner.rework_seed_paths``, the one derivation of them) are
-    rendered before the Factory's and vendored files, so the files Layer 2
-    grades the writer on are never crowded out by files the writer did
-    not write.
-
-    The writer's source record (``formula_resolution.WRITER_DEFINITIONS_REL``)
-    holds the citations the grounding question checks numbers against, so it
-    is shown whole or not at all: after the writer's files, exempt from the
-    per-file cap, only if it fits in what the total cap has left. The record
-    or a writer's file that is not shown -- it does not fit, or it cannot be
-    read (read strictly, so no character of a number is replaced) -- is
-    listed in ``withheld`` with why."""
+    Every file is read strictly, so no character of a number is replaced.
+    One that cannot be read is listed in ``withheld`` with why, and the
+    question is not asked (``layer2.unanswerable``)."""
     from app.factory.build.formula_resolution import WRITER_DEFINITIONS_REL
     from app.factory.build.runner import rework_seed_paths
 
     root = Path(workspace)
     stems = [s for s in first if s]
-    files = sorted(root.rglob("*"))
-    lead = [p for p in files if any(s in p.relative_to(root).as_posix() for s in stems)]
-    lead_set = set(lead)
-    writers = set(rework_seed_paths(root))
-    record = [p for p in files if p not in lead_set and p.relative_to(root).as_posix() == WRITER_DEFINITIONS_REL]
-    rest = [p for p in files if p not in lead_set and p not in record]
-    own = [p for p in rest if p.relative_to(root).as_posix() in writers]
-    own_set = set(own)
+    sources = set() if stems else {*rework_seed_paths(root), WRITER_DEFINITIONS_REL}
     blocks: List[str] = []
     shown: Dict[str, str] = {}
     withheld: Dict[str, str] = {}
-    budget = _TOTAL_CHARS
-    for py in [*lead, *own, *record, *(p for p in rest if p not in own_set)]:
-        # Non-files (directories) reach read_text and raise OSError, which
-        # the except skips -- one exclusion path, no redundant guard.
+    for py in sorted(root.rglob("*")):
         rel_parts = py.relative_to(root).parts
         if set(rel_parts) & set(_RENDER_EXCLUDED_DIRS):
             continue
         top = rel_parts[0] if len(rel_parts) > 1 else ""
         rel = py.relative_to(root).as_posix()
-        whole = rel == WRITER_DEFINITIONS_REL
-        if py.suffix != ".py" and not whole and not (
+        if not (any(s in rel for s in stems) if stems else rel in sources):
+            continue
+        if py.suffix != ".py" and rel != WRITER_DEFINITIONS_REL and not (
             top in ("app", "frontend") and py.suffix in (".ts", ".tsx", ".js", ".jsx", ".css", ".html", ".json", ".md")
         ):
             continue
-        must_read = whole or rel in writers
+        if py.is_dir():
+            # A directory is not a file the question is about, unless it
+            # sits where one of the writer's sources should be.
+            if rel in sources:
+                withheld[rel] = "cannot be read: IsADirectoryError"
+            continue
         try:
-            text = py.read_text("utf-8", "strict" if must_read else "replace")
+            text = py.read_text("utf-8", "strict")
         except (OSError, UnicodeDecodeError) as exc:
-            if must_read:
-                withheld[rel] = f"cannot be read: {type(exc).__name__}"
+            withheld[rel] = f"cannot be read: {type(exc).__name__}"
             continue
-        if py not in lead_set and not whole and len(text) > _FILE_CHARS:
-            text = text[:_FILE_CHARS] + "\n# ... truncated by the grader\n"
-        block = f"## file: {rel}\n{text}\n"
-        if len(block) > budget:
-            if must_read:
-                withheld[rel] = "does not fit whole in the render"
-            continue
-        budget -= len(block)
-        blocks.append(block)
+        blocks.append(f"## file: {rel}\n{text}\n")
         shown[rel] = text
     return RenderedProduct("\n".join(blocks), shown, withheld)
 
