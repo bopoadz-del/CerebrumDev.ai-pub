@@ -805,6 +805,28 @@ def test_a_later_handler_vocab_is_not_overruled_by_the_factory_words(vocab):
     assert contracts["status"]["allowed_values"] == list(vocab)
 
 
+@pytest.mark.parametrize("values", [[], ""])
+def test_assign_allowed_values_with_nothing_incoming_leaves_the_slot(values):
+    """block_inputs._assign_allowed_values: no mined values writes nothing.
+    Kills: dropping the empty-input guard (it would write [] and a type)."""
+    from app.factory.build.block_inputs import _assign_allowed_values
+
+    slot = {"name": "x"}
+    _assign_allowed_values(slot, values)
+    assert slot == {"name": "x"}
+
+
+@pytest.mark.parametrize("contract", [None, {}])
+def test_merge_field_contract_with_no_contract_changes_nothing(contract):
+    """block_inputs._merge_field_contract: no contract returns False and the
+    field is untouched. Kills: dropping the empty-contract guard."""
+    from app.factory.build.block_inputs import _merge_field_contract
+
+    field = {"name": "x", "type": "str"}
+    assert _merge_field_contract(field, contract) is False
+    assert field == {"name": "x", "type": "str"}
+
+
 def test_handler_field_contracts_mine_vetconnect_enums_types_bounds():
     """Lock the 2026-09-04 Platforms card: enums, bool, int >= 0, non-empty ids."""
     body = (

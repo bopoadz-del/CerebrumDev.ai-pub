@@ -199,6 +199,15 @@ def test_configuration_keys_are_still_dropped(fields, kept):
     assert [f["name"] for f in out["fields"]] == kept
 
 
+@pytest.mark.parametrize("spec", [None, {}])
+def test_ensure_record_envelope_with_no_spec_adds_nothing(spec):
+    """block_obligations.ensure_record_envelope: no spec comes back as given,
+    nothing added, no raise. Kills: dropping the empty-spec guard."""
+    out, added = ensure_record_envelope(spec)
+    assert out is spec
+    assert added == []
+
+
 def test_unassigned_blocks_impose_nothing():
     """F11 is about DECLARED blocks. An obligation for a block the capability
     never declared would be the factory inventing schema."""
