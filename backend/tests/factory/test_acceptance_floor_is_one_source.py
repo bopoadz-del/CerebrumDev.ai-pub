@@ -279,7 +279,7 @@ class TestAdvisoryLinesReportButDoNotVeto:
         from app.factory.build.acceptance_floor import advisory_ids
 
         assert set(advisory_ids()) == {
-            "one_live_connector", "backup_restore_roundtrip", "bench_p95"
+            "one_live_connector", "bench_p95"
         }, "an advisory line was added or removed without this test changing"
 
     def test_advisory_lines_are_on_the_floor_and_the_count_is_unchanged(self):
