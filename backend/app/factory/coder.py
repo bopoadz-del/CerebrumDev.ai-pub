@@ -1526,7 +1526,7 @@ Return ONLY a JSON object, no prose and no markdown fences:
       "entity": "<snake_case singular>",
       "fields": [
         {"name": "<snake_case>", "type": "str|int|float|bool", "required": true,
-         "allowed_values": ["open", "in_progress", "closed"]}
+         "allowed_values": ["<a value the brief or source states>"]}
       ]
     }
   },
@@ -1542,7 +1542,6 @@ Rules:
   (especially not app.actions / app.routes / app.main — circular
   package init fails writer_behaviour as workspace does not import),
   return a dict with capability=CAPABILITY_ID.
-- status fields use the envelope vocabulary open|in_progress|closed.
 - Do not claim REUSE for a block id that STEP 0 flagged missing.
 - Every handler MUST accept a payload built from its own spec FIELDS +
   CONSTRAINTS (WRITER writer_behaviour baseline). Declare every required
@@ -1596,15 +1595,11 @@ def blueprint_few_shot(capabilities: List[str], product_name: str, vertical: str
     known = [str(c).strip() for c in capabilities if str(c).strip()]
     if not known:
         raise CoderError("blueprint few-shot needs at least one capability id")
-    from app.factory.build.block_obligations import ENVELOPE_STATUS_VALUES
-
     example = known[0]
     entity = example.split("_")[0] if "_" in example else example
     shot = {
         "specs": {example: {"entity": entity, "fields": [
             {"name": f"{entity}_id", "type": "str", "required": True},
-            {"name": "status", "type": "str", "required": True,
-             "allowed_values": list(ENVELOPE_STATUS_VALUES)},
         ]}},
         "handlers": {example: (
             "out = execute(BLOCK_IDS[0], action=BLOCK_DEFAULT_ACTIONS[BLOCK_IDS[0]], "

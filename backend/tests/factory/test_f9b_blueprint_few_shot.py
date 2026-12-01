@@ -70,7 +70,6 @@ def test_empty_blueprint_refuses():
 import ast  # noqa: E402
 import pathlib  # noqa: E402
 
-from app.factory.build.block_obligations import ENVELOPE_STATUS_VALUES  # noqa: E402
 
 _SNAKE = re.compile(r"\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b")
 _APP = pathlib.Path(coder.__file__).resolve().parents[1]
@@ -139,8 +138,9 @@ def test_few_shot_shape_pinned(monkeypatch, caps, name, vertical, entity):
     assert set(shot["specs"]) == {caps[0]} and set(shot["handlers"]) == {caps[0]}
     spec = shot["specs"][caps[0]]
     assert spec["entity"] == entity
-    assert [f["name"] for f in spec["fields"]] == [f"{entity}_id", "status"]
-    assert spec["fields"][1].get("allowed_values") == list(ENVELOPE_STATUS_VALUES)
+    assert [f["name"] for f in spec["fields"]] == [f"{entity}_id"]
+    # The example supplies no vocabulary: allowed values are the brief's own.
+    assert [f for f in spec["fields"] if "allowed_values" in f] == []
     handler = shot["handlers"][caps[0]]
     assert "execute(BLOCK_IDS[0]" in handler
     assert "return {'ok': True, 'capability': CAPABILITY_ID, 'result': out}" in handler

@@ -769,6 +769,64 @@ def test_handler_contracts_keep_domain_status_and_channel():
     assert all("required" not in c for c in contracts.values())
 
 
+@pytest.mark.parametrize("vocab", [("held", "released"), ("draft", "filed", "void")])
+def test_mined_vocab_replaces_a_field_that_held_the_factory_words(vocab):
+    """Corrects #312 (block_inputs._merge_field_contract): the vocabulary the
+    handler checks replaces whatever the field held, the Factory's former
+    envelope words included. Kills: re-adding the envelope-wins guard."""
+    spec = {
+        "entity": "e",
+        "fields": [
+            {"name": "status", "type": "str", "required": True,
+             "allowed_values": ["open", "in_progress", "closed"]},
+        ],
+    }
+    body = (
+        f"    if payload.get('status') not in {vocab!r}:\n"
+        "        return {'ok': False, 'error': 'status is invalid'}\n"
+    )
+    aligned, changed = align_spec_to_handler_source(spec, body)
+    assert aligned["fields"][0]["allowed_values"] == list(vocab)
+    assert changed
+
+
+@pytest.mark.parametrize("vocab", [("held", "released"), ("draft", "filed", "void")])
+def test_a_later_handler_vocab_is_not_overruled_by_the_factory_words(vocab):
+    """Corrects #312 (block_inputs._assign_allowed_values): two checks of one
+    field are mined in source order with no word list deciding which wins.
+    Kills: re-adding the envelope-wins guard in _assign_allowed_values."""
+    body = (
+        "    if payload.get('status') not in ('open', 'in_progress', 'closed'):\n"
+        "        return {'ok': False, 'error': 'status is invalid'}\n"
+        f"    if payload.get('status') not in {vocab!r}:\n"
+        "        return {'ok': False, 'error': 'status is invalid'}\n"
+    )
+    contracts = handler_field_contracts(body)
+    assert contracts["status"]["allowed_values"] == list(vocab)
+
+
+@pytest.mark.parametrize("values", [[], ""])
+def test_assign_allowed_values_with_nothing_incoming_leaves_the_slot(values):
+    """block_inputs._assign_allowed_values: no mined values writes nothing.
+    Kills: dropping the empty-input guard (it would write [] and a type)."""
+    from app.factory.build.block_inputs import _assign_allowed_values
+
+    slot = {"name": "x"}
+    _assign_allowed_values(slot, values)
+    assert slot == {"name": "x"}
+
+
+@pytest.mark.parametrize("contract", [None, {}])
+def test_merge_field_contract_with_no_contract_changes_nothing(contract):
+    """block_inputs._merge_field_contract: no contract returns False and the
+    field is untouched. Kills: dropping the empty-contract guard."""
+    from app.factory.build.block_inputs import _merge_field_contract
+
+    field = {"name": "x", "type": "str"}
+    assert _merge_field_contract(field, contract) is False
+    assert field == {"name": "x", "type": "str"}
+
+
 def test_handler_field_contracts_mine_vetconnect_enums_types_bounds():
     """Lock the 2026-09-04 Platforms card: enums, bool, int >= 0, non-empty ids."""
     body = (
