@@ -139,6 +139,52 @@ def test_a_declared_status_keeps_the_product_s_own_words(vocab):
     assert out["fields"][0]["allowed_values"] == vocab
 
 
+#: A handler that enforces the vocabulary its spec declares (the late align
+#: mines it off this body, as TESTER's run does).
+_GUARDS_ITS_STATUS = (
+    "def handle(payload):\n"
+    "    if payload.get('status') not in {vocab!r}:\n"
+    "        return {{'ok': False, 'error': 'status refused'}}\n"
+    "    return {{'ok': True, 'status': payload['status']}}\n"
+)
+
+
+@pytest.mark.parametrize(
+    "cid, vocab",
+    [("visit_book", ("scheduled", "completed", "cancelled")), ("lot_hold", ("held", "released"))],
+)
+def test_the_tester_sample_carries_the_spec_s_own_status_word(tmp_path, cid, vocab):
+    """Corrects #308/#312 on the public path: the spec TESTER samples
+    (``declared_specs.tester_specs``: state spec + late align over the on-disk
+    handler + envelope) and the sample it sends (``_sample_payload``) keep the
+    product's first declared status word, and carry no ``reference`` the spec
+    never declared. Kills: re-adding the status rewrite or the reference append."""
+    import app.factory.build.declared_specs as declared_specs
+    from app.factory.build.roles_handlers import _sample_payload
+
+    actions = tmp_path / "app" / "actions"
+    actions.mkdir(parents=True)
+    (actions / f"{cid}.py").write_text(_GUARDS_ITS_STATUS.format(vocab=vocab), encoding="utf-8")
+    state = {
+        cid: {
+            "entity": cid,
+            "fields": [
+                {"name": "note", "type": "str"},
+                {"name": "status", "type": "str", "allowed_values": list(vocab)},
+            ],
+        }
+    }
+
+    specs = declared_specs.tester_specs([cid], state, None, declared_specs.read_under(tmp_path))
+    sample = _sample_payload(specs[cid])
+
+    assert sample["status"] == vocab[0]
+    assert "reference" not in sample
+    assert sorted(sample) == ["note", "status"]
+    status = next(f for f in specs[cid]["fields"] if f["name"] == "status")
+    assert set(status["allowed_values"]) == set(vocab)
+
+
 @pytest.mark.parametrize(
     "fields, kept",
     [
