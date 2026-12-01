@@ -131,3 +131,21 @@ def test_the_emitted_model_lists_no_quantity_fields(name, kind, stored):
     assert "MONEY_FIELDS = ['fee_amount']" in src
     assert "QUANTITY_FIELDS" not in src
     assert f"{name}: Optional[{stored}]" in src or f"{name}: {stored}" in src, src
+
+
+@pytest.mark.parametrize("fields", [
+    [{"name": "fee_amount", "type": "money"}, {"name": "head_count", "type": "count"}],
+    [{"name": "cap_amount", "type": "currency"}, {"name": "span", "type": "duration"}, {"name": "memo", "type": "str"}],
+])
+def test_every_model_list_the_money_rules_name_is_one_the_emitted_model_carries(fields):
+    import re
+
+    from app.factory.build.money_contract import money_brief_lines, money_prompt_section
+    from app.factory.build.roles_handlers import _render_models
+
+    src = _render_models({"zorblat_fee": {"entity": "zorblat_fee", "fields": fields}})
+    emitted = set(re.findall(r"^\s+([A-Z][A-Z_]*_FIELDS) = ", src, re.M))
+    told = money_prompt_section() + "\n".join(money_brief_lines({"locale": {"country": "QX", "currency": "QXZ"}}))
+    named = set(re.findall(r"\b([A-Z][A-Z_]*_FIELDS)\b", told))
+    assert named, told
+    assert named <= emitted, (named, emitted)
