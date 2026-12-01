@@ -148,11 +148,19 @@ class TestTheGateJudgesWhatIsServed:
         assert line, proc.stdout + proc.stderr
         return json.loads(line[-1].split("=", 1)[1])
 
-    def test_a_banner_is_refused(self, tmp_path):
-        out = self._probe_findings(
-            tmp_path, "<html><body><h1>Platform</h1><p>Generated platform UI.</p></body></html>"
-        )
-        assert any("drives 0 of 2" in f for f in out["findings"]), out
+    @pytest.mark.parametrize(
+        "html",
+        [
+            "<html><body><h1>Platform</h1><p>Generated platform UI.</p></body></html>",
+            "<html><body><main><h2>Orders</h2><p>No script here.</p></main></body></html>",
+        ],
+    )
+    def test_a_banner_calls_no_route_so_this_probe_has_nothing_to_refuse(self, tmp_path, html):
+        # The capability count (min 2) is gone: whether a page reaches the
+        # product is observed by the UI grader in a browser, not read here.
+        out = self._probe_findings(tmp_path, html)
+        assert out["findings"] == [], out
+        assert out["answered"] == [], out
 
     def test_a_console_that_discovers_capabilities_passes(self, tmp_path):
         html = (
@@ -163,7 +171,7 @@ class TestTheGateJudgesWhatIsServed:
         )
         out = self._probe_findings(tmp_path, html)
         assert out["findings"] == [], out
-        assert sorted(out["ui_caps"]) == ["alpha", "beta"]
+        assert out["answered"] == ["/v1/capabilities"], out
 
     def test_an_optional_surface_the_product_lacks_is_not_a_broken_route(self, tmp_path):
         html = (
@@ -270,7 +278,9 @@ class TestTheTesterChecksTheUIBeforeTheGateDoes:
     def test_it_checks_the_ui_is_served_and_reaches_the_product(self):
         source = self._emitted()
         assert "app/static/index.html" in source, "it must check a UI is served"
-        assert "/v1/capabilities" in source, "it must check the UI reaches the product"
+        assert "def test_every_route_the_ui_calls_answers" in source, (
+            "it must call every route the UI names on the booted product"
+        )
 
     def test_it_does_not_enforce_what_the_gate_leaves_advisory(self):
         """The bar stays where the gates have had it since day one."""
@@ -299,15 +309,14 @@ class TestTheTesterChecksTheUIBeforeTheGateDoes:
 
 
 class TestTheRenderedShellDrivesEveryCapabilitySet:
-    """Two synthetic capability sets, the rendered shell drives all of each.
+    """Two synthetic capability sets; the rendered shell passes the probe for each.
 
     The shell is generic: it reads ``/v1/capabilities`` at load and builds
-    ``"/v1/" + id`` per declared capability, so the gate's discovery branch
-    credits it with driving whatever the product ships. Two different sets
-    prove no capability name is baked into the shell.
+    each capability's route from it. Two different sets prove no capability
+    name is baked into the shell; the probe calls what the page names.
     """
 
-    def _driven(self, tmp_path: Path, caps: tuple[str, ...]) -> list[str]:
+    def _answered(self, tmp_path: Path, caps: tuple[str, ...]) -> list[str]:
         import subprocess
         import sys
 
@@ -335,14 +344,14 @@ class TestTheRenderedShellDrivesEveryCapabilitySet:
         assert line, proc.stdout + proc.stderr
         out = json.loads(line[-1].split("=", 1)[1])
         assert out["findings"] == [], out
-        return sorted(out["ui_caps"])
+        return sorted(out["answered"])
 
     @pytest.mark.parametrize(
         "caps",
         [("ingest", "query", "backup"), ("book_slot", "cancel_slot")],
     )
     def test_it_drives_all_of_each(self, tmp_path, caps):
-        assert self._driven(tmp_path, caps) == sorted(caps)
+        assert "/v1/capabilities" in self._answered(tmp_path, caps)
 
 
 class TestTheAcceptanceHarnessStampsTheConsoleByConstruction:

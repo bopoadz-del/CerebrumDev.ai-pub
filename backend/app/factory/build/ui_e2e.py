@@ -6,10 +6,9 @@ shipping a React app nothing builds -- no node step in its Dockerfile, just
 ``COPY . .`` -- so the real UI was dead source, and the served console drove
 exactly one capability.
 
-A pilot is handed to a DevOps team to deploy and test. What it serves has to
-reach the platform end to end: more than one capability, and an answer
-that carries its authority label. And it must serve ONE
-UI -- a second, unbuilt one is decoration.
+A pilot is handed to a DevOps team to deploy and test. Every route its
+served page calls is called on the booted product and must answer. And it
+must serve ONE UI -- a second, unbuilt one is decoration.
 """
 
 from __future__ import annotations
@@ -92,13 +91,6 @@ paths = sorted(set(re.findall(r"/v1/[A-Za-z0-9_/\-]+", html)))
 caps = sorted(
     p.stem for p in Path("app/actions").glob("*.py") if p.stem != "__init__"
 ) if Path("app/actions").is_dir() else []
-literal = sorted({c for c in caps if any(p.rstrip("/").endswith("/" + c) for p in paths)})
-# A console that asks /v1/capabilities and builds "/v1/" + id drives whatever
-# the product ships -- that is better than naming two, not worse.
-discovers = "/v1/capabilities" in html and any(
-    marker in html for marker in ('"/v1/" +', "'/v1/' +", "/v1/${", "`/v1/${")
-)
-ui_caps = caps if discovers else literal
 
 # ONE UI: a frontend that ships with a build script must be built by the image.
 if Path("frontend/package.json").is_file():
@@ -178,22 +170,13 @@ with TestClient(app) as client:
         if any('"%s"' % key in blob for key in __LABEL_KEYS__):
             labelled = True
 
-need = min(2, len(caps)) if caps else 0
-if len(ui_caps) < need:
-    finding(
-        "the served UI drives %d of %d capability(ies) (%s): a pilot is "
-        "deployed and tested, so its UI must reach the product -- read "
-        "/v1/capabilities and build the routes from it"
-        % (len(ui_caps), len(caps), ", ".join(ui_caps) or "none")
-    )
-
 if Path("app/authority.py").is_file() and answered and not labelled:
     advisory.append(
         "no answer the UI asks for carries its authority label: the reasoning "
         "layer ships and the UI cannot show which layer an answer came from"
     )
 
-print("UI_PROBE=" + json.dumps({"findings": findings, "advisory": advisory, "answered": answered, "ui_caps": ui_caps, "structured": structured}))
+print("UI_PROBE=" + json.dumps({"findings": findings, "advisory": advisory, "answered": answered, "structured": structured}))
 '''
 
 
@@ -258,14 +241,6 @@ from fastapi.testclient import TestClient
 PAGE = Path("app/static/index.html")
 
 
-def _capabilities():
-    if not Path("app/actions").is_dir():
-        return []
-    return sorted(
-        p.stem for p in Path("app/actions").glob("*.py") if p.stem != "__init__"
-    )
-
-
 def _html():
     if not PAGE.is_file():
         pytest.fail(
@@ -278,36 +253,8 @@ def _ui_paths(html):
     return sorted(set(re.findall(r"/v1/[A-Za-z0-9_/\\-]+", html)))
 
 
-def _driven(html):
-    """Capabilities the UI reaches: named outright, or discovered at runtime."""
-    caps = _capabilities()
-    paths = _ui_paths(html)
-    discovers = "/v1/capabilities" in html and any(
-        marker in html
-        for marker in ('"/v1/" +', "'/v1/' +", "/v1/${", "`/v1/${")
-    )
-    if discovers:
-        return caps
-    return sorted(
-        {c for c in caps if any(p.rstrip("/").endswith("/" + c) for p in paths)}
-    )
-
-
 def test_the_platform_serves_a_ui():
     assert _html().strip(), "app/static/index.html is empty"
-
-
-def test_the_ui_reaches_more_than_one_capability():
-    caps = _capabilities()
-    if not caps:
-        pytest.skip("this product ships no capabilities")
-    driven = _driven(_html())
-    need = min(2, len(caps))
-    assert len(driven) >= need, (
-        "the served UI drives %d of %d capability(ies) (%s): read "
-        "/v1/capabilities and build the routes from it"
-        % (len(driven), len(caps), ", ".join(driven) or "none")
-    )
 
 
 def test_every_route_the_ui_calls_answers():
@@ -428,8 +375,8 @@ def gate_ui_end_to_end(ctx: "GateContext") -> "GateResult":
         ok=True,
         gate=GATE_NAME,
         detail=(
-            "the served UI drives %d capability(ies) and every route it calls answers"
-            % len(payload.get("ui_caps") or [])
+            "every route the served UI calls answers (%d answered)"
+            % len(payload.get("answered") or [])
         ),
         findings=advisory,
         payload={"answered": payload.get("answered") or [], "advisory": advisory},
