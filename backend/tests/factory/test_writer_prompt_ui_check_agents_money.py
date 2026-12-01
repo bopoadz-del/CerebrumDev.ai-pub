@@ -45,7 +45,7 @@ def _section(text: str, head: str, next_head: str) -> str:
 @pytest.mark.parametrize("workers", [1, 7])
 def test_the_prompt_tells_the_writer_to_check_the_ui_every_pass_and_names_the_stamped_test(bp, workers):
     text = render_writer_prompt(bp, specialist_workers=workers)
-    ui = _section(text, "UI (a pilot is deployed and tested", "DEPTH (the gates are the bar")
+    ui = " ".join(_section(text, "UI (a pilot is deployed and tested", "DEPTH (the gates are the bar").split())
     # every control wired to a real route of this product
     assert "WIRING: every control you ship in frontend/" in ui
     assert "calls a real capability route of" in ui
@@ -53,14 +53,20 @@ def test_the_prompt_tells_the_writer_to_check_the_ui_every_pass_and_names_the_st
     assert "RUN THE UI CHECK BEFORE YOU YIELD" in ui
     assert "list every route your UI's code calls and call each one IN PROCESS" in ui
     assert "the app's test client" in ui and "that ends by itself" in ui
-    # v20: the check is never a server the writer starts (the 30 Nov stall)
-    assert "NEVER START THE" in ui and "PRODUCT AS A SERVER" in ui
+    # v20: the check is never a server the writer starts (the 30 Nov stall);
+    # v21: that rule governs the whole pass, so it heads the prompt, once
     assert "boot the app" not in ui
-    assert "Every command you run" in ui and "``timeout 300 <command>``" in ui
+    assert "NEVER START THE PRODUCT AS A SERVER" not in ui
+    head = _section(text, "HOW A PASS RUNS:", "PRODUCT\n")
+    assert "NEVER START THE PRODUCT AS A SERVER" in head
+    assert "Every command you run" in head and "``timeout 300 <command>``" in head
+    assert text.index("HOW A PASS RUNS:") < text.index("BRIEF\n") < text.index("UI (a pilot is deployed")
     # the stamped test, named, and said to be there only once TESTER has run
     assert f"``{UI_TEST}`` is in your checkout" in ui and f"python -m pytest {UI_TEST} -q" in ui
     assert "stamps it once TESTER has run" in ui and "not on" in ui and "a first pass" in ui
     assert "Do not" in ui and "yield while either is red" in ui
+    # v21: when to run it is said here, once; DEPTH only points here
+    assert "alone, after the self-check, every time you change the UI" in ui
 
 
 @pytest.mark.parametrize("bp", BPS)
@@ -72,6 +78,7 @@ def test_the_one_suite_the_writer_may_run_is_the_ui_test_it_is_told_about(bp):
     assert 'Do NOT run' in depth and 'python -m pytest -m "not pilot" -q' in depth
     assert "The one exception is" in depth and UI_TEST in depth
     assert depth.index("Do NOT run") < depth.index("The one exception is")
+    assert "run it as that section says" in depth and "every time you change the UI" not in depth
 
 
 def test_the_named_test_is_the_file_tester_stamps_and_says_it_holds_the_gates_bar():
@@ -100,15 +107,18 @@ def test_with_a_budget_the_capabilities_are_shared_out_and_the_writer_does_not_w
     assert "Start every agent of a round in the same step and in the background" in block
     assert "DO NOT WAIT AND DO NOT SIT IDLE" in block
     assert "the UI wiring and the" in block and "integration between capabilities" in block
+    # v21: the no-wait rule governs the whole pass, so it heads the prompt
+    head = _section(text, "HOW A PASS RUNS:", "PRODUCT\n")
     # no polling, and no yielding before every agent has reported
-    assert "You do not poll and" in block and "you do not loop" in block
+    assert "You do not poll and" in head and "you do not loop" in head
     # v20: an agent that has not reported is finished by the writer, never waited on
-    assert "You do not yield until every agent you started" not in block
-    assert "you never" in block and "wait on it" in block
-    assert "finish its set yourself" in block and "and yield." in block
-    assert "docs/writer_progress.log" in block
+    assert "You do not yield until every agent you started" not in text
+    assert "you never" in head and "wait on it" in head
+    assert "finish its set yourself" in head and "and yield." in head
+    assert "docs/writer_progress.log" in head
     # the one line each agent writes when it is done, in the form the writer reads
-    assert "``STEP n [<its name>] DONE: <files written>``" in block
+    assert "``STEP n [<its name>] DONE: <files written>``" in head
+    assert "``STEP n [<its name>] DONE: <files written>``" not in block
     # what a child's brief must carry
     for part in ("the files it owns and the files it must not touch", "copied into its brief, not referred to",
                  "python scripts/factory_checks.py", "what", "it reports back"):

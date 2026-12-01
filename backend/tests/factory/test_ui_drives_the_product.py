@@ -75,7 +75,9 @@ class TestThePromptStatesTheBarTheGateEnforces:
     def test_the_prompt_states_the_ui_contract(self):
         text = self._prompt()
         assert "UI (a pilot is deployed and tested" in text
-        assert "at least two capabilities driven from" in text
+        assert "every route the UI calls must" in text
+        # #343 took the capability count out of the gate; the prompt no longer asks for one
+        assert "at least two capabilities" not in text
         assert "authority label" in text
 
     def test_the_prompt_points_the_writer_at_customising_on_top_not_authoring_the_shell(self):
