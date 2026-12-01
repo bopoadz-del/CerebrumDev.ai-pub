@@ -8,8 +8,11 @@ the build on SAME_FAILURE_TWICE, because a verdict that declares no
 ``finding_shape`` was keyed ``writer_contract:failed`` whatever its reason.
 The writer never heard the second finding.
 
-The key is check + finding shape; a gate's typed reason IS its finding shape
-when it declares none (gates.GateResult already types each finding that way).
+The key is check + finding shape + the finding itself; a gate's typed reason
+IS its finding shape when it declares none (gates.GateResult already types each
+finding that way). Two findings of one check and one reason (another line,
+another kind) are two failures; only the same finding handed back unchanged
+is the same failure twice.
 
 The capability ids and reasons below are made up for this file.
 """
@@ -52,14 +55,77 @@ def test_two_reasons_of_one_check_are_two_keys():
     assert set(_failure_keys(FIRST)).isdisjoint(_failure_keys(SECOND))
 
 
-def test_one_reason_twice_is_one_key():
-    again = _verdict("zorblat_first_reason", "quillfeather: worded differently this round")
-    assert _failure_keys(FIRST) == _failure_keys(again)
+@pytest.mark.parametrize(
+    "finding",
+    ["quillfeather: the first thing wrong", "app/zorblat.py:7: a different finding of its own"],
+)
+def test_the_same_finding_twice_is_one_key(finding):
+    a = _verdict("zorblat_first_reason", finding)
+    b = _verdict("zorblat_first_reason", finding)
+    assert _failure_keys(a) == _failure_keys(b)
 
 
-def test_a_declared_finding_shape_still_wins_over_the_reason():
-    a = _verdict("zorblat_first_reason", "x", finding_shape="zorblat_shape")
-    b = _verdict("zorblat_second_reason", "y", finding_shape="zorblat_shape")
+@pytest.mark.parametrize(
+    "first, second",
+    [
+        # the same rule found on ANOTHER line
+        ("app/zorblat.py:12: the rule broken here", "app/zorblat.py:40: the rule broken here"),
+        # another kind of halt under the same reason word
+        ("quillfeather: a halt of one kind", "quillfeather: a halt of another kind"),
+    ],
+)
+def test_two_findings_of_one_check_and_reason_are_two_keys(first, second):
+    a = _verdict("zorblat_first_reason", first)
+    b = _verdict("zorblat_first_reason", second)
+    assert set(_failure_keys(a)).isdisjoint(_failure_keys(b))
+
+
+@pytest.mark.parametrize("line_a, line_b", [(12, 40), (3, 4)])
+def test_a_typed_finding_on_another_line_is_another_key(line_a, line_b):
+    from app.factory.build.findings import Finding
+
+    def at(line):
+        typed = Finding("the rule broken", check_id=brief_gates.WRITER_CONTRACT_CHECK, file="app/zorblat.py", line=line)
+        return _verdict("zorblat_first_reason", typed)
+
+    assert set(_failure_keys(at(line_a))).isdisjoint(_failure_keys(at(line_b)))
+    assert _failure_keys(at(line_a)) == _failure_keys(at(line_a))
+
+
+@pytest.mark.parametrize("detail_a, detail_b", [("one thing", "another thing"), ("app/zorblat.py:3: y", "app/zorblat.py:4: y")])
+def test_a_verdict_with_no_findings_keys_on_its_detail(detail_a, detail_b):
+    a = GateResult(ok=False, gate=brief_gates.WRITER_CONTRACT_CHECK, reason="zorblat_r", detail=detail_a)
+    b = GateResult(ok=False, gate=brief_gates.WRITER_CONTRACT_CHECK, reason="zorblat_r", detail=detail_b)
+    assert set(_failure_keys(a)).isdisjoint(_failure_keys(b))
+    assert _failure_keys(a) == _failure_keys(
+        GateResult(ok=False, gate=brief_gates.WRITER_CONTRACT_CHECK, reason="zorblat_r", detail=detail_a)
+    )
+
+
+@pytest.mark.parametrize("reason", ["zorblat_no_output", "quillfeather_empty"])
+def test_a_finding_that_is_only_its_reason_adds_nothing_to_the_key(reason):
+    """The finding repeats its reason word and nothing else: the key stays
+    ``check:reason``, the same string the key had before findings were in it."""
+    check = brief_gates.WRITER_CONTRACT_CHECK
+    assert _failure_keys(_verdict(reason, reason)) == [f"{check}:{reason}"]
+
+
+@pytest.mark.parametrize("reason", ["zorblat_no_output", "quillfeather_empty"])
+def test_a_finding_that_says_more_than_its_reason_keeps_its_own_key(reason):
+    from app.factory.build.findings import Finding
+
+    check = brief_gates.WRITER_CONTRACT_CHECK
+    longer = f"{reason}: app/zorblat.py:3"
+    assert _failure_keys(_verdict(reason, longer)) == [f"{check}:{reason}:{longer}"]
+    # the same words at a file and line say where: not the bare reason
+    typed = Finding(reason, check_id=check, file="app/zorblat.py", line=3)
+    assert _failure_keys(_verdict(reason, typed)) == [f"{check}:{reason}:app/zorblat.py:3:{reason}"]
+
+
+@pytest.mark.parametrize("finding", ["x", "app/zorblat.py:3: y"])
+def test_a_declared_finding_shape_still_wins_over_the_reason(finding):
+    a = _verdict("zorblat_first_reason", finding, finding_shape="zorblat_shape")
+    b = _verdict("zorblat_second_reason", finding, finding_shape="zorblat_shape")
     assert _failure_keys(a) == _failure_keys(b)
 
 
@@ -182,7 +248,7 @@ def test_two_rounds_with_no_failure_in_common_are_not_the_same_failure(tmp_path,
 def test_one_part_repeating_is_the_same_failure_twice(tmp_path, stub_coder, monkeypatch, repeat_first):
     money = _verdict("zorblat_money_reason", "m1")
     r1 = _parts(money, _verdict("zorblat_ui_reason", "u1"))
-    again = _verdict("zorblat_money_reason", "m2 worded differently")
+    again = _verdict("zorblat_money_reason", "m1")
     fresh = _verdict("zorblat_image_reason", "i2")
     r2 = _parts(again, fresh) if repeat_first else _parts(fresh, again)
     _writer_gate_sequence(monkeypatch, [r1, r2])
@@ -192,3 +258,23 @@ def test_one_part_repeating_is_the_same_failure_twice(tmp_path, stub_coder, monk
     assert outcome.outcome is Outcome.FAILED_GATE
     assert "SAME_FAILURE_TWICE" in outcome.detail, outcome.detail
     assert "zorblat_money_reason" in outcome.detail, outcome.detail
+
+
+@pytest.mark.parametrize("lines", [(12, 40, 77), (5, 6, 7)])
+def test_another_finding_of_the_same_check_and_reason_uses_a_round(tmp_path, stub_coder, monkeypatch, lines):
+    """One check, one reason word, a different finding each round: every
+    round is spent (REWORK_BUDGET), never a SAME_FAILURE_TWICE after one."""
+    rounds = [
+        _verdict("zorblat_money_reason", f"app/zorblat.py:{n}: a value scaled by a literal")
+        for n in lines + (lines[-1] + 1,)
+    ]
+    _writer_gate_sequence(monkeypatch, rounds)
+    captured: list = []
+    runner = RoleRunner(load_blueprint(SMOKE), tmp_path / "build", roles=_recording_writer(captured), brief='{"ask": "Count the items on hand.", "documents": {"file_types": [], "uploads": false}}')
+    outcome = runner.run()
+
+    assert "SAME_FAILURE_TWICE" not in (outcome.detail or ""), outcome.detail
+    reworks = [e for e in runner.ledger.events() if e.kind is EventKind.REWORK]
+    assert len(reworks) == REWORK_BUDGET, [e.detail for e in reworks]
+    assert outcome.outcome is Outcome.FAILED_BUDGET_SPENT
+    assert any(f"app/zorblat.py:{lines[1]}" in item for item in captured[2]), captured
