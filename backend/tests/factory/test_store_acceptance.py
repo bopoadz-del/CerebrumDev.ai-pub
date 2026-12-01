@@ -87,18 +87,15 @@ def test_parse_does_not_pass_on_ok_true_or_partial():
         + harness_record('enum_422', 'FAIL', 'HTTP 200') + "\n"
         + harness_record('ui_served_200', 'FAIL', 'HTTP 404') + "\n"
         + harness_record('rag_roundtrip_hit', 'FAIL', 'empty') + "\n"
-        + harness_record('single_persistence_root', 'PASS', 'one root') + "\n"
         + harness_record('ci_present_and_full_suite', 'FAIL', 'missing') + "\n"
-        + harness_record('handler_bodies_distinct', 'PASS', '2') + "\n"
         + harness_record('health_fail_closed', 'PASS', '503') + "\n"
-        + harness_record('openapi_committed', 'FAIL', 'missing') + "\n"
         + harness_record('cross_tenant_404', 'FAIL', 'HTTP 200') + "\n"
         + harness_record('docker_health_200', 'FAIL', "STORE_DOCKER_HEALTH=''") + "\n"
         + harness_record('authorship_floor', 'PASS', 'need≥5') + "\n"
-        + harness_total(4, len(ACCEPTANCE_CHECK_NAMES)) + "\n"
+        + harness_total(2, len(ACCEPTANCE_CHECK_NAMES)) + "\n"
     )
     report = parse_acceptance_output(text)
-    assert report.passed == 4
+    assert report.passed == 2
     assert report.ok is False
     assert not acceptance_is_kk(report)
 

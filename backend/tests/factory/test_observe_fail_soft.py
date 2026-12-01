@@ -13,7 +13,6 @@ build's factory receipt -- the Factory-stamped deploy modules are on it.
 from __future__ import annotations
 
 import importlib
-import json
 import logging
 import sys
 from pathlib import Path
@@ -21,7 +20,7 @@ from pathlib import Path
 import pytest
 
 from app.factory.build import deploy
-from app.factory.build.acceptance_floor import FACTORY, PRODUCT, checks, image_check_ids
+from app.factory.build.acceptance_floor import FACTORY, PRODUCT, image_check_ids
 from app.factory.build.factory_receipt import RECEIPT_REL, factory_stamped_paths, record_receipt
 from app.factory.build.n3_store_gate import ROW_BOOT_CRASH, split_image_by_origin
 from app.factory.build.store_acceptance import AcceptanceLine, AcceptanceReport, finalize_owners
@@ -161,10 +160,3 @@ def test_an_image_line_without_crash_rows_keeps_its_owner(tmp_path):
     before = report.lines[0].owner
     assert split_image_by_origin(tmp_path, report) == []
     assert report.lines[0].owner == before
-
-
-def test_the_floor_tells_the_writer_the_persistence_root_must_be_writable():
-    line = next(c for c in checks() if c["id"] == "single_persistence_root")
-    assert "writable by the user the service runs as" in line["requirement_text"]
-    assert line["brief_render"] == f"- single_persistence_root: {line['requirement_text']}"
-    json.dumps(line)

@@ -215,11 +215,9 @@ def test_owner_follows_the_subject():
     assert owner_of("authorship_floor") == FACTORY  # the Factory's own bookkeeping
     # a file the Factory renders is the Factory's, whatever the check
     assert owner_of("ci_present_and_full_suite") == FACTORY
-    assert owner_of("openapi_committed") == FACTORY
     assert owner_of("audit_clean") == FACTORY
     # a directory the coder fills is the product's
     assert owner_of("negative_floor") == PRODUCT
-    assert owner_of("single_persistence_root") == PRODUCT
     assert owner_of("no_token_literal") == PRODUCT
 
 

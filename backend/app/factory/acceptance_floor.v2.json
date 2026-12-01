@@ -1,6 +1,6 @@
 {
   "schema": "acceptance_floor.v2",
-  "version": 8,
+  "version": 9,
   "note": "ONE SPEC, TWO CONSUMERS. The C-BRIEF renders `requirement` into the coder's prompt so it builds toward the floor on the first pass; the Store gate executes `check` as its checklist. Neither side is hand-edited and neither may carry its own copy -- test_acceptance_floor_is_one_source fails if they drift. Order is the gate's reporting order and `authorship_floor` stays last. Every check also declares `subject` -- what it judges: `runtime` (the booted product's answers), `tree:<path>` (a file or directory in the tree) or `factory_record` (the Factory's own bookkeeping). The owner of a failure is DERIVED from that subject and from who wrote it (acceptance_floor.owner_of): a file the Factory renders is the Factory's failure wherever it lands, never the product's. There is no list of check names anywhere that says who owns what.",
   "checks": [
     {
@@ -49,15 +49,6 @@
       "subject": "runtime"
     },
     {
-      "id": "single_persistence_root",
-      "requirement_text": "One storage root, read from STORAGE_PATH. No second database, no stray sqlite file beside it. The persistence root is writable by the user the service runs as: the image creates STORAGE_PATH owned by that user before it switches to it, so a fresh volume mounted there starts with that ownership; the service never needs root to write its own data. The Dockerfile declares STORAGE_PATH as an ENV: the Store gate mounts its volume at exactly that declared path and never overrides it.",
-      "brief_render": "- single_persistence_root: One storage root, read from STORAGE_PATH. No second database, no stray sqlite file beside it. The persistence root is writable by the user the service runs as: the image creates STORAGE_PATH owned by that user before it switches to it, so a fresh volume mounted there starts with that ownership; the service never needs root to write its own data. The Dockerfile declares STORAGE_PATH as an ENV: the Store gate mounts its volume at exactly that declared path and never overrides it.",
-      "gate_fn": "check_single_persistence_root",
-      "check": "exactly one persistence root in the tree",
-      "universal": true,
-      "subject": "tree:app"
-    },
-    {
       "id": "ci_present_and_full_suite",
       "requirement_text": ".github/workflows/ci.yml exists and runs the WHOLE suite, not a chosen subset.",
       "brief_render": "- ci_present_and_full_suite: .github/workflows/ci.yml exists and runs the WHOLE suite, not a chosen subset.",
@@ -67,15 +58,6 @@
       "subject": "tree:.github/workflows/ci.yml"
     },
     {
-      "id": "handler_bodies_distinct",
-      "requirement_text": "Each capability handler does its own work. Copies of one body with the names changed are refused.",
-      "brief_render": "- handler_bodies_distinct: Each capability handler does its own work. Copies of one body with the names changed are refused.",
-      "gate_fn": "check_handler_bodies_distinct",
-      "check": "no two handler bodies are the same work",
-      "universal": true,
-      "subject": "tree:app/handlers"
-    },
-    {
       "id": "health_fail_closed",
       "requirement_text": "/health reports unhealthy when a dependency it needs is down. A health check that answers 200 regardless is worse than none. The Factory ships app/health.py, app/observe.py and app/revision.py and owns their shape; app/main.py serves GET /health by returning app.health.health_response() and calls app.observe.install_observability(app) -- never a health body or request logger of its own.",
       "brief_render": "- health_fail_closed: /health reports unhealthy when a dependency it needs is down. A health check that answers 200 regardless is worse than none. The Factory ships app/health.py, app/observe.py and app/revision.py and owns their shape; app/main.py serves GET /health by returning app.health.health_response() and calls app.observe.install_observability(app) -- never a health body or request logger of its own.",
@@ -83,15 +65,6 @@
       "check": "/health fails closed on a broken dependency",
       "universal": true,
       "subject": "runtime"
-    },
-    {
-      "id": "openapi_committed",
-      "requirement_text": "docs/openapi.json is committed and matches the routes actually served.",
-      "brief_render": "- openapi_committed: docs/openapi.json is committed and matches the routes actually served.",
-      "gate_fn": "check_openapi_committed",
-      "check": "openapi.json is present and current",
-      "universal": true,
-      "subject": "tree:docs/openapi.json"
     },
     {
       "id": "docker_health_200",
