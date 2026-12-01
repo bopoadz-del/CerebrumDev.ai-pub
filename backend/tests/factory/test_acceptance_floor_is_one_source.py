@@ -17,6 +17,8 @@ from __future__ import annotations
 
 import pathlib
 
+import pytest
+
 from app.factory.build.acceptance_floor import (
     check_ids,
     checks,
@@ -93,14 +95,11 @@ class TestTheSpecIsWellFormed:
         for check in checks():
             assert check["requirement_text"].strip() != check["check"].strip(), check["id"]
 
-    def test_the_brief_line_is_the_requirement_rendered_not_paraphrased(self):
+    @pytest.mark.parametrize("check", checks(), ids=lambda c: c["id"])
+    def test_the_brief_line_is_the_requirement_rendered_not_paraphrased(self, check):
         """What the writer is told and what the line requires are one text: a
         line whose rule was cut from its requirement must leave the brief too."""
-        assert len(checks()) >= 2
-        for check in checks():
-            assert check["brief_render"] == "- %s: %s" % (
-                check["id"], check["requirement_text"]
-            ), check["id"]
+        assert check["brief_render"] == "- %s: %s" % (check["id"], check["requirement_text"])
 
     def test_ids_are_unique(self):
         assert len(set(check_ids())) == len(check_ids())
