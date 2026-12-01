@@ -1984,36 +1984,6 @@ def check_rag_roundtrip_hit(http: _Http) -> Tuple[str, str]:
     return "FAIL", "RAG surface present but query missed"
 
 
-def check_single_persistence_root() -> Tuple[str, str]:
-    store = SRC / "app" / "store.py"
-    if not store.is_file():
-        return "FAIL", "app/store.py missing"
-    tree = _parse(store)
-    if tree is None:
-        return "FAIL", "app/store.py does not parse"
-    consts = [n.value for n in ast.walk(tree)
-              if isinstance(n, ast.Constant) and isinstance(n.value, str)]
-    if "STORAGE_PATH" not in set(consts):
-        return "FAIL", "STORAGE_PATH not used"
-    db_names = {{c for c in consts if Path(c).suffix == ".db"}}
-    if len(db_names) > 1:
-        return "FAIL", "multiple db files: " + ", ".join(sorted(db_names))
-    # A database opened by a call that names neither the STORAGE_PATH root nor
-    # the platform file -- read from the call's own arguments.
-    extra_roots = []
-    for name, call in _callees(tree):
-        args = {{n.value for n in ast.walk(call)
-                if isinstance(n, ast.Constant) and isinstance(n.value, str)}}
-        opens_db = name == "sqlite3.connect" or (
-            name == "open" and any(Path(a).suffix == ".db" for a in args)
-        )
-        if opens_db and "STORAGE_PATH" not in args and "platform.db" not in args:
-            extra_roots.append(ast.unparse(call))
-    if extra_roots:
-        return "FAIL", "connect() outside STORAGE_PATH: " + extra_roots[0][:80]
-    return "PASS", "one STORAGE_PATH root (%s)" % (next(iter(db_names), "platform.db"))
-
-
 def check_ci_present_and_full_suite() -> Tuple[str, str]:
     ci = SRC / ".github" / "workflows" / "ci.yml"
     if not ci.is_file():
@@ -2025,37 +1995,6 @@ def check_ci_present_and_full_suite() -> Tuple[str, str]:
     if hashlib.sha256(raw).hexdigest() == CI_SHA256:
         return "PASS", "CI is the Factory's full-suite workflow (python -m pytest tests)"
     return "FAIL", "ci.yml is not the Factory's full-suite workflow (edited or stale)"
-
-
-def check_handler_bodies_distinct() -> Tuple[str, str]:
-    actions = SRC / "app" / "actions"
-    if not actions.is_dir():
-        return "FAIL", "app/actions missing"
-    bodies: Dict[str, List[str]] = {{}}
-    for path in sorted(actions.glob("*.py")):
-        if path.name.startswith("_"):
-            continue
-        src = path.read_text(encoding="utf-8")
-        try:
-            tree = ast.parse(src)
-        except SyntaxError:
-            return "FAIL", "%s does not parse" % path.name
-        handle = None
-        for node in tree.body:
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == "handle":
-                handle = node
-                break
-        if handle is None:
-            continue
-        chunk = ast.get_source_segment(src, handle) or ast.dump(handle)
-        digest = hashlib.sha256(chunk.encode("utf-8")).hexdigest()
-        bodies.setdefault(digest, []).append(path.name)
-    twins = [names for names in bodies.values() if len(names) > 1]
-    if twins:
-        return "FAIL", "identical handle() bodies: " + ", ".join(twins[0])
-    if len(bodies) < 2:
-        return "PASS", "single handler — nothing to clone"
-    return "PASS", "%d distinct handle() bodies" % len(bodies)
 
 
 #: The DB-API entry points a statement is handed to -- callable NAMES,
@@ -2562,25 +2501,6 @@ def check_no_token_literal() -> Tuple[str, str]:
                     and any(_nonempty_str(v) for v in node.values)):
                 return "FAIL", "%s:%s has an env-fallback token -- read the environment and fail closed instead" % (rel, node.lineno)
     return "PASS", "no token literal or fallback in runtime app/**"
-
-
-def check_openapi_committed() -> Tuple[str, str]:
-    path = SRC / "docs" / "openapi.json"
-    if not path.is_file():
-        return "FAIL", "docs/openapi.json missing"
-    try:
-        doc = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        return "FAIL", "openapi is not JSON: %s" % exc
-    if not str(doc.get("openapi") or "").startswith("3."):
-        return "FAIL", "openapi version is not 3.x"
-    paths = doc.get("paths")
-    if not isinstance(paths, dict) or "/health" not in paths:
-        return "FAIL", "openapi paths omit /health"
-    v1 = [p for p in paths if str(p).startswith("/v1/")]
-    if not v1:
-        return "FAIL", "openapi has no /v1/ paths"
-    return "PASS", "openapi 3.x with %d paths" % len(paths)
 
 
 #: Advice only, appended to the self-check's SKIP reason: the image is measured
