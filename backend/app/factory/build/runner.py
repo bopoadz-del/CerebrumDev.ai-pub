@@ -178,23 +178,32 @@ def _failure_keys(verdict: Any, exclude: Sequence[str] = ()) -> List[str]:
     shape = str(payload.get("finding_shape") or getattr(verdict, "reason", "") or "failed")
     # One key per finding as the gate reported it: two findings of one check
     # (another line, another kind) are two failures, not one failure twice.
-    found = {f"{check}:{shape}:{_finding_where(finding)}" for check, finding in brief_gates.failure_checks(verdict) if check}
+    found = {_finding_key(check, shape, finding) for check, finding in brief_gates.failure_checks(verdict) if check}
     # Per-task keys: a capability-scoped finding (a missing route) keys on its
     # capability, so it is "the same failure" only when the SAME route fails
-    # again -- a different missing route is a different task. Any non-scoped
-    # finding of this gate keeps one generic key per check.
+    # again -- a different missing route is a different task. Every
+    # non-scoped finding of this gate keeps its own key, as above.
     scoped_findings = _scoped_rework_findings(verdict)
     if scoped_findings:
         scoped = {f"{f.check_id}:{f.finding_shape}:{f.capability_id}" for f in scoped_findings}
         scoped_set = set(scoped_findings)
         non_scoped = any(f not in scoped_set for f in (getattr(verdict, "findings", None) or []))
         rest = {
-            f"{check}:{shape}:{_finding_where(finding)}"
+            _finding_key(check, shape, finding)
             for check, finding in brief_gates.failure_checks(verdict)
             if check and finding not in scoped_set
         } if non_scoped else set()
         return sorted(scoped | rest)
     return sorted(found) or keys
+
+
+def _finding_key(check: str, shape: str, finding: Any) -> str:
+    """One finding's key. A finding that says nothing beyond its shape adds
+    nothing to the key: it stays ``check:shape``."""
+    where = _finding_where(finding)
+    if where == shape:
+        return f"{check}:{shape}"
+    return f"{check}:{shape}:{where}"
 
 
 def _finding_where(finding: Any) -> str:

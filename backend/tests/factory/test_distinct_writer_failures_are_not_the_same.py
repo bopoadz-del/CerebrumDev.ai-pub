@@ -102,6 +102,26 @@ def test_a_verdict_with_no_findings_keys_on_its_detail(detail_a, detail_b):
     )
 
 
+@pytest.mark.parametrize("reason", ["zorblat_no_output", "quillfeather_empty"])
+def test_a_finding_that_is_only_its_reason_adds_nothing_to_the_key(reason):
+    """The finding repeats its reason word and nothing else: the key stays
+    ``check:reason``, the same string the key had before findings were in it."""
+    check = brief_gates.WRITER_CONTRACT_CHECK
+    assert _failure_keys(_verdict(reason, reason)) == [f"{check}:{reason}"]
+
+
+@pytest.mark.parametrize("reason", ["zorblat_no_output", "quillfeather_empty"])
+def test_a_finding_that_says_more_than_its_reason_keeps_its_own_key(reason):
+    from app.factory.build.findings import Finding
+
+    check = brief_gates.WRITER_CONTRACT_CHECK
+    longer = f"{reason}: app/zorblat.py:3"
+    assert _failure_keys(_verdict(reason, longer)) == [f"{check}:{reason}:{longer}"]
+    # the same words at a file and line say where: not the bare reason
+    typed = Finding(reason, check_id=check, file="app/zorblat.py", line=3)
+    assert _failure_keys(_verdict(reason, typed)) == [f"{check}:{reason}:app/zorblat.py:3:{reason}"]
+
+
 @pytest.mark.parametrize("finding", ["x", "app/zorblat.py:3: y"])
 def test_a_declared_finding_shape_still_wins_over_the_reason(finding):
     a = _verdict("zorblat_first_reason", finding, finding_shape="zorblat_shape")
