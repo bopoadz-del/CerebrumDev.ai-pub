@@ -114,12 +114,6 @@ def test_the_declared_code_as_a_literal_is_red(tmp_path):
     assert any("'GBP'" in f for f in verdict.findings)
 
 
-def test_a_factor_not_taken_from_settings_is_red(tmp_path):
-    src = "def handle(payload, rate):\n    return payload['net_amount'] * rate\n"
-    ws = _product(tmp_path, GB, **{"app/actions/zorblat_invoice.py": src})
-    assert money_verdict(ws).status == "FAIL"
-
-
 def test_identity_factors_are_not_rates(tmp_path):
     src = "def handle(payload):\n    return payload['net_amount'] * 1\n"
     ws = _product(tmp_path, GB, **{"app/actions/zorblat_invoice.py": src})

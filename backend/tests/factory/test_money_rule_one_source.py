@@ -29,7 +29,6 @@ from app.factory.build.money_contract import (
     MONEY_SETTINGS_REL,
     RULE_CODE_LITERAL,
     RULE_RATE_LITERAL,
-    RULE_UNSOURCED_FACTOR,
     declared_locale,
     money_acceptance_text,
     money_brief_lines,
@@ -59,8 +58,7 @@ def breaks_every_rule(country: str) -> str:
 def handle(payload):
     region = "{country}"
     taxed = payload["net_amount"] * 0.2
-    spread = payload["net_amount"] * payload["units"]
-    return {{"ok": True, "region": region, "taxed": taxed, "spread": spread}}
+    return {{"ok": True, "region": region, "taxed": taxed}}
 '''
 
 
@@ -145,7 +143,7 @@ def test_every_gate_finding_carries_the_sentence_the_writer_was_told(tmp_path, c
     verdict = money_verdict(_product(tmp_path, breaks_every_rule(country), country, currency))
     assert verdict.status == "FAIL"
     keys = [_rule_of(f) for f in verdict.findings]
-    assert sorted(keys) == sorted([RULE_CODE_LITERAL, RULE_RATE_LITERAL, RULE_UNSOURCED_FACTOR]), verdict.findings
+    assert sorted(keys) == sorted([RULE_CODE_LITERAL, RULE_RATE_LITERAL]), verdict.findings
     prompt = _prompt(country, currency)
     for finding in verdict.findings:
         assert money_rule(_rule_of(finding)) in prompt

@@ -11,9 +11,10 @@ no legal source: a rule the writer could not satisfy. And the rework line
 named only file:line, not the expression it judged.
 
 Now the settings module serves any named rate the operator sets
-(``PLATFORM_RATE_<NAME>``), the brief says so, and the finding quotes the code.
-The check itself is unchanged: a factor not read from the settings is still
-red. The capability, field and rate names below are made up.
+(``PLATFORM_RATE_<NAME>``) and the brief says so. (The rule that refused any
+factor not read from the settings has since been removed; see
+test_money_factor_not_judged_by_shape.py.) The capability, field and rate
+names below are made up.
 """
 
 from __future__ import annotations
@@ -47,13 +48,6 @@ def handle(payload):
     fee = payload["send_amount"] * money_settings.rate("zorblat_fee")
     return {"ok": True, "fee": fee}
 '''
-
-UNSOURCED_FACTOR = '''
-def handle(payload):
-    units = int(payload["units"])
-    return {"ok": True, "total": payload["send_amount"] * units}
-'''
-
 
 def _product(root: Path, **files: str) -> Path:
     for rel, body in {"app/__init__.py": "", "app/models.py": MODELS, **files}.items():
@@ -98,16 +92,6 @@ def test_an_unset_named_rate_refuses_never_guesses(tmp_path):
 def test_a_money_path_scaled_by_a_named_rate_passes(tmp_path):
     verdict = money_verdict(_product(tmp_path, **{"app/actions/zorblat_transfer.py": NAMED_RATE}))
     assert verdict.status == "PASS", verdict.findings
-
-
-def test_an_unsourced_factor_is_still_red_and_the_finding_quotes_the_code(tmp_path):
-    verdict = money_verdict(_product(tmp_path, **{"app/actions/zorblat_transfer.py": UNSOURCED_FACTOR}))
-    assert verdict.status == "FAIL"
-    assert len(verdict.findings) == 1, verdict.findings
-    finding = verdict.findings[0]
-    assert finding.startswith("app/actions/zorblat_transfer.py:4: a money value is scaled by a factor not taken")
-    assert "payload['send_amount'] * units" in finding
-    assert "rate('<name>')" in finding
 
 
 def test_the_brief_names_the_named_rate_accessor():

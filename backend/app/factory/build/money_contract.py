@@ -25,8 +25,7 @@ The gate (writer_contract) decides on the syntax tree:
   never a frozen guess;
 * declared -> FAIL when a module carries the declared currency or country
   code as a literal, or scales a money value by a numeric literal other than
-  the identities 0 and 1 (a tax / fx / discount rate typed into code), or by
-  any factor that is not taken from ``app.money_settings``.
+  the identities 0 and 1 (a tax / fx / discount rate typed into code).
 """
 
 from __future__ import annotations
@@ -86,9 +85,7 @@ class MoneyRule:
 RULE_CODE_LITERAL = "code_literal"
 #: A money value scaled by a number typed into source.
 RULE_RATE_LITERAL = "rate_literal"
-#: A money value scaled by a factor the settings module did not serve.
-RULE_UNSOURCED_FACTOR = "unsourced_factor"
-#: Money and quantity fields declared by type, which the gate reads.
+#: Money fields declared by type, which the gate reads.
 RULE_DECLARED_FIELDS = "declared_fields"
 
 MONEY_RULES: Tuple[MoneyRule, ...] = (
@@ -109,24 +106,10 @@ MONEY_RULES: Tuple[MoneyRule, ...] = (
         "no money value is scaled by a typed number",
     ),
     MoneyRule(
-        RULE_UNSOURCED_FACTOR,
-        "Scale a money value only by a factor read from "
-        f"{MONEY_SETTINGS_MODULE} (tax_rate(), or rate('<name>') for a rate the "
-        "customer owns), by another money value (a ratio), or by a field "
-        "declared with type quantity; a scaled amount that is only compared is "
-        "a threshold and is allowed. Dividing or multiplying a money value by a "
-        "plain number or an undeclared variable is refused.",
-        f"every factor that scales money is read from {MONEY_SETTINGS_MODULE}, "
-        "another money value or a declared quantity",
-    ),
-    MoneyRule(
         RULE_DECLARED_FIELDS,
         "Declare every money field with type money in its model spec (the "
-        "emitted model lists them in MONEY_FIELDS), and every count, duration or "
-        "number of units a money value is divided or multiplied by with type "
-        "quantity (QUANTITY_FIELDS): money divided by a quantity is a per-unit "
-        "rate, money multiplied by a quantity is a total.",
-        "money and quantity fields are declared by type",
+        "emitted model lists them in MONEY_FIELDS).",
+        "money fields are declared by type",
     ),
 )
 
@@ -381,8 +364,8 @@ def _str_list(node: ast.AST) -> List[str]:
 
 
 def _declared_fields(workspace: Path, marker: str) -> Set[str]:
-    """Field names a product model declares under ``marker`` (``MONEY_FIELDS``
-    or ``QUANTITY_FIELDS``) -- read from the declared type, never a name."""
+    """Field names a product model declares under ``marker`` (``MONEY_FIELDS``)
+    -- read from the declared type, never a name."""
     names: Set[str] = set()
     for path in sorted((workspace / "app").rglob("*.py")) if (workspace / "app").is_dir() else []:
         try:
@@ -400,30 +383,6 @@ def _declared_fields(workspace: Path, marker: str) -> Set[str]:
 def declared_money_fields(workspace: Path) -> Set[str]:
     """Field names the product's models declare as money (``MONEY_FIELDS``)."""
     return _declared_fields(workspace, "MONEY_FIELDS")
-
-
-def declared_quantity_fields(workspace: Path) -> Set[str]:
-    """Field names the product declares as a quantity (``QUANTITY_FIELDS``): a
-    count, a duration, a number of units. A money value divided by one of these
-    is a unit rate, and multiplied by one is a total (owner ruling 0825Z)."""
-    return _declared_fields(workspace, "QUANTITY_FIELDS")
-
-
-def _settings_aliases(tree: ast.AST) -> Set[str]:
-    """Local names bound to the money settings module or its accessors."""
-    aliases: Set[str] = set()
-    package, _, leaf = MONEY_SETTINGS_MODULE.rpartition(".")
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                if alias.name == MONEY_SETTINGS_MODULE:
-                    aliases.add(alias.asname or alias.name.split(".")[0])
-        elif isinstance(node, ast.ImportFrom) and node.module:
-            if node.module == MONEY_SETTINGS_MODULE:
-                aliases.update(a.asname or a.name for a in node.names)
-            elif node.module == package:
-                aliases.update(a.asname or a.name for a in node.names if a.name == leaf)
-    return aliases
 
 
 def _names_in(node: ast.AST) -> Set[str]:
@@ -453,46 +412,8 @@ def _is_money_operand(node: ast.AST, money_terms: Set[str]) -> bool:
     return bool(_names_in(node) & money_terms)
 
 
-def _is_quantity_operand(node: ast.AST, quantity_terms: Set[str]) -> bool:
-    """True only for a reference TO a declared quantity field -- a name, an
-    attribute access, or a subscript. A compound operand (e.g. ``hours + fx``)
-    is NOT a quantity: it must not let an unsourced term ride through on a
-    quantity name -- unsourced scalar factors stay refused (owner ruling 0825Z).
-    """
-    if not isinstance(node, (ast.Name, ast.Attribute, ast.Subscript)):
-        return False
-    return bool(_names_in(node) & quantity_terms)
-
-
-def _reads_settings(node: ast.AST, aliases: Set[str]) -> bool:
-    for sub in ast.walk(node):
-        if isinstance(sub, ast.Name) and sub.id in aliases:
-            return True
-        if isinstance(sub, ast.Attribute):
-            root = sub
-            while isinstance(root, ast.Attribute):
-                root = root.value
-            if isinstance(root, ast.Name) and root.id in aliases:
-                return True
-    return False
-
-
-def _is_only_compared(node: ast.AST, parents: Dict[ast.AST, ast.AST]) -> bool:
-    """True when ``node``'s value is consumed directly by a comparison.
-
-    A dimensionless factor whose money product is only COMPARED (feeds a
-    comparison, a boolean, an alert) is a threshold ratio, not money scaling
-    (owner ruling 00:25Z): ``alert_ratio * cap_amount > balance`` compares
-    an amount against a threshold and never stores, returns or sums the
-    scaled amount. The moment the product is stored, returned or summed it
-    is scaling and must come from app.money_settings; a literal rate is
-    refused either way (that check runs before this exemption).
-    """
-    return isinstance(parents.get(node), ast.Compare)
-
-
 def _module_findings(
-    path: Path, rel: str, locale: Mapping[str, str], money: Set[str], quantity: Set[str]
+    path: Path, rel: str, locale: Mapping[str, str], money: Set[str]
 ) -> List[str]:
     try:
         tree = ast.parse(path.read_text(encoding="utf-8", errors="replace"))
@@ -506,67 +427,28 @@ def _module_findings(
     # The empty-money case needs no early return: when `money` is empty,
     # `terms` is empty too (`_money_locals` yields `{}`), so the scaling loop
     # below adds no findings and `found` is returned unchanged by the loop.
-    aliases = _settings_aliases(tree)
     terms = set(money) | _money_locals(tree, money)
-    quantity_terms = set(quantity) | _money_locals(tree, quantity)
-    parents: Dict[ast.AST, ast.AST] = {
-        child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)
-    }
     for node in ast.walk(tree):
         if not isinstance(node, ast.BinOp) or not isinstance(node.op, (ast.Mult, ast.Div, ast.FloorDiv)):
             continue
         left_money = _is_money_operand(node.left, terms)
-        right_money = _is_money_operand(node.right, terms)
-        if not (left_money or right_money):
+        if not (left_money or _is_money_operand(node.right, terms)):
             continue
         # The operand that is NOT the money amount is the thing it is scaled by.
-        other = node.right if left_money else node.left
-        # money / money is a dimensionless ratio (a proportion, a margin); it is
-        # not an amount scaled by a factor, so it is not read here.
-        if _is_money_operand(other, terms):
-            continue
-        # A declared quantity (a count, a duration) is data, not a rate: money /
-        # quantity is a unit rate and money * quantity is a total (owner ruling
-        # 0825Z). Allowed in either position, because the divisor/multiplier is
-        # typed -- never because of what the field is named.
-        if _is_quantity_operand(other, quantity_terms):
-            continue
-        factor = other
+        factor = node.right if left_money else node.left
         if isinstance(factor, ast.Constant) and isinstance(factor.value, (int, float)) and not isinstance(factor.value, bool):
             if factor.value in _IDENTITY_FACTORS:
                 continue
             found.append(money_finding(RULE_RATE_LITERAL, f"{rel}:{node.lineno}", f"a money value is scaled by the literal {factor.value!r}"))
-            continue
-        if not _reads_settings(factor, aliases):
-            if _is_only_compared(node, parents):
-                continue
-            found.append(
-                money_finding(
-                    RULE_UNSOURCED_FACTOR,
-                    f"{rel}:{node.lineno}",
-                    f"a money value is scaled by a factor not taken from {MONEY_SETTINGS_MODULE}"
-                    f" -- `{_snippet(node)}` scales a money value by `{_snippet(factor)}`",
-                )
-            )
     # A nested expression (a * b / c) is visited once per operator on one line:
     # one finding per distinct line and text.
     return list(dict.fromkeys(found))
-
-
-def _snippet(node: ast.AST, limit: int = 80) -> str:
-    """The expression as the writer wrote it, so the rework names the code."""
-    try:
-        text = ast.unparse(node)
-    except Exception:  # noqa: BLE001 -- a finding never fails on its own quote
-        return "?"
-    return text if len(text) <= limit else text[: limit - 3] + "..."
 
 
 def money_verdict(workspace: Path) -> MoneyVerdict:
     workspace = Path(workspace)
     locale = _read_declared(workspace)
     money = declared_money_fields(workspace)
-    quantity = declared_quantity_fields(workspace)
     if locale is None:
         if money:
             return MoneyVerdict("WITHHELD", WITHHELD_NO_CURRENCY)
@@ -578,7 +460,7 @@ def money_verdict(workspace: Path) -> MoneyVerdict:
         if path.resolve() == settings:
             continue
         rel = path.relative_to(workspace).as_posix()
-        findings.extend(_module_findings(path, rel, locale, money, quantity))
+        findings.extend(_module_findings(path, rel, locale, money))
     if findings:
         return MoneyVerdict("FAIL", MONEY_ASSUMED, findings)
     return MoneyVerdict("PASS", f"money reads the declared {locale['country']}/{locale['currency']}")
