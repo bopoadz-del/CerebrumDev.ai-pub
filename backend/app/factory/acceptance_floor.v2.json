@@ -1,6 +1,6 @@
 {
   "schema": "acceptance_floor.v2",
-  "version": 10,
+  "version": 11,
   "note": "ONE SPEC, TWO CONSUMERS. The C-BRIEF renders `requirement` into the coder's prompt so it builds toward the floor on the first pass; the Store gate executes `check` as its checklist. Neither side is hand-edited and neither may carry its own copy -- test_acceptance_floor_is_one_source fails if they drift. Order is the gate's reporting order and `authorship_floor` stays last. Every check also declares `subject` -- what it judges: `runtime` (the booted product's answers), `tree:<path>` (a file or directory in the tree) or `factory_record` (the Factory's own bookkeeping). The owner of a failure is DERIVED from that subject and from who wrote it (acceptance_floor.owner_of): a file the Factory renders is the Factory's failure wherever it lands, never the product's. There is no list of check names anywhere that says who owns what.",
   "checks": [
     {
@@ -32,8 +32,8 @@
     },
     {
       "id": "ui_served_200",
-      "requirement_text": "app/static/index.html is served at / and is a working console: it discovers capabilities from the API and drives at least two of them against the real routes. A page that lists routes it never calls is a facade and fails this.",
-      "brief_render": "- ui_served_200: app/static/index.html is served at / and is a working console: it discovers capabilities from the API and drives at least two of them against the real routes. A page that lists routes it never calls is a facade and fails this.",
+      "requirement_text": "app/static/index.html is served at / and is a working console: it discovers capabilities from the API and drives them against the real routes. A page that lists routes it never calls is a facade and fails this.",
+      "brief_render": "- ui_served_200: app/static/index.html is served at / and is a working console: it discovers capabilities from the API and drives them against the real routes. A page that lists routes it never calls is a facade and fails this.",
       "gate_fn": "check_ui_served_200",
       "check": "GET / answers 200 and the page drives real capability routes",
       "universal": true,
