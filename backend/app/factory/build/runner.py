@@ -149,13 +149,18 @@ def _scoped_rework_findings(verdict: Any) -> List[Any]:
 
 
 def _failure_keys(verdict: Any, exclude: Sequence[str] = ()) -> List[str]:
-    """Same-failure-twice keys -- check id + finding SHAPE, never the gate.
+    """Same-failure-twice keys -- check id + finding SHAPE + the finding
+    itself, never the gate.
 
     Failing test rows carry their own (``<nodeid> [failure|error]``). A gate
-    verdict without rows gives one ``<check>:<shape>`` per brief check it
-    failed; the shape is the typed ``finding_shape`` the gate declares, else
-    the verdict's typed reason, else ``failed``. The gate is not in the key, so the same check failing the
-    same way at two different gates is the same failure."""
+    verdict without rows gives one ``<check>:<shape>:<finding>`` per finding
+    it reports: what was found and where, as the gate reported it (a typed
+    finding's file and line, then its line). The shape is the typed
+    ``finding_shape`` the gate declares, else the verdict's typed reason, else
+    ``failed``. The same finding handed back unchanged is the same failure; a
+    different finding of the same check is a new failure and uses a round.
+    The gate is not in the key, so the same finding at two different gates is
+    the same failure."""
     from app.factory.build import brief_gates, failure_owner
 
     payload = getattr(verdict, "payload", None) or {}
@@ -171,19 +176,41 @@ def _failure_keys(verdict: Any, exclude: Sequence[str] = ()) -> List[str]:
     # cycle 4 smoke B: writer_authored_factory_file in round 1, then
     # locked_block_loaded_elsewhere stopped the build unheard.
     shape = str(payload.get("finding_shape") or getattr(verdict, "reason", "") or "failed")
-    checks = sorted({check for check, _ in brief_gates.failure_checks(verdict) if check})
+    # One key per finding as the gate reported it: two findings of one check
+    # (another line, another kind) are two failures, not one failure twice.
+    found = {_finding_key(check, shape, finding) for check, finding in brief_gates.failure_checks(verdict) if check}
     # Per-task keys: a capability-scoped finding (a missing route) keys on its
     # capability, so it is "the same failure" only when the SAME route fails
-    # again -- a different missing route is a different task. Any non-scoped
-    # finding of this gate keeps one generic key per check.
+    # again -- a different missing route is a different task. Every
+    # non-scoped finding of this gate keeps its own key, as above.
     scoped_findings = _scoped_rework_findings(verdict)
     if scoped_findings:
         scoped = {f"{f.check_id}:{f.finding_shape}:{f.capability_id}" for f in scoped_findings}
         scoped_set = set(scoped_findings)
         non_scoped = any(f not in scoped_set for f in (getattr(verdict, "findings", None) or []))
-        generic = {f"{check}:{shape}" for check in checks} if non_scoped else set()
-        return sorted(scoped | generic)
-    return [f"{check}:{shape}" for check in checks] or keys
+        rest = {
+            _finding_key(check, shape, finding)
+            for check, finding in brief_gates.failure_checks(verdict)
+            if check and finding not in scoped_set
+        } if non_scoped else set()
+        return sorted(scoped | rest)
+    return sorted(found) or keys
+
+
+def _finding_key(check: str, shape: str, finding: Any) -> str:
+    """One finding's key. A finding that says nothing beyond its shape adds
+    nothing to the key: it stays ``check:shape``."""
+    where = _finding_where(finding)
+    if where == shape:
+        return f"{check}:{shape}"
+    return f"{check}:{shape}:{where}"
+
+
+def _finding_where(finding: Any) -> str:
+    """The finding as the gate reported it: a typed finding's ``file:line``
+    (when it carries one) before its line; a plain finding is its line."""
+    where = ":".join(str(v) for v in (getattr(finding, "file", None), getattr(finding, "line", None)) if v is not None)
+    return f"{where}:{finding}" if where else str(finding)
 REWORK_TARGET = BuildRole.WRITER
 
 

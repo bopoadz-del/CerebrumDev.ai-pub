@@ -87,15 +87,16 @@ def test_each_missing_route_becomes_one_scoped_implement_task():
 
 
 def test_a_non_route_finding_keeps_its_generic_key_alongside_the_route_keys():
-    # A plain (untyped) ui finding in the same verdict keeps one generic key;
-    # the missing route still gets its own per-route key.
-    verdict = _verdict([
-        _missing_route("exports", 40),
-        "the served UI drives 1 of 3 capabilities",  # plain string, not scoped
-    ])
+    # A plain (untyped) ui finding in the same verdict keeps a key of its own
+    # (the finding as reported); the missing route keeps its per-route key.
+    plain = "the served UI drives 1 of 3 capabilities"  # plain string, not scoped
+    verdict = _verdict([_missing_route("exports", 40), plain])
     keys = set(runner._failure_keys(verdict))
     assert f"{GATE_NAME}:missing_route:exports" in keys
-    assert any(k.startswith(f"{GATE_NAME}:") and ":missing_route:" not in k for k in keys)
+    rest = keys - {f"{GATE_NAME}:missing_route:exports"}
+    assert len(rest) == 1 and next(iter(rest)).endswith(plain), keys
+    other = set(runner._failure_keys(_verdict([_missing_route("exports", 40), "another plain finding"])))
+    assert other & keys == {f"{GATE_NAME}:missing_route:exports"}, (keys, other)
 
 
 @pytest.mark.parametrize(

@@ -17,6 +17,8 @@ from __future__ import annotations
 
 import pathlib
 
+import pytest
+
 from app.factory.build.acceptance_floor import (
     check_ids,
     checks,
@@ -92,6 +94,12 @@ class TestTheSpecIsWellFormed:
         nothing it could not have guessed from the failure message."""
         for check in checks():
             assert check["requirement_text"].strip() != check["check"].strip(), check["id"]
+
+    @pytest.mark.parametrize("check", checks(), ids=lambda c: c["id"])
+    def test_the_brief_line_is_the_requirement_rendered_not_paraphrased(self, check):
+        """What the writer is told and what the line requires are one text: a
+        line whose rule was cut from its requirement must leave the brief too."""
+        assert check["brief_render"] == "- %s: %s" % (check["id"], check["requirement_text"])
 
     def test_ids_are_unique(self):
         assert len(set(check_ids())) == len(check_ids())
@@ -279,7 +287,7 @@ class TestAdvisoryLinesReportButDoNotVeto:
         from app.factory.build.acceptance_floor import advisory_ids
 
         assert set(advisory_ids()) == {
-            "one_live_connector", "backup_restore_roundtrip", "bench_p95"
+            "one_live_connector", "bench_p95"
         }, "an advisory line was added or removed without this test changing"
 
     def test_advisory_lines_are_on_the_floor_and_the_count_is_unchanged(self):

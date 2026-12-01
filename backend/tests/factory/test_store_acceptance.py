@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from app.factory.build.authority import BuildRole
 from app.factory.build.gates import GateContext
 from app.factory.build.product_gate import GATE_SCOPES
@@ -663,18 +665,11 @@ def _load_named_check(tmp_path, name):
     return ns[name], ns
 
 
-def _ci_with_scanners(tmp_path):
-    ci = tmp_path / ".github" / "workflows" / "ci.yml"
-    ci.parent.mkdir(parents=True, exist_ok=True)
-    ci.write_text("steps:\n  - run: pip-audit\n  - run: bandit -r app/\n", encoding="utf-8")
-
-
 def test_audit_clean_fails_when_the_scan_was_not_measured(tmp_path, monkeypatch):
     """F3 (live 2026-09-29): a product shipped with 16 bandit SQL findings and
     still scored 21/21, because audit_clean only checked the scan was
     CONFIGURED, not that it PASSED. An unmeasured scan must FAIL, never pass
     silently -- exactly as postgres_boot_200 fails when unmeasured."""
-    _ci_with_scanners(tmp_path)
     monkeypatch.delenv("STORE_AUDIT_CLEAN", raising=False)
     check_fn, _ = _load_named_check(tmp_path, "check_audit_clean")
     status, detail = check_fn()
@@ -683,17 +678,32 @@ def test_audit_clean_fails_when_the_scan_was_not_measured(tmp_path, monkeypatch)
 
 
 def test_audit_clean_fails_when_scan_reported_findings(tmp_path, monkeypatch):
-    _ci_with_scanners(tmp_path)
     monkeypatch.setenv("STORE_AUDIT_CLEAN", "0")
     check_fn, _ = _load_named_check(tmp_path, "check_audit_clean")
     assert check_fn()[0] == "FAIL"
 
 
 def test_audit_clean_passes_only_when_the_scan_ran_and_is_clean(tmp_path, monkeypatch):
-    _ci_with_scanners(tmp_path)
     monkeypatch.setenv("STORE_AUDIT_CLEAN", "1")
     check_fn, _ = _load_named_check(tmp_path, "check_audit_clean")
     assert check_fn()[0] == "PASS"
+
+
+@pytest.mark.parametrize("verdict, expected", [("1", "PASS"), ("0", "FAIL")])
+@pytest.mark.parametrize("sql", ['"SELECT * FROM " + zorblat', 'f"DELETE FROM {zorblat}"'])
+def test_audit_clean_is_the_scanners_verdict_alone(tmp_path, monkeypatch, sql, verdict, expected):
+    """Corrects #532: the verdict is the one the gate's bandit/pip-audit run
+    exported. No ci.yml is read and no source text is judged: a product whose
+    app/ builds a statement string and has no ci.yml at all is scored by the
+    exported verdict, both ways."""
+    app = tmp_path / "app"
+    app.mkdir(parents=True, exist_ok=True)
+    (app / "quux.py").write_text(
+        "def run(conn, zorblat):\n    return conn.execute(%s)\n" % sql, encoding="utf-8"
+    )
+    monkeypatch.setenv("STORE_AUDIT_CLEAN", verdict)
+    check_fn, _ = _load_named_check(tmp_path, "check_audit_clean")
+    assert check_fn()[0] == expected
 
 
 def test_the_stamped_harness_judges_authorship_without_factory_code(tmp_path):
