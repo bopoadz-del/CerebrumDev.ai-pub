@@ -21,6 +21,13 @@ class _Bp:
     summary = "s1"
 
 
+class _Bp2:
+    product_id = "q2"
+    product_name = "Q2"
+    vertical = "w2"
+    summary = "t2"
+
+
 def _substrate_block(prompt: str) -> list[str]:
     """The bullet lines between the backfill sentence and the next prose line."""
     head = "wherever you have not:\n"
@@ -38,8 +45,9 @@ def _with_substrate(monkeypatch, entries):
     return _substrate_block(render_writer_prompt(_Bp(), brief="x"))
 
 
-def test_the_listed_files_are_exactly_the_real_substrate_in_order():
-    listed = _substrate_block(render_writer_prompt(_Bp(), brief="x"))
+@pytest.mark.parametrize("bp", [_Bp, _Bp2])
+def test_the_listed_files_are_exactly_the_real_substrate_in_order(bp):
+    listed = _substrate_block(render_writer_prompt(bp(), brief="x"))
     assert listed == [rel for rel, _ in data_lifecycle.platform_substrate()]
     assert listed  # never vacuous
 
@@ -55,18 +63,26 @@ def test_the_list_follows_the_substrate_it_is_given(monkeypatch, entries):
     assert _with_substrate(monkeypatch, entries) == [rel for rel, _ in entries]
 
 
-def test_a_file_added_to_the_substrate_is_named_and_a_removed_one_is_not(monkeypatch):
+@pytest.mark.parametrize(
+    "added_rel, dropped_index",
+    [("scripts/added_by_test.sh", -1), ("app/added_by_test.py", 0)],
+)
+def test_a_file_added_to_the_substrate_is_named_and_a_removed_one_is_not(
+    monkeypatch, added_rel, dropped_index
+):
     real = list(data_lifecycle.platform_substrate())
-    added = real + [("scripts/added_by_test.sh", "")]
-    assert "scripts/added_by_test.sh" in _with_substrate(monkeypatch, added)
+    assert added_rel not in [rel for rel, _ in real]
+    assert _with_substrate(monkeypatch, real + [(added_rel, "")])[-1] == added_rel
 
-    dropped_rel = real[-1][0]
-    listed = _with_substrate(monkeypatch, real[:-1])
+    kept = list(real)
+    dropped_rel = kept.pop(dropped_index)[0]
+    listed = _with_substrate(monkeypatch, kept)
     assert dropped_rel not in listed
-    assert listed == [rel for rel, _ in real[:-1]]
+    assert listed == [rel for rel, _ in kept]
 
 
-def test_an_empty_substrate_lists_nothing_and_keeps_the_prose(monkeypatch):
+@pytest.mark.parametrize("bp", [_Bp, _Bp2])
+def test_an_empty_substrate_lists_nothing_and_keeps_the_prose(monkeypatch, bp):
     assert _with_substrate(monkeypatch, []) == []
-    prompt = render_writer_prompt(_Bp(), brief="x")
+    prompt = render_writer_prompt(bp(), brief="x")
     assert "Do not\ncreate an app/migrations/ package" in prompt
