@@ -440,7 +440,11 @@ def self_test(exam: Exam, contract: Mapping[str, Any]) -> SelfTest:
     return SelfTest(True, caught)
 
 
-def _static_failure(case: ExamCase, findings: Iterable[Mapping[str, Any]]) -> Optional[str]:
+def _static_failure(case: ExamCase, findings: Optional[Iterable[Mapping[str, Any]]]) -> Optional[str]:
+    """``findings`` None: no check that finds this kind ran on the repair, so
+    the case is not checked, which is never a pass."""
+    if findings is None:
+        return f"not checked: no check run for {case.kind}"
     for finding in findings:
         if str(finding.get("file") or "").replace("\\", "/") != case.inputs:
             continue
@@ -469,13 +473,13 @@ def _runtime_failure(case: ExamCase, invoke: Invoke, exam: Exam) -> Optional[str
 def run_exam(
     exam: Exam,
     invoke: Invoke,
-    rescan: Callable[[], Iterable[Mapping[str, Any]]],
+    rescan: Optional[Callable[[], Iterable[Mapping[str, Any]]]] = None,
     surface: Optional[Callable[[], Surface]] = None,
 ) -> ExamRun:
     """Run every sealed case; the result names failures by input and kind
     only. ``surface()`` is the repaired tree's surface (none given: no file
     survives)."""
-    findings = [f for f in (rescan() or []) if isinstance(f, Mapping)]
+    findings = None if rescan is None else [f for f in (rescan() or []) if isinstance(f, Mapping)]
     staged = surface() if surface is not None else {}
     failures: List[CaseFailure] = []
     for case in exam.sealed:
@@ -509,7 +513,7 @@ def make_repairer(
     *,
     writer: Writer,
     invoker: Callable[[Path], Invoke],
-    rescan: Rescan,
+    rescan: Optional[Rescan] = None,
     proofs: Optional[ProofStore] = None,
 ) -> Callable[[str, Tuple[StoreDefect, ...]], RepairResult]:
     """R2: the ``repairer`` K-2's :func:`store_repair.settle` calls.
@@ -541,7 +545,8 @@ def make_repairer(
         writer(block_id, staging, handback(exam, defects, staging))
         if tree_hash(block_dir) != vendored:
             return RepairResult(block_id, False, exam.exam_id, detail="the repair changed the vendored copy")
-        run = run_exam(exam, invoker(staging), lambda: rescan(staging), lambda: block_surface(staging))
+        found = None if rescan is None else (lambda: rescan(staging))
+        run = run_exam(exam, invoker(staging), found, lambda: block_surface(staging))
         if proofs is not None:
             proof = ExamProof(exam.exam_id, block_id, tree_hash(staging), run.passed, run.score)
             write_proof(proofs, proof)

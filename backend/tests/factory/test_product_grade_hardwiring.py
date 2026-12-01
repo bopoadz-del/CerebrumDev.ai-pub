@@ -1,5 +1,6 @@
-"""F-8e grade wiring -- the hardwiring section aggregates two-dataset verdicts +
-scan hits, gates certification, and is an optional (backward-compatible) field."""
+"""F-8e grade wiring -- the hardwiring section aggregates the two-dataset
+verdicts (the check that runs the product), gates certification, and is an
+optional (backward-compatible) field."""
 from __future__ import annotations
 
 import pytest
@@ -30,21 +31,35 @@ _L2_PASS = {"ran": True, "verdicts": [{"question": "q", "verdict": PASS, "eviden
     ({"a": WRONG_COMPUTATION}, False),
 ])
 def test_hardwiring_section_flags_fail_verdicts(verdicts, clean):
-    sec = hardwiring_section(verdicts, {}, {})
+    sec = hardwiring_section(verdicts)
     assert sec["ran"] is True
     assert sec["clean"] is clean
     assert bool(sec["findings"]) is (not clean)
 
 
-@pytest.mark.parametrize("hits, leaks, clean", [
-    ({}, {}, True),
-    ({"app/actions/x.py": ["acme_corp"]}, {}, False),
-    ({}, {"app/actions/y.py": ["a copied clause"]}, False),
-    ({"app/actions/x.py": ["acme_corp"]}, {"app/actions/y.py": ["zephyr wing"]}, False),
+@pytest.mark.parametrize("verdicts, rows", [
+    ({"zorblat": HARDWIRED_CONSTANT, "plinket": OK}, [("zorblat", HARDWIRED_CONSTANT)]),
+    ({"plinket": WRONG_COMPUTATION, "zorblat": INPUT_SPECIFIC_BRANCH},
+     [("plinket", WRONG_COMPUTATION), ("zorblat", INPUT_SPECIFIC_BRANCH)]),
 ])
-def test_hardwiring_section_flags_scan_hits(hits, leaks, clean):
-    sec = hardwiring_section({"a": OK}, hits, leaks)
-    assert sec["clean"] is clean
+def test_hardwiring_section_rows_are_the_run_verdicts_only(verdicts, rows):
+    """Corrects #119: every finding is a two-dataset verdict on a capability
+    the check RAN; no finding is a file, a literal or a clause of text."""
+    sec = hardwiring_section(verdicts)
+    assert [(f["capability"], f["verdict"]) for f in sec["findings"]] == rows
+    assert {f["kind"] for f in sec["findings"]} == {"function"}
+    assert all(set(f) == {"kind", "capability", "verdict"} for f in sec["findings"])
+
+
+@pytest.mark.parametrize("kind, file", [("forbidden_literal", "app/a.py"), ("prompt_leak", "app/b.py")])
+def test_a_text_finding_in_an_old_record_hands_the_writer_no_task(kind, file):
+    """Corrects #119: a record written before the text rules were removed
+    still blocks certification (the bar reads ``clean``), but its text rows
+    become no writer task."""
+    hw = {"ran": True, "clean": False, "findings": [{"kind": kind, "file": file, "literals": ["x"]}]}
+    g = build_grade(product_id="p", functions=_FN_OK, ui=_UI_OK, layer2=_L2_PASS, hardwiring=hw)
+    assert g["next_tasks"] == []
+    assert g["certified"] is False
 
 
 @pytest.mark.parametrize("clean, certified", [(True, True), (False, False)])
