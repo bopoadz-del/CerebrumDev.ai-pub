@@ -92,13 +92,51 @@ def test_a_route_the_page_names_that_answers_404_still_fails(tmp_path, caps, dea
     assert kinds == ["missing_route"], result.payload
 
 
-def test_the_pass_detail_counts_what_was_answered_not_what_was_driven(tmp_path):
-    one = gate_ui_end_to_end(_tree(tmp_path / "a", ("alpha", "beta"), "fetch('/v1/alpha');"))
-    two = gate_ui_end_to_end(
-        _tree(tmp_path / "b", ("alpha", "beta"), "fetch('/v1/alpha'); fetch('/v1/beta');")
-    )
-    assert one.detail == "every route the served UI calls answers (1 answered)"
-    assert two.detail == "every route the served UI calls answers (2 answered)"
+@pytest.mark.parametrize(
+    "caps,script,answered",
+    [
+        (("alpha", "beta"), "fetch('/v1/alpha');", 1),
+        (("alpha", "beta"), "fetch('/v1/alpha'); fetch('/v1/beta');", 2),
+        (("intake", "dispatch", "settle"), "fetch('/v1/intake'); fetch('/v1/settle');", 2),
+    ],
+)
+def test_the_pass_detail_counts_what_was_answered_not_what_was_driven(
+    tmp_path, caps, script, answered
+):
+    result = gate_ui_end_to_end(_tree(tmp_path, caps, script))
+    assert result.ok, result.detail
+    assert result.detail == "every route the served UI calls answers (%d answered)" % answered
+
+
+@pytest.mark.parametrize("layout", [(), ("app",), ("app", "static")])
+def test_a_workspace_with_no_app_is_not_probed_and_owes_nothing(tmp_path, monkeypatch, layout):
+    root = tmp_path.joinpath(*layout) if layout else tmp_path
+    root.mkdir(parents=True, exist_ok=True)
+
+    def _no_probe(*_a, **_k):
+        raise AssertionError("a workspace with no app/main.py must not be probed")
+
+    monkeypatch.setattr(GateContext, "run", _no_probe)
+    ctx = GateContext(workspace=tmp_path, role=BuildRole.WRITER, timeout_s=5)
+    result = gate_ui_end_to_end(ctx)
+    assert result.ok is True
+    assert result.detail == "no app to serve a UI from — nothing claimed, nothing owed"
+
+
+@pytest.mark.parametrize("caps", [("alpha", "beta"), ("intake",)])
+def test_a_workspace_with_an_app_is_probed(tmp_path, monkeypatch, caps):
+    ctx = _tree(tmp_path, caps, "fetch('/v1/%s');" % caps[0])
+    calls = []
+    real_run = GateContext.run
+
+    def _counting(self, *a, **k):
+        calls.append(a)
+        return real_run(self, *a, **k)
+
+    monkeypatch.setattr(GateContext, "run", _counting)
+    result = gate_ui_end_to_end(ctx)
+    assert len(calls) == 1
+    assert result.detail != "no app to serve a UI from — nothing claimed, nothing owed"
 
 
 def _run_stamped(root: Path) -> subprocess.CompletedProcess:

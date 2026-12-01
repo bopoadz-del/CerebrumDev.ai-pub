@@ -148,12 +148,17 @@ class TestTheGateJudgesWhatIsServed:
         assert line, proc.stdout + proc.stderr
         return json.loads(line[-1].split("=", 1)[1])
 
-    def test_a_banner_calls_no_route_so_this_probe_has_nothing_to_refuse(self, tmp_path):
+    @pytest.mark.parametrize(
+        "html",
+        [
+            "<html><body><h1>Platform</h1><p>Generated platform UI.</p></body></html>",
+            "<html><body><main><h2>Orders</h2><p>No script here.</p></main></body></html>",
+        ],
+    )
+    def test_a_banner_calls_no_route_so_this_probe_has_nothing_to_refuse(self, tmp_path, html):
         # The capability count (min 2) is gone: whether a page reaches the
         # product is observed by the UI grader in a browser, not read here.
-        out = self._probe_findings(
-            tmp_path, "<html><body><h1>Platform</h1><p>Generated platform UI.</p></body></html>"
-        )
+        out = self._probe_findings(tmp_path, html)
         assert out["findings"] == [], out
         assert out["answered"] == [], out
 
