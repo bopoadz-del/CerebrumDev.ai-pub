@@ -1560,6 +1560,11 @@ SERVE_TIMEOUT_S = 60
 CHECK_TENANT_TOKENS = "token-a-" + os.urandom(8).hex() + ":tenant-a" + "," + "token-b-" + os.urandom(8).hex() + ":tenant-b"  # generated per run, never a fixed value
 
 
+def _check_tenant_tokens() -> List[str]:
+    """The tokens this run bound for the isolation check, in bound order."""
+    return [pair.split(":", 1)[0].strip() for pair in CHECK_TENANT_TOKENS.split(",")]
+
+
 def _token() -> str:
     return (os.environ.get("PLATFORM_TOKEN") or "dev-local-token").strip()
 
@@ -2682,10 +2687,11 @@ def check_cross_tenant_404(http: _Http) -> Tuple[str, str]:
                 "stored record, so it is not judgeable on this product"
             )
         globals()["client"] = _CreateClient(http)
+        token_a, token_b = _check_tenant_tokens()[:2]
         refusals = []
         for cap in caps:
             resp, _corrections = _post_accepting(
-                "/v1/" + cap, {{}}, {{"Authorization": "Bearer token-a"}}, cap,
+                "/v1/" + cap, {{}}, {{"Authorization": "Bearer " + token_a}}, cap,
             )
             record_id, refusal = _created_id(resp)
             if record_id is None:
@@ -2693,7 +2699,7 @@ def check_cross_tenant_404(http: _Http) -> Tuple[str, str]:
                 continue
             read = http.request(
                 "get", "/v1/%s/%s" % (cap, record_id),
-                headers={{"Authorization": "Bearer token-b"}},
+                headers={{"Authorization": "Bearer " + token_b}},
             )
             if read.status_code == 404:
                 return "PASS", "tenant B read of tenant A %s record: HTTP 404" % cap

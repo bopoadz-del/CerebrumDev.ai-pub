@@ -228,3 +228,161 @@ def test_the_route_and_the_check_share_one_create_contract():
     assert "STORED_RECORD_KEY" in route_src and "OK_KEY" in route_src
     assert repr(STORED_RECORD_KEY) in harness and repr(RECORD_ID_KEY) in harness
     assert repr(OK_KEY) in harness
+
+
+# ---------------------------------------------------------------------------
+# Against a SERVED product: the harness starts the product's own app under
+# uvicorn (a separate process, the in-image path) and the product resolves
+# every caller through the Factory's own rendered tenancy module. The double
+# above answers whatever header it is sent, so it cannot see which token the
+# check presents; this product can: an unbound token is refused with 401.
+
+from app.factory.build.store_acceptance import render_tenancy_module  # noqa: E402
+
+_SERVED_APP = textwrap.dedent(
+    '''
+    import json
+    import os
+
+    from app.tenancy import TenantRefused, resolve_tenant
+
+    LEAKS = os.environ.get("PRODUCT_LEAKS") == "1"
+    ROWS = {}
+
+
+    async def _reply(send, status, body):
+        await send({"type": "http.response.start", "status": status,
+                    "headers": [(b"content-type", b"application/json")]})
+        await send({"type": "http.response.body", "body": json.dumps(body).encode()})
+
+
+    async def app(scope, receive, send):
+        if scope["type"] == "lifespan":
+            while True:
+                message = await receive()
+                if message["type"] == "lifespan.startup":
+                    await send({"type": "lifespan.startup.complete"})
+                elif message["type"] == "lifespan.shutdown":
+                    await send({"type": "lifespan.shutdown.complete"})
+                    return
+        body = b""
+        while True:
+            message = await receive()
+            body += message.get("body", b"")
+            if not message.get("more_body"):
+                break
+        if scope["path"] == "/health":
+            return await _reply(send, 200, {"ok": True})
+        headers = {k.decode(): v.decode() for k, v in scope["headers"]}
+        try:
+            tenant = resolve_tenant(headers).tenant_id
+        except TenantRefused as exc:
+            return await _reply(send, 401, {"ok": False, "error": str(exc)})
+        parts = scope["path"].strip("/").split("/")
+        if scope["method"] == "POST" and len(parts) == 2:
+            record_id = len(ROWS) + 1
+            ROWS[record_id] = (parts[1], tenant, json.loads(body or b"{}"))
+            return await _reply(send, 200, {"ok": True, "capability": parts[1],
+                                            "stored": {"id": record_id}})
+        if scope["method"] == "GET" and len(parts) == 3 and parts[2].isdigit():
+            row = ROWS.get(int(parts[2]))
+            if row and row[0] == parts[1] and (LEAKS or row[1] == tenant):
+                return await _reply(send, 200, {"ok": True, "record": row[2]})
+        return await _reply(send, 404, {"ok": False, "error": "not found"})
+    '''
+)
+
+_SERVED_DRIVER = textwrap.dedent(
+    '''
+    import json
+    import sys
+
+    script = sys.argv[1]
+    ns = {"__file__": script, "__name__": "acceptance_under_test"}
+    exec(compile(open(script, encoding="utf-8").read(), script, "exec"), ns)
+    http, served = ns["_client"]()
+    try:
+        status, detail = ns["check_cross_tenant_404"](http)
+    finally:
+        if served is not None:
+            served.__exit__(None, None, None)
+    print(json.dumps({"status": status, "detail": detail,
+                      "bound": ns["CHECK_TENANT_TOKENS"]}))
+    '''
+)
+
+# Two product shapes: different capability ids, entities and models.
+_SHAPES = {
+    "one_capability": dict(
+        route_entities={"barrel_book": "barrel_rows"},
+        models_src=MODELS,
+        jobs=[{"id": "barrel_book"}],
+    ),
+    "read_only_first": dict(
+        route_entities={"cellar_board": None, "tank_log": "tank_entries"},
+        models_src=MODELS,
+        jobs=[{"id": "cellar_board"}, {"id": "tank_log"}],
+    ),
+}
+
+
+def _served_product(tmp_path: Path, shape: dict) -> Path:
+    root = _product(tmp_path, plan={j["id"]: {} for j in shape["jobs"]}, **shape)
+    (root / "app" / "tenancy.py").write_text(render_tenancy_module(), encoding="utf-8")
+    (root / "app" / "main.py").write_text(_SERVED_APP, encoding="utf-8")
+    (root / "served_driver.py").write_text(_SERVED_DRIVER, encoding="utf-8")
+    return root
+
+
+def _run_served(root: Path, *, leaks: bool) -> dict:
+    import os
+
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("ACCEPTANCE_BASE_URL", "TENANT_TOKENS", "PRODUCT_LEAKS")}
+    env["PLATFORM_TOKEN"] = "platform-" + os.urandom(4).hex()
+    if leaks:
+        env["PRODUCT_LEAKS"] = "1"
+    proc = subprocess.run(
+        [sys.executable, str(root / "served_driver.py"), str(root / "scripts" / "acceptance.py")],
+        capture_output=True, text=True, timeout=180, cwd=str(root), env=env,
+    )
+    assert proc.returncode == 0, proc.stdout[-2000:] + proc.stderr[-2000:]
+    return json.loads(proc.stdout.strip().splitlines()[-1])
+
+
+import pytest  # noqa: E402
+
+
+@pytest.mark.parametrize("shape", sorted(_SHAPES))
+def test_a_served_product_that_isolates_tenants_passes(tmp_path, shape):
+    # The check presents the tokens its own run bound: tenant A's create is
+    # accepted, tenant B's read of it is 404.
+    result = _run_served(_served_product(tmp_path, _SHAPES[shape]), leaks=False)
+    assert result["status"] == "PASS", result
+    assert "HTTP 404" in result["detail"]
+    assert "401" not in result["detail"]
+
+
+@pytest.mark.parametrize("shape", sorted(_SHAPES))
+def test_a_served_product_that_leaks_across_tenants_fails_for_the_leak(tmp_path, shape):
+    # Negative: the fix must not make the check pass everything. A product
+    # whose read ignores the tenant is refused for the leak itself, not 401.
+    result = _run_served(_served_product(tmp_path, _SHAPES[shape]), leaks=True)
+    assert result["status"] == "FAIL", result
+    assert "returned HTTP 200 (want 404)" in result["detail"]
+    assert "401" not in result["detail"]
+
+
+@pytest.mark.parametrize("load_count", [2, 3])
+def test_the_check_presents_the_tokens_this_run_bound(load_count):
+    # Each load of the rendered harness binds fresh tokens; each load's
+    # helper returns exactly its own tokens, in bound order.
+    script = render_acceptance_script()
+    loads = []
+    for _ in range(load_count):
+        ns: dict = {"__file__": "acceptance.py", "__name__": "acceptance_tokens"}
+        exec(compile(script, "acceptance.py", "exec"), ns)
+        bound = [pair.split(":", 1) for pair in ns["CHECK_TENANT_TOKENS"].split(",")]
+        assert ns["_check_tenant_tokens"]() == [token for token, _tenant in bound]
+        loads.append(ns["_check_tenant_tokens"]())
+    assert len({tuple(tokens) for tokens in loads}) == load_count
