@@ -90,6 +90,21 @@ def test_a_directory_carrying_the_name_is_not_a_file_and_withholds_nothing(stem,
     assert view.withheld == {} and _blocks(view) == [f"app/{stem}.py/inner.py"]
 
 
+@pytest.mark.parametrize(
+    ("stem", "vendored"),
+    [("rate_calc", "frontend/node_modules/rate_calc/index.js"), ("dock_log", ".venv/lib/dock_log.py")],
+)
+def test_a_scaffold_file_carrying_the_name_is_not_in_the_named_view(stem, vendored, tmp_path):
+    """A file under a scaffold directory is not one the question is about,
+    even when its path carries the name; the writer's file with the name
+    is still shown, and nothing is withheld."""
+    _write(tmp_path, vendored, "VENDORED = 'should never appear'\n")
+    _write(tmp_path, f"app/actions/{stem}.py", f"NAME = '{stem}'\n")
+    view = grader.render_product(tmp_path, first=[stem])
+    assert _blocks(view) == [f"app/actions/{stem}.py"] and view.withheld == {}
+    assert "should never appear" not in view and vendored not in view.files
+
+
 @pytest.mark.parametrize("lines", [600, 30_000])
 def test_every_file_of_a_view_is_whole_whatever_its_size(lines, tmp_path):
     """No count of characters cuts a file or drops one: twelve writer
