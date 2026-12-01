@@ -224,7 +224,7 @@ def test_an_unasked_question_is_refused_by_the_store_gate(question, tmp_path):
         product_id="p", functions={"ok": True}, ui={"ok": True}, layer2=dict(layer2, unasked=[question])
     )
     grade_record.write_grade_json(tmp_path, grade)
-    assert grade_record.certification_refusal(tmp_path) == "product grade Layer 2 left 1 question(s) unasked: handover blocked"
+    assert grade_record.certification_refusal(tmp_path) == "product grade Layer 2 left 1 question(s) not checked, owed by the Factory: handover blocked"
     clean = grade_record.build_grade(product_id="p", functions={"ok": True}, ui={"ok": True}, layer2=layer2)
     grade_record.write_grade_json(tmp_path, clean)
     assert grade_record.certification_refusal(tmp_path) is None

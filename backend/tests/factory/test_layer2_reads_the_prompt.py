@@ -80,8 +80,8 @@ def test_an_unknown_id_is_not_an_answer(bp):
         return json.dumps([{"id": q["id"] + "x", "verdict": "PASS", "evidence": "e"} for q in _sent(messages)])
 
     out = l2.run_layer2(INPUTS, bp, complete)
-    assert out["verdicts"] == []
-    assert out["open_fails"] == [q["text"] for q in l2.layer2_questions(bp)]
+    assert out["verdicts"] == [] and out["open_fails"] == []
+    assert out["unasked"] == [f"layer 2 gave no verdict: {q['text']}" for q in l2.layer2_questions(bp)]
 
 
 @pytest.mark.parametrize("bp", BPS)
@@ -99,7 +99,8 @@ def test_a_repeated_id_answers_once_only(bp):
     assert all(v["verdict"] == "FAIL" for v in out["verdicts"])
     qs = l2.layer2_questions(bp)
     tail = [q for q in qs if not q["about"]]
-    assert out["open_fails"] == [q["text"] for q in tail[1:]]
+    assert out["open_fails"] == []
+    assert out["unasked"] == [f"layer 2 gave no verdict: {q['text']}" for q in tail[1:]]
 
 
 # --- a FAIL stays a FAIL; a PASS without quoted evidence is not a pass ---
@@ -183,7 +184,7 @@ def test_one_failed_call_opens_only_its_own_questions(bp, bad):
 
     out = l2.run_layer2(INPUTS, bp, complete)
     assert out["ran"] is True
-    assert len(out["open_fails"]) == 1 and qs[0]["text"] in out["open_fails"][0]
+    assert out["open_fails"] == [] and len(out["unasked"]) == 1 and qs[0]["text"] in out["unasked"][0]
     assert [v["question"] for v in out["verdicts"]] == [q["text"] for q in qs[1:]]
 
 
@@ -193,8 +194,46 @@ def test_ran_is_false_only_when_every_call_failed(bp, bad):
     out = l2.run_layer2(INPUTS, bp, lambda m: bad)
     qs = l2.layer2_questions(bp)
     assert out["ran"] is False and out["verdicts"] == []
-    assert len(out["open_fails"]) == len(qs)
-    assert all(q["text"] in f for q, f in zip(qs, out["open_fails"]))
+    assert out["open_fails"] == [] and len(out["unasked"]) == len(qs)
+    assert all(q["text"] in f for q, f in zip(qs, out["unasked"]))
+
+
+# --- a call that returned no answer is owed by the Factory, not the writer's FAIL ---
+def _graded(out, tmp_path):
+    g = gr.build_grade(product_id="p", functions={"ok": True, "graded": 5}, ui={"ok": True, "steps": []}, layer2=out)
+    gr.write_grade_json(tmp_path, g)
+    caps = [c["id"] for c in BPS[0]["capabilities"]] + [c["id"] for c in BPS[1]["capabilities"]]
+    return g, gr.certification_refusal(tmp_path), grader.reason_classes(g, caps)
+
+
+@pytest.mark.parametrize("bp", BPS)
+@pytest.mark.parametrize("bad", ["not json", '{"verdict": "FAIL"}'])
+def test_no_answer_is_owed_by_the_factory_never_a_writer_fail_nor_a_pass(bp, bad, tmp_path):
+    qs = l2.layer2_questions(bp)
+    first = qs[0]["id"]
+    good = _answer_all()
+
+    def complete(messages):
+        return bad if _sent(messages)[0]["id"] == first else good(messages)
+
+    out = l2.run_layer2(INPUTS, bp, complete)
+    g, refusal, rows = _graded(out, tmp_path)
+    assert out["ran"] is True and out["open_fails"] == [] and len(out["unasked"]) == 1
+    assert g["next_tasks"] == [] and g["certified"] is False
+    assert refusal == "product grade Layer 2 left 1 question(s) not checked, owed by the Factory: handover blocked"
+    assert [r["class"] for r in rows if r["layer"] == "layer2"] == ["ungraded"]
+
+
+@pytest.mark.parametrize("bp", BPS)
+@pytest.mark.parametrize("evidence", ['"total 12"', '"no lock found"'])
+def test_a_fail_the_grader_answered_is_still_the_writers(bp, evidence, tmp_path):
+    out = l2.run_layer2(INPUTS, bp, _answer_all(verdict="FAIL", evidence=evidence))
+    g, refusal, rows = _graded(out, tmp_path)
+    qs = l2.layer2_questions(bp)
+    assert out["unasked"] == [] and g["certified"] is False
+    assert g["next_tasks"] == [f're-run writer on: {q["text"]} -- grader FAIL: "{evidence}"' for q in qs]
+    assert refusal == f"product grade has {len(qs)} open Layer-2 FAIL(s): handover blocked"
+    assert {r["class"] for r in rows if r["layer"] == "layer2"} == {"layer2_fail"}
 
 
 # --- the writer's context is still refused ---

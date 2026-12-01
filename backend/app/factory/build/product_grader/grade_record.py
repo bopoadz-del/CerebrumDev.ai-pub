@@ -71,9 +71,10 @@ def open_layer2(layer2: Mapping[str, Any]) -> List[Dict[str, str]]:
 
 
 def unasked(layer2: Mapping[str, Any]) -> List[str]:
-    """FG-6: the Layer-2 questions the grader was not asked because their
-    files were not in view. Not the writer's FAIL -- the Factory's render
-    owes them -- and never a pass: each one blocks certification."""
+    """The Layer-2 questions not checked, owed by the Factory: not asked
+    because their files were not in view (FG-6), or asked and given no
+    verdict. Not the writer's FAIL and never a pass: each one blocks
+    certification."""
     return [str(q) for q in layer2.get("unasked") or []]
 
 
@@ -266,7 +267,7 @@ def certification_refusal(root: Path | str) -> Optional[str]:
         return f"product grade has {len(fails)} open Layer-2 FAIL(s): handover blocked"
     left = unasked(l2)
     if left:
-        return f"product grade Layer 2 left {len(left)} question(s) unasked: handover blocked"
+        return f"product grade Layer 2 left {len(left)} question(s) not checked, owed by the Factory: handover blocked"
     hardwiring = grade.get("hardwiring")
     if not hardwiring_ok(hardwiring):
         found = len(hardwiring.get("findings") or [])

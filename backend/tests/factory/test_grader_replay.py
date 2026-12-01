@@ -99,7 +99,7 @@ def test_a_constant_handler_in_the_writer_layer_is_still_caught(tree, monkeypatc
 
 
 @pytest.mark.parametrize("tree", list(gr.CASES), indirect=True)
-def test_a_cassette_miss_is_an_open_question_never_a_pass(tree, monkeypatch):
+def test_a_cassette_miss_is_owed_by_the_factory_never_a_pass(tree, monkeypatch):
     tape = gr.Cassette.load(gr.CASSETTE)
     fresh = tree.copy_to(tree.root.parent / "again")
     asked = gr.grade(tree, monkeypatch, cassette=tape).cassette.requests
@@ -108,7 +108,8 @@ def test_a_cassette_miss_is_an_open_question_never_a_pass(tree, monkeypatch):
     replay = gr.grade(fresh, monkeypatch, cassette=short)
     assert replay.cassette.misses == [last]
     assert not replay.certified
-    assert replay.grade["layer2"]["open_fails"]
+    owed = replay.grade["layer2"]["unasked"]
+    assert owed and all(q not in replay.grade["layer2"]["open_fails"] for q in owed)
 
 
 @pytest.mark.parametrize("tree", list(gr.CASES), indirect=True)

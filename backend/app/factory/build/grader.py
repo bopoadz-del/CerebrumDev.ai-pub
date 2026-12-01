@@ -1170,8 +1170,9 @@ def run_grader(
         l2 = layer2.run_layer2(
             l2_inputs, blueprint, _grader_complete, render=lambda stems: render_product(root, first=stems)
         )
-        # FG-6: a question the grader was not shown the files for is the
-        # Factory's gap, quoted as ungraded -- never the writer's FAIL.
+        # A question the grader was not shown the files for (FG-6), or got
+        # no verdict on, is the Factory's gap, quoted as ungraded -- never
+        # the writer's FAIL.
         ungraded.extend(grade_record.unasked(l2))
 
     # --- the record --------------------------------------------------------
@@ -1277,7 +1278,7 @@ def run_grader(
     if l2.get("ran") is not True:
         return GraderVerdict(
             tier=ERROR,
-            items=(f"Layer 2 did not run: {'; '.join(str(q) for q in l2.get('open_fails') or [])}",),
+            items=(f"Layer 2 did not run: {'; '.join(str(q) for q in (l2.get('open_fails') or []) + (l2.get('unasked') or []))}",),
             ungraded=tuple(ungraded),
             grade=grade,
             notes=notes,

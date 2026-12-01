@@ -78,8 +78,8 @@ def test_questions_cover_capabilities_screens_and_grounding(bp):
 @pytest.mark.parametrize("raw,reason", [("not json", "JSONDecodeError"), ("{}", "ValueError"), ('"x"', "ValueError")])
 def test_no_answer_is_recorded_not_run(raw, reason):
     r = l2.run_layer2(INPUTS[1], BPS[0], lambda m: raw)
-    assert r["ran"] is False and r["verdicts"] == [] and reason in r["open_fails"][0]
-    assert len(r["open_fails"]) == len(l2.layer2_questions(BPS[0]))
+    assert r["ran"] is False and r["verdicts"] == [] and r["open_fails"] == [] and reason in r["unasked"][0]
+    assert len(r["unasked"]) == len(l2.layer2_questions(BPS[0]))
 
 
 @pytest.mark.parametrize("bp", BPS)
@@ -87,7 +87,8 @@ def test_unanswered_questions_are_open(bp):
     qs = l2.layer2_questions(bp)
     raw = json.dumps([{"id": qs[0]["id"], "verdict": "PASS", "evidence": "e" * 900}, "junk"])
     r = l2.run_layer2(INPUTS[1], bp, lambda m: raw)
-    assert r["open_fails"] == [q["text"] for q in qs[1:]]
+    assert r["open_fails"] == []
+    assert r["unasked"] == [f"layer 2 gave no verdict: {q['text']}" for q in qs[1:]]
     assert r["verdicts"] == [{"question": qs[0]["text"], "verdict": "PASS", "evidence": "e" * l2.EVIDENCE_MAX}]
 
 
@@ -113,7 +114,7 @@ def test_ran_is_true_exactly_when_the_grader_answered_a_list(reply, ran):
     from app.factory.build.product_grader import layer2 as l2m
 
     out = l2m.run_layer2({"compiled_brief": "b"}, _L6_BPS[0], lambda m: reply)
-    assert out["ran"] is ran and out["open_fails"]
+    assert out["ran"] is ran and out["unasked"] and out["open_fails"] == []
 
 
 # --- G2 X10: the recorded verdict is the grader's verdict, FAIL included ---

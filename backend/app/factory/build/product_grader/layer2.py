@@ -159,16 +159,18 @@ def run_layer2(
     """``complete`` is one fresh llm call. One call per question that is
     about named files -- a capability, a screen -- with those files
     rendered whole (and only those) when ``render`` is given, then one
-    call for the rest. A call that does not answer opens only its own
-    questions; every question the grader did not answer by id is an open
-    FAIL. ``ran`` is False only when every call failed. The grounding
-    question is about no named file: it is asked over the writer's sources
-    unless one of them is withheld.
+    call for the rest. ``ran`` is False only when every call failed. The
+    grounding question is about no named file: it is asked over the
+    writer's sources unless one of them is withheld. Only a verdict the
+    grader returned by id is evidence about the product; a FAIL it returned
+    is the writer's (``verdicts``).
 
-    FG-6: a question whose files are not in its view is not asked
-    (:func:`unanswerable`). It is recorded under ``unasked``: the Factory's
-    render did not show it, so it is not the writer's FAIL, and it still
-    blocks certification (``grade_record``)."""
+    Recorded under ``unasked`` -- not checked, owed by the Factory: never
+    the writer's FAIL, never a pass, each one blocks certification
+    (``grade_record``) -- are a question whose files are not in its view
+    (FG-6, :func:`unanswerable`; not asked), every question of a call that
+    returned no answer, and every question the grader's answer left without
+    a verdict by id."""
     questions = layer2_questions(blueprint)
     groups = [[q] for q in questions if q["about"]]
     tail = [q for q in questions if not q["about"]]
@@ -194,12 +196,12 @@ def run_layer2(
             parsed = json.loads(_strip_fences(complete(layer2_messages(view, group))))
             if not isinstance(parsed, list):
                 raise ValueError("not a JSON list")
-        except Exception as exc:  # noqa: BLE001 -- recorded as an open FAIL per question
+        except Exception as exc:  # noqa: BLE001 -- no answer: owed per question, not the writer's FAIL
             logger.warning("layer 2 call did not answer: %s", type(exc).__name__)
-            open_fails += [f"layer 2 did not answer: {type(exc).__name__}: {q['text']}" for q in group]
+            unasked += [f"layer 2 did not answer ({type(exc).__name__}): {q['text']}" for q in group]
             continue
         answered_calls += 1
         got, missing = _collect(parsed, group)
         verdicts += got
-        open_fails += missing
+        unasked += [f"layer 2 gave no verdict: {text}" for text in missing]
     return {"ran": answered_calls > 0, "verdicts": verdicts, "open_fails": open_fails, "unasked": unasked}
