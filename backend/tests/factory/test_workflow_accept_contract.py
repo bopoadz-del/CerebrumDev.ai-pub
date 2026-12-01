@@ -274,7 +274,7 @@ def test_product_sample_literals_match_tester_payload():
         {
             "fields": [
                 {"name": "reference", "type": "str"},
-                {"name": "status", "type": "str"},
+                {"name": "status", "type": "str", "allowed_values": ["open", "closed"]},
                 {"name": "channel", "type": "str", "allowed_values": ["sms", "email"]},
                 {"name": "owner_email", "type": "str", "format": "email"},
             ]
@@ -282,6 +282,9 @@ def test_product_sample_literals_match_tester_payload():
     )
     sample = _sample_payload(spec)
     assert sample["status"] == "open"
+    # A status that declares no vocabulary samples as any str does.
+    bare, _ = ensure_record_envelope({"fields": [{"name": "status", "type": "str"}]})
+    assert _sample_payload(bare)["status"] == GENERIC_STR_SAMPLE
     assert sample["channel"] == "email"
     assert sample["owner_email"] == PRODUCT_EMAIL_SAMPLE
     assert sample["channel"] != GENERIC_STR_SAMPLE
@@ -524,7 +527,7 @@ def _product_accept_sample():
         {
             "fields": [
                 {"name": "reference", "type": "str"},
-                {"name": "status", "type": "str"},
+                {"name": "status", "type": "str", "allowed_values": ["open", "closed"]},
                 {"name": "channel", "type": "str", "allowed_values": ["sms", "email"]},
                 {"name": "owner_email", "type": "str", "format": "email"},
                 {"name": "appointment_date", "type": "date"},

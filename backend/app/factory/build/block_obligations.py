@@ -129,66 +129,18 @@ class BlockObligationError(ValueError):
     """A capability declares a block its schema cannot feed."""
 
 
-#: Factory record envelope. The deterministic fallback spec always carried
-#: ``reference``; LLM veterinary-care specs (sess_66a387b5c9b0495c) omitted
-#: it, so PRODUCT ``_constraint_guard`` / Store contracts refused
-#: schema-built payloads for pet_records_management, appointment_scheduling,
-#: automated_reminders, and veterinarian_availability_tracking.
-ENVELOPE_REFERENCE_FIELD: Dict[str, Any] = {
-    "name": "reference",
-    "type": "str",
-    "required": True,
-}
-
-#: Fallback ``status`` vocabulary. LLM appointment / availability specs
-#: (sess_5dfb4a3, sess_1fd1d54c) declared scheduled/completed/cancelled —
-#: or a bare str that sampled as ``sample`` — while the route
-#: ``_constraint_guard`` / coder handler refused anything outside this set.
+#: The keyless fallback spec's ``status`` vocabulary (``_fallback_spec``).
 ENVELOPE_STATUS_VALUES: tuple[str, ...] = ("open", "in_progress", "closed")
-
-ENVELOPE_STATUS_FIELD: Dict[str, Any] = {
-    "name": "status",
-    "type": "str",
-    "required": True,
-    "allowed_values": list(ENVELOPE_STATUS_VALUES),
-}
-
-
-def is_envelope_status_field(name: Optional[str]) -> bool:
-    return str(name or "").strip().lower() == "status"
-
-
-def is_envelope_status_vocab(values: Optional[Sequence[Any]]) -> bool:
-    return list(values or []) == list(ENVELOPE_STATUS_VALUES)
-
-
-def normalize_envelope_status_field(field: Dict[str, Any]) -> bool:
-    """Rewrite a ``status`` column to the factory envelope vocabulary.
-
-    Returns True when ``allowed_values`` changed. Does not add a status
-    column that the spec never declared — only agrees the existing one
-    with the guard PRODUCT actually runs.
-    """
-    if not is_envelope_status_field(field.get("name")):
-        return False
-    if is_envelope_status_vocab(field.get("allowed_values")):
-        return False
-    field["allowed_values"] = list(ENVELOPE_STATUS_VALUES)
-    field.setdefault("type", "str")
-    return True
 
 
 def ensure_record_envelope(
     spec: Optional[Dict[str, Any]],
 ) -> tuple:
-    """Ensure the factory envelope ``reference`` + ``status``.
+    """Drop configuration keys from a spec's request fields.
 
-    Returns ``(spec, added_names)``. Idempotent. Adds ``reference`` when
-    missing. Adds ``status`` when missing (live sess_f1fe691 clinic_dashboard
-    refused schema-sample with ``Missing required field: status`` — #312
-    only rewrote an existing status vocabulary). When a ``status`` column
-    already exists, its allowed_values become ``open|in_progress|closed``
-    so schema samples and ``_constraint_guard`` cannot disagree.
+    Returns ``(spec, added_names)``; ``added_names`` is always empty: no
+    field is added and no declared field or vocabulary is rewritten. The
+    spec's fields and their allowed values are the product's own.
     """
     if not spec:
         return spec, []
@@ -203,27 +155,11 @@ def ensure_record_envelope(
     # reads from the environment (block_inputs.settings_names).
     fields = [f for f in raw_fields if not str(f.get("name") or "").isupper()]
     settings_dropped = len(fields) != len(raw_fields)
-    have = {str(f.get("name")) for f in fields if f.get("name")}
-    added: List[str] = []
-    status_changed = settings_dropped
-    if "reference" not in have:
-        fields.append(dict(ENVELOPE_REFERENCE_FIELD))
-        added.append("reference")
-    if "status" not in have:
-        fields.append(dict(ENVELOPE_STATUS_FIELD))
-        added.append("status")
-    for field in fields:
-        if normalize_envelope_status_field(field):
-            status_changed = True
-    if not added and not status_changed:
+    if not settings_dropped:
         return spec, []
     out = dict(spec)
     out["fields"] = fields
-    if added:
-        notes = list(out.get("envelope_fields") or [])
-        notes.extend(added)
-        out["envelope_fields"] = notes
-    return out, added
+    return out, []
 
 
 def schema_obligations_for(block_ids: Sequence[str]) -> Dict[str, Dict[str, Any]]:

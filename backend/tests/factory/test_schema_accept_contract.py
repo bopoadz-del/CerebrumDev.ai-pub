@@ -12,6 +12,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from app.factory.build.brief_compiler import compile_brief
 from app.factory.build.brief_lint import lint_brief
 from app.factory.build.schema_accept import (
@@ -19,7 +21,6 @@ from app.factory.build.schema_accept import (
     DATETIME_SAMPLE,
     DATE_SAMPLE,
     EMAIL_SAMPLE,
-    ENVELOPE_ACCEPT_SAMPLE,
     ENVELOPE_STATUS_SAMPLE,
     GENERIC_STR_SAMPLE,
     SCHEMA_ACCEPT_GATE,
@@ -117,18 +118,30 @@ def test_probe_sample_rules_match_writer_behaviour_literals():
         assert probe_sample_value(name) == GENERIC_STR_SAMPLE, name
 
 
-def test_envelope_accept_sample_is_what_the_gate_will_post():
-    payload = probe_sample_payload(
-        [
-            {"name": "reference", "type": "str"},
-            {
-                "name": "status",
-                "type": "str",
-                "allowed_values": ["open", "in_progress", "closed"],
-            },
-        ]
-    )
-    assert payload == ENVELOPE_ACCEPT_SAMPLE
+@pytest.mark.parametrize(
+    "fields, expected",
+    [
+        (
+            [
+                {"name": "reference", "type": "str"},
+                {"name": "status", "type": "str",
+                 "allowed_values": ["open", "in_progress", "closed"]},
+            ],
+            {"reference": GENERIC_STR_SAMPLE, "status": "open"},
+        ),
+        (
+            [
+                {"name": "state", "type": "str",
+                 "allowed_values": ["held", "released"]},
+            ],
+            {"state": "held"},
+        ),
+    ],
+)
+def test_the_gate_posts_only_what_the_spec_declares(fields, expected):
+    # The probe payload is the spec's own fields and its own first declared
+    # value; no envelope field is added and no vocabulary is substituted.
+    assert probe_sample_payload(fields) == expected
 
 
 def test_vetcare_compiled_brief_grounds_schema_accept():

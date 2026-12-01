@@ -42,23 +42,8 @@ DATE_SAMPLE = "2026-09-03"
 TIME_SAMPLE = "10:00:00"
 EMAIL_SAMPLE = "guest@example.com"  # the one builder's declared-email sample
 
-#: Minimum envelope every capability carries after ``ensure_record_envelope``.
-ENVELOPE_ACCEPT_SAMPLE: Dict[str, Any] = {
-    "reference": GENERIC_STR_SAMPLE,
-    "status": ENVELOPE_STATUS_SAMPLE,
-}
-
-
 def schema_accept_rules_text() -> str:
     """BUILD cut: what the WRITER gate will POST and what accept means."""
-    vocab = " | ".join(ENVELOPE_STATUS_VALUES)
-    sample_json = (
-        '{"reference": "'
-        + GENERIC_STR_SAMPLE
-        + '", "status": "'
-        + ENVELOPE_STATUS_SAMPLE
-        + '"}'
-    )
     return "\n".join(
         [
             f"WRITER gate {SCHEMA_ACCEPT_GATE} (baseline, before PRODUCT):",
@@ -75,8 +60,7 @@ def schema_accept_rules_text() -> str:
             "",
             "Sampling rules (must match writer_behaviour probe _value) -- read",
             "from what the field DECLARES, never from its name:",
-            "- CONSTRAINTS.allowed_values[0] when declared (the envelope status",
-            f"  declares {vocab}, so it samples as {ENVELOPE_STATUS_SAMPLE})",
+            "- CONSTRAINTS.allowed_values[0] when declared",
             f"- type datetime / format datetime|timestamp|iso8601 → {DATETIME_SAMPLE}",
             f"- type date / format date → {DATE_SAMPLE}",
             f"- type time / format time → {TIME_SAMPLE}",
@@ -84,10 +68,6 @@ def schema_accept_rules_text() -> str:
             "- int/float → min if set else 1 (min=0 samples as 0 in the probe)",
             "- bool → false",
             f"- otherwise the word {GENERIC_STR_SAMPLE}",
-            "",
-            "Every capability's model already carries this envelope; the gate",
-            "POSTs it plus samples for any extra FIELDS you declare:",
-            sample_json,
         ]
     )
 

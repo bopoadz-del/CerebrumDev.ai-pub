@@ -197,9 +197,10 @@ def test_coder_keeps_datetime_fields_as_iso_text(monkeypatch):
     assert by_name["scheduled_time"]["format"] == "datetime"
     assert by_name["duration_minutes"]["type"] == "int"
     assert by_name["service_type"]["type"] == "str"
-    # Live sess_66a387b: LLM veterinary-care specs omitted the factory envelope.
-    assert "reference" in by_name
-    assert by_name["reference"]["required"] is True
+    # Corrects #308/#312: the coder's spec is not given fields it did not
+    # declare, and its declared status gets no Factory vocabulary.
+    assert "reference" not in by_name
+    assert "allowed_values" not in by_name["status"]
 
 
 def test_reserved_keyword_field_names_render_and_round_trip():
@@ -272,7 +273,7 @@ def test_generate_model_spec_sanitizes_keyword_and_illegal_names(monkeypatch):
     assert "class_" in names
     assert "pet_name" in names
     assert "status" in names
-    assert "reference" in names
+    assert "reference" not in names
     src = _render_models({"secure_multi_user_dashboard": spec})
     exec(compile(src, "<models>", "exec"), {})
 
@@ -352,37 +353,63 @@ def test_the_route_prompt_forbids_inventing_constraints():
 # -- end to end, keyless ---------------------------------------------------
 
 
-def test_a_constrained_build_passes_its_own_route_test(tmp_path, stub_coder):
+def _declare_status(monkeypatch, vocab):
+    """The stub coder's spec declares its OWN status vocabulary (the Factory
+    no longer adds one: Corrects #308/#312)."""
+    import app.factory.coder as coder
+
+    base = coder.generate_from_compiled_brief
+
+    def oneshot(**kwargs):
+        out = base(**kwargs)
+        for spec in out["specs"].values():
+            spec["fields"] = list(spec["fields"]) + [
+                {"name": "status", "type": "str", "required": True,
+                 "allowed_values": list(vocab)},
+            ]
+        return out
+
+    monkeypatch.setattr("app.factory.coder.generate_from_compiled_brief", oneshot)
+
+
+@pytest.mark.parametrize(
+    "vocab", [["held", "released", "refunded"], ["draft", "filed"]]
+)
+def test_a_constrained_build_passes_its_own_route_test(tmp_path, stub_coder, monkeypatch, vocab):
     """The regression, end to end: the five-capability blueprint that failed.
 
     0.5: the deterministic path refuses (writer_no_output), so the build runs
     a stubbed coding agent; models, routes and tests stay deterministic, which
     is what keeps the constraint assertions meaningful in CI with no key.
+    The vocabulary is the one the spec declares, carried through unchanged.
     """
+    _declare_status(monkeypatch, vocab)
     out = tmp_path / "build"
     outcome = RoleRunner(load_blueprint(FIELD_OPS), out, brief='{"ask": "Count the items on hand.", "documents": {"file_types": [], "uploads": false}}').run()
 
     assert outcome.ok, outcome.to_dict()
     models = (out / "app" / "models.py").read_text(encoding="utf-8")
     assert "CONSTRAINTS = {" in models
-    assert "'allowed_values': ['open', 'in_progress', 'closed']" in models
+    assert f"'allowed_values': {vocab!r}" in models
+    assert "in_progress" not in models
 
     routes = (out / "app" / "routes.py").read_text(encoding="utf-8")
     assert "must be one of" in routes, "the route must enforce the vocabulary"
 
     tests = (out / "tests" / "test_routes.py").read_text(encoding="utf-8")
-    assert "'status': 'open'" in tests, "the payload must use a declared value"
+    assert f"'status': {vocab[0]!r}" in tests, "the payload must use a declared value"
     assert "'sample'" not in tests.split("status")[1][:80]
 
 
 def test_the_route_actually_rejects_a_value_outside_the_vocabulary(
-    tmp_path, stub_coder
+    tmp_path, stub_coder, monkeypatch
 ):
     """The constraint must be real, not decorative.
 
     Without this, a route that ignored CONSTRAINTS entirely would pass every
     other test here -- the payload is valid, so nothing would notice.
     """
+    _declare_status(monkeypatch, ["held", "released"])
     out = tmp_path / "build"
     assert RoleRunner(load_blueprint(FIELD_OPS), out, brief='{"ask": "Count the items on hand.", "documents": {"file_types": [], "uploads": false}}').run().ok
 

@@ -29,7 +29,6 @@ from app.factory.build.authorship import (
     full_pilot_authorship_rules_text,
     n_required_capabilities_from,
 )
-from app.factory.build.block_obligations import ENVELOPE_STATUS_VALUES
 from app.factory.build.brief_gates import PRODUCT_GATE_CHECK, SUITE_CHECK
 from app.factory.build.persist_accept import (
     FACTORY_GROUNDED_PERSIST_SOURCE,
@@ -391,7 +390,6 @@ def synthesize_domain_pack(blueprint: Any, plan: Any) -> Dict[str, Any]:
             str(row["address"]) for row in definition_index() if row.get("address")
         ],
         "domain_rules": [
-            f"status vocabulary is schema-enforced: {', '.join(ENVELOPE_STATUS_VALUES)}",
             "reserved-keyword fields are refused",
         ],
         "high_impact_actions": ["create", "update", "delete"],
@@ -406,7 +404,6 @@ def synthesize_domain_pack(blueprint: Any, plan: Any) -> Dict[str, Any]:
             "product boots",
             "own gates green",
             "one-record round-trip per capability",
-            "envelope vocab open|in_progress|closed enforced by schema, not prose",
         ] if cap_ids else [],
     }
     return {k: v for k, v in pack.items() if v}
@@ -675,7 +672,6 @@ def render_slot_bodies(
         "block-specific keys (topic, sql/table, file paths, team_id, channel, steps) "
         "from the caller.",
         "Declare vocabularies on the spec (schema), not in prose.",
-        f"Envelope status vocabulary (schema-enforced): {' | '.join(ENVELOPE_STATUS_VALUES)}.",
         "",
         schema_accept_rules_text(),
         "",
@@ -838,7 +834,6 @@ def render_slot_bodies(
             capability_ids=event_bus_workflow_capability_ids(inventory)
         ),
         "- the domain pack's domain_acceptance_conditions hold  [check:domain_acceptance]",
-        f"- envelope vocab {', '.join(ENVELOPE_STATUS_VALUES)} enforced by schema, not prose  [check:envelope_schema]",
         *ladder_lines,
         *([full_pilot_authorship_acceptance_line(n_required)] if thin_binds else []),
         writer_phase_slot_bodies()["ACCEPTANCE"],

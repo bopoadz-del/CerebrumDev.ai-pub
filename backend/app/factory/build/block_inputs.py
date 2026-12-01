@@ -43,11 +43,6 @@ import re
 import tempfile
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
-from app.factory.build.block_obligations import (
-    ENVELOPE_STATUS_VALUES,
-    is_envelope_status_field,
-    is_envelope_status_vocab,
-)
 from app.factory.build.reuse_accept import default_block_action
 from app.factory.store_kits import (
     DOCUMENT_EXTRACTION,
@@ -930,16 +925,10 @@ def _usable_align_name(name: Optional[str]) -> Optional[str]:
 
 
 def _assign_allowed_values(slot: Dict[str, Any], values: Sequence[str]) -> None:
-    """Copy mined vocab onto a contract. Envelope status wins over LLM lists."""
+    """Copy mined vocab onto a contract."""
     incoming = list(values)
     if not incoming:
         return
-    current = slot.get("allowed_values")
-    if is_envelope_status_field(slot.get("name")):
-        if is_envelope_status_vocab(current) and not is_envelope_status_vocab(incoming):
-            return
-        if is_envelope_status_vocab(incoming):
-            incoming = list(ENVELOPE_STATUS_VALUES)
     slot["allowed_values"] = incoming
     slot.setdefault("type", "str")
 
@@ -985,21 +974,10 @@ def _merge_field_contract(
         field["type"] = ctype
         changed = True
     allowed = contract.get("allowed_values")
-    # Handler/route-mined vocab is the runtime guard. Live sess_5dfb4a3
-    # and sess_1fd1d54c: appointment_scheduling LLM spec said
-    # scheduled/completed (or bare str → sample="sample") while the
-    # route ``_constraint_guard`` / coder handler enforced the factory
-    # envelope ``open, in_progress, closed``. Envelope status already on
-    # the field must not be overwritten by a later LLM list.
+    # Handler/route-mined vocab is the runtime guard.
     if allowed and list(field.get("allowed_values") or []) != list(allowed):
-        current = field.get("allowed_values")
-        fname = str(field.get("name") or "")
-        if is_envelope_status_field(fname) and is_envelope_status_vocab(current):
-            if not is_envelope_status_vocab(allowed):
-                allowed = None
-        if allowed:
-            field["allowed_values"] = list(allowed)
-            changed = True
+        field["allowed_values"] = list(allowed)
+        changed = True
     if contract.get("approval") is True and not field.get("approval"):
         # F4: the approval marker rides the same channel as the vocabulary.
         field["approval"] = True
