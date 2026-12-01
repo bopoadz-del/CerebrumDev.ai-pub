@@ -851,8 +851,10 @@ def test_authorship_floor_reads_a_recorded_count_when_no_ids_are_stated(tmp_path
         {"coder_receipt.json": {"capabilities": []}},
         {"coder_receipt.json": {"capabilities": ["", "  "], "n_required": 0}},
         {"coder_receipt.json": {"capabilities": "cap_a", "n_required": "many"}},
+        {"build_provenance.json": {"n_required": -3}},
+        {"build_provenance.json": {"n_required": "0"}},
     ],
-    ids=["no-record", "empty-list", "blank-ids-zero", "wrong-types"],
+    ids=["no-record", "empty-list", "blank-ids-zero", "wrong-types", "negative", "zero-text"],
 )
 @pytest.mark.parametrize("stamped", [0, 7])
 def test_authorship_floor_counts_nothing_when_the_build_states_no_capabilities(
