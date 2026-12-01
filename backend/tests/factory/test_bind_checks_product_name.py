@@ -1,5 +1,4 @@
-"""The bind step checks the product's name as the blueprint gives it, and the
-writer is told every UI check before its first round.
+"""The bind step checks the product's name as the blueprint gives it.
 
 - The step's target is the blueprint's product name, never its id: a page
   that shows only the id does not pass it (the browser half of that runs in
@@ -7,9 +6,6 @@ writer is told every UI check before its first round.
 - A blueprint with no name has no bind step. The plan says so on the step's
   not-applicable row, and GRADE.md shows why.
 - Every not-applicable row carries why.
-- The writer's prompt carries each planned step with the sentence it is
-  graded by, and the steps not planned with why, from the same plan the
-  grader runs.
 
 Every product id, name and capability below is invented.
 """
@@ -20,7 +16,6 @@ import pytest
 
 import app.factory.build.product_grader.grade_md as grade_md
 import app.factory.build.product_grader.ui_grader as ug
-from app.factory.build.writer_prompt import render_writer_prompt
 
 BPS = [
     {"product_id": "quillon-desk", "product_name": "Quillon Desk", "summary": "parcel files",
@@ -155,74 +150,3 @@ def test_the_card_names_the_bind_step_for_what_it_checks(step, words):
 def test_grade_md_shows_why_a_step_is_not_applicable(rows, want):
     grade = {"product_id": "p", "layer1": {"functions": {}, "ui": {"steps": [], "not_applicable": rows}}, "layer2": {}}
     assert want in grade_md.render_md(grade).splitlines()
-
-
-# --- what the writer is told -----------------------------------------------
-
-@pytest.mark.parametrize("bp, brief", [(BPS[0], NO_DOCS), (BPS[1], PDF_ONLY)])
-def test_the_writer_is_told_every_planned_step_and_its_sentence(bp, brief):
-    text = ug.plan_for_writer(bp, brief)
-    plan = ug.ui_plan(bp, brief)
-    assert plan
-    for step in plan:
-        assert f"- {step.name}: {ug.expectation(step)}" in text.splitlines()
-    for row in ug.parse_report({"suites": []}, bp, brief).not_applicable:
-        assert f"- {row['name']}: not planned: {row['why']}" in text.splitlines()
-
-
-@pytest.mark.parametrize("bp", BPS)
-def test_the_writer_is_told_when_no_name_means_no_bind_step(bp):
-    text = ug.plan_for_writer(_unnamed(bp, ""), NO_DOCS)
-    assert f"- {ug.BIND_STEP}: not planned: {ug.NO_PRODUCT_NAME}" in text.splitlines()
-    assert not [ln for ln in text.splitlines() if ln.startswith(f"- {ug.BIND_STEP}: the first page")]
-
-
-@pytest.mark.parametrize("brief", ["not a brief at all", 42])
-def test_an_unreadable_brief_tells_the_writer_no_checks(brief):
-    assert ug.plan_for_writer(BPS[0], brief) == ""
-
-
-class _Bp:
-    def __init__(self, data):
-        self.__dict__.update(data)
-
-
-@pytest.mark.parametrize("bp", BPS)
-def test_the_prompt_carries_the_plan_from_the_first_round(bp):
-    section = ug.plan_for_writer(bp, NO_DOCS)
-    prompt = render_writer_prompt(_Bp(bp), brief="b", ui_checks=section)
-    assert section and section in prompt
-    assert render_writer_prompt(_Bp(bp), brief="b").count(ug.WRITER_PLAN_HEAD) == 0
-
-
-@pytest.mark.parametrize("bp", BPS)
-def test_the_writer_dispatch_renders_the_plan_into_its_prompt(tmp_path, monkeypatch, bp):
-    """The public path: the writer handler, before any round, hands the
-    worker a prompt that already carries the plan the grader will run."""
-    import json
-
-    from app.factory.build.authority import BuildRole
-    from app.factory.build.roles import RoleContext
-    from app.factory.build.roles_handlers import _run_writer_via_codewhale_worker
-    from app.factory.build.workspace import RoleWorkspace
-    from tests.factory.test_codewhale_writer_dispatch import _plant_authored_handler, _receipt
-
-    seen = {}
-
-    def fake_run(prompt, dest, **kwargs):
-        seen["prompt"] = prompt
-        return _receipt(tools=[{"tool": "write", "path": "app/actions/cap.py"}])
-
-    monkeypatch.setattr("app.factory.build.codewhale_worker.run_worker_job", fake_run)
-    _plant_authored_handler(tmp_path / "build")
-    ctx = RoleContext(
-        role=BuildRole.WRITER,
-        workspace=RoleWorkspace(BuildRole.WRITER, tmp_path / "build"),
-        blueprint=_Bp(bp),
-        plan=None,
-        state={"brief": json.dumps(NO_DOCS)},
-    )
-    _run_writer_via_codewhale_worker(ctx)
-    want = ug.plan_for_writer(bp, ug.brief_for_steps(bp, supplied=json.dumps(NO_DOCS)))
-    assert want and want in seen["prompt"]
-    assert f"- {ug.BIND_STEP}: the first page shows the product name '{bp['product_name']}'" in seen["prompt"]

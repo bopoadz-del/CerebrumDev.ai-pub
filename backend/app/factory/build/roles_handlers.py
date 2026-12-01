@@ -4053,19 +4053,11 @@ def _run_writer_via_codewhale_worker(ctx: RoleContext) -> RoleResult:
             pass_label=_cont.pass_label(ctx.state),
             failing=_cont.failing_tests(Path(dest)),
         )
-    # The UI plan the grader will run, from the same brief it reads: the
-    # writer is told every check it is graded on before its first round.
-    from app.factory.build.product_grader import ui_grader as _ui_plan
-
-    ui_checks = _ui_plan.plan_for_writer(
-        ctx.blueprint, _ui_plan.brief_for_steps(ctx.blueprint, supplied=str(ctx.state.get("brief") or ""))
-    )
     prompt = render_writer_prompt(
         ctx.blueprint,
         brief=brief,
         resume=resumed,
         done_section=done_section,
-        ui_checks=ui_checks,
         # The work list a rework round was handed (grader / gate findings):
         # rendered as REWORK FINDINGS so the agent patches in place and fixes
         # only these instead of re-authoring the whole product (v16).

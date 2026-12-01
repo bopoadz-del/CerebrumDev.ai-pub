@@ -599,26 +599,6 @@ def failure_texts(report: Mapping[str, Any], secret: str = "") -> Dict[str, str]
     return seen
 
 
-#: The head of the writer's UI CHECKS section.
-WRITER_PLAN_HEAD = "UI CHECKS -- after your pass the grader opens the product in a real browser"
-
-
-def plan_for_writer(blueprint: Mapping[str, Any], brief: Any = _UNSET) -> str:
-    """The UI plan the grader will run, in words, for the writer's prompt:
-    each planned step with the sentence it is graded by, then each step not
-    planned with why. Empty when the brief cannot be read (no step runs)."""
-    run, skip, block = _split_plan(_as_mapping(blueprint), brief)
-    if block or not (run or skip):
-        return ""
-    lines = [
-        WRITER_PLAN_HEAD,
-        "and runs these steps, each graded exactly as written here:",
-    ]
-    lines += [f"- {step.name}: {expectation(step)}" for step in run]
-    lines += [f"- {row['name']}: not planned: {row['why']}" for row in map(_not_applicable_row, skip)]
-    return "\n".join(lines) + "\n\n"
-
-
 def step_evidence(row: Mapping[str, Any]) -> str:
     """A failed step row's evidence for the writer: what it expected and
     what the run saw. Empty when the row carries neither."""
