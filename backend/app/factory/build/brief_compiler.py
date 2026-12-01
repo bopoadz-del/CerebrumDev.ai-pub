@@ -404,7 +404,6 @@ def synthesize_domain_pack(blueprint: Any, plan: Any) -> Dict[str, Any]:
             "product boots",
             "own gates green",
             "one-record round-trip per capability",
-            "envelope vocab open|in_progress|closed enforced by schema, not prose",
         ] if cap_ids else [],
     }
     return {k: v for k, v in pack.items() if v}
