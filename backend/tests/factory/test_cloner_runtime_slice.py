@@ -121,6 +121,31 @@ def _clone(tmp_path: Path, store: Path, block_ids=("greeting",)):
     return ws, run_cloner(ctx)
 
 
+def test_the_cloner_leaves_no_bytecode_caches_in_vendor(tmp_path):
+    """Importing the vendored blocks compiles them in place, and the Store
+    checkout itself may carry caches. Either way the delivered workspace must
+    hold the tree the CLONER wrote: a re-entered build's integrity gate reads
+    vendor/blocks/ and a cache directory is not a block."""
+    store = _faux_store(tmp_path)
+    # The Store checkout carries a cache the copy would otherwise vendor.
+    stale = store / "block_registry" / "greeting" / "__pycache__"
+    stale.mkdir()
+    (stale / "block.cpython-311.pyc").write_bytes(b"\x00stale")
+
+    ws, result = _clone(tmp_path, store)
+    assert result.ok, result.detail
+
+    vendor = ws.destination / "vendor"
+    leftovers = [
+        p
+        for p in vendor.rglob("*")
+        if "__pycache__" in p.parts or p.suffix in (".pyc", ".pyo")
+    ]
+    assert leftovers == [], leftovers
+    # The block's own source survived the sweep.
+    assert (vendor / "blocks" / "greeting" / "block.py").is_file()
+
+
 def test_a_real_store_shim_imports_offline_after_cloning(tmp_path):
     """The exact failure of the first real build: the shim's ``from app.blocks``
     must resolve inside the delivered workspace, with no Store checkout and no

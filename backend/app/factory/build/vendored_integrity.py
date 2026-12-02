@@ -25,7 +25,11 @@ that it happened. It is deliberately narrow:
   Store's older manifests predate the field and failing them would gate on
   the Store's release history rather than on this build;
 * a block vendored with no record at all fails exactly like one that failed
-  the check, so skipping verification cannot pass quietly;
+  the check, so skipping verification cannot pass quietly. What counts as
+  vendored is a directory carrying a ``block.json`` manifest: anything else
+  under ``vendor/blocks/`` -- bytecode caches an earlier run's imports left
+  behind, tool caches -- is an environment artifact, not a block, and is
+  not the gate's business;
 * a **missing** file named in digests always fails: absence is unambiguous
   and environment-independent;
 * a **hash mismatch** is recorded, not fatal, unless
@@ -63,6 +67,42 @@ GATE_NAME = "vendored_integrity"
 
 #: Key under each blocks.lock.json entry holding the clone-time verdict.
 LOCK_KEY = "integrity"
+
+#: The directory the Python toolchain writes bytecode caches into, at any
+#: depth of any tree it imports. A language mechanism, not a name this
+#: module invented.
+BYTECODE_CACHE_DIRNAME = "__pycache__"
+
+#: Bytecode file suffixes, for caches written beside their source (the
+#: pre-PEP-3147 layout) rather than under a cache directory.
+BYTECODE_SUFFIXES = (".pyc", ".pyo")
+
+
+def remove_bytecode_caches(root: Path) -> List[str]:
+    """Delete every bytecode cache under ``root``; return the removed paths.
+
+    Importing the vendored blocks compiles them in place, so a workspace
+    that has run once carries ``__pycache__`` directories under
+    ``vendor/blocks/``. They are environment artifacts: they are in no
+    lockfile, no manifest digests them, and a re-entered build must find the
+    tree the CLONER wrote, not the tree the interpreter left behind.
+    """
+    import shutil
+
+    root = Path(root)
+    removed: List[str] = []
+    if not root.is_dir():
+        return removed
+    for cache_dir in sorted(root.rglob(BYTECODE_CACHE_DIRNAME)):
+        if cache_dir.is_dir():
+            shutil.rmtree(cache_dir, ignore_errors=True)
+            removed.append(str(cache_dir.relative_to(root)))
+    for suffix in BYTECODE_SUFFIXES:
+        for cache_file in sorted(root.rglob(f"*{suffix}")):
+            if cache_file.is_file():
+                cache_file.unlink()
+                removed.append(str(cache_file.relative_to(root)))
+    return removed
 
 #: Env flag promoting a recorded hash mismatch to a build failure.
 STRICT_ENV = "FACTORY_STRICT_BLOCK_DIGESTS"
@@ -309,8 +349,14 @@ def gate_vendored_integrity(ctx: "GateContext") -> "GateResult":
     sig_verified = 0
 
     for block_dir in sorted(p for p in vendor.iterdir() if p.is_dir()):
-        checked += 1
         record = (entries.get(block_dir.name) or {}).get(LOCK_KEY)
+        if not isinstance(record, dict) and not (block_dir / "block.json").is_file():
+            # Not a block: a block directory is one carrying a manifest or a
+            # clone-time record. Bytecode caches and other environment
+            # artifacts (an earlier run's imports compile the vendored tree
+            # in place) carry neither and are skipped, not failed.
+            continue
+        checked += 1
         if not isinstance(record, dict):
             unrecorded.append(block_dir.name)
             continue

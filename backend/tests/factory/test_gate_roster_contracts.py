@@ -135,6 +135,7 @@ def test_integrity_gate_fails_a_block_vendored_with_no_record(tmp_path):
     d = tmp_path / "vendor" / "blocks" / "ghost"
     d.mkdir(parents=True)
     (d / "block.py").write_text("def run(**kw):\n    return {}\n", encoding="utf-8")
+    (d / "block.json").write_text(json.dumps({"id": "ghost"}), encoding="utf-8")
     (tmp_path / "blocks.lock.json").write_text(
         json.dumps({"blocks": {}}), encoding="utf-8"
     )
@@ -144,6 +145,49 @@ def test_integrity_gate_fails_a_block_vendored_with_no_record(tmp_path):
     assert any(
         "no clone-time integrity record" in f for f in result.findings
     ), result.findings
+
+
+def test_integrity_gate_ignores_directories_that_are_not_blocks(tmp_path):
+    """Importing the vendored tree compiles it in place; a re-entered build
+    finds cache directories under vendor/blocks/ that are in no lockfile.
+    A directory with no manifest and no record is an environment artifact,
+    not a block, whatever it is named -- and the gate must not fail on it."""
+    _block(tmp_path, "alpha", "def run(**kw):\n    return {}\n")
+    for name in ("__pycache__", "tool-cache"):
+        cache = tmp_path / "vendor" / "blocks" / name
+        cache.mkdir(parents=True)
+        (cache / "block.cpython-311.pyc").write_bytes(b"\x00compiled")
+
+    result = gate_vendored_integrity(_ctx(tmp_path, BuildRole.CLONER))
+    assert result.ok is True, result.findings
+    assert result.payload["blocks_checked"] == 1
+
+
+def test_remove_bytecode_caches_clears_caches_and_keeps_source(tmp_path):
+    from app.factory.build.vendored_integrity import remove_bytecode_caches
+
+    root = tmp_path / "vendor"
+    keep = root / "blocks" / "alpha" / "block.py"
+    keep.parent.mkdir(parents=True)
+    keep.write_text("def run(**kw):\n    return {}\n", encoding="utf-8")
+    cache_dir = root / "blocks" / "alpha" / "__pycache__"
+    cache_dir.mkdir()
+    (cache_dir / "block.cpython-311.pyc").write_bytes(b"\x00a")
+    nested = root / "blocks" / "beta" / "deep" / "__pycache__"
+    nested.mkdir(parents=True)
+    (nested / "mod.cpython-311.pyc").write_bytes(b"\x00b")
+    (root / "blocks" / "beta" / "stray.pyc").write_bytes(b"\x00c")
+    (root / "blocks" / "beta" / "stray.pyo").write_bytes(b"\x00d")
+
+    removed = remove_bytecode_caches(root)
+
+    assert keep.is_file()
+    assert not cache_dir.exists() and not nested.exists()
+    assert not (root / "blocks" / "beta" / "stray.pyc").exists()
+    assert not (root / "blocks" / "beta" / "stray.pyo").exists()
+    assert len(removed) == 4
+    assert remove_bytecode_caches(root) == []
+    assert remove_bytecode_caches(tmp_path / "absent") == []
 
 
 def test_integrity_gate_reports_rather_than_fails_a_block_with_no_digests(tmp_path):
