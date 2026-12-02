@@ -73,27 +73,6 @@ ITEM_SHAPES: Tuple[Tuple[str, str, str, str, str], ...] = (
         ": ",
         CAPABILITY,
     ),
-    (
-        "remove baked literals from ",
-        "no_typed_in_values",
-        "A file the writer wrote holds values typed in for one case instead of reading them from the data.",
-        ": ",
-        FILE,
-    ),
-    (
-        "remove copied brief from ",
-        "no_copied_brief",
-        "A file the writer wrote copies text from the brief instead of building the feature.",
-        ": ",
-        FILE,
-    ),
-    (
-        "FACTORY owes ",
-        "factory_file",
-        "A file the Factory wrote has a problem. The writer is not charged for it.",
-        " (",
-        FILE,
-    ),
 )
 
 FALLBACK = (

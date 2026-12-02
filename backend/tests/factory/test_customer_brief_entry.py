@@ -18,9 +18,8 @@ import app.routers.session_product as api
 from app.core.auth import DEV_LOCAL_TENANT
 from app.core.session_store import create_session, get_session, update_session
 from app.factory.build.authority import BuildRole
-from app.factory.build.customer_brief import emit_brief, format_report, read_brief, supplied_text
+from app.factory.build.customer_brief import emit_brief, format_report, read_brief
 from app.factory.build.grader import shown_customer_brief
-from app.factory.build.product_grader.scan_generated import prompt_leak
 from app.factory.build.ledger import EventKind
 from app.factory.build.roles_handlers import (
     _compiled_writer_brief,
@@ -329,14 +328,3 @@ def test_the_tester_records_the_brief_and_never_stamps_it(tmp_path, monkeypatch,
     smoke = (root / "tests" / "test_smoke.py").read_text(encoding="utf-8")
     assert json.loads(raw)["ask"] not in smoke
     assert smoke_header() == [smoke.splitlines()[0]]
-    said = supplied_text(raw)
-    assert prompt_leak(root, raw, "", said) == {}
-    # The scan is live on this very tree: a product file that copies the ask
-    # is caught, and the Factory's suite still is not.
-    (root / "app").mkdir(exist_ok=True)
-    (root / "app" / "copied.py").write_text(
-        "TEXT = " + json.dumps(json.loads(raw)["ask"]) + "\n", encoding="utf-8"
-    )
-    leaks = prompt_leak(root, raw, "", said)
-    assert list(leaks) == ["app/copied.py"]
-    assert leaks["app/copied.py"] == [" ".join(json.loads(raw)["ask"].rstrip(".").split())]

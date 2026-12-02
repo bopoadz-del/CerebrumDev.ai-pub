@@ -12,7 +12,7 @@ import importlib.util
 import json
 import subprocess
 import sys
-from datetime import date
+from datetime import date, timedelta
 from importlib import metadata
 from pathlib import Path
 
@@ -127,13 +127,13 @@ def test_registry_lists_exactly_chromadb_adjudications():
     # fastembed 0.9.1 relaxes the transitive constraint to pillow<14, so
     # pillow==13.0.0 ships and clears the 37 image-codec CVEs on merit. Its
     # fix-on-merit is guarded by the probe-determinism test, not an adjudication.
-    # picomatch (2026-11-17) is the one dated, expiring npm row; its twin is
-    # the picomatch section below.
+    # The picomatch row (2026-11-17) was removed on 2026-12-02: its advisory was
+    # withdrawn at the source (note 2026-12-02-picomatch-withdrawn.md).
     rows = json.loads(REGISTRY.read_text(encoding="utf-8"))["adjudications"]
     by_pkg: dict[str, list] = {}
     for r in rows:
         by_pkg.setdefault(r["package"], []).append(r)
-    assert set(by_pkg) == {"chromadb", "picomatch"}, sorted(by_pkg)
+    assert set(by_pkg) == {"chromadb"}, sorted(by_pkg)
     assert "pillow" not in by_pkg, "pillow must be fixed on merit, not adjudicated"
 
     assert sorted(r["id"] for r in by_pkg["chromadb"]) == [
@@ -421,102 +421,11 @@ def test_npm_lockfile_clears_the_three_dev_advisories():
     assert Version(browsers) >= Version("4.28.7")
 
 
-# -- picomatch GHSA-fc5q-39xc-vjpf (2026-11-17): dev tooling, 14-day expiry --
 
-PICOMATCH_ID = "GHSA-fc5q-39xc-vjpf"
-PICOMATCH_NOTE = (
-    REPO_ROOT
-    / "docs"
-    / "security"
-    / "dependency-adjudications"
-    / "2026-11-17-picomatch.md"
-)
+
+# -- dated, expiring npm rows: each test builds its own row, note and repo --
+
 FRONTEND_PROD_DOCKERFILE = REPO_ROOT / "frontend" / "Dockerfile.prod"
-
-
-def _picomatch_row() -> dict:
-    rows = json.loads(REGISTRY.read_text(encoding="utf-8"))["adjudications"]
-    hits = [r for r in rows if r["package"] == "picomatch"]
-    assert len(hits) == 1, hits
-    return hits[0]
-
-
-def _lock_packages() -> dict:
-    return json.loads(FRONTEND_LOCK.read_text(encoding="utf-8"))["packages"]
-
-
-def _resolve(packages: dict, parent: str, name: str) -> str | None:
-    """Node's lookup: nested node_modules first, then each ancestor."""
-    base = parent
-    while True:
-        key = f"{base}/node_modules/{name}" if base else f"node_modules/{name}"
-        if key in packages:
-            return key
-        if not base:
-            return None
-        cut = base.rfind("/node_modules/")
-        base = base[:cut] if cut >= 0 else ""
-
-
-def _within_fourteen_days(granted: str, expires: str) -> bool:
-    return 0 < (date.fromisoformat(expires) - date.fromisoformat(granted)).days <= 14
-
-
-@pytest.mark.parametrize(
-    "expires, within",
-    [
-        (None, True),  # the registry row as committed
-        ("2026-12-01", True),  # day 14: the last day the limit allows
-        ("2026-12-02", False),  # day 15: one past the limit
-        ("2026-11-17", False),  # day 0: an expiry on the grant day is no window
-    ],
-)
-def test_picomatch_row_expires_within_fourteen_days_and_is_not_open_ended(expires, within):
-    row = _picomatch_row()
-    assert row["id"] == PICOMATCH_ID
-    assert row["date"] == "2026-11-17"
-    assert _within_fourteen_days(row["date"], expires or row["expires"]) == within
-    assert row["decision"] not in ("suppress", "accept_until_fix")
-    text = PICOMATCH_NOTE.read_text(encoding="utf-8")
-    assert f"## {PICOMATCH_ID}" in text
-    assert row["expires"] in text
-    assert "first_patched_version: null" in text
-
-
-def test_every_locked_picomatch_is_dev_only_and_inside_the_advisory_range():
-    """A row for a copy that is no longer vulnerable is a stale row: delete it."""
-    packages = _lock_packages()
-    copies = {k: v for k, v in packages.items() if k.endswith("node_modules/picomatch")}
-    assert copies, "picomatch left the lockfile: delete the adjudication row"
-    for key, info in copies.items():
-        assert info.get("dev") is True, f"{key} is not dev-only"
-        assert Version(info["version"]) <= Version("4.0.7"), (
-            f"{key} is {info['version']}: outside the advisory range, delete the row"
-        )
-
-
-def test_runtime_dependencies_never_reach_picomatch():
-    packages = _lock_packages()
-    root = packages[""]
-    seen: set[str] = set()
-    stack: list[str] = []
-    for name in root.get("dependencies") or {}:
-        key = _resolve(packages, "", name)
-        assert key, name
-        stack.append(key)
-    while stack:
-        key = stack.pop()
-        if key in seen:
-            continue
-        seen.add(key)
-        info = packages[key]
-        for name in {**(info.get("dependencies") or {}), **(info.get("peerDependencies") or {})}:
-            child = _resolve(packages, key, name)
-            if child is not None:
-                stack.append(child)
-    assert seen, "no runtime dependency resolved"
-    assert not [k for k in seen if k.endswith("node_modules/picomatch")]
-
 
 PROD_RUNTIME_COPIES = [
     "/app/dist",
@@ -566,64 +475,131 @@ def test_prod_image_runtime_stage_installs_no_node_modules(dockerfile, clean):
     assert _runtime_stage_ships_only_built_files(text) == clean
 
 
-def _picomatch_npm_json(shape: str) -> dict:
-    advisory = {
-        "name": "picomatch",
-        "url": f"https://github.com/advisories/{PICOMATCH_ID}",
-        "range": "<=4.0.7",
-    }
+_NOTE_REL = "docs/security/dependency-adjudications/dated-npm-row.md"
+
+
+def _npm_repo(tmp_path: Path, vid: str, pkg: str, expires: str | None) -> Path:
+    """A throwaway repo: the real ci.yml, one dated npm row and its note.
+
+    ``expires=None`` writes a registry with no row at all.
+    """
+    repo = tmp_path / "repo"
+    (repo / ".github" / "workflows").mkdir(parents=True)
+    (repo / ".github" / "workflows" / "ci.yml").write_text(
+        CI_YML.read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    rows = []
+    if expires is not None:
+        granted = "2026-01-02"
+        note = repo / _NOTE_REL
+        note.parent.mkdir(parents=True)
+        note.write_text(
+            f"# {granted} {pkg}\n\n**Date:** {granted}\n**Expires:** {expires}\n"
+            f"**Decision:** accept_until_expiry\n\n## {vid}\n",
+            encoding="utf-8",
+        )
+        rows.append(
+            {
+                "id": vid,
+                "aliases": [],
+                "package": pkg,
+                "date": granted,
+                "expires": expires,
+                "note": _NOTE_REL,
+                "decision": "accept_until_expiry",
+            }
+        )
+    _write_json(repo / "registry.json", {"adjudications": rows})
+    return repo
+
+
+def _npm_json(vid: str, pkg: str, shape: str) -> dict:
+    advisory = {"name": pkg, "url": f"https://github.com/advisories/{vid}", "range": "<=1.0.0"}
     if shape == "direct":
         return {
             "vulnerabilities": {
-                "picomatch": {
+                pkg: {
                     "range": "*",
                     "via": [advisory],
-                    "fixAvailable": {"name": "vite", "version": "6.2.7", "isSemVerMajor": True},
+                    "fixAvailable": {"name": "parent", "version": "0.1.0", "isSemVerMajor": True},
                 }
             }
         }
-    # npm's transitive report: the advisory on picomatch, and each parent
+    if shape == "mixed":
+        # one ``via`` list holding a bare parent name before the advisory
+        return {
+            "vulnerabilities": {
+                pkg: {"range": "<=1.0.0", "via": ["parent-a", advisory], "fixAvailable": False},
+            }
+        }
+    # npm's transitive report: the advisory on the package, and each parent
     # that pulls it in listed with a bare-name ``via`` and no fix.
     return {
         "vulnerabilities": {
-            "picomatch": {"range": "<=4.0.7", "via": [advisory], "fixAvailable": False},
-            "tinyglobby": {"range": "*", "via": ["picomatch"], "fixAvailable": False},
-            "fdir": {"range": "*", "via": ["picomatch"], "fixAvailable": False},
+            pkg: {"range": "<=1.0.0", "via": [advisory], "fixAvailable": False},
+            "parent-a": {"range": "*", "via": [pkg], "fixAvailable": False},
+            "parent-b": {"range": "*", "via": [pkg], "fixAvailable": False},
         }
     }
 
 
-@pytest.mark.parametrize("shape", ["direct", "transitive"])
-def test_adjudicated_picomatch_finding_exits_0(audit, tmp_path, shape):
+def _run_npm_repo(tmp_path: Path, repo: Path, npm_payload: dict):
     pip = _write_json(tmp_path / "pip.json", {"dependencies": []})
-    npm = _write_json(tmp_path / "npm.json", _picomatch_npm_json(shape))
-    proc = _run("--pip-json", str(pip), "--npm-json", str(npm))
-    assert proc.returncode == 0, proc.stderr
-
-
-@pytest.mark.parametrize(
-    "expires, code",
-    [
-        ("2026-01-01", 1),  # long past
-        ("2026-11-16", 1),  # the day before the grant: already past
-        ("2099-12-31", 0),  # not yet passed: the same row stays green
-    ],
-)
-def test_picomatch_row_goes_red_when_its_expiry_passes(audit, tmp_path, expires, code):
-    row = dict(_picomatch_row())
-    row["expires"] = expires
-    reg = _write_json(tmp_path / "registry.json", {"adjudications": [row]})
-    pip = _write_json(tmp_path / "pip.json", {"dependencies": []})
-    npm = _write_json(tmp_path / "npm.json", _picomatch_npm_json("direct"))
-    proc = _run(
+    npm = _write_json(tmp_path / "npm.json", npm_payload)
+    return _run(
         "--pip-json",
         str(pip),
         "--npm-json",
         str(npm),
         "--registry",
-        str(reg),
+        str(repo / "registry.json"),
         "--repo",
-        str(REPO_ROOT),
+        str(repo),
     )
+
+
+_TODAY = date.today()
+_ADVISORIES = [("GHSA-aaaa-bbbb-cccc", "glob-one"), ("GHSA-dddd-eeee-ffff", "glob-two")]
+
+
+@pytest.mark.parametrize("vid, pkg", _ADVISORIES)
+@pytest.mark.parametrize("shape", ["direct", "transitive", "mixed"])
+@pytest.mark.parametrize("with_row, code", [(True, 0), (False, 1)])
+def test_npm_finding_is_green_only_while_its_row_stands(
+    audit, tmp_path, vid, pkg, shape, with_row, code
+):
+    """Removing a row never hides its advisory: the same scan turns red."""
+    expires = (_TODAY + timedelta(days=7)).isoformat() if with_row else None
+    repo = _npm_repo(tmp_path, vid, pkg, expires)
+    proc = _run_npm_repo(tmp_path, repo, _npm_json(vid, pkg, shape))
     assert proc.returncode == code, (proc.stdout, proc.stderr)
-    assert (f"adjudication expired {expires}" in proc.stderr) == (code == 1)
+    assert (f"undocumented npm advisory {vid}" in proc.stderr) == (code == 1)
+
+
+@pytest.mark.parametrize("vid, pkg", _ADVISORIES)
+@pytest.mark.parametrize(
+    "days, code",
+    [
+        (-300, 1),  # long past
+        (-1, 1),  # yesterday: the first red day
+        (0, 0),  # today: the last green day
+        (1, 0),  # tomorrow
+    ],
+)
+def test_dated_row_goes_red_the_day_after_it_expires(audit, tmp_path, vid, pkg, days, code):
+    expires = (_TODAY + timedelta(days=days)).isoformat()
+    repo = _npm_repo(tmp_path, vid, pkg, expires)
+    proc = _run_npm_repo(tmp_path, repo, _npm_json(vid, pkg, "direct"))
+    assert proc.returncode == code, (proc.stdout, proc.stderr)
+    assert (f"{vid}: adjudication expired {expires}" in proc.stderr) == (code == 1)
+
+
+@pytest.mark.parametrize("vid, pkg", _ADVISORIES)
+def test_expired_row_is_red_even_when_the_scan_finds_nothing(audit, tmp_path, vid, pkg):
+    """A lapsed row reds the audit whatever the scanner reports."""
+    expires = (_TODAY - timedelta(days=1)).isoformat()
+    repo = _npm_repo(tmp_path, vid, pkg, expires)
+    proc = _run_npm_repo(tmp_path, repo, {"vulnerabilities": {}})
+    assert proc.returncode == 1, (proc.stdout, proc.stderr)
+    assert f"{vid}: adjudication expired {expires}" in proc.stderr
+

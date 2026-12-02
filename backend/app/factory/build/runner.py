@@ -1612,7 +1612,6 @@ class RoleRunner:
             state_specs=self.state.get("model_specs"),
             route_bodies=self.state.get("route_bodies"),
             compiled_brief=told["brief"],
-            prompt_text=told["prompt"],
             supplied_text=told["supplied"],
             store_root=self.store_root,
             # WK-1: the model the writer's run reported, recorded on the build.

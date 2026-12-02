@@ -203,27 +203,6 @@ def test_the_child_environment_carries_only_the_os_basics_that_are_set(monkeypat
     assert "FACTORY_EXAM_PROOF_KEY" not in env
 
 
-@pytest.mark.parametrize(
-    "clause",
-    [
-        "the quarterly ledger closes every ninth evening at the harbour office",
-        "returns are weighed against the copper tariff before dispatch begins",
-    ],
-)
-def test_the_rescan_is_the_graders_leak_scan_on_the_staged_copy(smoke_blueprint, tmp_path, clause):  # noqa: F811
-    from app.factory.build import store_repair_wiring as w
-
-    prompt = "Factory preamble.\n\n" + clause + "\n"
-    rescan = w.hardwiring_rescan(smoke_blueprint, supplied=clause, brief=clause, prompt=prompt)
-    staged = tmp_path / "staged"
-    staged.mkdir()
-    (staged / "block.py").write_text("NOTE = 'nothing here'\n", encoding="utf-8")
-    assert rescan(staged) == []
-    (staged / "block.py").write_text(f"NOTE = {clause!r}\n", encoding="utf-8")
-    found = rescan(staged)
-    assert [(f["kind"], f["file"]) for f in found] == [("prompt_leak", "block.py")]
-
-
 @pytest.mark.parametrize("left", [0.0, -5.0])
 def test_the_writer_is_not_started_with_no_wall_left(smoke_blueprint, tmp_path, monkeypatch, left):  # noqa: F811
     from app.factory.build import codewhale_worker
@@ -286,7 +265,7 @@ def test_the_installer_refuses_a_lock_that_is_not_an_object(
 #
 # Each build below is armed by ``arm`` with the setting on and a proof key,
 # then run by the real ``RoleRunner.run()``. The repairer, the exam, the
-# staged-block invoker, the rescan, the proof store and the installer are the
+# staged-block invoker, the proof store and the installer are the
 # real ones ``arm`` built. Fakes stand only at the provider boundary: the
 # phase roles and the grader's verdicts (as in every runner test here), and
 # the coding-worker job. Every block id, input, output and literal is invented.
@@ -326,10 +305,19 @@ _STUB = (
 _CLAUSE = "the tide tables are read aloud before the lantern count"
 
 
-def _armed_build(smoke_blueprint, tmp_path, monkeypatch, index, worker, *, regrade=True):  # noqa: F811
+#: The call the grader's finding says the vendored block failed on. Corrects
+#: #119: the exam judges the repair by RUNNING the block on it, not by a
+#: rescan of the block's text.
+_FAILING_INPUT = {"rows": [3, 1, 2]}
+
+
+def _armed_build(
+    smoke_blueprint, tmp_path, monkeypatch, index, worker, *, regrade=True, failing_input=_FAILING_INPUT
+):  # noqa: F811
     """A build armed with the setting on, whose CLONER vendors a broken block
-    (with its declared contract) and whose grader finds that block's defect,
-    then (``regrade``) certifies the product graded again."""
+    (with its declared contract) and whose grader finds that block's defect
+    on ``failing_input`` (None: a finding with no input), then (``regrade``)
+    certifies the product graded again."""
     from app.factory.build import codewhale_worker
     from app.factory.build import store_override as so
     from app.factory.build import store_proposal as sp
@@ -343,7 +331,10 @@ def _armed_build(smoke_blueprint, tmp_path, monkeypatch, index, worker, *, regra
     def verdicts(runner):
         holder["runner"] = runner
         holder["block"], holder["bound"] = _bound_block(runner, index)
-        found = _store_verdict(_finding(holder["block"], "block.py"))
+        finding = _finding(holder["block"], "block.py")
+        if failing_input is not None:
+            finding["input"] = dict(failing_input)
+        found = _store_verdict(finding)
         return [found, _certified()] if regrade else [found]
 
     def cloner(ctx):
@@ -466,6 +457,35 @@ def test_on_a_failed_repair_leaves_the_store_copy_and_is_not_delivered(
     (note,) = _repair_notes(runner)
     assert named in note.payload["detail"]
     assert len(holder["writes"]) == 1 and _grader_reworks(runner) == []
+
+
+@pytest.mark.parametrize("index, source", [(0, _REPAIRS[0]), (1, _REPAIRS[1])])
+def test_on_a_defect_with_no_input_to_run_is_not_checked_and_not_installed(
+    smoke_blueprint,  # noqa: F811
+    tmp_path,
+    monkeypatch,
+    index,
+    source,
+):
+    """Corrects #119, the negative: a finding with no input leaves the exam
+    nothing to run and no rescan to repeat, so even a good repair is not
+    accepted. The case is named not checked, and the Store copy stays."""
+    from app.factory.build import store_override as so
+    from app.factory.build import store_proposal as sp
+
+    runner, holder = _armed_build(
+        smoke_blueprint, tmp_path, monkeypatch, index, _writes(source), regrade=False, failing_input=None
+    )
+    outcome = runner.run()
+
+    assert outcome.ok, outcome.detail
+    ws, block = runner.workspace, holder["block"]
+    assert (ws / "vendor" / "blocks" / block / "block.py").read_text(encoding="utf-8") == _VENDORED
+    assert so.OVERRIDES_KEY not in json.loads((ws / sp.LOCK_FILE).read_text(encoding="utf-8"))
+    row = _store_row(runner)
+    assert (row["repaired"], tuple(row["not_delivered"])) == (False, holder["bound"])
+    (note,) = _repair_notes(runner)
+    assert "not checked: no check run for forbidden_literal" in note.payload["detail"]
 
 
 @pytest.mark.parametrize("index", [0, 1])
