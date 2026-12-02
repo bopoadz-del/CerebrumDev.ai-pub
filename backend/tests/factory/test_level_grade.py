@@ -262,8 +262,10 @@ def test_lettings_four_of_four_meets_scaled_floor(tmp_path):
     assert grade["level"] == Level.STORE_GREEN.value
 
 
-def test_four_actions_with_no_stated_count_is_not_checked_not_met(tmp_path):
-    """No stated count: 4 authored is neither passed nor counted against a number of the code's own."""
+@pytest.mark.parametrize("n_ids", [4, 9])
+def test_four_actions_with_no_stated_count_is_not_checked_not_met(tmp_path, n_ids):
+    """No stated count: authored handlers (4, or 9) are neither passed nor counted against a number of the code's own."""
+    ids = [f"cap_{i}" for i in range(n_ids)]
     _full_repo(tmp_path)
     grade = grade_workspace(
         tmp_path,
@@ -274,21 +276,20 @@ def test_four_actions_with_no_stated_count_is_not_checked_not_met(tmp_path):
             "detail": "CODE PASS — x; PRODUCT PASS — y; STORE PASS — z",
             "authorship": {
                 "artifacts": 27,
-                "agent_written": 4,
-                "templated": 23,
-                "action_py": 4,
-                "cli_authored_ids": [
-                    "unit_registry_and_vacancy_tracking",
-                    "viewing_management",
-                    "maintenance_issue_tracking",
-                    "tenancy_application_pipeline",
-                ],
+                "agent_written": n_ids,
+                "templated": 27 - n_ids,
+                "action_py": n_ids,
+                "cli_authored_ids": ids,
             },
         },
     )
     assert grade["full_pilot"] is False
     assert grade["pilot_ready"] is False
     assert grade["level"] == Level.CODE_GREEN.value
+    assert [b for b in grade["blockers"] if "full-pilot floor" in b] == [
+        f"authorship is below the full-pilot floor (action_py={n_ids}, cli_authored_ids={n_ids}, "
+        "no stated capability count, floor not checked)"
+    ]
 
 
 def test_five_cli_authored_ids_still_store_green(tmp_path):
@@ -473,8 +474,9 @@ def test_store_green_follows_the_stated_count_at_its_boundary(
         ]
 
 
-def test_no_stated_count_blocker_says_not_checked(tmp_path):
-    """No stated count: the blocker says the floor was not checked; no number appears."""
+@pytest.mark.parametrize("written", [7, 2])
+def test_no_stated_count_blocker_says_not_checked(tmp_path, written):
+    """No stated count: the blocker says the floor was not checked; no number of its own appears."""
     _full_repo(tmp_path)
     grade = grade_workspace(
         tmp_path,
@@ -483,11 +485,11 @@ def test_no_stated_count_blocker_says_not_checked(tmp_path):
             "cycle": "pilot",
             "pilot_ready": True,
             "detail": "CODE PASS — x; PRODUCT PASS — y; STORE PASS — z",
-            "authorship": {"artifacts": 24, "agent_written": 7, "templated": 17},
+            "authorship": {"artifacts": 24, "agent_written": written, "templated": 24 - written},
         },
     )
     assert grade["full_pilot"] is False
     assert [b for b in grade["blockers"] if "full-pilot floor" in b] == [
-        "authorship is below the full-pilot floor (action_py=7, cli_authored_ids=0, "
+        f"authorship is below the full-pilot floor (action_py={written}, cli_authored_ids=0, "
         "no stated capability count, floor not checked)"
     ]

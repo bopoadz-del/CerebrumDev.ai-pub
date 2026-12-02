@@ -846,7 +846,8 @@ def test_product_package_sticky_three_of_four_uses_live_need_four(tmp_path, monk
     assert "need ≥5" not in detail
 
 
-def test_sticky_unknown_n_required_names_no_count(tmp_path, monkeypatch):
+@pytest.mark.parametrize("n_written", [2, 4])
+def test_sticky_unknown_n_required_names_no_count(tmp_path, monkeypatch, n_written):
     """No session/workspace blueprint: the refuse stays, and names no count
     of its own (it used to print need ≥5)."""
     monkeypatch.setenv("ENV", "test")
@@ -861,7 +862,7 @@ def test_sticky_unknown_n_required_names_no_count(tmp_path, monkeypatch):
     out = tmp_path / "unknown-nreq"
     _full_repo(out)
     _failed_thin_pilot(out, product_id="mystery-product", detail=_STICKY_NEED_FIVE)
-    _write_provenance(out, LETTINGS_FOUR)
+    _write_provenance(out, LETTINGS_FOUR[:n_written])
     state = get_session("sess_unknown_nreq")
     assert state is not None
     state.product_design.generation = {
@@ -878,6 +879,7 @@ def test_sticky_unknown_n_required_names_no_count(tmp_path, monkeypatch):
     assert "FACTORY_CODE_CLI_THIN_AUTHORSHIP" in detail
     assert "no stated capability count, floor not checked" in detail
     assert "need ≥" not in detail
+    assert f"action_py={n_written}," in detail
 
 
 def test_session_domain_from_blueprint_prefers_product_id():
