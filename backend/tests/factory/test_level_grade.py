@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from app.factory.build.converge import FOURTEEN_ARTIFACT_CLASSES
 from app.factory.build.level_grade import (
     Level,
@@ -141,7 +143,10 @@ def test_full_repo_with_pilot_ready_is_founding(tmp_path):
             # measured record it would have carried is the honest fix, not
             # a silent flip. Non-thin (agent-majority) so the founding
             # grade's own templated-majority blocker does not fire.
-            "authorship": {"artifacts": 24, "agent_written": 22, "templated": 2},
+            # The build states its required capabilities: the floor counts
+            # against that number (here exactly met, 22 of 22).
+            "authorship": {"artifacts": 24, "agent_written": 22, "templated": 2,
+                           "n_required": 22},
         },
     )
     assert grade["level"] == Level.FOUNDING_CUSTOMER_READY.value
@@ -152,9 +157,9 @@ def test_full_repo_with_pilot_ready_is_founding(tmp_path):
 def test_cli_billing_keep_path_is_store_green_not_founding(tmp_path):
     """#338 keep-path: PRODUCT/STORE pass, but CLI billing is not founding.
 
-    Authorship must still meet the full-pilot floor (need=5 when
-    n_required is unknown or ≥5). A 1-written billing keep-path is thin
-    and is demoted separately.
+    Authorship must still meet the full-pilot floor: one written handler
+    per required capability the build states (6 here). A 1-written billing
+    keep-path is thin and is demoted separately.
     """
     _full_repo(tmp_path)
     grade = grade_workspace(
@@ -168,7 +173,8 @@ def test_cli_billing_keep_path_is_store_green_not_founding(tmp_path):
                 "PRODUCT PASS — round-trip; "
                 "STORE PASS — restart"
             ),
-            "authorship": {"artifacts": 24, "agent_written": 6, "templated": 18},
+            "authorship": {"artifacts": 24, "agent_written": 6, "templated": 18,
+                           "n_required": 6},
             "coder_receipt": {
                 "ok": False,
                 "blocker": "FACTORY_CODE_CLI_BILLING",
@@ -185,7 +191,7 @@ def test_cli_billing_keep_path_is_store_green_not_founding(tmp_path):
 
 
 def test_thin_authorship_cannot_claim_store_green(tmp_path):
-    """VetCare 1206: action_py=3 is not Store-green (unknown n_required → need=5)."""
+    """action_py=3 with no stated capability count: the floor is not checked, not met."""
     _full_repo(tmp_path)
     grade = grade_workspace(
         tmp_path,
@@ -256,8 +262,8 @@ def test_lettings_four_of_four_meets_scaled_floor(tmp_path):
     assert grade["level"] == Level.STORE_GREEN.value
 
 
-def test_lettings_four_actions_unknown_n_required_still_need_five(tmp_path):
-    """Without n_required the absolute floor of 5 still refuses 4 authored."""
+def test_four_actions_with_no_stated_count_is_not_checked_not_met(tmp_path):
+    """No stated count: 4 authored is neither passed nor counted against a number of the code's own."""
     _full_repo(tmp_path)
     grade = grade_workspace(
         tmp_path,
@@ -286,7 +292,7 @@ def test_lettings_four_actions_unknown_n_required_still_need_five(tmp_path):
 
 
 def test_five_cli_authored_ids_still_store_green(tmp_path):
-    """Mutation: floor of 5 must not refuse a kit/Steward-shaped keep-path."""
+    """Five authored ids against a build that states five: met, Store-green."""
     _full_repo(tmp_path)
     ids = ["audit", "workflow", "team", "document_engine", "validation"]
     grade = grade_workspace(
@@ -303,6 +309,7 @@ def test_five_cli_authored_ids_still_store_green(tmp_path):
                 "action_py": 5,
                 "agent_artifacts": ids,
                 "cli_authored_ids": ids,
+                "n_required": len(ids),
             },
         },
     )
@@ -326,7 +333,8 @@ def test_template_majority_authorship_is_store_green_not_founding(tmp_path):
                 "PRODUCT PASS — round-trip; "
                 "STORE PASS — restart"
             ),
-            "authorship": {"artifacts": 24, "agent_written": 8, "templated": 16},
+            "authorship": {"artifacts": 24, "agent_written": 8, "templated": 16,
+                           "n_required": 7},
         },
     )
     assert grade["founding_customer_ready"] is False
@@ -344,7 +352,8 @@ def test_factory_llm_fallthrough_blocks_founding_without_cli_name(tmp_path):
             "cycle": "pilot",
             "pilot_ready": True,
             "detail": "CODE PASS — x; PRODUCT PASS — y; STORE PASS — z",
-            "authorship": {"artifacts": 28, "agent_written": 22, "templated": 6},
+            "authorship": {"artifacts": 28, "agent_written": 22, "templated": 6,
+                           "n_required": 9},
             "coder_receipt": {
                 "ok": True,
                 "factory_llm_generate_fallthrough": True,
@@ -374,7 +383,8 @@ def test_http_store_callback_blocks_founding(tmp_path):
             # 0.5: this test is about the HTTP store callback, not
             # authorship -- give it a measured floor so the callback
             # blocker is the only thing being asserted.
-            "authorship": {"artifacts": 24, "agent_written": 6, "templated": 18},
+            "authorship": {"artifacts": 24, "agent_written": 6, "templated": 18,
+                           "n_required": 3},
         },
     )
     assert grade["founding_customer_ready"] is False
@@ -425,3 +435,59 @@ def test_authorship_only_cannot_claim_store_green(tmp_path):
     assert grade["pilot_ready"] is False
     expected = "acceptance is 5/%d" % len(ACCEPTANCE_CHECK_NAMES)
     assert any(expected in b for b in grade["blockers"])
+
+
+@pytest.mark.parametrize(
+    ("written", "stated", "green"),
+    [(6, 6, True), (6, 7, False), (8, 7, True), (8, 9, False), (3, 1, True)],
+)
+def test_store_green_follows_the_stated_count_at_its_boundary(
+    tmp_path, written, stated, green
+):
+    """The grade's floor is the build's stated count: met at it, refused one above."""
+    _full_repo(tmp_path)
+    grade = grade_workspace(
+        tmp_path,
+        status={
+            "state": "succeeded",
+            "cycle": "pilot",
+            "pilot_ready": True,
+            "detail": "CODE PASS — x; PRODUCT PASS — y; STORE PASS — z",
+            "authorship": {
+                "artifacts": 24,
+                "agent_written": written,
+                "templated": 24 - written,
+                "n_required": stated,
+            },
+        },
+    )
+    assert grade["full_pilot"] is green
+    assert (grade["level"] == Level.STORE_GREEN.value) is green
+    floor_lines = [b for b in grade["blockers"] if "full-pilot floor" in b]
+    if green:
+        assert floor_lines == []
+    else:
+        assert floor_lines == [
+            f"authorship is below the full-pilot floor (action_py={written}, "
+            f"cli_authored_ids=0, need ≥{stated}, n_required={stated})"
+        ]
+
+
+def test_no_stated_count_blocker_says_not_checked(tmp_path):
+    """No stated count: the blocker says the floor was not checked; no number appears."""
+    _full_repo(tmp_path)
+    grade = grade_workspace(
+        tmp_path,
+        status={
+            "state": "succeeded",
+            "cycle": "pilot",
+            "pilot_ready": True,
+            "detail": "CODE PASS — x; PRODUCT PASS — y; STORE PASS — z",
+            "authorship": {"artifacts": 24, "agent_written": 7, "templated": 17},
+        },
+    )
+    assert grade["full_pilot"] is False
+    assert [b for b in grade["blockers"] if "full-pilot floor" in b] == [
+        "authorship is below the full-pilot floor (action_py=7, cli_authored_ids=0, "
+        "no stated capability count, floor not checked)"
+    ]

@@ -28,6 +28,7 @@ __all__ = (
     "full_pilot_authorship_forbidden_lines",
     "full_pilot_authorship_from",
     "full_pilot_authorship_need",
+    "full_pilot_need_text",
     "full_pilot_authorship_rules_text",
     "stated_capability_count",
     "is_action_artifact_id",
@@ -70,6 +71,13 @@ def full_pilot_authorship_need(n_required: Optional[int] = None) -> Optional[int
     except (TypeError, ValueError):
         return None
     return n if n > 0 else None
+
+
+def full_pilot_need_text(need: Optional[int]) -> str:
+    """The floor as a blocker prints it: the stated count, or that none is stated."""
+    if need is None:
+        return "no stated capability count, floor not checked"
+    return f"need ≥{need}"
 
 
 def _capability_id(item: Any) -> str:
@@ -754,9 +762,7 @@ class FullPilotAuthorship:
     @property
     def need_text(self) -> str:
         """The floor as shown in a blocker: the stated count, or that none is stated."""
-        if self.need is None:
-            return "no stated capability count, floor not checked"
-        return f"need ≥{self.need}"
+        return full_pilot_need_text(self.need)
 
     @property
     def below_floor(self) -> bool:
