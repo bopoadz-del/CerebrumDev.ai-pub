@@ -22,6 +22,7 @@ import app.factory.coder as coder
 from app.core.llm_config import (
     DEFAULT_OPENROUTER_FALLBACK_MODEL,
     OPENROUTER_BASE_URL,
+    PROVIDER_TABLE,
     get_factory_fallback_leg,
 )
 
@@ -111,6 +112,59 @@ def test_a_paid_model_is_allowed_when_it_is(monkeypatch):
 
     assert leg is not None and "error" not in leg
     assert leg["model"] == "minimax/minimax-m3"
+
+
+# -- the provider's own free route ------------------------------------------
+
+
+def test_the_providers_declared_free_route_arms_the_leg(monkeypatch):
+    """A free route id does not have to carry the ':free' variant: the route
+    the provider's PROVIDER_TABLE row declares arms the leg exactly like a
+    ':free' slug. The route is read from the table, so this test fails on a
+    base where the row or the check has no such route."""
+    monkeypatch.setenv("OPENROUTER_API_KEY", FAKE_OPENROUTER)
+
+    declared = PROVIDER_TABLE["openrouter"]["free_route"]
+    for model in (declared, declared.upper(), DEFAULT_OPENROUTER_FALLBACK_MODEL):
+        monkeypatch.setenv("FACTORY_LLM_FALLBACK_MODEL", model)
+        leg = get_factory_fallback_leg()
+        assert leg is not None and "error" not in leg, (
+            f"{model!r} is a declared free route and must arm the leg: {leg}"
+        )
+        assert leg["is_free"] is True
+
+
+def test_a_route_the_table_does_not_declare_is_still_refused(monkeypatch):
+    """The declared route is compared whole, not matched by prefix or
+    substring: near-misses of it stay paid until the table declares them."""
+    monkeypatch.setenv("OPENROUTER_API_KEY", FAKE_OPENROUTER)
+
+    declared = PROVIDER_TABLE["openrouter"]["free_route"]
+    author, _, slug = declared.rpartition("/")
+    for model in (declared + "-extra", f"{author}/not-{slug}"):
+        monkeypatch.setenv("FACTORY_LLM_FALLBACK_MODEL", model)
+        leg = get_factory_fallback_leg()
+        assert leg is not None and "ALLOW_PAID" in leg["error"], (
+            f"{model!r} is not a declared free route and must be refused"
+        )
+        assert leg["is_free"] is False
+
+
+def test_a_provider_row_without_a_declared_route_gains_none(monkeypatch):
+    """Freeness comes from the row, not from the check: a fallback row that
+    declares no free route arms nothing beyond the ':free' variant."""
+    from app.core import llm_config
+
+    monkeypatch.setenv("OPENROUTER_API_KEY", FAKE_OPENROUTER)
+    monkeypatch.setitem(
+        llm_config.PROVIDER_TABLE, "openrouter", {"role": "fallback", "wire": "openai"}
+    )
+
+    for model in ("acme/standard-1", "acme/standard-2"):
+        monkeypatch.setenv("FACTORY_LLM_FALLBACK_MODEL", model)
+        leg = get_factory_fallback_leg()
+        assert leg is not None and "ALLOW_PAID" in leg["error"]
+        assert leg["is_free"] is False
 
 
 # -- the leg in the coder --------------------------------------------------

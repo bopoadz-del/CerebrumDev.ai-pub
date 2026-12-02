@@ -582,11 +582,15 @@ def normalise_provider(name: str) -> str:
 #: is not a key is refused before any call.
 #: ``wire`` is the request shape a caller must build for that provider:
 #: ``openai`` (``/chat/completions``) or ``anthropic`` (the Messages API).
+#: ``free_route`` (fallback rows only) names the provider's own zero-cost
+#: route id, as the provider publishes it -- a route id does not have to
+#: carry the ``:free`` variant. :func:`_is_free_route` reads it from here,
+#: so the freeness decision never spells a route id of its own.
 PROVIDER_TABLE: Dict[str, Dict[str, str]] = {
     "deepseek": {"role": "primary", "wire": "openai"},
     "cursor": {"role": "primary", "wire": "openai"},
     "claude": {"role": "primary", "wire": "anthropic"},
-    "openrouter": {"role": "fallback", "wire": "openai"},
+    "openrouter": {"role": "fallback", "wire": "openai", "free_route": "openrouter/free"},
 }
 
 SUPPORTED_PROVIDERS = tuple(n for n, row in PROVIDER_TABLE.items() if row["role"] == "primary")
@@ -939,8 +943,10 @@ def get_factory_llm_config() -> Dict[str, Any]:
 # path where it turns on by itself.
 #
 # OPENROUTER_BASE_URL / DEFAULT_OPENROUTER_FALLBACK_MODEL are defined at
-# module top so chat config can reuse them. The ``:free`` suffix is
-# load-bearing -- plain ``minimax/minimax-m3`` is the paid tier.
+# module top so chat config can reuse them. Freeness is decided by
+# :func:`_is_free_route`: the ``:free`` variant of the id grammar, or the
+# free route the provider's PROVIDER_TABLE row declares -- plain
+# ``minimax/minimax-m3`` is the paid tier of its ``:free`` slug.
 
 SUPPORTED_FALLBACK_PROVIDERS = tuple(
     n for n, row in PROVIDER_TABLE.items() if row["role"] == "fallback"
@@ -953,6 +959,20 @@ def _is_free_slug(model: str) -> bool:
     and its variant field compared -- not searched for a substring."""
     _slug, sep, variant = model.strip().lower().rpartition(":")
     return bool(sep) and variant == "free"
+
+
+def _is_free_route(name: str, model: str) -> bool:
+    """Whether ``model`` cannot spend money on provider ``name``.
+
+    Two ways, both read from configuration: the id carries the ``free``
+    variant (:func:`_is_free_slug`), or it equals the free route the
+    provider's own row of :data:`PROVIDER_TABLE` declares -- a provider's
+    free route does not have to be spelled with a ``:free`` suffix, so the
+    route id lives in the table, not in this check."""
+    if _is_free_slug(model):
+        return True
+    declared = PROVIDER_TABLE.get(name, {}).get("free_route", "")
+    return bool(declared) and model.strip().lower() == declared
 
 
 def get_factory_fallback_leg() -> Dict[str, Any] | None:
@@ -1013,14 +1033,15 @@ def get_factory_fallback_leg() -> Dict[str, Any] | None:
         #    a PAID 429 would spend money on the same answer;
         #  * the leg may run with no primary configured at all, which would
         #    be a cost surprise if the leg were billable.
-        "is_free": _is_free_slug(model),
+        "is_free": _is_free_route(name, model),
     }
 
-    if not _is_free_slug(model) and not _truthy("FACTORY_LLM_FALLBACK_ALLOW_PAID"):
+    if not leg["is_free"] and not _truthy("FACTORY_LLM_FALLBACK_ALLOW_PAID"):
         leg["error"] = (
-            f"fallback model {model!r} is not a ':free' slug and "
-            "FACTORY_LLM_FALLBACK_ALLOW_PAID is not set; refusing to arm a "
-            "fallback leg that can spend money without being asked to"
+            f"fallback model {model!r} is not a free route of {name} (a "
+            "':free' variant or the route its provider-table row declares) "
+            "and FACTORY_LLM_FALLBACK_ALLOW_PAID is not set; refusing to arm "
+            "a fallback leg that can spend money without being asked to"
         )
     return leg
 
