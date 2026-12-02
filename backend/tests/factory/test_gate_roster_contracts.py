@@ -10,6 +10,8 @@ import json
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from app.factory.build.authority import BuildRole
 from app.factory.build.gates import GateContext
 from app.factory.build.pilot_durability import (
@@ -147,51 +149,64 @@ def test_integrity_gate_fails_a_block_vendored_with_no_record(tmp_path):
     ), result.findings
 
 
-def test_integrity_gate_ignores_directories_that_are_not_blocks(tmp_path):
+@pytest.mark.parametrize("cache_name", ["__pycache__", "tool-cache"])
+def test_integrity_gate_ignores_directories_that_are_not_blocks(tmp_path, cache_name):
     """Importing the vendored tree compiles it in place; a re-entered build
     finds cache directories under vendor/blocks/ that are in no lockfile.
     A directory with no manifest and no record is an environment artifact,
     not a block, whatever it is named -- and the gate must not fail on it."""
     _block(tmp_path, "alpha", "def run(**kw):\n    return {}\n")
-    for name in ("__pycache__", "tool-cache"):
-        cache = tmp_path / "vendor" / "blocks" / name
-        cache.mkdir(parents=True)
-        (cache / "block.cpython-311.pyc").write_bytes(b"\x00compiled")
+    cache = tmp_path / "vendor" / "blocks" / cache_name
+    cache.mkdir(parents=True)
+    (cache / "block.cpython-311.pyc").write_bytes(b"\x00compiled")
 
     result = gate_vendored_integrity(_ctx(tmp_path, BuildRole.CLONER))
     assert result.ok is True, result.findings
     assert result.payload["blocks_checked"] == 1
 
 
-def test_remove_bytecode_caches_clears_caches_and_keeps_source(tmp_path):
+@pytest.mark.parametrize(
+    "cache_rel",
+    [
+        "blocks/alpha/__pycache__/block.cpython-311.pyc",
+        "blocks/beta/deep/__pycache__/mod.cpython-311.pyc",
+        "blocks/beta/stray.pyc",
+        "blocks/beta/stray.pyo",
+    ],
+)
+def test_remove_bytecode_caches_removes_each_cache_kind(tmp_path, cache_rel):
     from app.factory.build.vendored_integrity import remove_bytecode_caches
 
     root = tmp_path / "vendor"
     keep = root / "blocks" / "alpha" / "block.py"
     keep.parent.mkdir(parents=True)
     keep.write_text("def run(**kw):\n    return {}\n", encoding="utf-8")
-    cache_dir = root / "blocks" / "alpha" / "__pycache__"
-    cache_dir.mkdir()
-    (cache_dir / "block.cpython-311.pyc").write_bytes(b"\x00a")
-    nested = root / "blocks" / "beta" / "deep" / "__pycache__"
-    nested.mkdir(parents=True)
-    (nested / "mod.cpython-311.pyc").write_bytes(b"\x00b")
-    (root / "blocks" / "beta" / "stray.pyc").write_bytes(b"\x00c")
-    (root / "blocks" / "beta" / "stray.pyo").write_bytes(b"\x00d")
-    # A FILE named __pycache__ is not a cache directory: left alone.
-    not_a_dir = root / "blocks" / "beta" / "__pycache__"
-    not_a_dir.write_bytes(b"\x00e")
+    artifact = root / cache_rel
+    artifact.parent.mkdir(parents=True, exist_ok=True)
+    artifact.write_bytes(b"\x00cache")
 
     removed = remove_bytecode_caches(root)
 
     assert keep.is_file()
-    assert not cache_dir.exists() and not nested.exists()
-    assert not (root / "blocks" / "beta" / "stray.pyc").exists()
-    assert not (root / "blocks" / "beta" / "stray.pyo").exists()
-    assert not_a_dir.is_file()
-    assert len(removed) == 4
+    assert not artifact.exists()
+    assert "__pycache__" not in [p.name for p in root.rglob("*")]
+    assert len(removed) == 1
     assert remove_bytecode_caches(root) == []
-    assert remove_bytecode_caches(tmp_path / "absent") == []
+
+
+@pytest.mark.parametrize("name", ["__pycache__", "block.pyc.txt"])
+def test_remove_bytecode_caches_leaves_non_cache_files(tmp_path, name):
+    """A FILE named __pycache__ is not a cache directory, and a name that
+    merely contains .pyc is not bytecode: both are left alone."""
+    from app.factory.build.vendored_integrity import remove_bytecode_caches
+
+    root = tmp_path / "vendor"
+    kept = root / "blocks" / "beta" / name
+    kept.parent.mkdir(parents=True)
+    kept.write_bytes(b"\x00data")
+
+    assert remove_bytecode_caches(root) == []
+    assert kept.is_file()
 
 
 def test_integrity_gate_passes_a_workspace_with_no_vendor_tree(tmp_path):

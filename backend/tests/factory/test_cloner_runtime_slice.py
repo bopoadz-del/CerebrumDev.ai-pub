@@ -121,16 +121,19 @@ def _clone(tmp_path: Path, store: Path, block_ids=("greeting",)):
     return ws, run_cloner(ctx)
 
 
-def test_the_cloner_leaves_no_bytecode_caches_in_vendor(tmp_path):
+@pytest.mark.parametrize(
+    "cache_rel", ["__pycache__/block.cpython-311.pyc", "stale.pyc"]
+)
+def test_the_cloner_leaves_no_bytecode_caches_in_vendor(tmp_path, cache_rel):
     """Importing the vendored blocks compiles them in place, and the Store
     checkout itself may carry caches. Either way the delivered workspace must
     hold the tree the CLONER wrote: a re-entered build's integrity gate reads
     vendor/blocks/ and a cache directory is not a block."""
     store = _faux_store(tmp_path)
     # The Store checkout carries a cache the copy would otherwise vendor.
-    stale = store / "block_registry" / "greeting" / "__pycache__"
-    stale.mkdir()
-    (stale / "block.cpython-311.pyc").write_bytes(b"\x00stale")
+    stale = store / "block_registry" / "greeting" / cache_rel
+    stale.parent.mkdir(parents=True, exist_ok=True)
+    stale.write_bytes(b"\x00stale")
 
     ws, result = _clone(tmp_path, store)
     assert result.ok, result.detail
