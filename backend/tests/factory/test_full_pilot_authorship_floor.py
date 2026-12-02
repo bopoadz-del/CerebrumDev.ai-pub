@@ -956,3 +956,67 @@ def test_steward_draft_writes_cerebrum_steward_domain(monkeypatch):
     # The session domain is the DRAFTED product's id (goldens are chosen by
     # structure, not by the words in this brief).
     assert state.config.domain == drafted.json()["blueprint"]["product_id"]
+
+
+def _floor_met_workspace(out: Path, cap_ids: tuple[str, ...]) -> None:
+    """A workspace whose live floor is met: every stated capability authored."""
+    _full_repo(out)
+    _write_required_blueprint(out, cap_ids)
+    _write_provenance(out, cap_ids)
+
+
+def _refused(out: Path, detail: object) -> dict:
+    """A refused status as build_status shapes it: authorship read from disk."""
+    return {
+        "state": "failed",
+        "outcome": "FAILED_ROLE_ERROR",
+        "cycle": "pilot",
+        "pilot_ready": False,
+        "detail": detail,
+        **_authorship(out),
+    }
+
+
+@pytest.mark.parametrize("cap_ids", [LETTINGS_FOUR, SIX_REQUIRED])
+def test_reevaluate_thin_authorship_failure_lifts_a_thin_refusal(tmp_path, cap_ids):
+    """The positive twin: on the same met workspace a THIN refusal is lifted."""
+    from app.factory.build.coder_session import NAMED_BLOCKER_CLI_THIN_AUTHORSHIP
+    from app.factory.build_jobs import _reevaluate_thin_authorship_failure
+
+    out = tmp_path / "met"
+    _floor_met_workspace(out, cap_ids)
+    status = _refused(out, f"{NAMED_BLOCKER_CLI_THIN_AUTHORSHIP}: below the floor")
+    got = _reevaluate_thin_authorship_failure(status, out)
+    assert got["state"] == "succeeded"
+    assert got["honesty"] == "full_pilot_authorship_reevaluated"
+
+
+@pytest.mark.parametrize(
+    "blocker_detail",
+    [
+        "NAMED:no handler written",  # another named blocker (filled below)
+        None,  # no detail at all
+    ],
+)
+@pytest.mark.parametrize("cap_ids", [LETTINGS_FOUR, SIX_REQUIRED])
+def test_reevaluate_thin_authorship_failure_leaves_other_refusals_alone(
+    tmp_path, cap_ids, blocker_detail
+):
+    """Only a THIN refusal is re-read against the live floor. Any other
+    refusal stays failed with its own words, even where the floor is met."""
+    from app.factory.build.coder_session import NAMED_BLOCKER_CLI_NO_AUTHORSHIP
+    from app.factory.build_jobs import _reevaluate_thin_authorship_failure
+
+    detail = (
+        blocker_detail.replace("NAMED", NAMED_BLOCKER_CLI_NO_AUTHORSHIP)
+        if isinstance(blocker_detail, str)
+        else blocker_detail
+    )
+    out = tmp_path / "met"
+    _floor_met_workspace(out, cap_ids)
+    status = _refused(out, detail)
+    before = dict(status)
+    got = _reevaluate_thin_authorship_failure(status, out)
+    assert got == before
+    assert got["state"] == "failed"
+    assert "honesty" not in got
