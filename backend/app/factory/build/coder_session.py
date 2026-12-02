@@ -95,8 +95,8 @@ CLI_EMPTY_WRITE_TARGETS_UNREAD = (
 )
 FACTORY_STAGING_DIRNAME = ".factory-staging"
 #: CLI/LLM wrote some handlers, but below the launching-ready full-pilot
-#: floor (need = min(5, max(1, n_required)); unknown n_required keeps
-#: need=5). Distinct from written=0 / stub_rate=1.0
+#: floor (need = the required capabilities the build states; where it states
+#: none, this note sets no count). Distinct from written=0 / stub_rate=1.0
 #: (``FACTORY_CODE_CLI_NO_AUTHORSHIP``).
 from app.factory.build.authorship import SOURCE_CODER_CLI  # noqa: E402
 from app.factory.build.model_call import CLOSED, MODEL_CALL_STATE  # noqa: E402
@@ -707,7 +707,9 @@ def thin_stub_success_blocked(
         )
     need = full_pilot_authorship_need(n_required)
 
-    if written >= need:
+    # Some authorship and no stated count to hold it against: this note
+    # charges no thin floor (the package floor reports it as not checked).
+    if written > 0 and (need is None or written >= need):
         return None
     attempted = bool(snapshot.get("cli_attempted")) or cli_dispatch_attempted(
         state, ledger

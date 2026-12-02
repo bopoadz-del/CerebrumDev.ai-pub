@@ -12,9 +12,9 @@ A CLI billing/auth miss (``FACTORY_CODE_CLI_FAILED`` /
 fallthrough, or template-majority / near-zero agent-written authorship
 cannot stamp founding-customer-ready. Keep-paths may still be
 Store-green when PRODUCT + STORE pass *and* authorship meets the
-launching-ready full-pilot floor (need = min(5, max(1, n_required))
-agent-written action handlers or ``cli_authored_ids``; unknown
-n_required keeps need=5). Below that floor the grade demotes
+launching-ready full-pilot floor (one agent-written action handler or
+``cli_authored_ids`` entry per required capability the build states; a
+build that states none is not checked and not met). Below that floor the grade demotes
 ``pilot_ready`` and refuses Store-green — thin Download is a lie.
 """
 
@@ -278,7 +278,7 @@ def grade_workspace(
             "authorship is below the full-pilot floor "
             f"(action_py={floor.action_py}, "
             f"cli_authored_ids={len(floor.cli_authored_ids)}, "
-            f"need ≥{floor.need}{n_req})"
+            f"{floor.need_text}{n_req})"
         )
         # Honesty: a measured thin keep-path cannot stay Store-green.
         ready = False
