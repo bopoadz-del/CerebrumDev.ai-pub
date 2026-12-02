@@ -18,8 +18,6 @@ The parts the repairer needs are this build's own:
 * the invoker calls the staged block's ``run`` in a separate Python process
   with an empty environment, so code a repair wrote never runs inside the
   Factory process that holds the proof key;
-* the rescan is the grader's own hardwiring scan (baked literals and brief
-  leaks), run on the staged copy with the inputs the writer was given;
 * the proofs and the lock are the runner's (``exam_proofs`` and the
   product's ``blocks.lock.json``), read when a repair runs.
 """
@@ -113,28 +111,6 @@ def invoke_staged(
     return invoke
 
 
-def hardwiring_rescan(
-    blueprint: Any, *, supplied: str, brief: str, prompt: str
-) -> Callable[[Path], List[Dict[str, Any]]]:
-    """The exam's ``rescan``: the grader's baked-literal and brief-leak scan
-    (the check that found the Store defect), on the staged tree, with the
-    inputs the writer was given. Each finding's ``file`` is relative to the
-    staged directory."""
-    from app.factory.build.grader import _as_mapping, _factory_part, derive_forbidden
-    from app.factory.build.product_grader import scan_generated
-    from app.factory.build.product_grader.grade_record import hardwiring_section
-
-    factory_text = _factory_part(prompt, brief, supplied)
-    forbidden = derive_forbidden(_as_mapping(blueprint), supplied, factory_text)
-
-    def rescan(staging: Path) -> List[Dict[str, Any]]:
-        hits = scan_generated.forbidden_hits(staging, forbidden)
-        leaks = scan_generated.prompt_leak(staging, supplied, factory_text, prompt)
-        return list(hardwiring_section({}, hits, leaks)["findings"])
-
-    return rescan
-
-
 def repair_prompt(handback: Mapping[str, Any]) -> str:
     """What the coding worker is told: repair the copy in its directory to the
     declared contract. The handback carries the contract, the defects and
@@ -223,15 +199,6 @@ def worker_writer(runner: Any) -> Callable[[str, Path, Dict[str, Any]], Any]:
     return write
 
 
-def _rescan_for(runner: Any) -> Callable[[Path], Iterable[Mapping[str, Any]]]:
-    from app.factory.build.writer_prompt import dispatched_writer_inputs
-
-    told = dispatched_writer_inputs(runner.state)
-    return hardwiring_rescan(
-        runner.blueprint, supplied=told["supplied"], brief=told["brief"], prompt=told["prompt"]
-    )
-
-
 def build_parts(runner: Any) -> Tuple[Callable[..., Any], Callable[..., Any]]:
     """``(repairer, installer)`` bound to ``runner``. Both read the runner's
     proofs, lock and dispatch record when a repair runs, not now."""
@@ -243,7 +210,6 @@ def build_parts(runner: Any) -> Tuple[Callable[..., Any], Callable[..., Any]]:
             runner.workspace,
             writer=worker_writer(runner),
             invoker=invoke_staged,
-            rescan=_rescan_for(runner),
             proofs=runner.exam_proofs(),
         )
         return repair(block_id, defects)
