@@ -43,7 +43,6 @@ from __future__ import annotations
 import json
 import logging
 import os
-import re
 import shutil
 import socket
 import subprocess
@@ -90,23 +89,9 @@ _TOTAL_CHARS = 60_000
 #: How long the grader waits for a booted product to answer /health.
 _BOOT_READY_TIMEOUT_S = 60.0
 
-#: Structured fields whose VALUES the user supplies about themselves (who the
-#: client is, which project). The field NAMES are schema, not domain literals.
-#: The product's own identity (id, name, vertical) is not among them: the
-#: Factory assigns or defaults it and stamps it into the tree (FG-4).
-_STRUCTURED_FIELDS = ("client", "project")
-
 #: Directory names that never belong in the rendered product (grader and
 #: environment scaffolding, not product source).
 _RENDER_EXCLUDED_DIRS = ("__pycache__", ".venv", "node_modules", ".git")
-
-#: Document-shaped tokens (a basename with a document extension) in the
-#: brief. Exact-token membership against this closed vocabulary is a contract
-#: check (the suffix IS the token), not a vocabulary scan over text.
-_DOC_EXTENSIONS = frozenset({
-    ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".csv", ".tsv", ".txt", ".png", ".jpg", ".jpeg",
-})
-
 
 def grader_enabled() -> bool:
     """The grader is ON unless the disable switch says otherwise."""
@@ -130,52 +115,6 @@ def _as_mapping(blueprint: Any) -> Dict[str, Any]:
     return dict(getattr(blueprint, "__dict__", {}) or {})
 
 
-def _structured_literals(blueprint: Mapping[str, Any]) -> set:
-    """The blueprint's structured client/project values, read off the schema
-    fields -- nothing hand-listed. They count as brief data only where the
-    user's own words say them (``derive_forbidden``)."""
-    out = set()
-    if not isinstance(blueprint, Mapping):
-        blueprint = dict(getattr(blueprint, "__dict__", {}) or {})
-    for key in _STRUCTURED_FIELDS:
-        value = blueprint.get(key)
-        if isinstance(value, str) and value.strip():
-            out.add(value.strip())
-    return out
-
-
-def _brief_text(blueprint: Mapping[str, Any], compiled_brief: Any) -> str:
-    """The brief text the forbidden set and Layer 2 derive from: the
-    compiled brief's own string values verbatim (never a JSON re-encode,
-    which would escape the quotes the forbidden set must read), else the
-    blueprint's own narrative fields."""
-    if isinstance(compiled_brief, Mapping):
-        parts: List[str] = []
-        for value in compiled_brief.values():
-            if isinstance(value, str) and value.strip():
-                parts.append(value)
-            elif isinstance(value, (Mapping, list)):
-                parts.append(json.dumps(value, sort_keys=True, default=str))
-        if parts:
-            return "\n".join(parts)
-    if isinstance(compiled_brief, str) and compiled_brief.strip():
-        return compiled_brief
-    if isinstance(blueprint, Mapping):
-        parts = []
-        for key in ("description", "narrative", "notes", "summary"):
-            value = blueprint.get(key)
-            if isinstance(value, str) and value.strip():
-                parts.append(value)
-        for cap in blueprint.get("capabilities") or []:
-            if isinstance(cap, Mapping) and isinstance(cap.get("description"), str):
-                parts.append(cap["description"])
-        for mod in blueprint.get("ui_modules") or []:
-            if isinstance(mod, str):
-                parts.append(mod)
-        return "\n".join(parts)
-    return ""
-
-
 def shown_customer_brief(supplied: Any) -> str:
     """The brief Layer 2 is shown: the customer brief, verbatim, or empty.
 
@@ -184,99 +123,6 @@ def shown_customer_brief(supplied: Any) -> str:
     from app.factory.build.customer_brief import stage_quote
 
     return stage_quote(supplied) or ""
-
-
-def _tokens(text: str) -> List[str]:
-    """Whitespace tokens with trailing punctuation stripped -- the structural
-    tokenization the derivations read; no vocabulary decides anything here."""
-    return [t.strip(".,;:()[]{}\"'`") for t in (text or "").split()]
-
-
-def _said(value: str, text: str) -> bool:
-    """``value`` occurs in ``text`` as whole tokens, case-insensitively: the
-    user's own words say it."""
-    pattern = r"(?<![A-Za-z0-9_])" + re.escape(value) + r"(?![A-Za-z0-9_])"
-    return re.search(pattern, text or "", flags=re.IGNORECASE) is not None
-
-
-def _contract_ids(blueprint: Mapping[str, Any]) -> set:
-    """Identifiers the product contract REQUIRES the writer to use: the
-    product's own identity, every capability id and every declared
-    input name. They are never brief literals, whoever first said them."""
-    out = {str(blueprint.get(k) or "") for k in ("product_id", "product_name", "vertical", "name")}
-    for cap in blueprint.get("capabilities") or []:
-        if isinstance(cap, Mapping):
-            out.add(str(cap.get("id") or ""))
-            # The declared ActionSpec input names (the shape the vault reads).
-            out.update(str(k) for k in (cap.get("input_schema") or {}))
-    return {v for v in out if v}
-
-
-def derive_forbidden(
-    blueprint: Mapping[str, Any],
-    brief_text: str,
-    factory_text: str,
-) -> FrozenSet[str]:
-    """The hardwiring scan's forbidden set, by PROVENANCE (FG-4): what the
-    user's intake and documents supplied as identities and values.
-
-    ``brief_text`` is the user-supplied brief recorded at dispatch. A
-    literal enters only from it: the client/project values it says, its
-    document references, its quoted spans, and its multi-word identity
-    tokens (``product_literals.is_identity_token``, the rule brief hygiene
-    applies: a single word or a display name is vocabulary). Never capitalisation, never a bare number
-    (value hardwiring is the two-dataset check's), never a value the
-    Factory defaulted. A literal the Factory's own part of the dispatched
-    prompt (``factory_text``) also carries is platform vocabulary, and an
-    identifier the contract requires is never a brief literal.
-
-    When ``brief_text`` is a ``customer_brief.v1`` record it is read as
-    ``customer_brief.supplied_parts`` gives it: the ask and every value the
-    customer put in any other field, never the record's field names and
-    never the document types the Factory took from file suffixes."""
-    from app.factory.build.customer_brief import supplied_parts
-    from app.factory.build.product_literals import is_identity_token
-
-    prose, whole = supplied_parts(brief_text or "")
-    text = "\n".join([prose, *whole])
-    out: set = {v for v in _structured_literals(blueprint) if _said(v, text)}
-    for token in _tokens(text):
-        # A folded-upload marker carries the file name after the protocol
-        # token; the equality on the marker half is a contract check on the
-        # platform's own schema, never a scan for domain vocabulary.
-        marker, sep, rest = token.partition(":")
-        if sep and marker == "document" and rest.strip():
-            name = rest.strip()
-        elif Path(token).suffix.lower() in _DOC_EXTENSIONS:
-            name = token
-        else:
-            if is_identity_token(token):
-                out.add(token)
-            continue
-        out.add(name)
-        if is_identity_token(Path(name).stem):
-            out.add(Path(name).stem)
-    # Quoted spans are paired inside each part by itself, so an unmatched
-    # quote in the ask (an inch mark) never shifts the pairing in a value,
-    # nor one value's in the next. A value the customer gave whole is a
-    # literal by itself, within the same length bounds as a quoted span.
-    for part in (prose, *whole):
-        out.update(re.findall(r'"([^"]{3,60})"', part))
-    out.update(value for value in whole if 3 <= len(value) <= 60)
-    contract = _contract_ids(blueprint)
-    return frozenset(
-        sorted(v for v in out if len(v) <= 80 and v not in contract and not _said(v, factory_text))
-    )
-
-
-def _factory_part(prompt_text: str, *spans: str) -> str:
-    """The Factory's own text in the dispatched prompt: the prompt with the
-    brief it carried cut out."""
-    out = prompt_text or ""
-    for span in spans:
-        if span and span.strip():
-            out = out.replace(span, "\n")
-    return out
 
 
 class RenderedProduct(str):
@@ -1058,7 +904,6 @@ def run_grader(
     state_specs: Optional[Mapping[str, Any]] = None,
     route_bodies: Optional[Mapping[str, Any]] = None,
     compiled_brief: Any = None,
-    prompt_text: str = "",
     supplied_text: Optional[str] = None,
     store_root: Any = None,
     base_url: Optional[str] = None,
@@ -1076,7 +921,6 @@ def run_grader(
     root = Path(workspace)
     blueprint = _as_mapping(blueprint)
     gradroot = Path(grader_root) if grader_root else root.parent / (root.name + ".grader")
-    brief = _brief_text(blueprint, compiled_brief)
     # Layer 2 is shown the customer brief verbatim. A blueprint or a Factory
     # contract is not substituted when that brief is missing.
     shown_brief = shown_customer_brief(supplied_text)
@@ -1092,7 +936,6 @@ def run_grader(
         grade_record,
         grade_writer,
         layer2,
-        scan_generated,
         two_dataset,
         vault,
     )
@@ -1116,7 +959,7 @@ def run_grader(
         outage = f"function grade could not run: {type(exc).__name__}: {exc}"
         logger.exception("grader function grade failed")
 
-    # --- two-dataset + hardwiring scan + prompt leak ----------------------
+    # --- two-dataset: the check that RUNS the product on two datasets -----
     hardwiring: Optional[Mapping[str, Any]] = None
     rendered = render_product(root)
     if functions is not None:
@@ -1131,19 +974,7 @@ def run_grader(
         pairs = two_dataset.build_datasets(cids, resolve, schemas, seed_a, seed_a + 1)
         checks = two_dataset.run_two_dataset(pairs, root, python=python)
         verdicts = {check.capability_id: check.verdict for check in checks}
-        supplied = brief if supplied_text is None else supplied_text
-        factory_text = _factory_part(prompt_text, brief, supplied)
-        forbidden = derive_forbidden(blueprint, supplied, factory_text)
-        hits = scan_generated.forbidden_hits(root, forbidden)
-        leaks = scan_generated.prompt_leak(root, supplied, factory_text, prompt_text)
-        # FG-1: who wrote each file is read from the provenance the Factory
-        # records (the stamp registry and the build's own CLONER lock), the
-        # same file_origin the Store gate bills its audit rows by.
-        from app.factory.build.factory_receipt import file_receipt
-
-        hardwiring = grade_record.hardwiring_section(
-            verdicts, hits, leaks, origin=file_receipt(root).file_origin
-        )
+        hardwiring = grade_record.hardwiring_section(verdicts)
 
     # --- Layer 1 UI -------------------------------------------------------
     # Steps come from the customer's brief. Blueprint text does not stand in
@@ -1237,10 +1068,9 @@ def run_grader(
     if outage:
         return GraderVerdict(tier=ERROR, items=(outage,), ungraded=tuple(ungraded), grade=grade, notes=notes)
 
-    # Deterministic reds, computed once and quoted whatever the tier. Every
-    # red is the writer's except a finding in a file the Factory wrote.
+    # Deterministic reds, computed once and quoted whatever the tier. Each
+    # comes from running the product, so each is the writer's.
     items: List[str] = []
-    factory_owed: List[str] = []
     fn_failing = list(functions.failing)
     # A failing function or screen step is handed on with what was checked
     # and what came back: a bare name tells the writer nothing to change.
@@ -1270,16 +1100,6 @@ def run_grader(
         if kind == "function":
             cid = str(finding.get("capability") or "")
             items.append(f"de-hardwire {cid}: {finding.get('verdict')}")
-        elif kind in ("forbidden_literal", "prompt_leak"):
-            rel = str(finding.get("file") or "")
-            what = "baked literals" if kind == "forbidden_literal" else "copied brief"
-            if grade_record.finding_is_writers(finding):
-                items.append(f"remove {what} from {rel}: {finding.get('literals')}")
-            else:
-                factory_owed.append(
-                    f"FACTORY owes {what} in {rel} "
-                    f"({finding.get('owner_reason')}): {finding.get('literals')}"
-                )
 
     # A refused layer is a quoted NOT_CERTIFIED gap -- the report says what
     # it did not check, and no tier is issued over the gap.
@@ -1287,12 +1107,11 @@ def run_grader(
     if refusal:
         return GraderVerdict(
             tier=NOT_CERTIFIED,
-            items=(refusal,) + tuple(items) + tuple(factory_owed),
+            items=(refusal,) + tuple(items),
             ungraded=tuple(ungraded),
             grade=grade,
             reasons=reasons,
             writer_items=tuple(items),
-            factory_owed=tuple(factory_owed),
             notes=notes,
             port=getattr(ui, "port", None),
         )
@@ -1310,15 +1129,14 @@ def run_grader(
 
     # A refused or unrun layer blocks certification: the report says what it
     # did not check, and no tier is issued over the gap.
-    if ungraded or items or factory_owed:
+    if ungraded or items:
         return GraderVerdict(
             tier=NOT_CERTIFIED,
-            items=tuple(items) + tuple(factory_owed) + tuple(ungraded),
+            items=tuple(items) + tuple(ungraded),
             ungraded=tuple(ungraded),
             grade=grade,
             reasons=reasons,
             writer_items=tuple(items),
-            factory_owed=tuple(factory_owed),
             notes=notes,
             port=getattr(ui, "port", None),
         )

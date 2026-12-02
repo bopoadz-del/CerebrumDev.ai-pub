@@ -13,7 +13,7 @@ platform against each, and compares per function:
 This module holds the deterministic pieces: building the two datasets from the
 vault, and the per-function verdict. Running the built platform against each
 dataset (the subprocess runner, reusing ``function_grader.run_function``'s
-mechanism) and the ``scan_hardwiring`` / prompt-leak companion are wired on top.
+mechanism) is wired on top.
 """
 
 from __future__ import annotations

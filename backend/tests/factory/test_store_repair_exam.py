@@ -242,6 +242,26 @@ def test_a_static_defect_passes_only_when_the_same_check_no_longer_finds_it(find
         assert [f.failure for f in run.failures] == ["still found: forbidden_literal"]
 
 
+@pytest.mark.parametrize("kind", ["forbidden_literal", "zorblat_kind"])
+def test_a_static_defect_with_no_check_to_rerun_is_not_checked_never_passed(kind):
+    """Corrects #119: with no rescan the case is reported as not checked,
+    never as passed, whatever the defect's kind."""
+    defect = StoreDefect("zorblat", "vendor/blocks/zorblat/core/x.py", kind)
+    exam = sre.generate_exam("zorblat", _ONE_REQUIRED, [defect])
+    run = sre.run_exam(exam, sre.contract_reference(_ONE_REQUIRED), None, lambda: {"core/x.py": []})
+    assert run.passed is False
+    assert [f.failure for f in run.failures] == [f"not checked: no check run for {kind}"]
+
+
+@pytest.mark.parametrize("mutant, passed", [("", True), ("refuse_all", False)])
+def test_an_exam_with_no_static_case_needs_no_rescan(mutant, passed):
+    """The negative: no rescan changes nothing for an exam with no static
+    case; the runtime cases still decide."""
+    exam = sre.generate_exam("plinket", _ONE_REQUIRED, [])
+    run = sre.run_exam(exam, sre.contract_reference(_ONE_REQUIRED, mutant=mutant), None)
+    assert run.passed is passed
+
+
 @pytest.mark.parametrize("crashes, passed", [(True, False), (False, True)])
 def test_a_runtime_defect_passes_only_when_its_failing_input_is_accepted(crashes, passed):
     defect = StoreDefect("zorblat", "vendor/blocks/zorblat/x.py", "crash", {"payload": {"n": -1}})

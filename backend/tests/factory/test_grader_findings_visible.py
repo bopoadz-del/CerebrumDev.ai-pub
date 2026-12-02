@@ -39,9 +39,11 @@ WRITER_RUN = {"provider": "writerco", "model": "writer-model-1"}
         ('re-run writer on: does zorblat move? -- grader FAIL: "constant"', "review_question", "does zorblat move?"),
         ("re-run writer on: is plinket read?", "review_question", "is plinket read?"),
         ("de-hardwire zorblat_total: CONSTANT", "no_fixed_answers", "zorblat_total"),
-        ("remove baked literals from app/a.py: ['x']", "no_typed_in_values", "app/a.py"),
-        ("remove copied brief from app/b.py: ['y']", "no_copied_brief", "app/b.py"),
-        ("FACTORY owes baked literals in app/c.py (stamped): ['z']", "factory_file", "baked literals in app/c.py"),
+        # Corrects #119: no rule reads the spelling of the product's text, so
+        # the three item shapes it wrote have no row of their own.
+        ("remove baked literals from app/a.py: ['x']", "grader_finding", "-"),
+        ("remove copied brief from app/b.py: ['y']", "grader_finding", "-"),
+        ("FACTORY owes baked literals in app/c.py (stamped): ['z']", "grader_finding", "-"),
         ("something the table has not seen", "grader_finding", "-"),
     ],
 )
@@ -163,7 +165,7 @@ def test_a_send_back_is_in_the_ledger_the_log_and_the_build_status(
     rows = notes[0].payload["grader_findings"]
     assert [(r["rule"], r["where"], r["owner"]) for r in rows] == [
         ("function_check", cap, WRITER),
-        ("factory_file", f"baked literals in app/{cap}.py", FACTORY),
+        ("grader_finding", "-", FACTORY),
     ]
 
     lines = [r.getMessage() for r in caplog.records if r.name == grader_findings.__name__]
@@ -172,7 +174,7 @@ def test_a_send_back_is_in_the_ledger_the_log_and_the_build_status(
         line.startswith(f"grader finding session={session} 1/2 rule=function_check where={cap} owner=writer what=")
         for line in lines
     )
-    assert any(f"session={session} 2/2 rule=factory_file" in line and "owner=factory" in line for line in lines)
+    assert any(f"session={session} 2/2 rule=grader_finding" in line and "owner=factory" in line for line in lines)
     # What went back is logged where it is decided: one hand-back per round
     # of the gate's budget, then the spent budget stops the run and nothing
     # more goes to the writer.
@@ -188,7 +190,7 @@ def test_a_send_back_is_in_the_ledger_the_log_and_the_build_status(
 
     view = build_status(runner.ledger.path.parent)["grader"]
     assert view["state"] == "stopped"
-    assert [r["where"] for r in view["findings"]] == [cap, f"baked literals in app/{cap}.py"]
+    assert [r["where"] for r in view["findings"]] == [cap, "-"]
     assert [r["owner"] for r in view["findings"]] == [WRITER, FACTORY]
     assert view["sent_to_writer"] == 1
     assert view["headline"] == "The quality check did not pass the build. It found 2 problems:"
@@ -260,7 +262,7 @@ def test_a_factory_fault_refusal_keeps_its_findings_on_the_card(
     assert not outcome.ok
     view = build_status(runner.ledger.path.parent)["grader"]
     assert view["state"] == "stopped"
-    assert [(r["where"], r["owner"]) for r in view["findings"]] == [(f"baked literals in app/{cap}.py", FACTORY)]
+    assert [(r["where"], r["owner"]) for r in view["findings"]] == [("-", FACTORY)]
     assert view["headline"] == "The quality check did not pass the build. It found 1 problem:"
     lines = [r.getMessage() for r in caplog.records if r.name == grader_findings.__name__]
     assert lines[-1] == f"grader stop session={session} to_writer=0 reason=grader_factory_fault"
