@@ -10,6 +10,8 @@ import json
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from app.factory.build.authority import BuildRole
 from app.factory.build.gates import GateContext
 from app.factory.build.pilot_durability import (
@@ -135,6 +137,7 @@ def test_integrity_gate_fails_a_block_vendored_with_no_record(tmp_path):
     d = tmp_path / "vendor" / "blocks" / "ghost"
     d.mkdir(parents=True)
     (d / "block.py").write_text("def run(**kw):\n    return {}\n", encoding="utf-8")
+    (d / "block.json").write_text(json.dumps({"id": "ghost"}), encoding="utf-8")
     (tmp_path / "blocks.lock.json").write_text(
         json.dumps({"blocks": {}}), encoding="utf-8"
     )
@@ -144,6 +147,73 @@ def test_integrity_gate_fails_a_block_vendored_with_no_record(tmp_path):
     assert any(
         "no clone-time integrity record" in f for f in result.findings
     ), result.findings
+
+
+@pytest.mark.parametrize("cache_name", ["__pycache__", "tool-cache"])
+def test_integrity_gate_ignores_directories_that_are_not_blocks(tmp_path, cache_name):
+    """Importing the vendored tree compiles it in place; a re-entered build
+    finds cache directories under vendor/blocks/ that are in no lockfile.
+    A directory with no manifest and no record is an environment artifact,
+    not a block, whatever it is named -- and the gate must not fail on it."""
+    _block(tmp_path, "alpha", "def run(**kw):\n    return {}\n")
+    cache = tmp_path / "vendor" / "blocks" / cache_name
+    cache.mkdir(parents=True)
+    (cache / "block.cpython-311.pyc").write_bytes(b"\x00compiled")
+
+    result = gate_vendored_integrity(_ctx(tmp_path, BuildRole.CLONER))
+    assert result.ok is True, result.findings
+    assert result.payload["blocks_checked"] == 1
+
+
+@pytest.mark.parametrize(
+    "cache_rel",
+    [
+        "blocks/alpha/__pycache__/block.cpython-311.pyc",
+        "blocks/beta/deep/__pycache__/mod.cpython-311.pyc",
+        "blocks/beta/stray.pyc",
+        "blocks/beta/stray.pyo",
+    ],
+)
+def test_remove_bytecode_caches_removes_each_cache_kind(tmp_path, cache_rel):
+    from app.factory.build.vendored_integrity import remove_bytecode_caches
+
+    root = tmp_path / "vendor"
+    keep = root / "blocks" / "alpha" / "block.py"
+    keep.parent.mkdir(parents=True)
+    keep.write_text("def run(**kw):\n    return {}\n", encoding="utf-8")
+    artifact = root / cache_rel
+    artifact.parent.mkdir(parents=True, exist_ok=True)
+    artifact.write_bytes(b"\x00cache")
+
+    removed = remove_bytecode_caches(root)
+
+    assert keep.is_file()
+    assert not artifact.exists()
+    assert "__pycache__" not in [p.name for p in root.rglob("*")]
+    assert len(removed) == 1
+    assert remove_bytecode_caches(root) == []
+
+
+@pytest.mark.parametrize("name", ["__pycache__", "block.pyc.txt"])
+def test_remove_bytecode_caches_leaves_non_cache_files(tmp_path, name):
+    """A FILE named __pycache__ is not a cache directory, and a name that
+    merely contains .pyc is not bytecode: both are left alone."""
+    from app.factory.build.vendored_integrity import remove_bytecode_caches
+
+    root = tmp_path / "vendor"
+    kept = root / "blocks" / "beta" / name
+    kept.parent.mkdir(parents=True)
+    kept.write_bytes(b"\x00data")
+
+    assert remove_bytecode_caches(root) == []
+    assert kept.is_file()
+
+
+def test_integrity_gate_passes_a_workspace_with_no_vendor_tree(tmp_path):
+    """Nothing was cloned, so there is nothing to verify -- not a failure."""
+    result = gate_vendored_integrity(_ctx(tmp_path, BuildRole.CLONER))
+    assert result.ok is True
+    assert "no vendored blocks" in result.detail
 
 
 def test_integrity_gate_reports_rather_than_fails_a_block_with_no_digests(tmp_path):

@@ -127,6 +127,9 @@ from app.factory.build.supply_chain import (
 
 from app.factory.build.vendored_integrity import LOCK_KEY as _INTEGRITY_KEY
 from app.factory.build.vendored_integrity import lock_record as _integrity_record
+from app.factory.build.vendored_integrity import (
+    remove_bytecode_caches as _remove_bytecode_caches,
+)
 from app.factory.build.model_call import MODEL_CALL_STATE as _MODEL_CALL_STATE
 
 #: The worker info fields the WRITER relay copies onto its ledger NOTE. The
@@ -1716,6 +1719,17 @@ def run_cloner(ctx: RoleContext) -> RoleResult:
         lock["kits"] = kit_lock
         ctx.workspace.write_text(
             "blocks.lock.json", json.dumps(lock, indent=2, sort_keys=True) + "\n"
+        )
+
+    # Importing the vendored blocks compiles them in place, and the source
+    # tree copied in may itself carry caches. Neither belongs in the
+    # delivered workspace: sweep bytecode caches so every later gate and any
+    # re-entered build sees the tree the CLONER wrote.
+    swept = _remove_bytecode_caches(ctx.workspace.workspace / "vendor")
+    if swept:
+        ctx.note(
+            f"removed {len(swept)} bytecode cache path(s) from vendor/",
+            stage="blocks",
         )
 
     # Freeze the compiled C-BRIEF on the workspace for the WRITER. The WRITER
