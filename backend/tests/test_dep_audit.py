@@ -525,6 +525,13 @@ def _npm_json(vid: str, pkg: str, shape: str) -> dict:
                 }
             }
         }
+    if shape == "mixed":
+        # one ``via`` list holding a bare parent name before the advisory
+        return {
+            "vulnerabilities": {
+                pkg: {"range": "<=1.0.0", "via": ["parent-a", advisory], "fixAvailable": False},
+            }
+        }
     # npm's transitive report: the advisory on the package, and each parent
     # that pulls it in listed with a bare-name ``via`` and no fix.
     return {
@@ -556,7 +563,7 @@ _ADVISORIES = [("GHSA-aaaa-bbbb-cccc", "glob-one"), ("GHSA-dddd-eeee-ffff", "glo
 
 
 @pytest.mark.parametrize("vid, pkg", _ADVISORIES)
-@pytest.mark.parametrize("shape", ["direct", "transitive"])
+@pytest.mark.parametrize("shape", ["direct", "transitive", "mixed"])
 @pytest.mark.parametrize("with_row, code", [(True, 0), (False, 1)])
 def test_npm_finding_is_green_only_while_its_row_stands(
     audit, tmp_path, vid, pkg, shape, with_row, code
