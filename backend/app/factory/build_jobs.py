@@ -1498,12 +1498,6 @@ def _advisory_checks(events: Any) -> List[Dict[str, Any]]:
     return advisory_checks(events)
 
 
-def _not_delivered(events: Any) -> List[Dict[str, Any]]:
-    from app.factory.build.store_repair import not_delivered
-
-    return not_delivered(events)
-
-
 def _suggested_checks(events: Any) -> List[Dict[str, Any]]:
     from app.factory.build.foreman import suggested_checks
 
@@ -1799,9 +1793,6 @@ def _read_build_status(
         # F4/F2: checks the foreman PROPOSED for a human to accept into the
         # floor -- read-only suggestions, never a verdict.
         "suggested_checks": _suggested_checks(events),
-        # F-3c (a): capabilities the ledger marks not delivered (a Store
-        # block whose repair failed), block and reason -- read-only.
-        "not_delivered": _not_delivered(events),
         # The runner rule's every decision (gate, class, round n/2 and build
         # n/6, check, finding) and, when it stopped the build, the stop.
         # Only records carrying the rule's CLASS: the owner-stop and
@@ -2362,11 +2353,6 @@ def _run(
             session_id=session_id,
             inputs_hash=inputs_hash or None,
         )
-        # F-3c (b): the Store repairer and installer, only when the one
-        # setting (FACTORY_STORE_REPAIR) is on; off leaves the runner as is.
-        from app.factory.build.store_repair_wiring import arm as arm_store_repair
-
-        arm_store_repair(runner)
         outcome = runner.run()
         logger.info(
             "runner build finished: product=%s outcome=%s rework=%s",

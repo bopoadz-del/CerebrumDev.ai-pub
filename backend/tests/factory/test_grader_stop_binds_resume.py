@@ -49,11 +49,11 @@ def _error(item: str):
     return grader_mod.GraderVerdict(tier=grader_mod.ERROR, items=(item,))
 
 
-def _factory_owed(item: str):
+def _ungraded_only(item: str):
     from app.factory.build import grader as grader_mod
 
     return grader_mod.GraderVerdict(
-        tier=grader_mod.NOT_CERTIFIED, items=(item,), factory_owed=(item,)
+        tier=grader_mod.NOT_CERTIFIED, items=(item,), ungraded=(item,)
     )
 
 
@@ -62,8 +62,8 @@ STOPS = [
     (_not_certified, "function grade FAIL: plinket_check", "grader_not_certified"),
     (_error, "grader crashed: quuxbar outage", "grader_error"),
     (_error, "grader crashed: frobnic timeout", "grader_error"),
-    (_factory_owed, "FACTORY owes baked literals in zorblat/stamped.py: ['Qux']", "grader_factory_fault"),
-    (_factory_owed, "FACTORY owes baked literals in plinket/vendored.py: ['Vex']", "grader_factory_fault"),
+    (_ungraded_only, "function ungraded: zorblat_total: no route answered", "grader_factory_fault"),
+    (_ungraded_only, "UI step not run: plinket_count (blocked by sign_in)", "grader_factory_fault"),
 ]
 
 

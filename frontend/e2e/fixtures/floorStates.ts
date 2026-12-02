@@ -320,12 +320,12 @@ const GRADER_ROWS: NonNullable<BuildStatus['grader']>['findings'] = [
     quote: 'UI step FAIL: route:/v1/variation_orders_register',
   },
   {
-    rule: 'no_typed_in_values',
-    what: 'A file the writer wrote holds values typed in for one case instead of reading them from the data.',
-    where: 'app/actions/contract_settings.py',
-    place: '',
+    rule: 'no_fixed_answers',
+    what: 'This feature returns a fixed answer instead of working it out from its input.',
+    where: 'contract_settings',
+    place: 'contract settings',
     owner: 'writer',
-    quote: "remove baked literals from app/actions/contract_settings.py: ['0.05']",
+    quote: 'de-hardwire contract_settings: CONSTANT',
   },
 ]
 

@@ -651,7 +651,7 @@ REASON_CLASSES: FrozenSet[str] = frozenset({
     "handler_error",      # the handle raised, exited, timed out or did not import
     "wrong_envelope",     # the honest-error step did not get an honest error back
     "wrong_computation",  # outputs differ but do not match the kernel's
-    "hardwired_value",    # an input-specific branch, a baked literal or a prompt leak
+    "hardwired_value",    # an input-specific branch, or any other run verdict
     "failed_ui_step",     # any other UI step that did not pass
     "layer2_fail",        # a Layer-2 question left open
     "ungraded",           # a layer that did not run (the report says what it did not check)
@@ -760,12 +760,9 @@ class GraderVerdict:
     reasons: Tuple[Mapping[str, str], ...] = ()
     #: FG-1, owner by construction. ``writer_items``: the failing items the
     #: writer authored and can repair -- the ONLY rows a writer round is
-    #: spent on. ``factory_owed``: findings in files the Factory wrote
-    #: (stamped or vendored), recorded and never billed to the writer.
-    #: ``items`` stays the full quoted list; run-level gaps (``ungraded``,
-    #: a refusal) are in neither owner list.
+    #: spent on. ``items`` stays the full quoted list; run-level gaps
+    #: (``ungraded``, a refusal) are not writer items.
     writer_items: Tuple[str, ...] = ()
-    factory_owed: Tuple[str, ...] = ()
     #: Build notes that change no tier (e.g. which writer identity the
     #: independence check used).
     notes: Tuple[str, ...] = ()

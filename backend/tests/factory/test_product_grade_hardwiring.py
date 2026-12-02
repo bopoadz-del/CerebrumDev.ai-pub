@@ -51,12 +51,12 @@ def test_hardwiring_section_rows_are_the_run_verdicts_only(verdicts, rows):
     assert all(set(f) == {"kind", "capability", "verdict"} for f in sec["findings"])
 
 
-@pytest.mark.parametrize("kind, file", [("forbidden_literal", "app/a.py"), ("prompt_leak", "app/b.py")])
-def test_a_text_finding_in_an_old_record_hands_the_writer_no_task(kind, file):
-    """Corrects #119: a record written before the text rules were removed
-    still blocks certification (the bar reads ``clean``), but its text rows
-    become no writer task."""
-    hw = {"ran": True, "clean": False, "findings": [{"kind": kind, "file": file, "literals": ["x"]}]}
+@pytest.mark.parametrize("kind, file", [("zorblat_kind", "app/a.py"), ("plinket_kind", "app/b.py")])
+def test_a_finding_that_is_not_a_run_verdict_hands_the_writer_no_task(kind, file):
+    """Corrects #119: a record holding a finding that is not a two-dataset
+    run verdict still blocks certification (the bar reads ``clean``), but
+    that row becomes no writer task."""
+    hw = {"ran": True, "clean": False, "findings": [{"kind": kind, "file": file}]}
     g = build_grade(product_id="p", functions=_FN_OK, ui=_UI_OK, layer2=_L2_PASS, hardwiring=hw)
     assert g["next_tasks"] == []
     assert g["certified"] is False
