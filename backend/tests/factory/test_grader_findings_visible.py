@@ -16,7 +16,6 @@ import pytest
 
 from app.factory.build import grader_findings
 from app.factory.build.grader_findings import (
-    FACTORY,
     ITEM_SHAPES,
     NOT_CHECKED,
     NOT_ONE_FEATURE,
@@ -39,12 +38,9 @@ WRITER_RUN = {"provider": "writerco", "model": "writer-model-1"}
         ('re-run writer on: does zorblat move? -- grader FAIL: "constant"', "review_question", "does zorblat move?"),
         ("re-run writer on: is plinket read?", "review_question", "is plinket read?"),
         ("de-hardwire zorblat_total: CONSTANT", "no_fixed_answers", "zorblat_total"),
-        # Corrects #119: no rule reads the spelling of the product's text, so
-        # the three item shapes it wrote have no row of their own.
-        ("remove baked literals from app/a.py: ['x']", "grader_finding", "-"),
-        ("remove copied brief from app/b.py: ['y']", "grader_finding", "-"),
-        ("FACTORY owes baked literals in app/c.py (stamped): ['z']", "grader_finding", "-"),
+        # An item no shape names keeps the generic row.
         ("something the table has not seen", "grader_finding", "-"),
+        ("plinket zorblat app/c.py ['z']", "grader_finding", "-"),
     ],
 )
 def test_each_item_shape_becomes_one_plain_row(item, rule, where):
@@ -82,19 +78,17 @@ def test_owner_comes_from_the_verdicts_own_lists(cap):
     from app.factory.build.grader import NOT_CERTIFIED, GraderVerdict
 
     mine = f"function grade FAIL: {cap}"
-    owed = f"FACTORY owes baked literals in app/{cap}.py (stamped): ['v']"
     gap = "UI walk not graded: no browser"
     verdict = GraderVerdict(
         tier=NOT_CERTIFIED,
-        items=(mine, owed, gap),
+        items=(mine, gap),
         ungraded=(gap,),
         writer_items=(mine,),
-        factory_owed=(owed,),
     )
     rows = finding_rows(verdict)
-    assert [r["owner"] for r in rows] == [WRITER, FACTORY, RUN]
+    assert [r["owner"] for r in rows] == [WRITER, RUN]
     assert rows[0]["where"] == cap
-    assert rows[2]["what"] == NOT_CHECKED
+    assert rows[1]["what"] == NOT_CHECKED
 
 
 @pytest.fixture()
@@ -135,14 +129,14 @@ def test_a_send_back_is_in_the_ledger_the_log_and_the_build_status(
 
     monkeypatch.delenv(grader_mod.DISABLE_ENV, raising=False)
     mine = f"function grade FAIL: {cap}"
-    owed = f"FACTORY owes baked literals in app/{cap}.py (stamped): ['v']"
+    gap = f"function ungraded: {cap}_export: no route answered"
 
     def not_certified(**kwargs):
         return grader_mod.GraderVerdict(
             tier=grader_mod.NOT_CERTIFIED,
-            items=(mine, owed),
+            items=(mine, gap),
+            ungraded=(gap,),
             writer_items=(mine,),
-            factory_owed=(owed,),
         )
 
     monkeypatch.setattr(grader_mod, "run_grader", not_certified)
@@ -165,7 +159,7 @@ def test_a_send_back_is_in_the_ledger_the_log_and_the_build_status(
     rows = notes[0].payload["grader_findings"]
     assert [(r["rule"], r["where"], r["owner"]) for r in rows] == [
         ("function_check", cap, WRITER),
-        ("grader_finding", "-", FACTORY),
+        ("not_checked", "-", RUN),
     ]
 
     lines = [r.getMessage() for r in caplog.records if r.name == grader_findings.__name__]
@@ -174,7 +168,7 @@ def test_a_send_back_is_in_the_ledger_the_log_and_the_build_status(
         line.startswith(f"grader finding session={session} 1/2 rule=function_check where={cap} owner=writer what=")
         for line in lines
     )
-    assert any(f"session={session} 2/2 rule=grader_finding" in line and "owner=factory" in line for line in lines)
+    assert any(f"session={session} 2/2 rule=not_checked" in line and "owner=run" in line for line in lines)
     # What went back is logged where it is decided: one hand-back per round
     # of the gate's budget, then the spent budget stops the run and nothing
     # more goes to the writer.
@@ -191,7 +185,7 @@ def test_a_send_back_is_in_the_ledger_the_log_and_the_build_status(
     view = build_status(runner.ledger.path.parent)["grader"]
     assert view["state"] == "stopped"
     assert [r["where"] for r in view["findings"]] == [cap, "-"]
-    assert [r["owner"] for r in view["findings"]] == [WRITER, FACTORY]
+    assert [r["owner"] for r in view["findings"]] == [WRITER, RUN]
     assert view["sent_to_writer"] == 1
     assert view["headline"] == "The quality check did not pass the build. It found 2 problems:"
 
@@ -244,12 +238,12 @@ def test_a_factory_fault_refusal_keeps_its_findings_on_the_card(
     from app.factory.build_jobs import build_status
 
     monkeypatch.delenv(grader_mod.DISABLE_ENV, raising=False)
-    owed = f"FACTORY owes baked literals in app/{cap}.py (stamped): ['v']"
+    gap = f"function ungraded: {cap}: no route answered"
 
-    def factory_only(**kwargs):
-        return grader_mod.GraderVerdict(tier=grader_mod.NOT_CERTIFIED, items=(owed,), factory_owed=(owed,))
+    def ungraded_only(**kwargs):
+        return grader_mod.GraderVerdict(tier=grader_mod.NOT_CERTIFIED, items=(gap,), ungraded=(gap,))
 
-    monkeypatch.setattr(grader_mod, "run_grader", factory_only)
+    monkeypatch.setattr(grader_mod, "run_grader", ungraded_only)
     runner = RoleRunner(
         smoke_blueprint,
         tmp_path / "build",
@@ -262,7 +256,7 @@ def test_a_factory_fault_refusal_keeps_its_findings_on_the_card(
     assert not outcome.ok
     view = build_status(runner.ledger.path.parent)["grader"]
     assert view["state"] == "stopped"
-    assert [(r["where"], r["owner"]) for r in view["findings"]] == [("-", FACTORY)]
+    assert [(r["where"], r["owner"]) for r in view["findings"]] == [("-", RUN)]
     assert view["headline"] == "The quality check did not pass the build. It found 1 problem:"
     lines = [r.getMessage() for r in caplog.records if r.name == grader_findings.__name__]
     assert lines[-1] == f"grader stop session={session} to_writer=0 reason=grader_factory_fault"
@@ -382,8 +376,7 @@ def test_a_secret_in_the_place_never_reaches_the_log(secret):
         ("UI step FAIL: route:/", ""),
         ("UI step FAIL: newkind:/", "newkind"),
         ("re-run writer on: is plinket read?", "is plinket read?"),
-        ("remove baked literals from app/a.py: ['x']", ""),
-        ("FACTORY owes copied brief in app/c.py (stamped): ['z']", ""),
+        ("plinket zorblat app/c.py ['z']", ""),
         ("something the table has not seen", ""),
         # The review questions in the shape the grader writes them (layer2).
         (
@@ -418,7 +411,7 @@ def test_the_card_place_never_carries_a_file_path_or_a_raw_id(item, place):
         ("de-hardwire plinket-count: CONSTANT", True),
     ],
 )
-@pytest.mark.parametrize("owner, not_feature", [(WRITER, NOT_ONE_FEATURE), (FACTORY, NOT_ONE_FEATURE), (RUN, NOT_CHECKED)])
+@pytest.mark.parametrize("owner, not_feature", [(WRITER, NOT_ONE_FEATURE), ("zorblat_owner", NOT_ONE_FEATURE), (RUN, NOT_CHECKED)])
 def test_grader_words_in_a_feature_slot_are_billed_to_their_owner(item, feature, owner, not_feature):
     """With no grade to read, an id (no whitespace) in the capability slot
     names a feature; the grader's own words there name none. A row billed
@@ -465,16 +458,16 @@ def test_the_verdicts_own_capabilities_decide_what_a_feature_slot_names(cids, it
         (
             {
                 "layer1": {"functions": {"functions": [{"capability_id": "a1"}], "ungraded": [{"capability_id": "b2"}]}},
-                "hardwiring": {"findings": [{"kind": "function", "capability": "c3"}, {"kind": "forbidden_literal"}]},
+                "hardwiring": {"findings": [{"kind": "function", "capability": "c3"}, {"kind": "zorblat_kind"}]},
             },
             frozenset({"a1", "b2", "c3"}),
         ),
         (
-            {"hardwiring": {"findings": [{"kind": "forbidden_literal", "capability": "d4"}, {"kind": "function", "capability": "e5"}]}},
+            {"hardwiring": {"findings": [{"kind": "zorblat_kind", "capability": "d4"}, {"kind": "function", "capability": "e5"}]}},
             frozenset({"e5"}),
         ),
         (
-            {"hardwiring": {"findings": [{"kind": "copied_brief", "capability": "f6"}]}},
+            {"hardwiring": {"findings": [{"kind": "plinket_kind", "capability": "f6"}]}},
             frozenset(),
         ),
     ],
@@ -565,7 +558,6 @@ def test_a_verdict_keeps_at_most_max_rows_for_the_ledger_and_the_log(extra):
     class _Verdict:
         items = [f"function grade FAIL: zorblat_{n}" for n in range(grader_findings.MAX_ROWS + extra)]
         writer_items = list(items)
-        factory_owed: list = []
 
     rows = finding_rows(_Verdict())
     assert len(rows) == grader_findings.MAX_ROWS

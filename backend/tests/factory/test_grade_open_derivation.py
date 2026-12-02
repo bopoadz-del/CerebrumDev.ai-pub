@@ -112,7 +112,7 @@ def test_open_layer2_lists_a_question_once_with_its_evidence_first(recorded):
 
 
 def _hardwiring(clean):
-    findings = [] if clean else [{"kind": "forbidden_literal", "file": "app/x.py", "literals": ["v"]}]
+    findings = [] if clean else [{"kind": "function", "capability": "zorblat_total", "verdict": "hardwired constant"}]
     return {"ran": True, "clean": clean, "findings": findings}
 
 

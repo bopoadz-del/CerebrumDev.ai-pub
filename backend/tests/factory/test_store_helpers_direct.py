@@ -17,11 +17,9 @@ from pathlib import Path
 import pytest
 
 from app.factory.build import store_override as so
-from app.factory.build import store_proposal as sp
 from app.factory.build.store_override import (
     ExamProof,
     OverrideRecord,
-    StoreDefect,
     _override_refusal,
     _read_signed,
     _row_value,
@@ -35,13 +33,6 @@ from app.factory.build.store_override import (
     vendored_path,
     vendored_rows,
     write_proof,
-)
-from app.factory.build.store_proposal import (
-    _defect_rows,
-    _saved_override,
-    _text_lines,
-    _write_rows,
-    proposals_path,
 )
 
 KEY = b"k" * 32
@@ -202,70 +193,6 @@ def test_override_refusal_accepts_a_record_whose_exam_the_factory_proved(tmp_pat
 )
 def test_row_value_normalises_only_the_path(field_name: str, value: object, expected: str) -> None:
     assert _row_value(field_name, value) == expected
-
-
-# --- store_proposal -------------------------------------------------------
-
-
-@pytest.mark.parametrize(
-    "data,expected",
-    [(b"one\r\ntwo\n", ["one\n", "two\n"]), (b"solo", ["solo"])],
-)
-def test_text_lines_reads_lf_lines_and_is_empty_without_a_file(
-    tmp_path: Path, data: bytes, expected: list[str]
-) -> None:
-    assert _text_lines(None) == []
-    f = tmp_path / "a.txt"
-    f.write_bytes(data)
-    assert _text_lines(f) == expected
-
-
-def test_text_lines_is_none_for_bytes_that_are_not_text(tmp_path: Path) -> None:
-    f = tmp_path / "b.bin"
-    f.write_bytes(b"\xff\xfe\x00bad")
-    assert _text_lines(f) is None
-
-
-@pytest.mark.parametrize(
-    "defects,expected",
-    [
-        (
-            [StoreDefect("blk", "a.py", "raises", {"x": 1}), StoreDefect("blk", "b.py", "wrong", None)],
-            (
-                {"path": "a.py", "kind": "raises", "failing_input": {"x": 1}},
-                {"path": "b.py", "kind": "wrong", "failing_input": None},
-            ),
-        ),
-        ([], ()),
-    ],
-)
-def test_defect_rows_keep_path_kind_and_input_of_each_defect(
-    defects: list[StoreDefect], expected: tuple[dict, ...]
-) -> None:
-    assert _defect_rows(defects) == expected
-
-
-@pytest.mark.parametrize("rows", [[{"id": "p1"}, {"id": "p2", "b": 2}], [{"id": "q1", "c": [1, 2]}]])
-def test_write_rows_replaces_the_proposals_file_with_one_json_line_per_row(
-    tmp_path: Path, rows: list[dict]
-) -> None:
-    proposals_path(tmp_path).parent.mkdir(parents=True)
-    _write_rows(tmp_path, rows)
-    lines = proposals_path(tmp_path).read_text(encoding="utf-8").splitlines()
-    assert [json.loads(x) for x in lines] == rows
-    _write_rows(tmp_path, [{"id": "p3"}])
-    assert proposals_path(tmp_path).read_text(encoding="utf-8") == '{"id": "p3"}\n'
-
-
-def test_saved_override_is_true_only_for_the_exact_saved_record(tmp_path: Path) -> None:
-    rec = OverrideRecord("blk", "old", "new", "r", "e1", exam_passed=True)
-    assert _saved_override(tmp_path, rec) is False
-    (tmp_path / sp.LOCK_FILE).write_text(
-        json.dumps({so.OVERRIDES_KEY: {"blk": rec.to_dict()}}), encoding="utf-8"
-    )
-    assert _saved_override(tmp_path, rec) is True
-    other = OverrideRecord("blk", "old", "newer", "r", "e1", exam_passed=True)
-    assert _saved_override(tmp_path, other) is False
 
 
 # --- main -----------------------------------------------------------------
