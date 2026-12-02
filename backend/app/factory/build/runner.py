@@ -1089,11 +1089,6 @@ class RoleRunner:
         skips CLONER would otherwise hand TESTER an empty vendored_blocks
         list and rewrite the suite against nothing.
         """
-        # F-3b: a Store repair install killed midway is settled before the
-        # vendored blocks are read; the ledger hears of it with the plan budget.
-        from app.factory.build.store_proposal import recover_installs
-
-        self._install_recovery = recover_installs(self.workspace)
         vendor = self.workspace / "vendor" / "blocks"
         if vendor.is_dir():
             blocks = tuple(
@@ -1516,7 +1511,7 @@ class RoleRunner:
         tier = grade_verdict.tier
         if grade_verdict.writer_items and tier != ERROR:
             return None
-        owed = [] if tier == ERROR else list(grade_verdict.factory_owed) + list(grade_verdict.ungraded)
+        owed = [] if tier == ERROR else list(grade_verdict.ungraded)
         owed = owed or list(grade_verdict.items)
         self.ledger.append(
             EventKind.NOTE,
@@ -1526,7 +1521,6 @@ class RoleRunner:
                 "grader_gate": GRADER_GATE,
                 "owner": failure_owner.FACTORY,
                 "grader_tier": tier,
-                "factory_owed": list(grade_verdict.factory_owed),
                 "grader_ungraded": list(grade_verdict.ungraded),
                 "writer_dispatched": False,
             },
@@ -1612,7 +1606,6 @@ class RoleRunner:
             state_specs=self.state.get("model_specs"),
             route_bodies=self.state.get("route_bodies"),
             compiled_brief=told["brief"],
-            prompt_text=told["prompt"],
             supplied_text=told["supplied"],
             store_root=self.store_root,
             # WK-1: the model the writer's run reported, recorded on the build.
@@ -1647,8 +1640,6 @@ class RoleRunner:
             },
         )
         if verdict.ok:
-            return None
-        if self._store_repair_settles(verdict, lambda: run_grader(**grader_inputs)):
             return None
         return verdict
 
@@ -1785,81 +1776,6 @@ class RoleRunner:
             detail="; ".join(refused)[:400],
             findings=refused,
         )
-
-    #: K-2 (R4): the writer's repair of a defective Store block,
-    #: ``repairer(block_id, defects) -> store_repair.RepairResult``. None (the
-    #: default until K-3 supplies the block exam) keeps today's path: a
-    #: verdict owed only by vendored blocks ends the run naming the Factory.
-    store_repairer: Optional[Callable[..., Any]] = None
-    #: F-3: puts a passed repair in place and records it,
-    #: ``installer(result, defects) -> None | reason`` (``store_proposal.
-    #: install_repair`` bound to this product's lock). None keeps today's
-    #: path, as an unset repairer does: no repair settles uninstalled.
-    store_installer: Optional[Callable[..., Any]] = None
-
-    def _store_repair_settles(self, verdict: Any, regrade: Callable[[], Any]) -> bool:
-        """R4 + R5: a NOT_CERTIFIED verdict whose every open item is a Store
-        defect is settled by repair, each block within its own allowance
-        (NOTE events, never REWORK). A failed repair marks only the block's
-        capabilities not delivered; the grade record lists the defects in
-        its own section, and the run goes on. False leaves the verdict to
-        the existing paths.
-
-        F-3: a repair counts only once installed (``store_installer``), and
-        when any was installed the product is graded again (``regrade``);
-        the run is settled only if :func:`store_repair.regrade_settles`
-        accepts that new verdict."""
-        if self.store_repairer is None or self.store_installer is None:
-            return False
-        from app.factory.build import store_repair
-        from app.factory.build.grader import GRADER_GATE
-        from app.factory.build.product_grader import grade_writer
-
-        repairs = store_repair.settle(
-            verdict,
-            plan_capabilities=list(getattr(self.plan, "capabilities", None) or []),
-            events=self.ledger.events() if self.ledger.exists() else [],
-            repairer=self.store_repairer,
-            installer=self.store_installer,
-        )
-        if repairs is None:
-            return False
-        # F-3b: the re-grade comes first, so each block's note says
-        # "repaired" only once the re-grade has settled the run.
-        settled: Optional[bool] = None
-        final = verdict
-        if any(r.repaired for r in repairs):
-            try:
-                final = regrade()
-                settled = store_repair.regrade_settles(final, repairs)
-                why = "; ".join(getattr(final, "items", ()) or ())[:400] or "-"
-            except Exception as exc:  # noqa: BLE001 -- a crashed re-grade settles nothing, named
-                settled = False
-                why = f"re-grade crashed: {type(exc).__name__}: {exc}"
-            self.ledger.append(
-                EventKind.NOTE,
-                role=BuildRole.WRITER,
-                detail=f"GRADER RE-GRADE after Store repair: {'settled' if settled else 'not settled'}: {why}",
-                payload={"grader_gate": GRADER_GATE, "store_regrade": True, "settled": settled},
-            )
-        for repair in repairs:
-            spent = store_repair.repairs_spent(self.ledger.events(), repair.block_id)
-            self.ledger.append(
-                EventKind.NOTE,
-                role=BuildRole.WRITER,
-                detail=(
-                    f"STORE DEFECT {repair.block_id}: "
-                    + store_repair.outcome_word(repair, settled)
-                    + (f" -- not delivered: {', '.join(repair.not_delivered)}" if repair.not_delivered else "")
-                ),
-                payload={**repair.note(spent + 1), "regrade_settled": settled},
-            )
-        if settled is False:
-            return False
-        grade_writer.write_grade_json(
-            self.workspace, store_repair.grade_with_section(final.grade, repairs)
-        )
-        return True
 
     def _last_rework_failures(self) -> list:
         """Failure names that triggered the most recent rework round."""
@@ -3192,13 +3108,6 @@ class RoleRunner:
                 "hard_ceiling_s": float(self.budget.hard_ceiling_s or 0.0),
             },
         )
-        for line in getattr(self, "_install_recovery", None) or ():
-            self.ledger.append(
-                EventKind.NOTE,
-                role=BuildRole.CLONER,
-                detail=f"STORE INSTALL RECOVERED {line}",
-                payload={"store_install_recovery": line},
-            )
 
     def _phase_minutes_s(self) -> Dict[str, float]:
         """Per-phase minutes from the ledger (PHASE_STARTED -> terminal ts).

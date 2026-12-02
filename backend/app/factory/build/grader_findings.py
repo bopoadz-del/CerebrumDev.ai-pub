@@ -12,8 +12,8 @@ verdict after it is made.
 * ``where`` is the part of the item after its prefix (a capability id, a UI
   step, a file path or a review question), as the grader wrote it.
 * ``owner`` is read from the verdict's own lists: ``writer_items`` are the
-  writer's to fix and the only rows sent back to it; ``factory_owed`` are the
-  Factory's; everything else is a part the grader could not check.
+  writer's to fix and the only rows sent back to it; everything else is a
+  part the grader could not check.
 * Every item is redacted before any part of its row is cut from it, so no
   row field (ledger, log or card) can hold a key or a piece of one. The one
   part kept whole is a feature slot holding an id the verdict's own grade
@@ -33,7 +33,6 @@ ERROR_TIER = "ERROR"
 
 #: Who a row belongs to.
 WRITER = "writer"
-FACTORY = "factory"
 RUN = "run"
 
 #: What ``where`` names, which decides the plain ``place`` the card shows:
@@ -72,27 +71,6 @@ ITEM_SHAPES: Tuple[Tuple[str, str, str, str, str], ...] = (
         "This feature returns a fixed answer instead of working it out from its input.",
         ": ",
         CAPABILITY,
-    ),
-    (
-        "remove baked literals from ",
-        "no_typed_in_values",
-        "A file the writer wrote holds values typed in for one case instead of reading them from the data.",
-        ": ",
-        FILE,
-    ),
-    (
-        "remove copied brief from ",
-        "no_copied_brief",
-        "A file the writer wrote copies text from the brief instead of building the feature.",
-        ": ",
-        FILE,
-    ),
-    (
-        "FACTORY owes ",
-        "factory_file",
-        "A file the Factory wrote has a problem. The writer is not charged for it.",
-        " (",
-        FILE,
     ),
 )
 
@@ -302,12 +280,11 @@ def step_place(step: str) -> str:
 def finding_rows(verdict: Any) -> List[Dict[str, str]]:
     """Every item of a verdict as a row, in the verdict's own order."""
     writer = {str(i) for i in (getattr(verdict, "writer_items", ()) or ())}
-    factory = {str(i) for i in (getattr(verdict, "factory_owed", ()) or ())}
     features = graded_features(getattr(verdict, "grade", None))
     rows: List[Dict[str, str]] = []
     for item in getattr(verdict, "items", ()) or ():
         text = str(item)
-        owner = WRITER if text in writer else FACTORY if text in factory else RUN
+        owner = WRITER if text in writer else RUN
         rows.append(finding_row(text, owner, features))
     return rows[:MAX_ROWS]
 

@@ -330,7 +330,6 @@ export function TechnicalDetail({
   const decisions = build.decisions ?? []
   const activity = build.activity_log ?? []
   const recovered = !failure ? build.recovered_failure : null
-  const notDelivered = build.not_delivered ?? []
   const hasLog = Boolean(build.coder_log || build.coder_log_present)
   const graderRows = build.grader?.findings?.length ?? 0
   const hasAnything =
@@ -341,7 +340,6 @@ export function TechnicalDetail({
         decisions.length ||
         activity.length ||
         recovered ||
-        notDelivered.length ||
         hasLog ||
         extra ||
         graderRows,
@@ -406,14 +404,6 @@ export function TechnicalDetail({
           <p className="tech-line" data-testid="floor-recovered-line">
             Recovered in rework — {recovered.location || recovered.phase || 'a phase'} failed once (
             {recovered.reason || 'unknown'}) and was fixed.
-          </p>
-        )}
-        {notDelivered.length > 0 && (
-          <p className="tech-line" data-testid="floor-not-delivered-line">
-            Not delivered (Store-block repair failures):{' '}
-            {notDelivered
-              .map((row) => `${row.capabilities.join(', ')} (Store block ${row.block_id}: ${row.reason || 'repair failed'})`)
-              .join('; ')}
           </p>
         )}
         {activity.length > 0 && (

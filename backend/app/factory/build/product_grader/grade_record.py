@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Mapping, Optional
+from typing import Any, Dict, List, Mapping, Optional
 
 # The one writer of grade.json is F-8c-0's (#79); no copy lives here.
 from app.factory.build.product_grader.grade_writer import write_grade_json  # noqa: F401
@@ -71,9 +71,10 @@ def open_layer2(layer2: Mapping[str, Any]) -> List[Dict[str, str]]:
 
 
 def unasked(layer2: Mapping[str, Any]) -> List[str]:
-    """FG-6: the Layer-2 questions the grader was not asked because their
-    files were not in view. Not the writer's FAIL -- the Factory's render
-    owes them -- and never a pass: each one blocks certification."""
+    """The Layer-2 questions not checked, owed by the Factory: not asked
+    because their files were not in view (FG-6), or asked and given no
+    verdict. Not the writer's FAIL and never a pass: each one blocks
+    certification."""
     return [str(q) for q in layer2.get("unasked") or []]
 
 
@@ -102,36 +103,17 @@ def layer1_ok(functions: Mapping[str, Any], ui: Mapping[str, Any]) -> bool:
     return functions.get("ok") is True and ui.get("ok") is True
 
 
-def hardwiring_section(
-    function_verdicts: Mapping[str, str],
-    forbidden_hits: Mapping[str, Any],
-    prompt_leaks: Mapping[str, Any],
-    origin: Optional[Callable[[str], Any]] = None,
-) -> Dict[str, Any]:
-    """F-8e grade section. ``function_verdicts``: {capability_id: verdict} from
-    the two-dataset check; ``forbidden_hits``: {relpath: [literals]} baked into
-    the product source; ``prompt_leaks``: {relpath: [clauses]} of the supplied
-    brief the writer was given and copied into that file (FG-4). A FAIL verdict (anything but the two-dataset OK / BOTH_ABSENT),
-    a baked literal, or a prompt leak is a finding. ``clean`` == no findings.
-
-    ``origin`` (FG-1) answers who wrote a file (factory_receipt.file_origin):
-    each baked-literal and prompt-leak finding then carries its ``owner`` and ``owner_reason``.
-    The bar is unchanged -- a Factory-owned finding still makes the section
-    unclean; ownership only decides who the finding is billed to."""
+def hardwiring_section(function_verdicts: Mapping[str, str]) -> Dict[str, Any]:
+    """F-8e grade section, from the one check that RUNS the product on two
+    datasets. ``function_verdicts``: {capability_id: verdict} from the
+    two-dataset check. A verdict other than OK / BOTH_ABSENT is a finding;
+    ``clean`` == no findings."""
     from app.factory.build.product_grader.two_dataset import BOTH_ABSENT, OK
 
     findings: List[Dict[str, Any]] = []
     for cid, verdict in sorted(function_verdicts.items()):
         if verdict not in (OK, BOTH_ABSENT):
             findings.append({"kind": "function", "capability": str(cid), "verdict": str(verdict)})
-    for kind, rows in (("forbidden_literal", forbidden_hits), ("prompt_leak", prompt_leaks)):
-        for path, lits in sorted(rows.items()):
-            row: Dict[str, Any] = {"kind": kind, "file": str(path), "literals": [str(x) for x in lits]}
-            if origin is not None:
-                who = origin(str(path))
-                row["owner"] = str(who.owner)
-                row["owner_reason"] = str(who.reason)
-            findings.append(row)
     return {"ran": True, "clean": not findings, "findings": findings}
 
 
@@ -153,10 +135,6 @@ def _hardwiring_tasks(hardwiring: Optional[Mapping[str, Any]]) -> List[str]:
             continue
         if f.get("kind") == "function":
             out.append(f"de-hardwire {f.get('capability')}: {f.get('verdict')}")
-        elif f.get("kind") == "forbidden_literal":
-            out.append(f"remove baked literals from {f.get('file')}: {f.get('literals')}")
-        elif f.get("kind") == "prompt_leak":
-            out.append(f"stop copying the brief into {f.get('file')}: {f.get('literals')}")
     return out
 
 
@@ -266,7 +244,7 @@ def certification_refusal(root: Path | str) -> Optional[str]:
         return f"product grade has {len(fails)} open Layer-2 FAIL(s): handover blocked"
     left = unasked(l2)
     if left:
-        return f"product grade Layer 2 left {len(left)} question(s) unasked: handover blocked"
+        return f"product grade Layer 2 left {len(left)} question(s) not checked, owed by the Factory: handover blocked"
     hardwiring = grade.get("hardwiring")
     if not hardwiring_ok(hardwiring):
         found = len(hardwiring.get("findings") or [])

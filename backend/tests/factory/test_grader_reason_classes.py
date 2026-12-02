@@ -92,7 +92,7 @@ RECORD_B = (
         [
             {"kind": "function", "capability": "trell_mean", "verdict": "hardwired constant"},
             {"kind": "function", "capability": "glim_score", "verdict": "input-specific branch"},
-            {"kind": "forbidden_literal", "file": "app/secret.py", "literals": ["Clientco"]},
+            {"kind": "zorblat_kind", "file": "app/secret.py"},
         ],
     ),
     [

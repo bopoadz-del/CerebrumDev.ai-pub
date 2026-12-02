@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -114,102 +115,6 @@ def green_ui(monkeypatch):
         lambda blueprint, root, gradroot, base_url, brief=None: (_GreenUi(), True, ""),
     )
     return fake_grade_ui
-
-
-# --- derivation (no hardwiring) ---------------------------------------------
-
-
-def test_derive_forbidden_takes_brief_shapes_not_prose():
-    brief = (
-        'The client "Acme Trading Co" needs 240 invoices and a "Nimbus" portal. '
-        "Plain lowercase prose words are not fixture-shaped."
-    )
-    forbidden = grader.derive_forbidden({}, brief, "")
-    assert "Acme Trading Co" in forbidden
-    assert "Nimbus" in forbidden
-    # FG-4: a bare number is the two-dataset check's, and a capitalised
-    # word is not an identity -- neither is a brief literal.
-    assert "240" not in forbidden
-    assert "The" not in forbidden and "Plain" not in forbidden
-    assert "prose" not in forbidden
-    assert "lowercase" not in forbidden
-
-
-@pytest.mark.parametrize(
-    "ask, files, said",
-    [
-        ('Track repairs for the "Nimbus" portal by unit.', [], "Nimbus"),
-        ('Bill acct_7731 monthly from the "Orchard Row" rent roll.', ["roll.pdf", "rates.xlsx"], "Orchard Row"),
-    ],
-)
-def test_derive_forbidden_reads_a_record_with_no_other_field_as_its_ask(ask, files, said):
-    from app.factory.build.customer_brief import emit_brief
-
-    forbidden = grader.derive_forbidden({}, emit_brief(ask, files), "")
-    # The record's field names and the Factory-derived file types are not
-    # words the customer wrote ...
-    for key in ("ask", "documents", "uploads", "file_types", "pdf", "xlsx"):
-        assert key not in forbidden
-    # ... while what the customer did write is still caught.
-    assert said in forbidden
-    assert forbidden == grader.derive_forbidden({}, ask, "")
-
-
-@pytest.mark.parametrize(
-    "supplied",
-    [
-        "Bill acct_7731 from the uploads folder.",  # prose: read as given
-        '{"ask": "Bill acct_7731 from the uploads folder."}',  # incomplete record: read as given
-    ],
-)
-def test_derive_forbidden_reads_text_that_is_not_a_complete_record_as_given(supplied):
-    forbidden = grader.derive_forbidden({}, supplied, "")
-    assert "acct_7731" in forbidden
-    # Not a complete record, so its quoted spans are still read whole.
-    assert ("ask" in forbidden) == supplied.startswith("{")
-
-
-@pytest.mark.parametrize("files", [[], ["roll.pdf", "rates.xlsx"]])
-def test_derive_forbidden_from_a_record_finds_nothing_in_the_stamped_kernel(files):
-    from app.factory.build.customer_brief import emit_brief
-    from app.factory.build.product_grader import scan_generated
-
-    kernel = Path(grader.__file__).resolve().parents[2] / "cerebrum_product_kernel" / "ingestion"
-    forbidden = grader.derive_forbidden({}, emit_brief("Keep a log of site visits per unit.", files), "")
-    assert scan_generated.forbidden_hits(kernel, forbidden) == {}
-
-
-def test_derive_forbidden_reads_structured_blueprint_values():
-    bp = {"client": "Blue Harbor Estates", "vertical": "property"}
-    forbidden = grader.derive_forbidden(bp, "some brief for blue harbor estates", "")
-    assert "Blue Harbor Estates" in forbidden
-    # The vertical is the product's own (Factory-assigned) identity.
-    assert "property" not in forbidden
-    # A client value the user never said is not brief data.
-    assert "Blue Harbor Estates" not in grader.derive_forbidden(bp, "some brief", "")
-
-
-@pytest.mark.parametrize("identity", ["north_wing_b", "acct_7731"])
-def test_derive_forbidden_takes_identity_tokens_but_not_contract_or_factory_text(identity):
-    brief = f"Bill everything to {identity} via the intake_form flow."
-    bp = {"capabilities": [{"id": "intake_form", "input_schema": {"unit_ref": {}}}]}
-    assert identity in grader.derive_forbidden(bp, brief, "")
-    # A contract-required id or schema key is never a brief literal ...
-    assert "intake_form" not in grader.derive_forbidden(bp, brief, "")
-    assert "unit_ref" not in grader.derive_forbidden(bp, brief + " Key unit_ref.", "")
-    # ... and one the Factory's own prompt text carries is vocabulary.
-    assert identity not in grader.derive_forbidden(bp, brief, f"the Factory says {identity}")
-
-
-def test_derive_forbidden_takes_document_references_and_file_shapes():
-    brief = "See document:handover_notes.docx, document:Lease and the rates_sheet.xlsx or plan.pdf values."
-    forbidden = grader.derive_forbidden({}, brief, "")
-    assert "handover_notes.docx" in forbidden
-    assert "handover_notes" in forbidden
-    assert "rates_sheet.xlsx" in forbidden
-    assert "Lease" in forbidden and "plan.pdf" in forbidden
-    # A one-word stem is vocabulary: only the full document name counts.
-    assert "plan" not in forbidden
 
 
 def test_render_product_includes_app_and_frontend_only_bounded():
@@ -533,30 +438,6 @@ def test_as_mapping_accepts_a_mapping_and_a_model_object(blueprint):
 
 
 @pytest.mark.parametrize(
-    "blueprint",
-    [
-        {"client": "Alpha Co"},
-        {"project": "Beta Wing", "vertical": "beta", "product_id": "p-1"},
-        _ModelBlueprint({"client": "Gamma Co"}),
-    ],
-)
-def test_structured_literals_reads_the_schema_fields(blueprint):
-    if isinstance(blueprint, _ModelBlueprint):
-        expected = {"Gamma Co"}
-    else:
-        # The product's own identity (vertical, product id) is not client data.
-        expected = {v for k, v in blueprint.items() if k in ("client", "project")}
-    assert grader._structured_literals(blueprint) == expected
-
-
-@pytest.mark.parametrize("text", ["one, two. three;", 'a "quoted" b'])
-def test_tokens_split_on_whitespace_and_strip_punctuation(text):
-    tokens = grader._tokens(text)
-    assert len(tokens) == 3
-    assert all(t.strip(".,;:()[]{}\"'`") == t for t in tokens)
-
-
-@pytest.mark.parametrize(
     "functions,ui",
     [
         ({"ok": True}, {"ok": True}),
@@ -785,8 +666,8 @@ def test_grader_crash_is_an_error_verdict_and_still_writes_a_red_record(tmp_path
     assert grade_record.certification_refusal(ws) is not None
 
 
-@pytest.mark.parametrize("bad_answer", ["not json", "{}"])
-def test_layer2_that_never_answers_is_an_error_verdict(tmp_path, independent_grader, green_ui, monkeypatch, bad_answer):
+@pytest.mark.parametrize("bad_answer,raised", [("not json", "JSONDecodeError"), ("{}", "ValueError")])
+def test_layer2_that_never_answers_is_an_error_verdict(tmp_path, independent_grader, green_ui, monkeypatch, bad_answer, raised):
     monkeypatch.setattr(grader, "_grader_complete", lambda messages: bad_answer)
     ws = _workspace(tmp_path, {i: READS_INPUT for i in IDS})
     verdict = grader.run_grader(
@@ -795,54 +676,90 @@ def test_layer2_that_never_answers_is_an_error_verdict(tmp_path, independent_gra
     )
     assert verdict.tier == grader.ERROR
     assert not verdict.ok
-    assert any("Layer 2 did not run" in item for item in verdict.items)
+    assert any("Layer 2 did not run" in item and f"layer 2 did not answer ({raised})" in item for item in verdict.items)
+
+
+@pytest.mark.parametrize(
+    "literal, extra",
+    [
+        ("Acme Trading Co", {"app/constants.py": 'CLIENT = "{lit}"\n'}),
+        ("Nimbus", {"app/settings.py": 'PROJECT = "The project is code-named {lit} for its portal"\n'}),
+    ],
+)
+def test_words_the_brief_states_in_the_product_are_no_finding(tmp_path, independent_grader, green_ui, literal, extra):
+    """Corrects #119: the grader never reads the spelling of the product. A
+    value or a clause the brief states, written into a product file, is no
+    finding; every check that runs the product is green, so it certifies."""
+    brief = f'The client "{literal}" runs 240 invoices. The project is code-named {literal} for its portal.'
+    files = {rel: body.format(lit=literal) for rel, body in extra.items()}
+    ws = _workspace(tmp_path, {i: READS_INPUT for i in IDS}, extra=files)
+    verdict = grader.run_grader(
+        plan_capabilities=IDS,
+        blueprint=_bp(IDS),
+        workspace=ws,
+        product_id="invented-product",
+        writer_run=WRITER_RUN,
+        compiled_brief={"summary": brief},
+        supplied_text=brief,
+    )
+    assert verdict.tier == grader.CERTIFIED, verdict.items
+    assert not any(literal in item for item in verdict.items)
+    hard = verdict.grade["hardwiring"]
+    assert hard["clean"] is True and hard["findings"] == []
 
 
 @pytest.mark.parametrize("literal", ["Acme Trading Co", "Nimbus"])
-def test_hardwired_brief_literal_is_found_and_quoted_in_the_verdict(tmp_path, independent_grader, green_ui, literal):
-    brief = f'The client "{literal}" runs 240 invoices through the portal.'
-    ws = _workspace(
-        tmp_path,
-        {i: READS_INPUT for i in IDS},
-        extra={"app/constants.py": f'CLIENT = "{literal}"\n'},
-    )
-    bp = _bp(IDS)
+def test_a_brief_word_beside_a_constant_handler_fails_only_on_the_run(tmp_path, independent_grader, green_ui, literal):
+    """The negative: the check that RUNS the product still fails a handler
+    that ignores its input; the brief word beside it adds no finding."""
+    brief = f'The client "{literal}" runs 240 invoices.'
+    bodies = {i: READS_INPUT for i in IDS}
+    bodies[IDS[1]] = CONSTANT
+    ws = _workspace(tmp_path, bodies, extra={"app/constants.py": f'CLIENT = "{literal}"\n'})
     verdict = grader.run_grader(
         plan_capabilities=IDS,
-        blueprint=bp,
+        blueprint=_bp(IDS),
         workspace=ws,
         product_id="invented-product",
         writer_run=WRITER_RUN,
         compiled_brief={"summary": brief},
-        prompt_text="",
+        supplied_text=brief,
     )
     assert verdict.tier == grader.NOT_CERTIFIED
-    assert any(literal in item for item in verdict.items)
+    assert any(IDS[1] in item for item in verdict.items), verdict.items
+    assert not any(literal in item for item in verdict.items), verdict.items
+    assert any(item.startswith(f"function grade FAIL: {IDS[1]}") for item in verdict.items), verdict.items
+    assert {f["kind"] for f in verdict.grade["hardwiring"]["findings"]} <= {"function"}
 
 
-@pytest.mark.parametrize("token", ["Nimbus", "Zephyr"])
-def test_prompt_leak_is_found_when_the_literal_sits_in_both(tmp_path, independent_grader, green_ui, token):
-    brief = f"The project is code-named {token} for its portal."
-    # The writer was given the brief (it is in the dispatched prompt) and
-    # copied one of its clauses into a value.
-    prompt = f"Build the portal.\n{brief}"
-    ws = _workspace(
-        tmp_path,
-        {i: READS_INPUT for i in IDS},
-        extra={"app/settings.py": f'PROJECT = "The project is code-named {token} for its portal"\n'},
-    )
-    bp = _bp(IDS)
-    verdict = grader.run_grader(
+@pytest.mark.parametrize("bad_cid, verdict", [("invoice_total", "HARDWIRED_CONSTANT"), ("visit_log", "WRONG_COMPUTATION")])
+def test_the_two_dataset_verdicts_are_the_hardwiring_section(
+    tmp_path, independent_grader, green_ui, monkeypatch, bad_cid, verdict
+):
+    """Corrects #119: the section the certified flag reads is built from the
+    two-dataset check that RUNS the product, and nothing else."""
+    from app.factory.build.product_grader import two_dataset
+
+    def checks(pairs, root, python=None):
+        return [
+            SimpleNamespace(capability_id=cid, verdict=getattr(two_dataset, verdict) if cid == bad_cid else two_dataset.OK)
+            for cid in IDS
+        ]
+
+    monkeypatch.setattr(two_dataset, "run_two_dataset", checks)
+    ws = _workspace(tmp_path, {i: READS_INPUT for i in IDS})
+    graded = grader.run_grader(
         plan_capabilities=IDS,
-        blueprint=bp,
+        blueprint=_bp(IDS),
         workspace=ws,
         product_id="invented-product",
         writer_run=WRITER_RUN,
-        compiled_brief={"summary": brief},
-        prompt_text=prompt,
+        compiled_brief={"summary": "a brief about entries"},
     )
-    assert verdict.tier == grader.NOT_CERTIFIED
-    assert any("remove copied brief from app/settings.py" in item for item in verdict.items)
+    rows = graded.grade["hardwiring"]["findings"]
+    assert rows == [{"kind": "function", "capability": bad_cid, "verdict": getattr(two_dataset, verdict)}]
+    assert graded.tier == grader.NOT_CERTIFIED and graded.grade["certified"] is False
+    assert f"de-hardwire {bad_cid}: {getattr(two_dataset, verdict)}" in graded.writer_items
 
 
 # --- the runner wiring -------------------------------------------------------
@@ -949,25 +866,24 @@ def test_runner_hands_back_to_the_writer_for_its_rounds_then_stops(smoke_bluepri
     )
 
 
-@pytest.mark.parametrize("owed_file", ["zorblat/stamped_mod.py", "plinket/vendored_mod.py"])
-def test_runner_spends_no_writer_round_on_rows_the_factory_owes(smoke_blueprint, tmp_path, monkeypatch, owed_file):
-    """FG-1: a NOT_CERTIFIED verdict whose rows are all Factory-owed (or
-    run-level) ends the run naming the Factory: no REWORK, the writer is
-    not dispatched again, and the tier is never CERTIFIED."""
+@pytest.mark.parametrize(
+    "gap",
+    ["function ungraded: zorblat_total: no route answered", "UI step not run: plinket_count (blocked by sign_in)"],
+)
+def test_runner_spends_no_writer_round_on_a_verdict_with_no_writer_rows(smoke_blueprint, tmp_path, monkeypatch, gap):
+    """FG-1: a NOT_CERTIFIED verdict whose rows are all run-level (ungraded)
+    ends the run naming the Factory: no REWORK, the writer is not
+    dispatched again, and the tier is never CERTIFIED."""
     from app.factory.build import grader as grader_mod
     from app.factory.build.authority import BuildRole
     from app.factory.build.ledger import EventKind
     from app.factory.build.runner import RoleRunner
 
     monkeypatch.delenv(grader_mod.DISABLE_ENV, raising=False)
-    owed = f"FACTORY owes baked literals in {owed_file} (in a file the Factory rendered): ['Qux']"
+    def ungraded_only(**kwargs):
+        return grader_mod.GraderVerdict(tier=grader_mod.NOT_CERTIFIED, items=(gap,), ungraded=(gap,))
 
-    def factory_owed(**kwargs):
-        return grader_mod.GraderVerdict(
-            tier=grader_mod.NOT_CERTIFIED, items=(owed,), factory_owed=(owed,)
-        )
-
-    monkeypatch.setattr(grader_mod, "run_grader", factory_owed)
+    monkeypatch.setattr(grader_mod, "run_grader", ungraded_only)
     captured: list = []
     roles = _fake_pass_harness(monkeypatch)
 
@@ -980,13 +896,13 @@ def test_runner_spends_no_writer_round_on_rows_the_factory_owes(smoke_blueprint,
     outcome = runner.run()
     assert not outcome.ok
     assert outcome.detail.startswith("GRADER: NOT_CERTIFIED -- FACTORY_FAULT (no writer round)")
-    assert owed_file in outcome.detail
+    assert gap in outcome.detail
     assert [e for e in runner.ledger.events() if e.kind is EventKind.REWORK] == []
     assert len(captured) == 1  # the writer's first pass only; nothing handed back
-    assert not any(owed_file in item for wl in captured for item in wl)
+    assert not any(gap in item for wl in captured for item in wl)
     notes = [e for e in runner.ledger.events() if (e.payload or {}).get("writer_dispatched") is False]
     assert notes and all((n.payload or {}).get("owner") == "FACTORY" for n in notes)
-    assert all((n.payload or {}).get("factory_owed") == [owed] for n in notes)
+    assert all((n.payload or {}).get("grader_ungraded") == [gap] for n in notes)
 
 
 def test_runner_proceeds_when_the_verdict_is_certified(smoke_blueprint, tmp_path, monkeypatch):
@@ -1122,51 +1038,6 @@ def _record(ask, **extra):
 
 
 @pytest.mark.parametrize(
-    "extra, said, names",
-    [
-        ({"client": "Orchard Row Estates"}, ["Orchard Row Estates"], ["client"]),
-        (
-            {"site": {"name": "Pier Nine Depot", "codes": ["acct_5502", "Gate B North"]}},
-            ["Pier Nine Depot", "acct_5502", "Gate B North"],
-            ["site", "name", "codes"],
-        ),
-    ],
-)
-def test_derive_forbidden_reads_the_values_of_a_records_other_fields(extra, said, names):
-    forbidden = grader.derive_forbidden({}, _record("Track repairs by unit.", **extra), "")
-    for value in said:
-        assert value in forbidden, forbidden
-    for name in names + ["ask", "documents", "uploads", "file_types"]:
-        assert name not in forbidden, forbidden
-
-
-@pytest.mark.parametrize(
-    "extra",
-    [
-        {"units": 240, "urgent": True, "notes": None, "blank": "   "},  # not text
-        {"tags": []},
-    ],
-)
-def test_a_records_values_that_are_not_text_add_no_literal(extra):
-    ask = 'Bill acct_7731 from the "Orchard Row" rent roll.'
-    assert grader.derive_forbidden({}, _record(ask, **extra), "") == grader.derive_forbidden({}, ask, "")
-
-
-@pytest.mark.parametrize("types", [["pdf", "xlsx"], ["Site Plans Folder"]])
-def test_the_file_types_the_factory_took_are_never_a_literal_and_a_documents_note_is(types):
-    import json
-
-    record = json.dumps({
-        "ask": "Keep a log of site visits per unit.",
-        "documents": {"uploads": True, "file_types": types, "note": "Harbour Scans Only"},
-    })
-    forbidden = grader.derive_forbidden({}, record, "")
-    assert "Harbour Scans Only" in forbidden
-    for value in types:
-        assert value not in forbidden and value.lower() not in forbidden, forbidden
-
-
-@pytest.mark.parametrize(
     "raw, want",
     [
         ("Track repairs by unit.", "Track repairs by unit."),  # not a record: as given
@@ -1194,52 +1065,3 @@ def test_supplied_parts_are_the_ask_and_each_other_value_by_itself(extra, whole)
     record = _record("Track repairs by unit.", **extra)
     assert supplied_parts(record) == ("Track repairs by unit.", whole)
     assert supplied_text(record).split("\n") == ["Track repairs by unit.", *whole]
-
-
-@pytest.mark.parametrize(
-    "ask",
-    [
-        'Track repairs for 4" pipe by unit.',  # one unmatched quote: an inch mark
-        'Lay 4" pipe and 6" main per unit, then 2" laterals.',  # three
-        "Track repairs by unit.",  # none: the negative
-    ],
-)
-@pytest.mark.parametrize("client", ["Nimbus", "Orchard Row Estates"])
-def test_an_unmatched_quote_in_the_ask_does_not_hide_a_value_of_another_field(ask, client):
-    """An inch mark in the ask must not shift how a later value is read: the
-    value is a literal by itself, and no literal runs from one part into
-    the next."""
-    forbidden = grader.derive_forbidden({}, _record(ask, client=client), "")
-    assert client in forbidden, forbidden
-    assert not [v for v in forbidden if "\n" in v], forbidden
-
-
-@pytest.mark.parametrize(
-    "first, second",
-    [('6" main', "Nimbus"), ('Gate "B', "Orchard Row Estates")],
-)
-def test_an_unmatched_quote_in_one_value_does_not_hide_the_next_value(first, second):
-    forbidden = grader.derive_forbidden({}, _record("Track repairs by unit.", size=first, client=second), "")
-    assert first in forbidden and second in forbidden, forbidden
-
-
-@pytest.mark.parametrize(
-    "value, literal",
-    [
-        ("ab", False),  # shorter than a quoted span may be
-        ("abc", True),
-        ("x" * 60, True),
-        ("x" * 61, False),  # longer than a quoted span may be
-    ],
-)
-def test_a_whole_value_is_a_literal_within_the_bounds_of_a_quoted_span(value, literal):
-    forbidden = grader.derive_forbidden({}, _record("Track repairs by unit.", note=value), "")
-    assert (value in forbidden) is literal
-
-
-@pytest.mark.parametrize("note", ['Keep the "Harbour Gate" log for acct_5502 ' + "x" * 40, 'Use "Pier Nine" ' + "y" * 60])
-def test_a_long_value_is_still_read_for_its_own_quoted_spans_and_identifiers(note):
-    """A value too long to be a literal whole is read as the ask is."""
-    forbidden = grader.derive_forbidden({}, _record("Track repairs by unit.", note=note), "")
-    assert note not in forbidden
-    assert forbidden == grader.derive_forbidden({}, note, "")

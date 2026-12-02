@@ -125,16 +125,16 @@ def test_not_certified_with_writer_rows_is_handed_back_not_owned_by_the_factory(
 @pytest.mark.parametrize(
     "owed",
     [
-        "FACTORY owes baked literals in zorblat/stamped.py: ['Qux']",
-        "FACTORY owes baked literals in plinket/vendored.py: ['Vex']",
+        "function ungraded: zorblat_total: no route answered",
+        "UI step not run: plinket_count (blocked by sign_in)",
     ],
 )
-def test_a_factory_owed_verdict_keeps_its_own_tier_and_reason(
+def test_a_verdict_with_only_ungraded_rows_keeps_its_own_tier_and_reason(
     smoke_blueprint, tmp_path, monkeypatch, owed  # noqa: F811
 ):
     from app.factory.build import grader as grader_mod
 
-    verdict = grader_mod.GraderVerdict(tier=grader_mod.NOT_CERTIFIED, items=(owed,), factory_owed=(owed,))
+    verdict = grader_mod.GraderVerdict(tier=grader_mod.NOT_CERTIFIED, items=(owed,), ungraded=(owed,))
     runner, outcome, writes = _run(smoke_blueprint, tmp_path, monkeypatch, verdict)
 
     assert len(writes) == 1
@@ -143,3 +143,39 @@ def test_a_factory_owed_verdict_keeps_its_own_tier_and_reason(
     assert outcome.detail.startswith(f"GRADER: {grader_mod.NOT_CERTIFIED} -- FACTORY_FAULT (no writer round): {owed}")
     stop = [e for e in runner.ledger.events() if (e.payload or {}).get("gate") == grader_mod.GRADER_GATE]
     assert [e.payload["reason"] for e in stop] == ["grader_factory_fault"]
+
+
+@pytest.mark.parametrize(
+    "items, ungraded, named",
+    [
+        # The grader's refusal shape: the refusal is the one item, the gaps
+        # it left are the ungraded list. The fault names the gaps.
+        (
+            ("writer identity refused: zorblat-model",),
+            ("function ungraded: plinket_count: no route answered", "writer identity refused: zorblat-model"),
+            "function ungraded: plinket_count: no route answered; writer identity refused: zorblat-model",
+        ),
+        (
+            ("writer identity refused: quux-model",),
+            ("UI step not run: zorblat_board (blocked by sign_in)", "writer identity refused: quux-model"),
+            "UI step not run: zorblat_board (blocked by sign_in); writer identity refused: quux-model",
+        ),
+        # Nothing ungraded: the fault falls back to the verdict's items.
+        (("Layer 2 refused: plinket",), (), "Layer 2 refused: plinket"),
+        (("Layer 2 refused: zorblat",), (), "Layer 2 refused: zorblat"),
+    ],
+)
+def test_the_factory_fault_names_the_ungraded_rows_before_the_items(
+    smoke_blueprint, tmp_path, monkeypatch, items, ungraded, named  # noqa: F811
+):
+    from app.factory.build import grader as grader_mod
+
+    verdict = grader_mod.GraderVerdict(tier=grader_mod.NOT_CERTIFIED, items=items, ungraded=ungraded)
+    runner, outcome, writes = _run(smoke_blueprint, tmp_path, monkeypatch, verdict)
+
+    assert len(writes) == 1
+    assert outcome.detail == f"GRADER: {grader_mod.NOT_CERTIFIED} -- FACTORY_FAULT (no writer round): {named}"
+    (note,) = _factory_notes(runner.ledger)
+    assert note.detail == f"GRADER: {grader_mod.NOT_CERTIFIED} -- FACTORY_FAULT: {named}"
+    assert note.payload["grader_ungraded"] == list(ungraded)
+    assert "factory_owed" not in note.payload

@@ -1058,7 +1058,6 @@ def _stopped_as_the_runner_stops(out: Path, stop: str, inputs_hash: str) -> Buil
             tier=ERROR if stop == "grader_error" else NOT_CERTIFIED,
             items=items,
             writer_items=items,
-            factory_owed=[],
             grade=None,
         )
         ledger.append(
