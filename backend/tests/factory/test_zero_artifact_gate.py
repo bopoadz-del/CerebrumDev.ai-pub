@@ -12,6 +12,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from app.factory.build.authority import BuildRole
 from app.factory.build.authorship import full_pilot_authorship_from
 from app.factory.build.gates import GateContext, GateResult, gate_writer_contract
@@ -90,9 +92,13 @@ def test_unmeasured_authorship_is_below_floor():
     assert floor.below_floor is True
 
 
-def test_measured_and_meets_floor_stays_green():
-    """Safety: builds that are measured and meet the floor stay above it."""
-    floor = full_pilot_authorship_from({"authorship": {"agent_written": 6}})
+@pytest.mark.parametrize(("written", "stated"), [(6, 6), (9, 4)])
+def test_measured_and_meets_floor_stays_green(written, stated):
+    """Safety: builds that are measured and meet their stated floor stay above it."""
+    floor = full_pilot_authorship_from(
+        {"authorship": {"agent_written": written, "n_required": stated}}
+    )
+    assert floor.need == stated
     assert floor.measured is True
     assert floor.meets_floor is True
     assert floor.below_floor is False

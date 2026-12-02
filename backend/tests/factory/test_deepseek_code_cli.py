@@ -1156,7 +1156,7 @@ def test_hung_killed_by_wall_is_not_unused_and_refuses_thin_success(
 
 
 def test_partial_thin_authorship_refuses_success_when_cli_ready(tmp_path, monkeypatch):
-    """Unknown n_required keeps need=5; 3 of 4 required still refuses."""
+    """No stated count: not checked, so not met (no number of the code's own); 3 of 4 stated refuses."""
     from app.factory.build.ledger import BuildLedger
     from app.factory.build.runner import Outcome, RoleRunner
     from app.factory.blueprint import load_blueprint
@@ -1187,6 +1187,8 @@ def test_partial_thin_authorship_refuses_success_when_cli_ready(tmp_path, monkey
     assert blocker
     assert NAMED_BLOCKER_CLI_THIN_AUTHORSHIP in blocker
     assert NAMED_BLOCKER_CLI_NO_AUTHORSHIP not in blocker
+    assert "no stated capability count, floor not checked" in blocker
+    assert "need ≥" not in blocker
 
     lettings_ids = [
         "unit_registry_and_vacancy_tracking",
@@ -1255,17 +1257,24 @@ def test_partial_thin_authorship_refuses_success_when_cli_ready(tmp_path, monkey
     assert "pilot_zip" not in (outcome.detail or "")
 
 
-def test_five_authored_actions_still_allow_success_when_cli_ready(tmp_path, monkeypatch):
-    """Mutation: changing the floor to ignore ≥5 must fail this test."""
+@pytest.mark.parametrize(
+    "ids",
+    [
+        ["audit", "workflow", "team", "document_engine", "validation"],
+        ["audit", "workflow", "team"],
+    ],
+)
+def test_five_authored_actions_still_allow_success_when_cli_ready(tmp_path, monkeypatch, ids):
+    """Authored handlers equal to the build's stated count meet the floor (any count)."""
     _arm_deepseek_cli(tmp_path, monkeypatch)
-    ids = ["audit", "workflow", "team", "document_engine", "validation"]
     blocker = thin_stub_success_blocked(
         snapshot={
-            "agent_written": 5,
-            "cli_or_llm_written": 5,
+            "agent_written": len(ids),
+            "cli_or_llm_written": len(ids),
             "templated": 10,
             "stub_rate": 0.667,
             "cli_attempted": True,
+            "n_required": len(ids),
         },
         elapsed_s=120.0,
         state={
@@ -1278,6 +1287,50 @@ def test_five_authored_actions_still_allow_success_when_cli_ready(tmp_path, monk
         },
     )
     assert blocker is None
+
+
+@pytest.mark.parametrize(
+    ("written", "stated", "floor_text"),
+    [
+        (3, None, "no stated capability count, floor not checked"),
+        (7, None, "no stated capability count, floor not checked"),
+        (7, 8, "need ≥8, n_required=8"),
+        (2, 3, "need ≥3, n_required=3"),
+        (1, 3, "need ≥3, n_required=3"),
+        (1, None, "no stated capability count, floor not checked"),
+        (7, 7, None),
+        (4, 3, None),
+    ],
+)
+def test_coder_note_floor_is_the_stated_count_or_not_checked(
+    tmp_path, monkeypatch, written, stated, floor_text
+):
+    """The coder-session note holds authorship against the stated count only;
+    with none stated it is not met and says not checked, never a number of its own."""
+    _arm_deepseek_cli(tmp_path, monkeypatch)
+    ids = [f"cap_{i}" for i in range(written)]
+    snapshot = {
+        "agent_written": written,
+        "cli_or_llm_written": written,
+        "templated": 10,
+        "stub_rate": 0.5,
+        "cli_attempted": True,
+    }
+    if stated is not None:
+        snapshot["n_required"] = stated
+    blocker = thin_stub_success_blocked(
+        snapshot=snapshot,
+        elapsed_s=120.0,
+        state={"brief_dispatch": {"via": "cli", "ok": True, "cli_authored_ids": ids}},
+    )
+    if floor_text is None:
+        assert blocker is None
+    else:
+        assert blocker == (
+            f"{NAMED_BLOCKER_CLI_THIN_AUTHORSHIP}: authorship is below the "
+            f"full-pilot floor (written={written}, cli_authored_ids={written}, "
+            f"{floor_text}). Do not SUCCESS a Store-green pilot from thin authorship."
+        )
 
 
 def test_zero_written_stays_no_authorship_not_thin_floor(tmp_path, monkeypatch):

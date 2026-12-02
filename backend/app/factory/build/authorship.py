@@ -19,7 +19,6 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 __all__ = (
     "DualListedAuthorshipError",
     "FULL_PILOT_AUTHORSHIP_CHECK",
-    "FULL_PILOT_MIN_AUTHORED_ACTIONS",
     "FullPilotAuthorship",
     "coding_agent_artifact_ids",
     "dual_listed_capability_ids",
@@ -29,6 +28,7 @@ __all__ = (
     "full_pilot_authorship_forbidden_lines",
     "full_pilot_authorship_from",
     "full_pilot_authorship_need",
+    "full_pilot_need_text",
     "full_pilot_authorship_rules_text",
     "stated_capability_count",
     "is_action_artifact_id",
@@ -45,12 +45,6 @@ __all__ = (
     "writer_contract_role_detail",
 )
 
-#: Absolute launching-ready bar when n_required is unknown or ≥5.
-#: Products with fewer required capabilities use that smaller count
-#: (``need = min(5, max(1, n_required))``). STORE_GREEN / package zip is
-#: not honest below ``need`` agent-written action handlers (or
-#: ``cli_authored_ids``).
-FULL_PILOT_MIN_AUTHORED_ACTIONS = 5
 FULL_PILOT_AUTHORSHIP_CHECK = "full_pilot_authorship"
 
 #: Workspace files that may list required / planned capability ids.
@@ -62,25 +56,28 @@ _N_REQUIRED_WORKSPACE_FILES = (
 )
 
 
-def full_pilot_authorship_need(n_required: Optional[int] = None) -> int:
-    """Authorship floor for package / Store-green SUCCESS.
+def full_pilot_authorship_need(n_required: Optional[int] = None) -> Optional[int]:
+    """Authorship floor for package / Store-green SUCCESS: the stated count.
 
-    Owner rule after #387/#388 vs 4-cap goldens: refuse thin scaffolds,
-    but do not demand 5 handlers when the brief only has 4 required
-    capabilities. ``need = min(5, max(1, n_required))`` when the required
-    count is known; unknown stays 5.
+    The floor is the number of required capabilities the build states, with
+    no number of its own (the Store gate's ``authorship_floor`` counts the
+    same way). ``None`` where the build states no positive count: there is
+    nothing to count against, so the floor is not checked and cannot be met.
     """
-    if n_required is None:
-        return FULL_PILOT_MIN_AUTHORED_ACTIONS
-    if isinstance(n_required, bool):
-        return FULL_PILOT_MIN_AUTHORED_ACTIONS
+    if n_required is None or isinstance(n_required, bool):
+        return None
     try:
         n = int(n_required)
     except (TypeError, ValueError):
-        return FULL_PILOT_MIN_AUTHORED_ACTIONS
-    if n <= 0:
-        return FULL_PILOT_MIN_AUTHORED_ACTIONS
-    return min(FULL_PILOT_MIN_AUTHORED_ACTIONS, max(1, n))
+        return None
+    return n if n > 0 else None
+
+
+def full_pilot_need_text(need: Optional[int]) -> str:
+    """The floor as a blocker prints it: the stated count, or that none is stated."""
+    if need is None:
+        return "no stated capability count, floor not checked"
+    return f"need ≥{need}"
 
 
 def _capability_id(item: Any) -> str:
@@ -157,7 +154,7 @@ def persist_required_capability_inputs(
 
     RoleRunner does not call ``ProductGenerator.generate()``, so Approve→
     GENERATE workspaces often lack that 14-class file. Without it
-    ``n_required`` stays unknown (need=5) on the next process that only
+    ``n_required`` stays unknown (floor not checked) on the next process that only
     reads the tree. Does not write ``factory_plan.json`` — that stays a
     ProductGenerator extra (emitter parity).
     """
@@ -215,7 +212,7 @@ def n_required_capabilities_from(
     ``product_design.blueprint``), then workspace
     ``product_blueprint.json`` / ``factory_plan.json``, then the session
     snapshot next to a ``sessions/{id}/{product}`` tree. ``None`` means
-    unknown — callers keep need=5.
+    the build states no count: the floor is not checked and is not met.
     """
     blobs: List[Any] = []
     status_map = dict(status or {})
@@ -760,7 +757,12 @@ class FullPilotAuthorship:
     measured: bool = False
     meets_floor: bool = False
     n_required: Optional[int] = None
-    need: int = FULL_PILOT_MIN_AUTHORED_ACTIONS
+    need: Optional[int] = None
+
+    @property
+    def need_text(self) -> str:
+        """The floor as shown in a blocker: the stated count, or that none is stated."""
+        return full_pilot_need_text(self.need)
 
     @property
     def below_floor(self) -> bool:
@@ -785,9 +787,10 @@ def full_pilot_authorship_from(
     """Count agent-written action handlers / ``cli_authored_ids``.
 
     ``full_pilot`` needs ≥ ``full_pilot_authorship_need(n_required)`` of
-    either. Missing counts are not a pass. A present count below the
-    floor is a measured refuse (VetCare action_py=3). A 4-cap golden
-    with 4 authored ids meets the floor when ``n_required`` is 4.
+    either: one per required capability the build states. Missing counts
+    are not a pass, and neither is a build that states no count (``need``
+    is ``None``: not checked, so not met). A present count below the
+    floor is a measured refuse.
     """
     status = dict(status or {})
     authorship = status.get("authorship")
@@ -834,7 +837,7 @@ def full_pilot_authorship_from(
 
     cli_list = cli_ids if cli_ids is not None else []
     measured = measured_actions or cli_ids is not None
-    meets = action_py >= need or len(cli_list) >= need
+    meets = need is not None and (action_py >= need or len(cli_list) >= need)
     return FullPilotAuthorship(
         action_ids=list(action_ids),
         cli_authored_ids=list(cli_list),
@@ -891,6 +894,6 @@ def thin_store_green_export_blocker(
         "FACTORY_CODE_CLI_THIN_AUTHORSHIP: authorship is below the "
         f"full-pilot floor (action_py={floor.action_py}, "
         f"cli_authored_ids={len(floor.cli_authored_ids)}, "
-        f"need ≥{floor.need}{n_req}) — will not ship a "
+        f"{floor.need_text}{n_req}) — will not ship a "
         "Store-green / full-pilot zip"
     )

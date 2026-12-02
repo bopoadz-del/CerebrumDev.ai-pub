@@ -95,8 +95,9 @@ CLI_EMPTY_WRITE_TARGETS_UNREAD = (
 )
 FACTORY_STAGING_DIRNAME = ".factory-staging"
 #: CLI/LLM wrote some handlers, but below the launching-ready full-pilot
-#: floor (need = min(5, max(1, n_required)); unknown n_required keeps
-#: need=5). Distinct from written=0 / stub_rate=1.0
+#: floor (need = the required capabilities the build states; where it states
+#: none the floor is not checked and not met, as for the package floor).
+#: Distinct from written=0 / stub_rate=1.0
 #: (``FACTORY_CODE_CLI_NO_AUTHORSHIP``).
 from app.factory.build.authorship import SOURCE_CODER_CLI  # noqa: E402
 from app.factory.build.model_call import CLOSED, MODEL_CALL_STATE  # noqa: E402
@@ -691,6 +692,7 @@ def thin_stub_success_blocked(
         stub_rate = 0.0
     from app.factory.build.authorship import (
         full_pilot_authorship_need,
+        full_pilot_need_text,
         n_required_capabilities_from,
     )
 
@@ -707,7 +709,9 @@ def thin_stub_success_blocked(
         )
     need = full_pilot_authorship_need(n_required)
 
-    if written >= need:
+    # Met only against a stated count; with none stated the floor is not
+    # checked, so it is not met (the package floor says the same).
+    if need is not None and written >= need:
         return None
     attempted = bool(snapshot.get("cli_attempted")) or cli_dispatch_attempted(
         state, ledger
@@ -755,14 +759,14 @@ def thin_stub_success_blocked(
             "A CLI exit 0 is not C-BRIEF authorship — do not SUCCESS "
             "thin templates."
         )
-    if 0 < written < need:
+    if written > 0:
         cli_n = len(list(dispatch.get("cli_authored_ids") or []))
         n_req = f", n_required={n_required}" if n_required is not None else ""
         return (
             f"{NAMED_BLOCKER_CLI_THIN_AUTHORSHIP}: authorship is below "
             f"the full-pilot floor (written={written}, "
             f"cli_authored_ids={cli_n}, "
-            f"need ≥{need}{n_req}). "
+            f"{full_pilot_need_text(need)}{n_req}). "
             "Do not SUCCESS a Store-green pilot from thin authorship."
         )
     if not attempted:

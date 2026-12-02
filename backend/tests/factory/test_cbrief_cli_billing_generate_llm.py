@@ -622,7 +622,10 @@ def test_factory_llm_generate_does_not_claim_founding_on_cli_billing(tmp_path):
                 "PRODUCT PASS — round-trip; "
                 "STORE PASS — restart"
             ),
-            "authorship": {"artifacts": 24, "agent_written": 8, "templated": 16},
+            # The build states its capability count (8); the floor counts
+            # against it.
+            "authorship": {"artifacts": 24, "agent_written": 8, "templated": 16,
+                           "n_required": 8},
             "coder_receipt": {
                 "ok": False,
                 "blocker": "FACTORY_CODE_CLI_BILLING",

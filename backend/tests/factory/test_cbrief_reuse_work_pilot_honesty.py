@@ -15,6 +15,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from app.factory.build.authority import BuildRole
 from app.factory.build.brief_compiler import compile_brief
 from app.factory.build.budget_inspect import (
@@ -411,7 +413,44 @@ def test_inspect_file_templated_is_not_capability_templated(tmp_path):
     assert snap["artifact_files"] == 36
 
 
-def test_stale_hard_stop_inspect_does_not_poison_store_green_status(tmp_path):
+def _state_capabilities(tmp_path: Path, capability_ids) -> None:
+    """Write the build's blueprint: the capability count it states, as data."""
+    docs = tmp_path / "build" / "docs"
+    docs.mkdir(parents=True, exist_ok=True)
+    (docs / "product_blueprint.json").write_text(
+        json.dumps({"capabilities": [{"id": cid} for cid in capability_ids]}),
+        encoding="utf-8",
+    )
+
+
+def _succeeded_after_stale_hard_stop(tmp_path: Path) -> None:
+    """A pilot success with 7 CLI-authored capabilities after a stale hard-stop."""
+    ledger = _ledger_with_written(tmp_path)
+    ledger.append(
+        EventKind.RUN_SUCCEEDED,
+        detail="CODE PASS — suite; PRODUCT PASS — persist; STORE PASS — ops",
+        payload={"outcome": "SUCCESS", "cycle": "pilot", "pilot_ready": True},
+    )
+    docs = tmp_path / "build" / "docs"
+    docs.mkdir(parents=True, exist_ok=True)
+    (docs / "build_provenance.json").write_text(
+        json.dumps(
+            {
+                "artifact_sources": {
+                    cid: "coder CLI (/usr/local/bin/kimi)" for cid in INSURE_CAPS
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
+@pytest.mark.parametrize(
+    "stated",
+    [INSURE_CAPS, INSURE_CAPS[:4]],
+    ids=["stated_7_of_7_written", "stated_4_of_7_written"],
+)
+def test_stale_hard_stop_inspect_does_not_poison_store_green_status(tmp_path, stated):
     ledger = _ledger_with_written(tmp_path)
     ledger.append(
         EventKind.RUN_SUCCEEDED,
@@ -437,7 +476,9 @@ def test_stale_hard_stop_inspect_does_not_poison_store_green_status(tmp_path):
 
     # 0.5: build_status re-evaluates the authorship floor; this pilot
     # success carries 7 CLI-authored capabilities, so record them in the
-    # provenance the floor reads (unmeasured is now below floor).
+    # provenance the floor reads (unmeasured is now below floor). The floor
+    # counts against the capabilities the build states, so state them too.
+    _state_capabilities(tmp_path, stated)
     docs = tmp_path / "build" / "docs"
     docs.mkdir(parents=True, exist_ok=True)
     (docs / "build_provenance.json").write_text(
@@ -458,6 +499,34 @@ def test_stale_hard_stop_inspect_does_not_poison_store_green_status(tmp_path):
     assert inspect.get("decision") != "hard_stop"
     assert inspect.get("pilot_ready") is True
     assert inspect.get("superseded_by") == "RUN_SUCCEEDED"
+
+
+
+@pytest.mark.parametrize(
+    "stated",
+    [INSURE_CAPS + ("billing",), INSURE_CAPS + ("billing", "audit", "export")],
+    ids=["stated_8_written_7", "stated_10_written_7"],
+)
+def test_success_below_its_stated_count_is_not_pilot_ready(tmp_path, stated):
+    """Negative: 7 written against a larger stated count is not Store-green."""
+    _succeeded_after_stale_hard_stop(tmp_path)
+    _state_capabilities(tmp_path, stated)
+    status = build_status(tmp_path / "build")
+    assert status["pilot_ready"] is False
+    assert f"need ≥{len(stated)}" in json.dumps(status, ensure_ascii=False)
+
+
+@pytest.mark.parametrize("blueprint", [None, []], ids=["no_blueprint", "empty_blueprint"])
+def test_success_with_no_stated_count_is_not_checked_not_pilot_ready(tmp_path, blueprint):
+    """Negative: with no stated count the floor is not checked, so not met."""
+    _succeeded_after_stale_hard_stop(tmp_path)
+    if blueprint is not None:
+        _state_capabilities(tmp_path, blueprint)
+    status = build_status(tmp_path / "build")
+    assert status["pilot_ready"] is False
+    assert "no stated capability count, floor not checked" in json.dumps(
+        status, ensure_ascii=False
+    )
 
 
 def test_pilot_success_closing_inspect_matches_ledger(tmp_path):

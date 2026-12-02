@@ -1011,7 +1011,7 @@ def _reevaluate_thin_authorship_failure(
             "FACTORY_CODE_CLI_THIN_AUTHORSHIP: authorship is below the "
             f"full-pilot floor (action_py={floor.action_py}, "
             f"cli_authored_ids={len(floor.cli_authored_ids)}, "
-            f"need ≥{floor.need}{n_req}) — will not ship a "
+            f"{floor.need_text}{n_req}) — will not ship a "
             "Store-green / full-pilot zip"
         )
     return status

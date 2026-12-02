@@ -1,9 +1,9 @@
 """Launching-ready full-pilot authorship floor.
 
-Package floor: need = min(5, max(1, n_required)); unknown keeps need=5.
-The writer's lines carry the build's own stated count instead. A 4-cap golden with 4
-authored handlers must package. written=0 stays
-FACTORY_CODE_CLI_NO_AUTHORSHIP. Kit/Steward-shaped ≥5 stays exportable.
+Package floor and writer lines: need = the required capabilities the build
+states, no number of their own; a build that states none is not checked and
+not met. A 4-cap golden with 4 authored handlers must package. written=0
+stays FACTORY_CODE_CLI_NO_AUTHORSHIP.
 """
 
 from __future__ import annotations
@@ -16,7 +16,6 @@ import pytest
 
 from app.core.session_store import create_session, get_session, update_session
 from app.factory.build.authorship import (
-    FULL_PILOT_MIN_AUTHORED_ACTIONS,
     full_pilot_authorship_acceptance_line,
     full_pilot_authorship_forbidden_lines,
     full_pilot_authorship_from,
@@ -24,6 +23,7 @@ from app.factory.build.authorship import (
     full_pilot_authorship_rules_text,
     is_action_artifact_id,
     n_required_capabilities_from,
+    persist_required_capability_inputs,
     stated_capability_count,
     thin_store_green_export_blocker,
 )
@@ -59,15 +59,16 @@ def test_action_artifact_id_skips_models_routes_and_extras():
     assert is_action_artifact_id("template_0.py") is False
 
 
-def test_floor_constant_is_five():
-    """Mutation: a silent drop to 0/1 would re-open thin Store-green."""
-    assert FULL_PILOT_MIN_AUTHORED_ACTIONS == 5
-    assert full_pilot_authorship_need(None) == 5
-    assert full_pilot_authorship_need(0) == 5
-    assert full_pilot_authorship_need(4) == 4
-    assert full_pilot_authorship_need(1) == 1
-    assert full_pilot_authorship_need(6) == 5
-    assert full_pilot_authorship_need(10) == 5
+@pytest.mark.parametrize("n_stated", [1, 3, 5, 8, 12])
+def test_need_is_the_stated_count_with_no_cap(n_stated):
+    """The package floor needs one handler per stated capability (#387 part 3)."""
+    assert full_pilot_authorship_need(n_stated) == n_stated
+    assert full_pilot_authorship_need(str(n_stated)) == n_stated
+
+
+@pytest.mark.parametrize("n_stated", [None, 0, -2, True, False, "many", 2.5j])
+def test_need_is_none_where_the_build_states_no_count(n_stated):
+    assert full_pilot_authorship_need(n_stated) is None
 
 
 @pytest.mark.parametrize("n_stated", [4, 7])
@@ -143,18 +144,23 @@ def test_vetcare_three_actions_are_below_floor():
     assert snap.below_floor is True
 
 
-def test_four_cli_ids_are_below_floor_when_n_required_unknown():
-    """Unknown n_required keeps the absolute need=5 (Steward-shaped)."""
-    four = full_pilot_authorship_from(
-        {"authorship": {"cli_authored_ids": list(STEWARD_FIVE[:4])}}
+@pytest.mark.parametrize("ids", [STEWARD_FIVE[:4], SIX_REQUIRED])
+def test_no_stated_count_is_not_checked_and_not_met(ids):
+    """No stated count: nothing to count against, so no number is invented
+    (the old floor said need ≥5) and the floor is not met, whatever was authored."""
+    snap = full_pilot_authorship_from({"authorship": {"cli_authored_ids": list(ids)}})
+    assert snap.need is None and snap.n_required is None
+    assert snap.measured is True
+    assert snap.meets_floor is False and snap.below_floor is True
+    assert snap.need_text == "no stated capability count, floor not checked"
+    blocked = thin_store_green_export_blocker(
+        {
+            "cycle": "pilot",
+            "detail": "CODE PASS — x; PRODUCT PASS — y; STORE PASS — z",
+            "authorship": {"agent_written": len(ids), "cli_authored_ids": list(ids)},
+        }
     )
-    five = full_pilot_authorship_from(
-        {"authorship": {"cli_authored_ids": list(STEWARD_FIVE)}}
-    )
-    assert four.need == 5
-    assert four.below_floor is True
-    assert five.meets_floor is True
-    assert five.below_floor is False
+    assert "floor not checked" in blocked and "≥" not in blocked
 
 
 def test_four_of_four_required_meets_floor_three_still_refuses():
@@ -206,28 +212,23 @@ def test_four_of_four_required_meets_floor_three_still_refuses():
     assert "need ≥4" in blocked
 
 
-def test_six_required_five_authored_meets_absolute_floor():
-    """n_required≥5 still needs ≥5, not all six."""
-    five_of_six = full_pilot_authorship_from(
-        {
-            "authorship": {
-                "cli_authored_ids": list(SIX_REQUIRED[:5]),
-                "n_required": 6,
-            }
-        }
-    )
-    four_of_six = full_pilot_authorship_from(
-        {
-            "authorship": {
-                "cli_authored_ids": list(SIX_REQUIRED[:4]),
-                "n_required": 6,
-            }
-        }
-    )
-    assert five_of_six.need == 5
-    assert five_of_six.meets_floor is True
-    assert four_of_six.need == 5
-    assert four_of_six.below_floor is True
+@pytest.mark.parametrize("n_required", [3, 8])
+def test_every_stated_capability_needs_a_handler(n_required):
+    """A 3- and an 8-capability build: all n meet, n-1 is below. The old
+    floor (min(5, n)) passed 5 of 8 and is red here."""
+    ids = [f"cap_{i}" for i in range(n_required)]
+
+    def floor(k):
+        return full_pilot_authorship_from(
+            {"authorship": {"cli_authored_ids": ids[:k], "n_required": n_required}}
+        )
+
+    assert floor(n_required).need == n_required
+    assert floor(n_required).meets_floor is True
+    assert floor(n_required - 1).below_floor is True
+    assert floor(n_required - 1).need_text == f"need ≥{n_required}"
+    if n_required > 5:
+        assert floor(5).below_floor is True
 
 
 def test_unmeasured_authorship_is_below_floor():
@@ -263,7 +264,11 @@ def test_export_blocker_refuses_thin_pilot_not_code_cycle():
     healthy = {
         "cycle": "pilot",
         "detail": "CODE PASS — x; PRODUCT PASS — y; STORE PASS — z",
-        "authorship": {"agent_written": 5, "cli_authored_ids": list(STEWARD_FIVE)},
+        "authorship": {
+            "agent_written": 5,
+            "cli_authored_ids": list(STEWARD_FIVE),
+            "n_required": 5,
+        },
     }
     assert thin_store_green_export_blocker(healthy) is None
 
@@ -326,12 +331,21 @@ def test_build_status_demotes_thin_pilot_ready(tmp_path):
     assert status["authorship"]["action_py"] == 3
 
 
-def test_build_status_keeps_steward_shaped_five(tmp_path):
+@pytest.mark.parametrize("stated", [STEWARD_FIVE, SIX_REQUIRED])
+def test_build_status_counts_against_the_blueprint_on_disk(tmp_path, stated):
+    """The count is read from the build's own blueprint file: five authored
+    handlers meet a five-capability blueprint and fall short of a six."""
     out = tmp_path / "projectsix"
     _full_repo(out)
     _succeeded_pilot(out, product_id="projectsix")
     _write_provenance(out, STEWARD_FIVE)
+    persist_required_capability_inputs(out, blueprint={"capabilities": list(stated)})
     status = build_status(out)
+    if len(stated) > len(STEWARD_FIVE):
+        assert status["pilot_ready"] is False
+        assert status["level_grade"]["full_pilot"] is False
+        assert any(f"need ≥{len(stated)}" in b for b in status["level_grade"]["blockers"])
+        return
     assert status["pilot_ready"] is True
     assert status["level_grade"]["level"] in {
         Level.STORE_GREEN.value,
@@ -423,6 +437,7 @@ def test_product_package_allows_steward_shaped_five(tmp_path, monkeypatch):
     _full_repo(out)
     _succeeded_pilot(out, product_id="projectsix")
     _write_provenance(out, STEWARD_FIVE)
+    persist_required_capability_inputs(out, blueprint={"capabilities": list(STEWARD_FIVE)})
     state = get_session("sess_steward_floor")
     assert state is not None
     state.product_design.generation = {
@@ -453,6 +468,7 @@ def test_product_package_refuses_authorship_only_store_green(tmp_path, monkeypat
     _full_repo(out)
     _succeeded_pilot(out, product_id="projectsix")
     _write_provenance(out, STEWARD_FIVE)
+    persist_required_capability_inputs(out, blueprint={"capabilities": list(STEWARD_FIVE)})
     from app.factory.build.store_acceptance import (
         ACCEPTANCE_CHECK_NAMES,
         AcceptanceLine,
@@ -830,8 +846,10 @@ def test_product_package_sticky_three_of_four_uses_live_need_four(tmp_path, monk
     assert "need ≥5" not in detail
 
 
-def test_sticky_four_authored_unknown_n_required_still_need_five(tmp_path, monkeypatch):
-    """No session/workspace blueprint → absolute floor stays 5."""
+@pytest.mark.parametrize("n_written", [2, 4])
+def test_sticky_unknown_n_required_names_no_count(tmp_path, monkeypatch, n_written):
+    """No session/workspace blueprint: the refuse stays, and names no count
+    of its own (it used to print need ≥5)."""
     monkeypatch.setenv("ENV", "test")
     monkeypatch.setenv("ALLOW_ANONYMOUS_DEV", "1")
     monkeypatch.delenv("CEREBRUM_DEV_API_KEY", raising=False)
@@ -844,7 +862,7 @@ def test_sticky_four_authored_unknown_n_required_still_need_five(tmp_path, monke
     out = tmp_path / "unknown-nreq"
     _full_repo(out)
     _failed_thin_pilot(out, product_id="mystery-product", detail=_STICKY_NEED_FIVE)
-    _write_provenance(out, LETTINGS_FOUR)
+    _write_provenance(out, LETTINGS_FOUR[:n_written])
     state = get_session("sess_unknown_nreq")
     assert state is not None
     state.product_design.generation = {
@@ -859,7 +877,9 @@ def test_sticky_four_authored_unknown_n_required_still_need_five(tmp_path, monke
     assert pkg.status_code == 409, pkg.text
     detail = pkg.json()["detail"]
     assert "FACTORY_CODE_CLI_THIN_AUTHORSHIP" in detail
-    assert "need ≥5" in detail
+    assert "no stated capability count, floor not checked" in detail
+    assert "need ≥" not in detail
+    assert f"action_py={n_written}," in detail
 
 
 def test_session_domain_from_blueprint_prefers_product_id():
@@ -936,3 +956,67 @@ def test_steward_draft_writes_cerebrum_steward_domain(monkeypatch):
     # The session domain is the DRAFTED product's id (goldens are chosen by
     # structure, not by the words in this brief).
     assert state.config.domain == drafted.json()["blueprint"]["product_id"]
+
+
+def _floor_met_workspace(out: Path, cap_ids: tuple[str, ...]) -> None:
+    """A workspace whose live floor is met: every stated capability authored."""
+    _full_repo(out)
+    _write_required_blueprint(out, cap_ids)
+    _write_provenance(out, cap_ids)
+
+
+def _refused(out: Path, detail: object) -> dict:
+    """A refused status as build_status shapes it: authorship read from disk."""
+    return {
+        "state": "failed",
+        "outcome": "FAILED_ROLE_ERROR",
+        "cycle": "pilot",
+        "pilot_ready": False,
+        "detail": detail,
+        **_authorship(out),
+    }
+
+
+@pytest.mark.parametrize("cap_ids", [LETTINGS_FOUR, SIX_REQUIRED])
+def test_reevaluate_thin_authorship_failure_lifts_a_thin_refusal(tmp_path, cap_ids):
+    """The positive twin: on the same met workspace a THIN refusal is lifted."""
+    from app.factory.build.coder_session import NAMED_BLOCKER_CLI_THIN_AUTHORSHIP
+    from app.factory.build_jobs import _reevaluate_thin_authorship_failure
+
+    out = tmp_path / "met"
+    _floor_met_workspace(out, cap_ids)
+    status = _refused(out, f"{NAMED_BLOCKER_CLI_THIN_AUTHORSHIP}: below the floor")
+    got = _reevaluate_thin_authorship_failure(status, out)
+    assert got["state"] == "succeeded"
+    assert got["honesty"] == "full_pilot_authorship_reevaluated"
+
+
+@pytest.mark.parametrize(
+    "blocker_detail",
+    [
+        "NAMED:no handler written",  # another named blocker (filled below)
+        None,  # no detail at all
+    ],
+)
+@pytest.mark.parametrize("cap_ids", [LETTINGS_FOUR, SIX_REQUIRED])
+def test_reevaluate_thin_authorship_failure_leaves_other_refusals_alone(
+    tmp_path, cap_ids, blocker_detail
+):
+    """Only a THIN refusal is re-read against the live floor. Any other
+    refusal stays failed with its own words, even where the floor is met."""
+    from app.factory.build.coder_session import NAMED_BLOCKER_CLI_NO_AUTHORSHIP
+    from app.factory.build_jobs import _reevaluate_thin_authorship_failure
+
+    detail = (
+        blocker_detail.replace("NAMED", NAMED_BLOCKER_CLI_NO_AUTHORSHIP)
+        if isinstance(blocker_detail, str)
+        else blocker_detail
+    )
+    out = tmp_path / "met"
+    _floor_met_workspace(out, cap_ids)
+    status = _refused(out, detail)
+    before = dict(status)
+    got = _reevaluate_thin_authorship_failure(status, out)
+    assert got == before
+    assert got["state"] == "failed"
+    assert "honesty" not in got
