@@ -666,8 +666,8 @@ def test_grader_crash_is_an_error_verdict_and_still_writes_a_red_record(tmp_path
     assert grade_record.certification_refusal(ws) is not None
 
 
-@pytest.mark.parametrize("bad_answer", ["not json", "{}"])
-def test_layer2_that_never_answers_is_an_error_verdict(tmp_path, independent_grader, green_ui, monkeypatch, bad_answer):
+@pytest.mark.parametrize("bad_answer,raised", [("not json", "JSONDecodeError"), ("{}", "ValueError")])
+def test_layer2_that_never_answers_is_an_error_verdict(tmp_path, independent_grader, green_ui, monkeypatch, bad_answer, raised):
     monkeypatch.setattr(grader, "_grader_complete", lambda messages: bad_answer)
     ws = _workspace(tmp_path, {i: READS_INPUT for i in IDS})
     verdict = grader.run_grader(
@@ -676,7 +676,7 @@ def test_layer2_that_never_answers_is_an_error_verdict(tmp_path, independent_gra
     )
     assert verdict.tier == grader.ERROR
     assert not verdict.ok
-    assert any("Layer 2 did not run" in item for item in verdict.items)
+    assert any("Layer 2 did not run" in item and f"layer 2 did not answer ({raised})" in item for item in verdict.items)
 
 
 @pytest.mark.parametrize(
