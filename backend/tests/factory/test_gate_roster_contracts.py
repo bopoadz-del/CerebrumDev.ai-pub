@@ -178,6 +178,9 @@ def test_remove_bytecode_caches_clears_caches_and_keeps_source(tmp_path):
     (nested / "mod.cpython-311.pyc").write_bytes(b"\x00b")
     (root / "blocks" / "beta" / "stray.pyc").write_bytes(b"\x00c")
     (root / "blocks" / "beta" / "stray.pyo").write_bytes(b"\x00d")
+    # A FILE named __pycache__ is not a cache directory: left alone.
+    not_a_dir = root / "blocks" / "beta" / "__pycache__"
+    not_a_dir.write_bytes(b"\x00e")
 
     removed = remove_bytecode_caches(root)
 
@@ -185,9 +188,17 @@ def test_remove_bytecode_caches_clears_caches_and_keeps_source(tmp_path):
     assert not cache_dir.exists() and not nested.exists()
     assert not (root / "blocks" / "beta" / "stray.pyc").exists()
     assert not (root / "blocks" / "beta" / "stray.pyo").exists()
+    assert not_a_dir.is_file()
     assert len(removed) == 4
     assert remove_bytecode_caches(root) == []
     assert remove_bytecode_caches(tmp_path / "absent") == []
+
+
+def test_integrity_gate_passes_a_workspace_with_no_vendor_tree(tmp_path):
+    """Nothing was cloned, so there is nothing to verify -- not a failure."""
+    result = gate_vendored_integrity(_ctx(tmp_path, BuildRole.CLONER))
+    assert result.ok is True
+    assert "no vendored blocks" in result.detail
 
 
 def test_integrity_gate_reports_rather_than_fails_a_block_with_no_digests(tmp_path):

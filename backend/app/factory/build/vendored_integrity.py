@@ -91,8 +91,6 @@ def remove_bytecode_caches(root: Path) -> List[str]:
 
     root = Path(root)
     removed: List[str] = []
-    if not root.is_dir():
-        return removed
     for cache_dir in sorted(root.rglob(BYTECODE_CACHE_DIRNAME)):
         if cache_dir.is_dir():
             shutil.rmtree(cache_dir, ignore_errors=True)
