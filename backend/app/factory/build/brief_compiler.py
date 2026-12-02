@@ -27,7 +27,7 @@ from app.factory.build.authorship import (
     full_pilot_authorship_acceptance_line,
     full_pilot_authorship_forbidden_lines,
     full_pilot_authorship_rules_text,
-    n_required_capabilities_from,
+    stated_capability_count,
 )
 from app.factory.build.brief_gates import PRODUCT_GATE_CHECK, SUITE_CHECK
 from app.factory.build.persist_accept import (
@@ -523,7 +523,9 @@ def render_slot_bodies(
     budget_s: float = 0.0,
 ) -> Dict[str, str]:
     """Deterministic slot fill. No LLM. Returns template slot → body."""
-    n_required = n_required_capabilities_from(plan=plan, blueprint=blueprint)
+    # The authorship floor's number is the build's own: the capabilities it
+    # states, the list the receipt records and the Store gate counts against.
+    n_required = stated_capability_count(item.capability_id for item in inventory)
     name = str(getattr(blueprint, "product_name", "") or "platform")
     vertical = str(getattr(blueprint, "vertical", "") or "product")
     summary = str(getattr(blueprint, "summary", "") or "")

@@ -1,7 +1,7 @@
 """Launching-ready full-pilot authorship floor.
 
-need = min(5, max(1, n_required)) when the brief/blueprint names required
-capabilities; unknown n_required keeps need=5. A 4-cap golden with 4
+Package floor: need = min(5, max(1, n_required)); unknown keeps need=5.
+The writer's lines carry the build's own stated count instead. A 4-cap golden with 4
 authored handlers must package. written=0 stays
 FACTORY_CODE_CLI_NO_AUTHORSHIP. Kit/Steward-shaped ≥5 stays exportable.
 """
@@ -9,7 +9,10 @@ FACTORY_CODE_CLI_NO_AUTHORSHIP. Kit/Steward-shaped ≥5 stays exportable.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
+
+import pytest
 
 from app.core.session_store import create_session, get_session, update_session
 from app.factory.build.authorship import (
@@ -21,6 +24,7 @@ from app.factory.build.authorship import (
     full_pilot_authorship_rules_text,
     is_action_artifact_id,
     n_required_capabilities_from,
+    stated_capability_count,
     thin_store_green_export_blocker,
 )
 from app.factory.blueprint import load_blueprint
@@ -58,21 +62,55 @@ def test_action_artifact_id_skips_models_routes_and_extras():
 def test_floor_constant_is_five():
     """Mutation: a silent drop to 0/1 would re-open thin Store-green."""
     assert FULL_PILOT_MIN_AUTHORED_ACTIONS == 5
-    n = FULL_PILOT_MIN_AUTHORED_ACTIONS
     assert full_pilot_authorship_need(None) == 5
     assert full_pilot_authorship_need(0) == 5
     assert full_pilot_authorship_need(4) == 4
     assert full_pilot_authorship_need(1) == 1
     assert full_pilot_authorship_need(6) == 5
     assert full_pilot_authorship_need(10) == 5
-    assert f"≥{n}" in full_pilot_authorship_rules_text()
-    assert f"≥{n}" in full_pilot_authorship_acceptance_line()
-    assert f"<{n}" in full_pilot_authorship_forbidden_lines()
-    assert f"≥{n}" in full_pilot_authorship_acceptance_line()
-    assert "dynamic floor" in full_pilot_authorship_rules_text(4)
-    assert "≥4" in full_pilot_authorship_rules_text(4)
-    assert "≥5" not in full_pilot_authorship_rules_text(4).split("dynamic floor")[0]
-    assert "≥4" in full_pilot_authorship_acceptance_line(4)
+
+
+@pytest.mark.parametrize("n_stated", [4, 7])
+def test_writer_lines_carry_the_builds_own_count(n_stated):
+    """The writer is told the number the Store gate counts against: every
+    capability the build states, no cap of its own (#387 part 2)."""
+    rules = full_pilot_authorship_rules_text(n_stated)
+    accept = full_pilot_authorship_acceptance_line(n_stated)
+    forbid = full_pilot_authorship_forbidden_lines(n_stated)
+    assert f"states {n_stated} capabilities" in rules
+    assert f"≥{n_stated} " in rules and f"Fewer than {n_stated} is" in rules
+    assert f"≥{n_stated} " in accept and "[check:full_pilot_authorship]" in accept
+    assert f"<{n_stated} " in forbid
+    for line in (rules, accept, forbid):
+        assert "≥5" not in line and "<5" not in line
+
+
+@pytest.mark.parametrize("n_stated", [None, 0, -3, True, "many"])
+def test_writer_lines_name_no_number_where_the_build_states_none(n_stated):
+    """Nothing stated: the lines set no count (the gate counts nothing)."""
+    for line in (
+        full_pilot_authorship_rules_text(n_stated),
+        full_pilot_authorship_acceptance_line(n_stated),
+        full_pilot_authorship_forbidden_lines(n_stated),
+    ):
+        assert not re.search(r"[≥<]\s*\d", line), line
+    assert "states none here" in full_pilot_authorship_rules_text(n_stated)
+    assert "one per stated capability" in full_pilot_authorship_acceptance_line(n_stated)
+
+
+@pytest.mark.parametrize(
+    "ids, count",
+    [
+        (["a", "b", "a", " b ", "", "  ", 3, None], 2),
+        (("x", "y", "z"), 3),
+        ([], 0),
+        ("abc", 0),
+        (None, 0),
+    ],
+)
+def test_stated_count_reads_ids_as_the_gate_does(ids, count):
+    """Stripped, blanks/non-strings and repeats dropped; a bare string is not a list."""
+    assert stated_capability_count(ids) == count
 
 
 def test_compiled_cbrief_states_the_same_floor_constant():
@@ -81,10 +119,8 @@ def test_compiled_cbrief_states_the_same_floor_constant():
     bp = load_blueprint(root / "blueprints/examples/runner_smoke.yaml")
     compiled = compile_brief(bp, plan_blueprint(bp))
     text = compiled.text
-    n_required = n_required_capabilities_from(plan=plan_blueprint(bp), blueprint=bp)
+    n_required = stated_capability_count(compiled.capabilities)
     assert n_required == 2
-    n = full_pilot_authorship_need(n_required)
-    assert n == 2
     assert full_pilot_authorship_rules_text(n_required) in text
     assert full_pilot_authorship_acceptance_line(n_required) in text
     assert full_pilot_authorship_forbidden_lines(n_required) in text

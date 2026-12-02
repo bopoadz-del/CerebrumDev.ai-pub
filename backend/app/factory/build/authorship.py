@@ -30,6 +30,7 @@ __all__ = (
     "full_pilot_authorship_from",
     "full_pilot_authorship_need",
     "full_pilot_authorship_rules_text",
+    "stated_capability_count",
     "is_action_artifact_id",
     "action_artifact_id",
     "action_artifact_ids",
@@ -296,55 +297,77 @@ def n_required_capabilities_from(
     return _n_required_from_blueprintish(parked)
 
 
-def full_pilot_authorship_rules_text(n_required: Optional[int] = None) -> str:
-    """BUILD cut: coder must emit the launching-ready floor before done."""
-    n = full_pilot_authorship_need(n_required)
-    if n_required is not None and 0 < int(n_required) < FULL_PILOT_MIN_AUTHORED_ACTIONS:
-        scale = (
-            f" This brief has {int(n_required)} required capabilities, so the "
-            f"floor is {n} (dynamic floor — not a fixed "
-            f"≥{FULL_PILOT_MIN_AUTHORED_ACTIONS})."
+def stated_capability_count(capability_ids: Any) -> int:
+    """How many capabilities the build states: the distinct non-blank ids.
+
+    The same list the build writes to ``docs/coder_receipt.json``
+    (``capabilities``) and the Store gate's ``authorship_floor`` counts
+    against, read the same way (stripped, blanks and repeats dropped), so
+    the writer is told the number the gate will hold it to.
+    """
+    if isinstance(capability_ids, (str, bytes)) or not isinstance(capability_ids, Iterable):
+        return 0
+    return len({c.strip() for c in capability_ids if isinstance(c, str) and c.strip()})
+
+
+def _stated(n_stated: Optional[int]) -> int:
+    """The stated count as a positive int, or 0 where the build states none."""
+    if n_stated is None or isinstance(n_stated, bool):
+        return 0
+    try:
+        n = int(n_stated)
+    except (TypeError, ValueError):
+        return 0
+    return n if n > 0 else 0
+
+
+def full_pilot_authorship_rules_text(n_stated: Optional[int] = None) -> str:
+    """BUILD cut: the writer's authorship floor, in the gate's own number.
+
+    ``n_stated`` is the count of capabilities the build states
+    (:func:`stated_capability_count`). The line carries no number of its
+    own: where the build states none, it names none.
+    """
+    n = _stated(n_stated)
+    if n:
+        floor = (
+            f"this build states {n} capabilities, so emit ≥{n} keepable "
+            "agent-written app/actions/*.py handlers (or equivalent "
+            f"cli_authored_ids), one for each. Fewer than {n} is"
         )
     else:
-        scale = ""
+        floor = (
+            "emit one keepable agent-written app/actions/*.py handler (or "
+            "equivalent cli_authored_ids) for every capability this build "
+            "states; it states none here, so no count is set. Fewer than "
+            "that is"
+        )
     return (
-        f"Launching-ready full-pilot authorship floor: emit ≥{n} keepable "
-        "agent-written app/actions/*.py handlers (or equivalent "
-        f"cli_authored_ids).{scale} Fewer than {n} is "
+        f"Launching-ready full-pilot authorship floor: {floor} "
         "FACTORY_CODE_CLI_THIN_AUTHORSHIP — CODE_GREEN / pilot_ready=false, "
         "package 409. Do not treat the job as done below this floor."
     )
 
 
-def full_pilot_authorship_acceptance_line(
-    n_required: Optional[int] = None,
-) -> str:
+def full_pilot_authorship_acceptance_line(n_stated: Optional[int] = None) -> str:
     """ACCEPTANCE cut: harness check, not a coder decorative test."""
-    n = full_pilot_authorship_need(n_required)
-    extra = ""
-    if n_required is not None and 0 < int(n_required) < FULL_PILOT_MIN_AUTHORED_ACTIONS:
-        extra = (
-            f" (dynamic floor: {int(n_required)} required capabilities → "
-            f"need ≥{n}, not a fixed ≥{FULL_PILOT_MIN_AUTHORED_ACTIONS})"
-        )
+    n = _stated(n_stated)
+    need = f"≥{n}" if n else "one per stated capability:"
     return (
-        f"- launching-ready full-pilot authorship: ≥{n} keepable "
+        f"- launching-ready full-pilot authorship: {need} keepable "
         "agent-written app/actions/*.py handlers (or equivalent "
-        f"cli_authored_ids){extra}  [check:{FULL_PILOT_AUTHORSHIP_CHECK}]"
+        "cli_authored_ids), counted against the capabilities this build "
+        f"states  [check:{FULL_PILOT_AUTHORSHIP_CHECK}]"
     )
 
 
-def full_pilot_authorship_forbidden_lines(
-    n_required: Optional[int] = None,
-) -> str:
+def full_pilot_authorship_forbidden_lines(n_stated: Optional[int] = None) -> str:
     """FORBIDDEN cut: the #387 thin-authorship refuse the coder must see."""
-    n = full_pilot_authorship_need(n_required)
-    extra = ""
-    if n_required is not None and 0 < int(n_required) < FULL_PILOT_MIN_AUTHORED_ACTIONS:
-        extra = " (dynamic floor)"
+    n = _stated(n_stated)
+    below = f"<{n}" if n else "fewer than the stated capabilities:"
     return (
         f"- authorship below the launching-ready full-pilot floor "
-        f"(<{n} agent-written app/actions/*.py / cli_authored_ids){extra} — "
+        f"({below} agent-written app/actions/*.py / cli_authored_ids) — "
         "FACTORY_CODE_CLI_THIN_AUTHORSHIP"
     )
 
