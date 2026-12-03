@@ -37,6 +37,21 @@ def _workspace(tmp_path: Path, bodies: dict, extra: dict = None) -> Path:
     (actions / "__init__.py").write_text("")
     for cid, body in bodies.items():
         (actions / f"{cid}.py").write_text(body)
+    # The product's own routing: one route per capability, each handler
+    # calling its action module -- what the grader's per-capability view
+    # follows (route_reachable_files).
+    lines = ["from fastapi import APIRouter", ""]
+    for cid in bodies:
+        lines.append(f"from app.actions import {cid} as _{cid}_action")
+    lines += ["", "router = APIRouter()", ""]
+    for cid in bodies:
+        lines += [
+            f'@router.post("/{cid}")',
+            f"async def {cid}_create(payload: dict):",
+            f"    return _{cid}_action.handle(payload)",
+            "",
+        ]
+    (tmp_path / "app" / "routes.py").write_text("\n".join(lines))
     write_models(tmp_path, list(bodies))
     for rel, text in (extra or {}).items():
         path = tmp_path / rel
@@ -1065,3 +1080,60 @@ def test_supplied_parts_are_the_ask_and_each_other_value_by_itself(extra, whole)
     record = _record("Track repairs by unit.", **extra)
     assert supplied_parts(record) == ("Track repairs by unit.", whole)
     assert supplied_text(record).split("\n") == ["Track repairs by unit.", *whole]
+
+
+# --- routing facts: the import table and the scaffold boundary ----------------
+
+
+@pytest.mark.parametrize(
+    "source,expected",
+    [
+        # a plain import binds the top-level package name to each held file
+        ("import app.actions.intake_form\n", [("app", "app/actions/intake_form.py")]),
+        # an aliased plain import binds the alias, not the package
+        ("import app.actions.visit_log as visits\n", [("visits", "app/actions/visit_log.py")]),
+    ],
+)
+def test_import_targets_reads_plain_import_statements(source, expected):
+    import ast
+
+    node = ast.parse(source).body[0]
+    py_files = frozenset({"app/actions/intake_form.py", "app/actions/visit_log.py"})
+    assert grader._import_targets(node, py_files) == expected
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "import app.actions.absent_module\n",
+        "import app.other.missing\n",
+    ],
+)
+def test_import_targets_ignores_imports_of_modules_the_product_does_not_hold(source):
+    import ast
+
+    node = ast.parse(source).body[0]
+    py_files = frozenset({"app/actions/intake_form.py"})
+    assert grader._import_targets(node, py_files) == []
+
+
+@pytest.mark.parametrize("excluded_dir", ["node_modules", ".venv"])
+def test_route_reachable_files_never_reads_scaffold_directories(tmp_path, excluded_dir):
+    """A route registration inside a scaffold directory is not the product's
+    routing: it neither joins the view nor pulls the modules it reaches."""
+    ws = _workspace(tmp_path, {"intake_form": READS_INPUT})
+    (ws / "app" / "actions" / "helper_only.py").write_text(CONSTANT)
+    decoy = ws / excluded_dir / "pkg"
+    decoy.mkdir(parents=True)
+    (decoy / "routes.py").write_text(
+        "from fastapi import APIRouter\n"
+        "from app.actions import helper_only as _helper\n\n"
+        "router = APIRouter()\n\n"
+        '@router.post("/intake_form_extra")\n'
+        "async def intake_form_extra(payload: dict):\n"
+        "    return _helper.handle(payload)\n"
+    )
+    files = grader.route_reachable_files(ws, ["intake_form"])
+    assert "app/routes.py" in files
+    assert not any(excluded_dir in Path(rel).parts for rel in files)
+    assert "app/actions/helper_only.py" not in files

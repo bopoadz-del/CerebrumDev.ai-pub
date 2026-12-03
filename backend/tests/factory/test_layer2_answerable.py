@@ -46,14 +46,40 @@ def _write(root: Path, rel: str, text: str) -> None:
     path.write_text(text, encoding="utf-8")
 
 
+def _route_lines(ids) -> str:
+    """A routes module the way the route renderer writes one: a route per
+    capability, each handler calling its own action module."""
+    lines = ["from fastapi import APIRouter", ""]
+    for cid in ids:
+        name = cid.replace("-", "_")
+        lines.append(f"from app.actions import {name} as _{name}_action")
+    lines += ["", "router = APIRouter()", ""]
+    for cid in ids:
+        name = cid.replace("-", "_")
+        lines += [
+            f'@router.post("/{name}")',
+            f"async def {name}_create(payload: dict):",
+            f"    return _{name}_action.handle(payload)",
+            "",
+        ]
+    return "\n".join(lines)
+
+
 def _tree(root: Path, bp, *, screens: bool = True) -> Path:
     for c in bp["capabilities"]:
         _write(root, f"app/actions/{c['id'].replace('-', '_')}.py", "def handle(payload):\n    return payload\n")
+    if bp["capabilities"]:
+        _write(root, "app/routes.py", _route_lines([c["id"] for c in bp["capabilities"]]))
     if screens:
         for m in bp["ui_modules"]:
             _write(root, f"frontend/src/modules/{_safe(m)}.tsx", "export default function S() { return null; }\n")
     _write(root, _factory_py(), "# factory\n" * 50)
     return root
+
+
+def _render(root: Path):
+    """The render callable the grader wires in (grader.py), verbatim."""
+    return lambda stems, capability=False: grader.render_product(root, first=stems, via_routes=capability)
 
 
 def _blocks(view: str):
@@ -112,6 +138,7 @@ def test_every_file_of_a_view_is_whole_whatever_its_size(lines, tmp_path):
     bodies = {f"app/actions/m{i:02d}.py": f"PRICE_{i} = {100 + i}.5\n" + "# note\n" * lines + f"TAIL_{i} = 1\n" for i in range(12)}
     for rel, body in bodies.items():
         _write(tmp_path, rel, body)
+    _write(tmp_path, "app/routes.py", _route_lines(["m00"]))
     _write(tmp_path, RECORD, _rows(lines // 10))
     view = grader.render_product(tmp_path)
     assert all(view.files[rel] == body for rel, body in bodies.items())
@@ -136,7 +163,7 @@ def test_each_screen_question_leads_with_its_screen_file(bp, tmp_path):
             seen[q["id"]] = body["rendered_product"]
         return "[]"
 
-    l2.run_layer2(INPUTS, bp, complete, render=lambda stems: grader.render_product(root, first=stems))
+    l2.run_layer2(INPUTS, bp, complete, render=_render(root))
     screens = [q for q in l2.layer2_questions(bp) if q["about"] and not q["capability"]]
     assert screens
     for q, m in zip(screens, bp["ui_modules"]):
@@ -164,7 +191,7 @@ def test_a_screen_with_no_file_in_view_is_not_asked_and_blocks_as_unasked(bp, tm
         asked.extend(q["id"] for q in qs)
         return json.dumps([{"id": q["id"], "verdict": "PASS", "evidence": "quoted"} for q in qs])
 
-    out = l2.run_layer2(INPUTS, bp, complete, render=lambda stems: grader.render_product(root, first=stems))
+    out = l2.run_layer2(INPUTS, bp, complete, render=_render(root))
     screen_q = [q for q in l2.layer2_questions(bp) if q["about"] == _safe(bp["ui_modules"][0])]
     assert screen_q and screen_q[0]["id"] not in asked
     assert out["ran"] is True
@@ -187,7 +214,7 @@ def test_with_every_file_in_view_every_question_is_asked(bp, tmp_path):
         asked.extend(q["id"] for q in qs)
         return json.dumps([{"id": q["id"], "verdict": "PASS", "evidence": "quoted"} for q in qs])
 
-    out = l2.run_layer2(INPUTS, bp, complete, render=lambda stems: grader.render_product(root, first=stems))
+    out = l2.run_layer2(INPUTS, bp, complete, render=_render(root))
     assert sorted(asked) == sorted(q["id"] for q in l2.layer2_questions(bp))
     assert out["unasked"] == []
     grade = grade_record.build_grade(product_id="p", functions={"ok": True}, ui={"ok": True}, layer2=out)
@@ -272,7 +299,7 @@ def _grade(root: Path, bp):
         return json.dumps([{"id": q["id"], "verdict": "PASS", "evidence": "e"} for q in sent[-1]["questions"]])
 
     inputs = dict(INPUTS, rendered_product=grader.render_product(root))
-    out = l2.run_layer2(inputs, bp, complete, render=lambda stems: grader.render_product(root, first=stems))
+    out = l2.run_layer2(inputs, bp, complete, render=_render(root))
     return out, sent
 
 
@@ -283,6 +310,7 @@ def _grounding(sent):
 @pytest.mark.parametrize("n", [80, 2000])
 def test_a_long_record_reaches_the_grounding_call_whole(tmp_path, n):
     _write(tmp_path, "app/actions/rate_calc.py", "def run(a, b):\n    return a * b\n")
+    _write(tmp_path, "app/routes.py", _route_lines(["rate_calc"]))
     _write(tmp_path, RECORD, _rows(n))
     view = grader.render_product(tmp_path)
     assert view.files[RECORD] == _rows(n) and view.withheld == {}
@@ -342,6 +370,7 @@ def _put(root: Path, rel: str, kind: str, readable: bool) -> None:
 @pytest.mark.parametrize("kind", ["bad_utf8", "directory"])
 def test_an_unreadable_record_is_withheld_with_its_reason_and_its_readable_twin_is_shown(tmp_path, kind, readable):
     _write(tmp_path, "app/actions/rate_calc.py", "PRICE = 12.5\n")
+    _write(tmp_path, "app/routes.py", _route_lines(["rate_calc"]))
     _put(tmp_path, RECORD, kind, readable)
     view = grader.render_product(tmp_path)
     out, sent = _grade(tmp_path, {"capabilities": [{"id": "rate_calc", "description": "r"}], "ui_modules": []})
@@ -400,3 +429,127 @@ def test_an_unreadable_file_withholds_only_the_view_it_is_about(tmp_path, rel):
 def test_any_withheld_file_holds_back_the_question_its_view_is_for(withheld, about, expected):
     view = grader.RenderedProduct("app/main.py\nX = 1\n", {"app/main.py": "X = 1"}, withheld)
     assert l2.unanswerable(view, about) == expected
+
+
+# --- a capability is judged on the files its own routing reaches ------------
+
+
+@pytest.mark.parametrize("router_rel", ["app/routers/hub.py", "app/http/entries.py"])
+@pytest.mark.parametrize("cid", ["berth_plan", "crate-seal"])
+def test_a_capability_whose_wiring_lives_in_differently_named_files_is_judged_on_them(cid, router_rel, tmp_path):
+    """The router file's path never carries the capability's name: the view
+    follows the product's own routing (route -> handler -> the module the
+    handler imports), so the wiring file is in view. On a path-stem render
+    this fails, which is the fault being fixed."""
+    name = cid.replace("-", "_")
+    _write(tmp_path, f"app/actions/{name}.py", "def handle(payload):\n    return payload\n")
+    _write(
+        tmp_path,
+        router_rel,
+        "from fastapi import APIRouter\n\nrouter = APIRouter()\n\n"
+        f'@router.post("/{name}")\n'
+        f"async def {name}_create(payload: dict):\n"
+        f"    from app.actions.{name} import handle\n"
+        "    return handle(payload)\n",
+    )
+    _write(tmp_path, "app/actions/unrelated_thing.py", "def handle(p):\n    return p\n")
+    view = grader.render_product(tmp_path, first=[name], via_routes=True)
+    assert router_rel in view.files and f"app/actions/{name}.py" in view.files
+    assert "app/actions/unrelated_thing.py" not in view.files and view.withheld == {}
+    # The screen-style path-stem view never shows the router: proof the
+    # routing, not the path, put it in view.
+    assert router_rel not in grader.render_product(tmp_path, first=[name]).files
+
+
+@pytest.mark.parametrize("cid", ["crane_lift", "gate_pass"])
+def test_a_generic_dispatch_route_declares_its_capability_by_its_own_data(cid, tmp_path):
+    """The route path names no capability (``{capability_id}``); the handler
+    states the id as its own data and reaches the action through a helper it
+    calls (one hop). The helper's import joins the view; a module-level
+    import the handler never uses does not."""
+    name = cid.replace("-", "_")
+    _write(tmp_path, f"app/actions/{name}.py", "def handle(p):\n    return p\n")
+    _write(tmp_path, "app/actions/never_routed.py", "def handle(p):\n    return p\n")
+    _write(
+        tmp_path,
+        "app/routers/hub.py",
+        "from fastapi import APIRouter\n"
+        "from app.actions import never_routed as _never\n\n"
+        "router = APIRouter()\n\n"
+        '@router.post("/v1/capabilities/{capability_id}")\n'
+        "async def run_capability(capability_id: str, payload: dict):\n"
+        f'    if capability_id == "{name}":\n'
+        "        return _route_it(payload)\n"
+        '    return {"capability_id": capability_id}\n\n'
+        "def _route_it(payload):\n"
+        f"    from app.actions.{name} import handle\n"
+        "    return handle(payload)\n",
+    )
+    view = grader.render_product(tmp_path, first=[name], via_routes=True)
+    assert set(view.files) == {"app/routers/hub.py", f"app/actions/{name}.py"}
+    assert view.withheld == {}
+
+
+@pytest.mark.parametrize("cid", ["yard_tally", "van_route"])
+def test_a_capability_no_route_declares_is_judged_on_no_files_never_on_its_path_name(cid, tmp_path):
+    """Must not fire: a file whose PATH carries the name is not selected by
+    the routed view; with no registration the question is unanswerable --
+    the Factory's debt, never a guess from a path's spelling."""
+    _write(tmp_path, f"app/actions/{cid}.py", "def handle(p):\n    return p\n")
+    _write(
+        tmp_path,
+        "app/routes.py",
+        'from fastapi import APIRouter\n\nrouter = APIRouter()\n\n@router.get("/healthz")\ndef healthz():\n    return {"ok": True}\n',
+    )
+    view = grader.render_product(tmp_path, first=[cid], via_routes=True)
+    assert view.files == {} and view.withheld == {}
+    assert l2.unanswerable(view, cid)
+
+
+@pytest.mark.parametrize("bp", BPS)
+def test_a_capability_question_is_asked_on_the_files_its_route_reaches(bp, tmp_path):
+    """End to end through run_layer2: the capability call's view holds the
+    router and that capability's own action -- not the other capability's;
+    the screen call still leads with its declared module file."""
+    root = _tree(tmp_path, bp)
+    seen = {}
+
+    def complete(messages):
+        body = json.loads(messages[-1]["content"])
+        for q in body["questions"]:
+            seen[q["id"]] = body["rendered_product"]
+        return "[]"
+
+    l2.run_layer2(INPUTS, bp, complete, render=_render(root))
+    cap_qs = [q for q in l2.layer2_questions(bp) if q["capability"]]
+    assert len(cap_qs) == len(bp["capabilities"])
+    for q, c in zip(cap_qs, bp["capabilities"]):
+        name = c["id"].replace("-", "_")
+        others = [x["id"].replace("-", "_") for x in bp["capabilities"] if x is not c]
+        blocks = _blocks(seen[q["id"]])
+        assert "app/routes.py" in blocks and f"app/actions/{name}.py" in blocks
+        assert all(f"app/actions/{o}.py" not in blocks for o in others)
+
+
+@pytest.mark.parametrize("cid", ["silo_audit", "pier_count"])
+def test_a_capability_named_only_by_the_handlers_own_data_is_still_declared(cid, tmp_path):
+    """The handler reaches its action dynamically, so no import names the
+    capability: the id, stated as the handler's own data, is what declares
+    the registration, and the view is the router file alone -- which the
+    question is answerable from, because the router's text states the name."""
+    name = cid.replace("-", "_")
+    _write(tmp_path, f"app/actions/{name}.py", "def handle(p):\n    return p\n")
+    _write(
+        tmp_path,
+        "app/routers/hub.py",
+        "import importlib\nfrom fastapi import APIRouter\n\nrouter = APIRouter()\n\n"
+        '@router.post("/v1/capabilities/{capability_id}")\n'
+        "async def run_capability(capability_id: str, payload: dict):\n"
+        f'    if capability_id in ("{name}",):\n'
+        '        module = importlib.import_module("app.actions." + capability_id)\n'
+        "        return module.handle(payload)\n"
+        "    raise KeyError(capability_id)\n",
+    )
+    view = grader.render_product(tmp_path, first=[name], via_routes=True)
+    assert set(view.files) == {"app/routers/hub.py"} and view.withheld == {}
+    assert not l2.unanswerable(view, name)
