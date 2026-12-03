@@ -401,8 +401,12 @@ async def _platform_turn(
             decision = platform_chat_llm.enforce_elicitation_cap(decision, state, user_message)
             # Free text never starts a build (apply_decision answers a
             # start_coder with a pointer at the typed Approve/Continue), so
-            # nothing on this path spends a generation.
-            llm_result = platform_chat_llm.apply_decision(state, user_message, decision)
+            # nothing on this path spends a generation. The decision-apply
+            # path can read the Store (kit notice), so like try_decide above
+            # it runs off the event loop.
+            llm_result = await asyncio.to_thread(
+                platform_chat_llm.apply_decision, state, user_message, decision
+            )
     if llm_result is not None:
         _record(llm_result)
         async for ev in _yield_platform_result(llm_result):

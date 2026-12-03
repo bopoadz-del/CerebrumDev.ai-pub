@@ -503,3 +503,134 @@ def test_kit_notice_given_once(monkeypatch, vertical):
     monkeypatch.setattr(store_kits, "domain_kits", lambda *a, **k: {})
     monkeypatch.setattr(platform_chat_llm, "_store_containers", lambda: [])
     assert platform_chat_llm._kit_notice(state) == ""
+
+
+# --- the Store read itself: real _store_containers / _match_container bodies --
+
+
+def _fake_store_http(monkeypatch, payload=None, exc=None):
+    """Fake only the HTTP layer, so the real _store_containers body runs."""
+    import httpx
+
+    seen = {}
+
+    class _Resp:
+        def raise_for_status(self):
+            if isinstance(payload, Exception):
+                raise payload
+
+        def json(self):
+            return payload
+
+    def _get(url, timeout=None):
+        seen["url"] = url
+        seen["timeout"] = timeout
+        if exc is not None:
+            raise exc
+        return _Resp()
+
+    monkeypatch.setattr(httpx, "get", _get)
+    return seen
+
+
+@pytest.mark.parametrize(
+    "containers",
+    [
+        [{"id": "industry_epsilon", "name": "Epsilon", "status": "held"}],
+        [
+            {"id": "industry_zeta", "name": "Zeta", "status": "available"},
+            {"id": "industry_eta", "name": "Eta", "status": "coming_soon"},
+        ],
+    ],
+)
+def test_store_containers_returns_what_the_store_listed(monkeypatch, containers):
+    """The real read returns the Store's own list, verbatim."""
+    seen = _fake_store_http(monkeypatch, payload={"containers": containers})
+    assert platform_chat_llm._store_containers() == containers
+    assert seen["url"].endswith("/store/containers")
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [ConnectionError("store down"), TimeoutError("store slow")],
+)
+def test_store_containers_unreadable_returns_none(monkeypatch, exc):
+    """A failed read is None (unknown), never an empty inventory."""
+    _fake_store_http(monkeypatch, exc=exc)
+    assert platform_chat_llm._store_containers() is None
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        ["not", "a", "dict"],
+        {"containers": "not-a-list"},
+    ],
+)
+def test_store_containers_malformed_payload_is_empty_not_none(monkeypatch, payload):
+    """A successful read whose payload carries no container list is an empty
+    inventory (nothing held), distinct from an unreadable Store (None)."""
+    _fake_store_http(monkeypatch, payload=payload)
+    assert platform_chat_llm._store_containers() == []
+
+
+@pytest.mark.parametrize("vertical", ["industry_theta", "industry_iota"])
+def test_match_container_skips_junk_and_defaults_missing_state(monkeypatch, vertical):
+    """Non-dict entries are skipped; a container with no name shows its id and
+    a missing status is honestly reported as held."""
+    from app.factory import store_kits
+
+    state = _notice_state(vertical, pending_blueprint=True)
+    monkeypatch.setattr(store_kits, "domain_kits", lambda *a, **k: {})
+    containers = [
+        "junk-entry",
+        {"id": vertical, "name": "", "status": None},
+    ]
+    monkeypatch.setattr(platform_chat_llm, "_store_containers", lambda: containers)
+    notice = platform_chat_llm._kit_notice(state)
+    assert vertical in notice
+    assert "held" in notice
+    assert state.product_design.kit_notice_given is True
+
+
+@pytest.mark.parametrize("vertical", ["industry_kappa", "industry_lambda"])
+def test_kit_notice_end_to_end_through_the_real_store_read(monkeypatch, vertical):
+    """Public path: only the HTTP layer is faked; _store_containers and
+    _match_container run for real. A held container yields the held notice;
+    a successful empty read yields the no-kit notice."""
+    from app.factory import store_kits
+
+    state = _notice_state(vertical, pending_blueprint=True)
+    monkeypatch.setattr(store_kits, "domain_kits", lambda *a, **k: {})
+    _fake_store_http(
+        monkeypatch,
+        payload={"containers": [{"id": vertical, "name": "", "status": "held"}]},
+    )
+    notice = platform_chat_llm._kit_notice(state)
+    assert vertical in notice
+    assert "not certified ready" in notice
+    assert "top-notch kit" not in notice
+
+    state2 = _notice_state(vertical, pending_blueprint=True)
+    _fake_store_http(monkeypatch, payload={"containers": []})
+    assert platform_chat_llm._kit_notice(state2) == platform_chat_llm.KIT_NOTICE
+    assert state2.product_design.kit_notice_given is True
+
+
+@pytest.mark.parametrize("vertical", ["industry_mu", "industry_nu"])
+def test_apply_decision_carries_the_store_truth_in_its_summary(monkeypatch, vertical):
+    """Through apply_decision (the chat path's entry point), an ask_user turn
+    with a held container says what is held -- from a real store read."""
+    from app.factory import store_kits
+
+    state = _notice_state(vertical, pending_blueprint=True)
+    monkeypatch.setattr(store_kits, "domain_kits", lambda *a, **k: {})
+    _fake_store_http(
+        monkeypatch,
+        payload={"containers": [{"id": vertical, "name": "", "status": "held"}]},
+    )
+    result = platform_chat_llm.apply_decision(
+        state, "tell me more", {"action": "ask_user", "message": "Which regions?"}
+    )
+    assert vertical in result["summary"]
+    assert "not certified ready" in result["summary"]
