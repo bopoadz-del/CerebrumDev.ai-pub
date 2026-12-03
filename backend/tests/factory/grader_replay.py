@@ -234,6 +234,7 @@ def compose(blueprint_path: Path, root: Path, store: Path, brief: str = "") -> C
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(COMPUTES, encoding="utf-8")
     (root / "app" / "models.py").write_text(writer_models_source(capability_ids), encoding="utf-8")
+    (root / "app" / "routes.py").write_text(writer_routes_source(capability_ids), encoding="utf-8")
     _write_writer_persistence(root)
     _write_writer_screens(root, runner.blueprint.ui_modules, capability_ids)
     after = _snapshot(root)
@@ -257,6 +258,28 @@ def writer_models_source(capability_ids: Sequence[str]) -> str:
         )
         registry.append(f"{name!r}: {cls}")
     return "\n".join(parts) + "\nMODELS = {" + ", ".join(registry) + "}\n"
+
+
+def writer_routes_source(capability_ids: Sequence[str]) -> str:
+    """``app/routes.py`` for the invented writer layer: one declared route
+    per capability (the one path ``authority.capability_route`` gives),
+    calling its handler -- the routing the writer contract requires and
+    every grader layer follows."""
+    from app.factory.build.authority import capability_name, capability_route
+
+    names = [capability_name(cid) for cid in capability_ids]
+    lines = ["from fastapi import APIRouter", ""]
+    lines += [f"from app.actions.{name} import handle as handle_{name}" for name in names]
+    lines += ["", "router = APIRouter()"]
+    for cid, name in zip(capability_ids, names):
+        lines += [
+            "",
+            "",
+            f'@router.post("{capability_route(cid)}")',
+            f"def route_{name}(payload: dict):",
+            f"    return handle_{name}(payload)",
+        ]
+    return "\n".join(lines) + "\n"
 
 
 def writer_screen_source(capability_ids: Sequence[str]) -> str:
