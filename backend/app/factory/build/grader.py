@@ -767,7 +767,7 @@ class GraderVerdict:
     #: record rather than its changeable evidence. The runner uses these to
     #: keep a finding open through one passing sample.
     writer_keys: Tuple[str, ...] = ()
-    #: Identities within ``writer_keys`` retained after one passing round.
+    #: Identities within ``writer_keys`` retained pending a second pass.
     contested_keys: Tuple[str, ...] = ()
     #: Build notes that change no tier (e.g. which writer identity the
     #: independence check used).
