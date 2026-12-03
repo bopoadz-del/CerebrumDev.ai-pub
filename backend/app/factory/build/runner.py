@@ -4148,10 +4148,10 @@ class RoleRunner:
                             if (e.payload or {}).get("gate") == GRADER_GATE
                         ]
                         rounds = len(grader_events)
-                        # "The same finding" is decided on comparison keys:
-                        # the round's own grading port masked (failure_key),
-                        # so a failure that quotes the address still matches
-                        # the round before. The findings are handed as written.
+                        # "The same finding" is decided on the grade record's
+                        # typed identity. Legacy verdicts use comparison keys
+                        # with the round's own grading port masked (failure_key).
+                        # The findings are handed as written.
                         previous = set()
                         for event in grader_events:
                             previous.update(round_observed_keys(event.payload or {}))
