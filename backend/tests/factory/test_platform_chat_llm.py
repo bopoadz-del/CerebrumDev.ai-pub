@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+from typing import Optional
 
 import pytest
 
@@ -331,3 +332,154 @@ async def test_feature_list_exclusion_still_refines_before_llm(session, monkeypa
     kinds = [e["event"] for e in events]
     assert "blueprint" in kinds
     assert "generation" not in kinds
+
+
+
+# --- PR 4: kit notice must state the Store's actual holdings -----------------
+
+
+def _notice_state(vertical: Optional[str] = None, pending_blueprint: bool = False) -> SessionState:
+    state = SessionState(
+        session_id=f"sess-kit-notice-{vertical or 'none'}",
+        user_id="user-kit",
+        account_id="acct-kit",
+    )
+    state.product_design = ProductDesignState()
+    if vertical:
+        state.product_design.vertical = vertical
+    if pending_blueprint:
+        state.product_design.blueprint = {"product_name": "kit-test"}
+    return state
+
+
+@pytest.mark.parametrize("build_ready", [True, False])
+def test_local_kit_served_for_vertical_is_checked_before_store(monkeypatch, build_ready):
+    """A local kit manifest still drives the notice when the Store container
+    endpoint is not needed; a ready kit suppresses, an uncertified kit names it."""
+    from app.factory import store_kits
+
+    state = _notice_state("industry_alpha", pending_blueprint=True)
+    monkeypatch.setattr(
+        store_kits,
+        "domain_kits",
+        lambda *a, **k: {
+            "alpha_kit": {"serves_verticals": ["industry_alpha"], "build_ready": build_ready}
+        },
+    )
+    notice = platform_chat_llm._kit_notice(state)
+    if build_ready:
+        assert notice == ""
+        assert state.product_design.kit_notice_given is False
+    else:
+        assert "alpha_kit" in notice
+        assert "uncertified" in notice
+        assert state.product_design.kit_notice_given is True
+
+
+@pytest.mark.parametrize("status", ["available", "coming_soon"])
+def test_container_held_without_ready_kit_gets_held_notice(monkeypatch, status):
+    """The bug: a domain the Store visibly held was told 'we don't have a kit'.
+    Now a container held for the vertical names the item and its real state."""
+    from app.factory import store_kits
+
+    state = _notice_state("industry_beta", pending_blueprint=True)
+    monkeypatch.setattr(store_kits, "domain_kits", lambda *a, **k: {})
+    monkeypatch.setattr(
+        platform_chat_llm,
+        "_store_containers",
+        lambda: [{"id": "industry_beta", "name": "Beta Container", "status": status}],
+    )
+    notice = platform_chat_llm._kit_notice(state)
+    assert "Beta Container" in notice
+    assert status in notice
+    assert "not certified ready" in notice
+    assert "build on Beta Container" in notice
+    assert state.product_design.kit_notice_given is True
+
+
+@pytest.mark.parametrize("field", ["id", "name"])
+def test_container_match_uses_id_or_name(monkeypatch, field):
+    """A vertical can match either the container id or its display name."""
+    from app.factory import store_kits
+
+    state = _notice_state("industry_delta", pending_blueprint=True)
+    monkeypatch.setattr(store_kits, "domain_kits", lambda *a, **k: {})
+    if field == "id":
+        container = {"id": "industry_delta", "name": "", "status": "available"}
+        expected = "industry_delta"
+    else:
+        container = {"id": "other_delta", "name": "Industry Delta", "status": "available"}
+        expected = "Industry Delta"
+    monkeypatch.setattr(platform_chat_llm, "_store_containers", lambda: [container])
+    notice = platform_chat_llm._kit_notice(state)
+    assert expected in notice
+    assert "not certified ready" in notice
+
+
+@pytest.mark.parametrize("vertical", ["industry_alpha", "industry_beta"])
+def test_ready_kit_overrides_held_container(monkeypatch, vertical):
+    """A certified-ready local kit wins even when the Store also lists a
+    container for the same vertical."""
+    from app.factory import store_kits
+
+    state = _notice_state(vertical, pending_blueprint=True)
+    monkeypatch.setattr(
+        store_kits,
+        "domain_kits",
+        lambda *a, **k: {vertical: {"serves_verticals": [vertical], "build_ready": True}},
+    )
+    monkeypatch.setattr(
+        platform_chat_llm,
+        "_store_containers",
+        lambda v=vertical: [{"id": v, "name": v.replace("_", " ").title(), "status": "available"}],
+    )
+    assert platform_chat_llm._kit_notice(state) == ""
+    assert state.product_design.kit_notice_given is False
+
+
+@pytest.mark.parametrize("vertical", ["industry_gamma", "industry_delta"])
+def test_nothing_held_gets_no_kit_notice(monkeypatch, vertical):
+    """When neither kits nor containers hold the vertical, the honest no-kit
+    notice is shown -- and only then."""
+    from app.factory import store_kits
+
+    state = _notice_state(vertical, pending_blueprint=True)
+    monkeypatch.setattr(store_kits, "domain_kits", lambda *a, **k: {})
+    monkeypatch.setattr(platform_chat_llm, "_store_containers", lambda: [])
+    notice = platform_chat_llm._kit_notice(state)
+    assert notice == platform_chat_llm.KIT_NOTICE
+    assert state.product_design.kit_notice_given is True
+
+
+@pytest.mark.parametrize("pending", [False, True])
+def test_held_notice_waits_for_pending_blueprint(monkeypatch, pending):
+    """The held-but-not-ready notice, like the uncertified-kit notice, names
+    the Approve & build control and waits for that turn."""
+    from app.factory import store_kits
+
+    state = _notice_state("industry_beta", pending_blueprint=pending)
+    monkeypatch.setattr(store_kits, "domain_kits", lambda *a, **k: {})
+    monkeypatch.setattr(
+        platform_chat_llm,
+        "_store_containers",
+        lambda: [{"id": "industry_beta", "name": "Beta Container", "status": "available"}],
+    )
+    notice = platform_chat_llm._kit_notice(state)
+    if pending:
+        assert "Beta Container" in notice
+        assert state.product_design.kit_notice_given is True
+    else:
+        assert notice == ""
+        assert state.product_design.kit_notice_given is False
+
+
+@pytest.mark.parametrize("vertical", ["industry_gamma", "industry_delta"])
+def test_kit_notice_given_once(monkeypatch, vertical):
+    """The once-per-session flag suppresses the notice on later turns."""
+    from app.factory import store_kits
+
+    state = _notice_state(vertical, pending_blueprint=True)
+    state.product_design.kit_notice_given = True
+    monkeypatch.setattr(store_kits, "domain_kits", lambda *a, **k: {})
+    monkeypatch.setattr(platform_chat_llm, "_store_containers", lambda: [])
+    assert platform_chat_llm._kit_notice(state) == ""

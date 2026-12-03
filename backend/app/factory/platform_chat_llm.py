@@ -798,6 +798,53 @@ UNCERTIFIED_KIT_NOTICE = (
     "take longer and may cost more than a certified ready kit."
 )
 
+#: Said when the Store holds something for the user's vertical but it is not a
+#: certified-ready kit. The name and state come from the Store's own container
+#: inventory; no vertical, kit or container name is baked in here.
+HELD_BUT_NOT_READY_NOTICE = (
+    "Heads up: the store holds '%s' for this industry, currently %s \u2014 "
+    'its domain depth is not certified ready yet. Ask in the chat to "build on %s" '
+    "to use it anyway, or press Approve & build and we build a simple one fresh \u2014 "
+    "that will take longer and may cost more than a certified ready kit."
+)
+
+
+def _store_containers() -> Optional[List[Dict[str, Any]]]:
+    """Return the Store's own domain-container inventory, or None if unreadable.
+
+    The same endpoint the public ``GET /v1/domains`` route reads is used here,
+    so the chat notice never contradicts what the Store advertises.
+    """
+    import httpx
+
+    url = f"{os.getenv('CEREBRUM_API_URL', 'http://localhost:8000')}/store/containers"
+    try:
+        response = httpx.get(url, timeout=5.0)
+        response.raise_for_status()
+        data = response.json()
+    except Exception:  # noqa: BLE001 -- a store we cannot reach must not crash the floor
+        logger.warning("Floor chat: Store container inventory unreadable", exc_info=True)
+        return None
+    if not isinstance(data, dict):
+        return []
+    containers = data.get("containers", [])
+    return containers if isinstance(containers, list) else []
+
+
+def _match_container(vertical: str, containers: List[Dict[str, Any]]) -> Optional[Dict[str, str]]:
+    """The first container whose id or name matches the user's vertical."""
+    from app.factory.store_kits import slug
+
+    want = slug(vertical)
+    for c in containers:
+        if not isinstance(c, dict):
+            continue
+        cid = c.get("id") or ""
+        name = c.get("name") or ""
+        if slug(cid) == want or slug(name) == want:
+            return {"name": name or cid, "state": c.get("status") or "held"}
+    return None
+
 
 def _kit_notice(state: Any) -> str:
     """The once-per-session notice, decided by the vertical the USER chose.
@@ -805,9 +852,11 @@ def _kit_notice(state: Any) -> str:
     The kit is never guessed -- not by the model from the user's business
     description, not by scanning the message for kit names. The user's
     vertical (``product_design.vertical``) is resolved against the Store's own
-    kit declarations: a ready kit serves it -> no notice; a kit serves it but
-    is not declared ready -> the uncertified notice naming that kit; nothing
-    serves it (or no vertical was chosen) -> the no-ready-kit notice.
+    declarations *and* its live container inventory: a ready kit serves it ->
+    no notice; a kit serves it but is not declared ready, or a domain container
+    is held without a ready kit -> a notice naming what is held and its real
+    state; nothing serves it and nothing is held (or no vertical was chosen) ->
+    the no-ready-kit notice. If the Store cannot be read, the chat says nothing.
     """
     pd = getattr(state, "product_design", None)
     if pd is None or getattr(pd, "kit_notice_given", False):
@@ -831,13 +880,23 @@ def _kit_notice(state: Any) -> str:
     )
     if status == SERVED and kit and kits.get(kit, {}).get("build_ready") is True:
         return ""
-    if status == SERVED and kit and not platform_chat_flow.has_pending_blueprint(state):
-        # The uncertified notice names Approve & build: it waits for the turn
-        # that shows that control (a pending blueprint), and is given then.
-        return ""
-    pd.kit_notice_given = True
     if status == SERVED and kit:
+        if not platform_chat_flow.has_pending_blueprint(state):
+            # The uncertified notice names Approve & build: it waits for the turn
+            # that shows that control (a pending blueprint), and is given then.
+            return ""
+        pd.kit_notice_given = True
         return UNCERTIFIED_KIT_NOTICE % (kit, kit)
+    if choice != NO_VERTICAL:
+        containers = _store_containers()
+        if containers is not None:
+            held = _match_container(choice, containers)
+            if held:
+                if not platform_chat_flow.has_pending_blueprint(state):
+                    return ""
+                pd.kit_notice_given = True
+                return HELD_BUT_NOT_READY_NOTICE % (held["name"], held["state"], held["name"])
+    pd.kit_notice_given = True
     return KIT_NOTICE
 
 
