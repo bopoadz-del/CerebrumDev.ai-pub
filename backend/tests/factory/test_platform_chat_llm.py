@@ -473,6 +473,26 @@ def test_held_notice_waits_for_pending_blueprint(monkeypatch, pending):
         assert state.product_design.kit_notice_given is False
 
 
+@pytest.mark.parametrize("pending", [False, True])
+def test_store_unreadable_says_nothing_and_does_not_latch(monkeypatch, pending):
+    """When the Store cannot be read, its holdings are unknown: the chat says
+    nothing and leaves the once-per-session flag unset, so the notice is
+    deferred to a turn where the Store actually answers. The no-kit notice may
+    only fire after a successful read that lists nothing."""
+    from app.factory import store_kits
+
+    state = _notice_state("industry_gamma", pending_blueprint=pending)
+    monkeypatch.setattr(store_kits, "domain_kits", lambda *a, **k: {})
+    monkeypatch.setattr(platform_chat_llm, "_store_containers", lambda: None)
+    assert platform_chat_llm._kit_notice(state) == ""
+    assert state.product_design.kit_notice_given is False
+    # A later turn where the Store answers with nothing held still gets the
+    # honest no-kit notice.
+    monkeypatch.setattr(platform_chat_llm, "_store_containers", lambda: [])
+    assert platform_chat_llm._kit_notice(state) == platform_chat_llm.KIT_NOTICE
+    assert state.product_design.kit_notice_given is True
+
+
 @pytest.mark.parametrize("vertical", ["industry_gamma", "industry_delta"])
 def test_kit_notice_given_once(monkeypatch, vertical):
     """The once-per-session flag suppresses the notice on later turns."""

@@ -889,13 +889,18 @@ def _kit_notice(state: Any) -> str:
         return UNCERTIFIED_KIT_NOTICE % (kit, kit)
     if choice != NO_VERTICAL:
         containers = _store_containers()
-        if containers is not None:
-            held = _match_container(choice, containers)
-            if held:
-                if not platform_chat_flow.has_pending_blueprint(state):
-                    return ""
-                pd.kit_notice_given = True
-                return HELD_BUT_NOT_READY_NOTICE % (held["name"], held["state"], held["name"])
+        if containers is None:
+            # The Store is unreadable, so what it holds is unknown: say nothing
+            # now and leave the notice unlatched for a turn where the Store
+            # actually answers. The no-kit notice may only fire after a
+            # successful read that lists nothing for the vertical.
+            return ""
+        held = _match_container(choice, containers)
+        if held:
+            if not platform_chat_flow.has_pending_blueprint(state):
+                return ""
+            pd.kit_notice_given = True
+            return HELD_BUT_NOT_READY_NOTICE % (held["name"], held["state"], held["name"])
     pd.kit_notice_given = True
     return KIT_NOTICE
 
