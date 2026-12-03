@@ -1,9 +1,9 @@
 """F-8c-2 -- Layer 2: the DeepSeek grader in a SEPARATE context.
 
-A fresh call (no history) with its own grader system prompt, fed ONLY the
-compiled brief, the rendered product and the Layer-1 results -- never the
-writer's prompt, transcript or reasoning. Questions come from the
-blueprint. This module records what the grader said; it does not decide.
+A fresh call (no history) with its own grader system prompt, fed the
+compiled brief, the rendered product and the Layer-1 results, plus validated
+run memory when the runner offers it -- never the writer's prompt, transcript
+or reasoning. Questions come from the blueprint. This module records what the
 The pass/fail decision is re-derived from the recorded verdicts by the
 Builds gate (``grade_record.certification_refusal``).
 """
@@ -20,13 +20,15 @@ from app.factory.build.ui_surface import _safe as screen_module_name
 
 logger = logging.getLogger(__name__)
 
-#: The ONLY inputs Layer 2 may see, in this order.
+#: The product inputs Layer 2 may see, in this order. Run memory is a separate,
+#: validated context argument and can be withheld for the blind comparison.
 LAYER2_INPUTS = ("compiled_brief", "rendered_product", "layer1")
 
 GRADER_SYSTEM_PROMPT = (
     "You are the GRADER of a generated software product, not its writer. "
     "You see only the compiled brief, the rendered product and the "
-    "deterministic Layer-1 results. For each question answer JSON "
+    "deterministic Layer-1 results, plus validated prior run memory when offered. "
+    "Memory is context, never evidence about this source tree. For each question answer JSON "
     '{"id": str, "verdict": "PASS"|"FAIL", "evidence": str} where id is the '
     "question's id copied exactly and evidence QUOTES the product. "
     "Return ONLY a JSON list."
@@ -49,16 +51,21 @@ class ContextLeak(ValueError):
     """Layer 2 was offered something other than its three inputs."""
 
 
-def layer2_messages(inputs: Mapping[str, Any], questions: Sequence[Mapping[str, str]]) -> List[Dict[str, str]]:
+def layer2_messages(
+    inputs: Mapping[str, Any], questions: Sequence[Mapping[str, str]], *, run_memory: str = ""
+) -> List[Dict[str, str]]:
     """Exactly two messages: the grader system prompt, then one user message
     whose JSON body has exactly the three inputs plus the questions, each
-    sent as ``{"id", "text"}`` so the answer is matched by id."""
+    sent as ``{"id", "text"}`` so the answer is matched by id. Validated run
+    memory is additional context when offered, never product evidence."""
     extra = sorted(k for k in inputs if k not in LAYER2_INPUTS)
     if extra:
         raise ContextLeak(f"layer 2 refuses non-grader inputs: {extra}")
     if not questions:
         raise ValueError("layer 2 needs at least one question")
     body: Dict[str, Any] = {k: inputs.get(k) for k in LAYER2_INPUTS}
+    if run_memory:
+        body["run_memory"] = run_memory
     body["questions"] = [{"id": q["id"], "text": q["text"]} for q in questions]
     return [
         {"role": "system", "content": GRADER_SYSTEM_PROMPT},
@@ -155,50 +162,50 @@ def run_layer2(
     blueprint: Mapping[str, Any],
     complete: Callable[[List[Dict[str, str]]], str],
     render: Optional[Callable[..., str]] = None,
+    *,
+    run_memory: str = "",
+    blind_regrade_capabilities: Sequence[str] = (),
 ) -> Dict[str, Any]:
-    """``complete`` is one fresh llm call. One call per question that is
-    about named files -- a capability, a screen -- with those files
-    rendered whole (and only those) when ``render`` is given: the render is
-    told whether the name is a capability (``capability=True``, so the view
-    follows the product's own routing, ``grader.route_reachable_files``) or
-    a screen (its declared module file). Then one call for the rest. ``ran`` is False only when every call failed. The
-    grounding question is about no named file: it is asked over the
-    writer's sources unless one of them is withheld. Only a verdict the
-    grader returned by id is evidence about the product; a FAIL it returned
-    is the writer's (``verdicts``).
-
-    Recorded under ``unasked`` -- not checked, owed by the Factory: never
-    the writer's FAIL, never a pass, each one blocks certification
-    (``grade_record``) -- are a question whose files are not in its view
-    (FG-6, :func:`unanswerable`; not asked), every question of a call that
-    returned no answer, and every question the grader's answer left without
-    a verdict by id."""
+    """Grade each answerable question through the product's route-aware view.
+    Capabilities with fresh relevant memory also receive a paired blind
+    re-grade. Blind answers only measure anchoring; the informed answer remains
+    the product verdict."""
     questions = layer2_questions(blueprint)
     groups = [[q] for q in questions if q["about"]]
     tail = [q for q in questions if not q["about"]]
     if tail:
         groups.append(tail)
     for group in groups:
-        layer2_messages(inputs, group)  # ContextLeak propagates before any call
+        layer2_messages(inputs, group)
     verdicts: List[Dict[str, Any]] = []
     open_fails: List[str] = []
     unasked: List[str] = []
+    blind_verdicts: List[Dict[str, Any]] = []
+    sampled_capabilities: set[str] = set()
+    compared = 0
+    disagreements = 0
     answered_calls = 0
-    for group in groups:
-        about = group[0]["about"]
+    blind_caps = {str(c) for c in blind_regrade_capabilities} if run_memory else set()
+
+    def answer(view: Mapping[str, Any], group: Sequence[Mapping[str, str]], memory: str) -> List[Any]:
+        parsed = json.loads(_strip_fences(complete(layer2_messages(view, group, run_memory=memory))))
+        if not isinstance(parsed, list):
+            raise ValueError("not a JSON list")
+        return parsed
+
+    for original in groups:
+        about = original[0]["about"]
         view = dict(inputs)
         if render is not None and about:
-            view["rendered_product"] = render([about], capability=bool(group[0].get("capability")))
-        why = {q["id"]: unanswerable(view.get("rendered_product"), about) for q in group}
-        unasked += [f"layer 2 not asked ({why[q['id']]}): {q['text']}" for q in group if why[q["id"]]]
-        group = [q for q in group if not why[q["id"]]]
+            view["rendered_product"] = render([about], capability=bool(original[0].get("capability")))
+        why = {q["id"]: unanswerable(view.get("rendered_product"), about) for q in original}
+        unasked += [f"layer 2 not asked ({why[q['id']]}): {q['text']}" for q in original if why[q["id"]]]
+        group = [q for q in original if not why[q["id"]]]
         if not group:
             continue
         try:
-            parsed = json.loads(_strip_fences(complete(layer2_messages(view, group))))
-            if not isinstance(parsed, list):
-                raise ValueError("not a JSON list")
-        except Exception as exc:  # noqa: BLE001 -- no answer: owed per question, not the writer's FAIL
+            parsed = answer(view, group, run_memory)
+        except Exception as exc:  # noqa: BLE001 -- owed per question, not the writer's FAIL
             logger.warning("layer 2 call did not answer: %s", type(exc).__name__)
             unasked += [f"layer 2 did not answer ({type(exc).__name__}): {q['text']}" for q in group]
             continue
@@ -206,4 +213,34 @@ def run_layer2(
         got, missing = _collect(parsed, group)
         verdicts += got
         unasked += [f"layer 2 gave no verdict: {text}" for text in missing]
-    return {"ran": answered_calls > 0, "verdicts": verdicts, "open_fails": open_fails, "unasked": unasked}
+        sampled = [q for q in group if q.get("capability") in blind_caps]
+        if not sampled:
+            continue
+        sampled_capabilities.update(str(q["capability"]) for q in sampled)
+        try:
+            blind_raw = answer(view, sampled, "")
+        except Exception as exc:  # noqa: BLE001 -- measurement gap is reported, not guessed
+            logger.warning("blind memory re-grade did not answer: %s", type(exc).__name__)
+            continue
+        blind, _missing = _collect(blind_raw, sampled)
+        blind_verdicts.extend(blind)
+        informed_by_question = {str(v.get("question") or ""): v for v in got}
+        for blind_row in blind:
+            informed = informed_by_question.get(str(blind_row.get("question") or ""))
+            if informed is None:
+                continue
+            compared += 1
+            if informed.get("verdict") != blind_row.get("verdict"):
+                disagreements += 1
+    return {
+        "ran": answered_calls > 0,
+        "verdicts": verdicts,
+        "open_fails": open_fails,
+        "unasked": unasked,
+        "memory_evaluation": {
+            "sampled": len(sampled_capabilities),
+            "compared": compared,
+            "disagreements": disagreements,
+            "blind_verdicts": blind_verdicts,
+        },
+    }
