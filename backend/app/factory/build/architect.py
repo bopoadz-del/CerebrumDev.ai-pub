@@ -336,6 +336,7 @@ def compose_narrative(
     note: Optional[Callable[..., None]] = None,
     mode: Optional[str] = None,
     known_literals: Optional[FrozenSet[str]] = None,
+    run_memory: str = "",
 ) -> NarrativeResult:
     """Compose, lint (twice at most) and record the brief's NARRATIVE."""
     active = mode if mode in MODES else narrative_mode()
@@ -343,6 +344,8 @@ def compose_narrative(
     if active == "off":
         return result
     inputs = narrative_inputs(compiled, user_request=user_request)
+    if run_memory:
+        inputs["run_memory"] = run_memory
     resolved = _resolved_blocks(compiled)
     store = {str(b) for b in getattr(compiled, "store_ids", None) or []}
     caps = {str(c) for c in getattr(compiled, "capabilities", None) or []}
@@ -410,12 +413,25 @@ def attach_narrative(
     if active == "off" or not hasattr(compiled, "narrative"):
         return compiled
     state = getattr(ctx, "state", None) or {}
+    from pathlib import Path
+
+    from app.factory.build.run_memory import prompt_memory
+
+    memory_text = ""
+    workspace = getattr(ctx, "workspace", None)
+    if workspace is not None:
+        product_root = Path(getattr(workspace, "destination", None) or workspace)
+        blueprint = getattr(ctx, "blueprint", None) or {
+            "capabilities": [{"id": c} for c in getattr(compiled, "capabilities", None) or []]
+        }
+        memory_text = prompt_memory(product_root, blueprint, role="architect")
     result = compose_narrative(
         compiled,
         user_request=str(state.get("brief") or ""),
         llm=llm,
         note=getattr(ctx, "note", None),
         mode=active,
+        run_memory=memory_text,
     )
     if isinstance(state, dict):
         state["brief_narrative"] = {

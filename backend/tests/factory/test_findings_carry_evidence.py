@@ -328,6 +328,121 @@ def test_a_finding_whose_observation_changed_is_not_marked(smoke_blueprint, tmp_
     assert not [e for e in r.ledger.events() if e.kind is EventKind.NOTE and "unchanged" in (e.payload or {})]
 
 
+# --- verdict stability ------------------------------------------------------
+
+
+@pytest.mark.parametrize("layer, identity", [("function", "cap_a"), ("layer2", "invented question B")])
+def test__writer_finding_key_uses_the_typed_layer_and_identity(layer, identity):
+    key = grader._writer_finding_key(layer, identity)
+    assert identity in key
+    assert key != grader._writer_finding_key(f"other-{layer}", identity)
+
+
+@pytest.mark.parametrize("item, typed", [
+    ("function grade FAIL: cap_a -- why: observation", "typed-a"),
+    ("UI step FAIL: load:/ -- saw: observation", "typed-b"),
+])
+def test_grader_writer_keys_prefers_the_typed_identity(item, typed):
+    verdict = grader.GraderVerdict(
+        tier=grader.NOT_CERTIFIED, items=(item,), writer_items=(item,), writer_keys=(typed,)
+    )
+    assert runner_mod.grader_writer_keys(verdict) == (typed,)
+    legacy = grader.GraderVerdict(
+        tier=grader.NOT_CERTIFIED, items=(item,), writer_items=(item,), writer_keys=(typed, "extra")
+    )
+    assert runner_mod.grader_writer_keys(legacy) == (item,)
+
+
+@pytest.mark.parametrize("payload, expected", [
+    ({"observed_failure_keys": ["new-a"], "failure_keys": ["active-a", "active-b"]}, ["new-a"]),
+    ({"observed_failure_keys": [], "failure_keys": ["active-b"]}, []),
+])
+def test_round_observed_keys_excludes_contested_rows(payload, expected):
+    assert runner_mod.round_observed_keys(payload) == expected
+
+
+@pytest.mark.parametrize("first, second", [
+    ("re-run writer on: invented question A -- grader FAIL: \"first evidence\"",
+     "re-run writer on: invented question B -- grader FAIL: \"second evidence\""),
+    ("function grade FAIL: cap_a -- why: first observation",
+     "UI step FAIL: route:/v1/cap_b -- saw: second observation"),
+])
+def test_a_finding_leaves_only_after_two_consecutive_passes(first, second):
+    first_key, second_key = f"key:{first}", f"key:{second}"
+    previous = {
+        "failure_names": [first, second],
+        "failure_keys": [first_key, second_key],
+        "contested_keys": [second_key],
+    }
+    once = runner_mod.stabilize_grader_verdict(
+        grader.GraderVerdict(tier=grader.CERTIFIED), previous
+    )
+    assert once.tier == grader.NOT_CERTIFIED
+    assert once.writer_items == (first,)
+    assert once.writer_keys == (first_key,)
+    assert once.contested_keys == (first_key,)
+    twice = runner_mod.stabilize_grader_verdict(
+        grader.GraderVerdict(tier=grader.CERTIFIED),
+        {"failure_names": list(once.writer_items), "failure_keys": list(once.writer_keys),
+         "contested_keys": list(once.contested_keys)},
+    )
+    assert twice.tier == grader.CERTIFIED
+    assert twice.writer_items == () and twice.contested_keys == ()
+
+
+@pytest.mark.parametrize("old, new", [
+    ("re-run writer on: invented question -- grader FAIL: \"old evidence\"",
+     "re-run writer on: invented question -- grader FAIL: \"new evidence\""),
+    ("function grade FAIL: cap_q -- why: old observation",
+     "function grade FAIL: cap_q -- why: new observation"),
+])
+def test_a_refailing_contested_finding_resets_its_pass_streak(old, new):
+    key = "typed-finding-identity"
+    previous = {"failure_names": [old], "failure_keys": [key], "contested_keys": [key]}
+    current = grader.GraderVerdict(
+        tier=grader.NOT_CERTIFIED, items=(new,), writer_items=(new,), writer_keys=(key,)
+    )
+    stabilized = runner_mod.stabilize_grader_verdict(current, previous)
+    assert stabilized.writer_items == (new,)
+    assert stabilized.writer_keys == (key,)
+    assert stabilized.contested_keys == ()
+
+
+@pytest.mark.parametrize("item, gap", [
+    ("re-run writer on: invented question -- grader FAIL: \"evidence\"", "layer not read"),
+    ("UI step FAIL: load:/ -- saw: refused", "screen walk not run"),
+])
+def test_an_ungraded_round_is_not_a_pass(item, gap):
+    previous = {"failure_names": [item], "failure_keys": [item], "contested_keys": [item]}
+    current = grader.GraderVerdict(
+        tier=grader.NOT_CERTIFIED, items=(gap,), ungraded=(gap,)
+    )
+    stabilized = runner_mod.stabilize_grader_verdict(current, previous)
+    assert stabilized.writer_items == (item,)
+    assert stabilized.contested_keys == (item,)
+    assert stabilized.ungraded == (gap,)
+
+
+@pytest.mark.parametrize("item", [
+    "re-run writer on: invented question -- grader FAIL: \"quoted evidence\"",
+    "function grade FAIL: cap_q -- why: two inputs gave one result",
+])
+def test_one_clean_sample_hands_the_finding_back_contested_and_the_second_releases_it(
+    smoke_blueprint, tmp_path, monkeypatch, item  # noqa: F811
+):
+    from app.factory.build.ledger import EventKind
+
+    clean = grader.GraderVerdict(tier=grader.CERTIFIED)
+    r, handed = _run_rounds(monkeypatch, tmp_path, smoke_blueprint, [_nc(item), clean, clean])
+    assert handed == [(), (item,), (item + runner_mod.CONTESTED_NOTE,)]
+    assert runner_mod.UNCHANGED_NOTE not in handed[-1][0]
+    reworks = [e for e in r.ledger.events() if e.kind is EventKind.REWORK
+               and (e.payload or {}).get("gate") == grader.GRADER_GATE]
+    assert reworks[-1].payload["contested_keys"] == [item]
+    assert reworks[-1].payload["contested_findings"] == [item]
+    assert any(e.kind is EventKind.RUN_SUCCEEDED for e in r.ledger.events())
+
+
 # --- run_grader: the public path ------------------------------------------
 
 @pytest.mark.parametrize("step, saw, cap, why", [
@@ -371,6 +486,8 @@ def test_run_grader_hands_each_failure_on_with_its_evidence(
     fn_item = (f"function grade FAIL: {cap} -- why: {why}; "
                'called with: [{"n": 1}]; answered: [{"t": 7}]')
     assert fn_item in verdict.writer_items
+    assert len(verdict.writer_keys) == len(verdict.writer_items)
+    assert len(set(verdict.writer_keys)) == len(verdict.writer_keys)
     assert not any(i.startswith("UI step FAIL: other:step") for i in verdict.writer_items)
 
 
@@ -402,7 +519,9 @@ def test_unchanged_is_against_the_round_just_before_not_an_older_one(
 ):
     r, handed = _run_rounds(monkeypatch, tmp_path, smoke_blueprint, [_nc(a), _nc(b), _nc(a), _nc(a)] + [_nc(a)] * 2)
     reworks = [h for h in handed if h]
-    assert reworks[:3] == [(a,), (b,), (a,)]
+    observed = [tuple(i.replace(runner_mod.UNCHANGED_NOTE, "") for i in h
+                      if runner_mod.CONTESTED_NOTE not in i) for h in reworks]
+    assert observed[:3] == [(a,), (b,), (a,)]
 
 
 # --- test debt named by the #324 verdicts -----------------------------------
@@ -473,3 +592,11 @@ def test_the_unchanged_note_is_cut_but_its_payload_is_whole(smoke_blueprint, tmp
     assert notes and all(n.payload["unchanged"] == [item] for n in notes)
     head = "GRADER: 1 finding(s) unchanged two rounds running, handed back marked as unchanged: "
     assert all(n.detail == head + item[:400] for n in notes)
+
+
+@pytest.mark.parametrize("payload, expected", [
+    ({"failure_keys": ["legacy-a"], "failure_names": ["item-a"]}, ["legacy-a"]),
+    ({"failure_names": ["legacy-b"]}, ["legacy-b"]),
+])
+def test_round_observed_keys_falls_back_to_the_legacy_round(payload, expected):
+    assert runner_mod.round_observed_keys(payload) == expected

@@ -182,3 +182,24 @@ def test_every_phase_brief_carries_the_narrative_then_its_contract(compiled, nam
     sent = dispatch_text(phase)
     assert sent.startswith(out.narrative + NARRATIVE_SEPARATOR)
     assert sent.endswith(compiled.text)
+
+
+@pytest.mark.parametrize("user_text", ["first request", "second request"])
+def test_compose_off_never_calls_the_model(compiled, user_text):
+    def forbidden(_messages):
+        raise AssertionError("off mode called the model")
+
+    result = compose_narrative(compiled, user_request=user_text, llm=forbidden, mode="off")
+    assert result.mode == "off" and result.attempts == 0 and not result.narrative
+
+
+@pytest.mark.parametrize("brief", ["first brief", "second brief"])
+def test_attach_off_does_not_read_or_compose(compiled, brief, monkeypatch):
+    ctx = _Ctx()
+    ctx.state["brief"] = brief
+
+    def forbidden(*_args, **_kwargs):
+        raise AssertionError("off mode composed a narrative")
+
+    monkeypatch.setattr(architect, "compose_narrative", forbidden)
+    assert attach_narrative(ctx, compiled, mode="off") is compiled

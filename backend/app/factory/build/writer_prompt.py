@@ -168,7 +168,8 @@ from app.factory.build.acceptance_floor import (
 #:   full INFRA/BACKEND/DEVOPS/FRONTEND/SECURITY rebuild). REWORK FINDINGS
 #:   now renders the work list (grader / gate findings) when one is set, and
 #:   states the checkout is not a blank slate.
-PROMPT_VERSION = "writer_worker_prompt.v21"
+#: v22 -- validated run memory joins the brief as bounded context.
+PROMPT_VERSION = "writer_worker_prompt.v22"
 
 _TEMPLATE = """You are the WRITER role of the CerebrumDev factory, manufacturing a
 governed platform. Work headless in this checkout. Produce real, runnable
@@ -202,7 +203,7 @@ PRODUCT
 BRIEF
 {brief}
 {rework_findings}
-{ui_checks}TENANCY
+{run_memory}{ui_checks}TENANCY
 - One tenant per request, always. All corpus access goes through the
   tenant store resolved from the authenticated principal — never a
   client-supplied name.
@@ -678,6 +679,7 @@ def render_writer_prompt(
     dispatched_specialists: Sequence[str] = (),
     done_section: str = "",
     ui_checks: str = "",
+    run_memory: str = "",
 ) -> str:
     """Fill the template from the brief. Deterministic by construction.
 
@@ -712,6 +714,9 @@ def render_writer_prompt(
     (``ui_grader.plan_for_writer``), read by the caller so the writer is told
     every check it is graded on before its first round.
 
+    ``run_memory`` is the registry's already validated, relevance-filtered and
+    byte-bounded view. Rendering does not read ambient state or alter it.
+
     ``findings`` are the work list a rework round was handed (grader / gate
     findings); when non-empty they render as REWORK FINDINGS telling the
     agent to patch in place and fix only those. A first pass passes none.
@@ -731,6 +736,7 @@ def render_writer_prompt(
         summary=summary,
         brief=(brief or "").strip(),
         rework_findings=_rework_findings_section(findings),
+        run_memory=str(run_memory or ""),
         ui_checks=str(ui_checks or ""),
         specialist_workers=max(1, int(specialist_workers or 1)),
         factory_owned=_factory_owned_lines(),
