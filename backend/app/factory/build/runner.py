@@ -1710,9 +1710,25 @@ class RoleRunner:
             crashed = f"grader crashed: {type(exc).__name__}: {exc}"
             return self._grader_error(crashed, crashed, grader_crash=True)
         can_pass = verdict.tier != ERROR and not verdict.ungraded
-        previous = registry.previous_payload(memory_records)
+        # The two-consecutive-pass rule is a handback decision over THIS
+        # run's grader rounds. A run's first grade stands on its own: a
+        # resume re-entered the writer seeded with the prior findings, so
+        # records or events left by the run that stopped must not contest
+        # the fresh grade of the new tree.
+        first_round = self._grader_round_baseline is None
+        if first_round:
+            self._grader_round_baseline = (
+                len(list(self.ledger.events())) if self.ledger.exists() else 0
+            )
+        previous = (
+            {"failure_names": [], "failure_keys": [], "contested_keys": []}
+            if first_round
+            else registry.previous_payload(memory_records)
+        )
         if not previous["failure_keys"] and verdict.grade is None:
-            grader_events = [e for e in self._reworks() if (e.payload or {}).get("gate") == GRADER_GATE]
+            grader_events = [
+                e for e in self._this_run_reworks() if (e.payload or {}).get("gate") == GRADER_GATE
+            ]
             previous = (grader_events[-1].payload or {}) if grader_events else previous
         verdict = stabilize_grader_verdict(verdict, previous if previous["failure_keys"] else None)
         memory_report: Dict[str, Any] = {
@@ -1778,6 +1794,10 @@ class RoleRunner:
     _exam_proofs_opened: bool = False
     _exam_proofs_store: Any = None
     _exam_proofs_refusal: str = ""
+    # Ledger event count when this run's first grader round began; None until
+    # then. Anything earlier belongs to a run that stopped (e.g. a grader
+    # stop) and is never this run's stabilization baseline.
+    _grader_round_baseline: Optional[int] = None
 
     @property
     def build_id(self) -> str:
@@ -2352,6 +2372,19 @@ class RoleRunner:
         from app.factory.build.rule_decision import BUDGET_RESET_KEY
 
         events = list(self.ledger.events()) if self.ledger.exists() else []
+        for index in range(len(events) - 1, -1, -1):
+            if (events[index].payload or {}).get(BUDGET_RESET_KEY):
+                events = events[index + 1 :]
+                break
+        return [e for e in events if e.kind is EventKind.REWORK]
+
+    def _this_run_reworks(self) -> list:
+        """Rework rounds of THIS run only: events from a run that stopped
+        (before ``_grader_round_baseline``) are never this run's rounds."""
+        from app.factory.build.rule_decision import BUDGET_RESET_KEY
+
+        events = list(self.ledger.events()) if self.ledger.exists() else []
+        events = events[self._grader_round_baseline or 0:]
         for index in range(len(events) - 1, -1, -1):
             if (events[index].payload or {}).get(BUDGET_RESET_KEY):
                 events = events[index + 1 :]
