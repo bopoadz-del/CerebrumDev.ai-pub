@@ -592,3 +592,11 @@ def test_the_unchanged_note_is_cut_but_its_payload_is_whole(smoke_blueprint, tmp
     assert notes and all(n.payload["unchanged"] == [item] for n in notes)
     head = "GRADER: 1 finding(s) unchanged two rounds running, handed back marked as unchanged: "
     assert all(n.detail == head + item[:400] for n in notes)
+
+
+@pytest.mark.parametrize("payload, expected", [
+    ({"failure_keys": ["legacy-a"], "failure_names": ["item-a"]}, ["legacy-a"]),
+    ({"failure_names": ["legacy-b"]}, ["legacy-b"]),
+])
+def test_round_observed_keys_falls_back_to_the_legacy_round(payload, expected):
+    assert runner_mod.round_observed_keys(payload) == expected

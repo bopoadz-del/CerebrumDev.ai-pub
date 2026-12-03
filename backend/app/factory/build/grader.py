@@ -41,6 +41,7 @@ the writer's tree).
 from __future__ import annotations
 
 import ast
+import copy
 import json
 import logging
 import os
@@ -996,6 +997,56 @@ def _writer_finding_key(layer: str, identity: Any) -> str:
     return json.dumps([layer, str(identity)], ensure_ascii=False, separators=(",", ":"))
 
 
+def _without_overturned(grade: Mapping[str, Any], keys: Sequence[str]) -> Mapping[str, Any]:
+    """Remove findings the fleet manager ruled false, retaining their raw rows."""
+    dropped = {str(k) for k in keys}
+    if not dropped:
+        return grade
+    from app.factory.build.product_grader import grade_record
+
+    out = copy.deepcopy(dict(grade))
+    functions = (out.get("layer1") or {}).get("functions") or {}
+    functions["failing"] = [
+        name for name in functions.get("failing") or []
+        if _writer_finding_key("function", name) not in dropped
+    ]
+    functions["ok"] = (
+        not functions["failing"]
+        and not functions.get("ungraded")
+        and int(functions.get("graded") or 0) >= int(functions.get("min_functions") or 0)
+    )
+    ui = (out.get("layer1") or {}).get("ui") or {}
+    ui["failing"] = [
+        name for name in ui.get("failing") or []
+        if _writer_finding_key("ui", name) not in dropped
+    ]
+    not_run = [s for s in ui.get("steps") or [] if s.get("status") == "not_run"]
+    ui["ok"] = bool(ui.get("ran")) and not ui["failing"] and not not_run
+    hardwiring = out.get("hardwiring")
+    if hardwiring is not None:
+        hardwiring["findings"] = [
+            row for row in hardwiring.get("findings") or []
+            if _writer_finding_key("hardwiring", row.get("capability")) not in dropped
+        ]
+        hardwiring["clean"] = not hardwiring["findings"]
+    layer2 = out.get("layer2") or {}
+    layer2["verdicts"] = [
+        row for row in layer2.get("verdicts") or []
+        if _writer_finding_key("layer2", row.get("question")) not in dropped
+    ]
+    layer2["open_fails"] = [
+        question for question in layer2.get("open_fails") or []
+        if _writer_finding_key("layer2", question) not in dropped
+    ]
+    return grade_record.build_grade(
+        product_id=str(out.get("product_id") or ""),
+        functions=functions,
+        ui=ui,
+        layer2=layer2,
+        hardwiring=hardwiring,
+    )
+
+
 def _fn_evidence(functions: Any, name: str) -> str:
     """The function grade's evidence for ``name``; empty when the grade
     offers none."""
@@ -1018,6 +1069,9 @@ def run_grader(
     python: str = sys.executable,
     grader_root: Optional[Path | str] = None,
     writer_run: Optional[Mapping[str, Any]] = None,
+    run_memory: str = "",
+    blind_regrade_capabilities: Sequence[str] = (),
+    overturned_finding_keys: Sequence[str] = (),
 ) -> GraderVerdict:
     """Grade the writer's tree and write the record into it. Returns the
     verdict; raises nothing (an outage is an ERROR verdict, never an
@@ -1136,7 +1190,17 @@ def run_grader(
             blueprint,
             _grader_complete,
             render=lambda stems, capability=False: render_product(root, first=stems, via_routes=capability),
+            run_memory=run_memory,
+            blind_regrade_capabilities=blind_regrade_capabilities,
         )
+        evaluation = l2.get("memory_evaluation") or {}
+        if evaluation.get("sampled"):
+            notes += (
+                "run memory blind re-grade: "
+                f"{evaluation.get('disagreements', 0)} disagreements in "
+                f"{evaluation.get('compared', 0)} paired answers across "
+                f"{evaluation.get('sampled', 0)} sampled capabilities",
+            )
         # A question the grader was not shown the files for (FG-6), or got
         # no verdict on, is the Factory's gap, quoted as ungraded -- never
         # the writer's FAIL.
@@ -1160,6 +1224,7 @@ def run_grader(
         layer2=l2,
         hardwiring=hardwiring,
     )
+    grade = _without_overturned(grade, overturned_finding_keys)
     try:
         grade_writer.write_grade_json(root, grade)
         (root / grade_writer.GRADE_MD).write_text(render_grade_md(grade), encoding="utf-8")
@@ -1184,14 +1249,20 @@ def run_grader(
     # comes from running the product, so each is the writer's.
     items: List[str] = []
     item_keys: List[str] = []
-    fn_failing = list(functions.failing)
+    fn_failing = [
+        name for name in functions.failing
+        if _writer_finding_key("function", name) not in set(overturned_finding_keys)
+    ]
     # A failing function or screen step is handed on with what was checked
     # and what came back: a bare name tells the writer nothing to change.
     if not functions.ok:
         for name in fn_failing:
             items.append(_with_evidence(f"function grade FAIL: {name}", _fn_evidence(functions, name)))
             item_keys.append(_writer_finding_key("function", name))
-    ui_failing = list(ui.failing) if ui_ran else []
+    ui_failing = [
+        name for name in ui.failing
+        if _writer_finding_key("ui", name) not in set(overturned_finding_keys)
+    ] if ui_ran else []
     if ui_ran:
         rows = {str(r.get("name")): r for r in getattr(ui, "steps", None) or []}
         for name in ui_failing:
@@ -1215,6 +1286,8 @@ def run_grader(
         kind = finding.get("kind") if isinstance(finding, Mapping) else ""
         if kind == "function":
             cid = str(finding.get("capability") or "")
+            if _writer_finding_key("hardwiring", cid) in set(overturned_finding_keys):
+                continue
             items.append(f"de-hardwire {cid}: {finding.get('verdict')}")
             item_keys.append(_writer_finding_key("hardwiring", cid))
 

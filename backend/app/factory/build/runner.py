@@ -1642,6 +1642,9 @@ class RoleRunner:
         GraderVerdict for the loop to end the run on -- the grader verdicts,
         it never reworks: no decide(), no budget, no work list. A finding
         leaves the handback only after two consecutive grader rounds pass it.
+        Prior findings and overturned rulings come from the Factory-held run
+        registry; the current run's event history is only a compatibility path
+        for verdict doubles that carry no structured grade.
 
         Layer 2 runs only under an independent grader identity
         (CEREBRUM_GRADER_LLM_*); the vault and every grader scratch path
@@ -1675,11 +1678,21 @@ class RoleRunner:
             or str(self.state.get("platform_id") or "")
             or self.workspace.name
         )
+        capabilities = [c.capability_id for c in self.plan.capabilities]
+        from app.factory.build.run_memory import MemoryError, RunMemory
+
+        registry: RunMemory
+        try:
+            registry = RunMemory(self.workspace, capabilities, blueprint=self.blueprint)
+            memory_records = registry.read()
+            injection = registry.inject(memory_records, capability_ids=capabilities, role="grader")
+        except MemoryError as exc:
+            return self._grader_error(f"GRADER: {ERROR}: run memory refused: {exc}", str(exc))
         grader_inputs = dict(
             blueprint=self.blueprint,
             workspace=self.workspace,
             product_id=product_id,
-            plan_capabilities=[c.capability_id for c in self.plan.capabilities],
+            plan_capabilities=capabilities,
             state_specs=self.state.get("model_specs"),
             route_bodies=self.state.get("route_bodies"),
             compiled_brief=told["brief"],
@@ -1687,12 +1700,51 @@ class RoleRunner:
             store_root=self.store_root,
             # WK-1: the model the writer's run reported, recorded on the build.
             writer_run=self.state.get(WRITER_RUN_STATE_KEY),
+            run_memory=injection.text if memory_records else "",
+            blind_regrade_capabilities=injection.sampled_capabilities,
+            overturned_finding_keys=sorted(registry.overturned_keys(memory_records)),
         )
         try:
             verdict = run_grader(**grader_inputs)
         except Exception as exc:  # noqa: BLE001 -- named, never silent
             crashed = f"grader crashed: {type(exc).__name__}: {exc}"
             return self._grader_error(crashed, crashed, grader_crash=True)
+        can_pass = verdict.tier != ERROR and not verdict.ungraded
+        previous = registry.previous_payload(memory_records)
+        if not previous["failure_keys"] and verdict.grade is None:
+            grader_events = [e for e in self._reworks() if (e.payload or {}).get("gate") == GRADER_GATE]
+            previous = (grader_events[-1].payload or {}) if grader_events else previous
+        verdict = stabilize_grader_verdict(verdict, previous if previous["failure_keys"] else None)
+        memory_report: Dict[str, Any] = {
+            "records": len(memory_records),
+            "injected": injection.held,
+            "relevant": injection.relevant,
+            "stale_excluded": injection.stale,
+            "budget_excluded": injection.omitted,
+        }
+        if verdict.grade is not None:
+            try:
+                update = registry.record_grade(
+                    verdict.grade,
+                    build_id=self.build_id,
+                    can_pass=can_pass,
+                    pr=str(self.state.get("pr") or ""),
+                )
+            except MemoryError as exc:
+                return self._grader_error(f"GRADER: {ERROR}: run memory write refused: {exc}", str(exc))
+            memory_report.update({
+                "written": update.written,
+                "closed": update.closed,
+                "reopened": update.reopened,
+                "refused": list(update.refused),
+                "grade_file": update.grade_file,
+            })
+        evaluation = ((verdict.grade or {}).get("layer2") or {}).get("memory_evaluation") or {}
+        memory_report["blind_regrade"] = {
+            "sampled": evaluation.get("sampled", 0),
+            "compared": evaluation.get("compared", 0),
+            "disagreements": evaluation.get("disagreements", 0),
+        }
         # Every verdict's findings, one row each (what, where, which rule,
         # whose), into the ledger and the backend log under the session id:
         # what the grader asked for is read, never guessed.
@@ -1714,13 +1766,8 @@ class RoleRunner:
                 "grader_reasons": [dict(r) for r in verdict.reasons],
                 "grader_notes": list(verdict.notes),
                 "grader_findings": rows,
+                "run_memory": memory_report,
             },
-        )
-        grader_events = [
-            e for e in self._reworks() if (e.payload or {}).get("gate") == GRADER_GATE
-        ]
-        verdict = stabilize_grader_verdict(
-            verdict, (grader_events[-1].payload or {}) if grader_events else None
         )
         if verdict.ok:
             return None
