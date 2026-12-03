@@ -888,6 +888,12 @@ class GraderVerdict:
     #: spent on. ``items`` stays the full quoted list; run-level gaps
     #: (``ungraded``, a refusal) are not writer items.
     writer_items: Tuple[str, ...] = ()
+    #: Stable identities parallel to ``writer_items``, derived from the grade
+    #: record rather than its changeable evidence. The runner uses these to
+    #: keep a finding open through one passing sample.
+    writer_keys: Tuple[str, ...] = ()
+    #: Identities within ``writer_keys`` retained after one passing round.
+    contested_keys: Tuple[str, ...] = ()
     #: Build notes that change no tier (e.g. which writer identity the
     #: independence check used).
     notes: Tuple[str, ...] = ()
@@ -983,6 +989,11 @@ EVIDENCE_SEP = " -- "
 def _with_evidence(item: str, evidence: str) -> str:
     """``item`` followed by its evidence, or ``item`` alone when there is none."""
     return f"{item}{EVIDENCE_SEP}{evidence}" if evidence else item
+
+
+def _writer_finding_key(layer: str, identity: Any) -> str:
+    """A finding's stable identity, separate from its quoted evidence."""
+    return json.dumps([layer, str(identity)], ensure_ascii=False, separators=(",", ":"))
 
 
 def _fn_evidence(functions: Any, name: str) -> str:
@@ -1172,18 +1183,21 @@ def run_grader(
     # Deterministic reds, computed once and quoted whatever the tier. Each
     # comes from running the product, so each is the writer's.
     items: List[str] = []
+    item_keys: List[str] = []
     fn_failing = list(functions.failing)
     # A failing function or screen step is handed on with what was checked
     # and what came back: a bare name tells the writer nothing to change.
     if not functions.ok:
         for name in fn_failing:
             items.append(_with_evidence(f"function grade FAIL: {name}", _fn_evidence(functions, name)))
+            item_keys.append(_writer_finding_key("function", name))
     ui_failing = list(ui.failing) if ui_ran else []
     if ui_ran:
         rows = {str(r.get("name")): r for r in getattr(ui, "steps", None) or []}
         for name in ui_failing:
             evidence = _ui_steps.step_evidence(rows.get(name) or {})
             items.append(_with_evidence(f"UI step FAIL: {name}", evidence))
+            item_keys.append(_writer_finding_key("ui", name))
         # A step that did not run is a gap in the grade, not a finding about
         # the tree: it blocks certification and is not handed to the writer.
         for row in getattr(ui, "not_run", None) or []:
@@ -1196,11 +1210,13 @@ def run_grader(
         # the grader's quoted evidence, so the tier cannot disagree with it.
         for row in grade_record.open_layer2(grade["layer2"]):
             items.append(grade_record.layer2_task(row))
+            item_keys.append(_writer_finding_key("layer2", row["question"]))
     for finding in (hardwiring or {}).get("findings") or []:
         kind = finding.get("kind") if isinstance(finding, Mapping) else ""
         if kind == "function":
             cid = str(finding.get("capability") or "")
             items.append(f"de-hardwire {cid}: {finding.get('verdict')}")
+            item_keys.append(_writer_finding_key("hardwiring", cid))
 
     # A refused layer is a quoted NOT_CERTIFIED gap -- the report says what
     # it did not check, and no tier is issued over the gap.
@@ -1213,6 +1229,7 @@ def run_grader(
             grade=grade,
             reasons=reasons,
             writer_items=tuple(items),
+            writer_keys=tuple(item_keys),
             notes=notes,
             port=getattr(ui, "port", None),
         )
@@ -1238,6 +1255,7 @@ def run_grader(
             grade=grade,
             reasons=reasons,
             writer_items=tuple(items),
+            writer_keys=tuple(item_keys),
             notes=notes,
             port=getattr(ui, "port", None),
         )
