@@ -37,6 +37,21 @@ def _workspace(tmp_path: Path, bodies: dict, extra: dict = None) -> Path:
     (actions / "__init__.py").write_text("")
     for cid, body in bodies.items():
         (actions / f"{cid}.py").write_text(body)
+    # The product's own routing: one route per capability, each handler
+    # calling its action module -- what the grader's per-capability view
+    # follows (route_reachable_files).
+    lines = ["from fastapi import APIRouter", ""]
+    for cid in bodies:
+        lines.append(f"from app.actions import {cid} as _{cid}_action")
+    lines += ["", "router = APIRouter()", ""]
+    for cid in bodies:
+        lines += [
+            f'@router.post("/{cid}")',
+            f"async def {cid}_create(payload: dict):",
+            f"    return _{cid}_action.handle(payload)",
+            "",
+        ]
+    (tmp_path / "app" / "routes.py").write_text("\n".join(lines))
     write_models(tmp_path, list(bodies))
     for rel, text in (extra or {}).items():
         path = tmp_path / rel

@@ -138,6 +138,7 @@ def test_requirements_lines_appear_verbatim_in_the_question(bp):
 
 # --- the capability's own files reach its call whole ---
 def _workspace(root: Path, ids, long_id):
+    lines = ["from fastapi import APIRouter", ""]
     for cid in ids:
         path = root / "app" / "actions" / f"{cid.replace('-', '_')}.py"
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -145,6 +146,18 @@ def _workspace(root: Path, ids, long_id):
         if cid == long_id:
             body += "".join(f"# line {n:05d}\n" for n in range(2000)) + "TAIL_MARKER = 1\n"
         path.write_text(body)
+        name = cid.replace("-", "_")
+        lines.append(f"from app.actions import {name} as _{name}_action")
+    lines += ["", "router = APIRouter()", ""]
+    for cid in ids:
+        name = cid.replace("-", "_")
+        lines += [
+            f'@router.post("/{name}")',
+            f"async def {name}_create(payload: dict):",
+            f"    return _{name}_action.run(payload)",
+            "",
+        ]
+    (root / "app" / "routes.py").write_text("\n".join(lines))
     return root
 
 
@@ -161,7 +174,7 @@ def test_a_long_capability_file_is_whole_in_its_own_call_only(bp, tmp_path):
             seen[q["id"]] = body["rendered_product"]
         return "[]"
 
-    l2.run_layer2(INPUTS, bp, complete, render=lambda stems: grader.render_product(root, first=stems))
+    l2.run_layer2(INPUTS, bp, complete, render=lambda stems, capability=False: grader.render_product(root, first=stems, via_routes=capability))
     qs = l2.layer2_questions(bp)
     own, other = seen[qs[0]["id"]], seen[qs[1]["id"]]
     mods = [f"app/actions/{cid.replace('-', '_')}.py" for cid in ids]

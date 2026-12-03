@@ -40,6 +40,7 @@ the writer's tree).
 
 from __future__ import annotations
 
+import ast
 import json
 import logging
 import os
@@ -139,18 +140,138 @@ class RenderedProduct(str):
         return obj
 
 
-def render_product(workspace: Path | str, first: Sequence[str] = ()) -> RenderedProduct:
+#: A function carrying one of these decorators registers a route: the
+#: decorator's path and the function it decorates are the product's own
+#: routing table, stated by the product itself. (The HTTP method verbs are
+#: protocol vocabulary, not a product's words.)
+_ROUTE_METHODS = frozenset(
+    {"get", "post", "put", "delete", "patch", "head", "options", "websocket", "route", "api_route"}
+)
+
+
+def _route_paths(fn: Any) -> List[str]:
+    """The route paths ``fn`` registers (empty: it registers no route)."""
+    paths: List[str] = []
+    for dec in fn.decorator_list:
+        if isinstance(dec, ast.Call) and isinstance(dec.func, ast.Attribute) and dec.func.attr in _ROUTE_METHODS:
+            paths += [a.value for a in dec.args if isinstance(a, ast.Constant) and isinstance(a.value, str)]
+    return paths
+
+
+def _import_targets(node: Any, py_files: FrozenSet[str]) -> List[Tuple[str, str]]:
+    """(bound name, product file) for each product module an import binds.
+
+    ``from app.actions import x`` binds ``x`` to ``app/actions/x.py`` when
+    that file exists, else to the module's own file; only files that exist
+    in the tree are returned, so nothing outside the product joins."""
+    out: List[Tuple[str, str]] = []
+
+    def dotted(name: str) -> List[str]:
+        base = name.replace(".", "/")
+        return [rel for rel in (f"{base}.py", f"{base}/__init__.py") if rel in py_files]
+
+    if isinstance(node, ast.Import):
+        for alias in node.names:
+            out += [(alias.asname or alias.name.split(".")[0], rel) for rel in dotted(alias.name)]
+    elif isinstance(node, ast.ImportFrom) and not node.level and node.module:
+        for alias in node.names:
+            subs = dotted(f"{node.module}.{alias.name}")
+            out += [(alias.asname or alias.name, rel) for rel in (subs or dotted(node.module))]
+    return out
+
+
+def _walk_all(nodes: Sequence[Any]):
+    for node in nodes:
+        for inner in ast.walk(node):
+            yield inner
+
+
+def route_reachable_files(workspace: Path | str, names: Sequence[str]) -> FrozenSet[str]:
+    """The files a named capability or screen is judged on, followed from
+    the product's OWN routing -- never a path-name match.
+
+    For each route registration (a function with a route decorator) whose
+    registration mentions one of ``names`` -- in its route path, or in the
+    handler's own code or the code of the module-level functions the
+    handler calls (one hop: the routing table states handler -> helpers) --
+    the view holds the registering file plus every product module the
+    handler's reach imports: imports written inside the reached functions,
+    and module-level imports whose bound name the reach actually uses.
+    A name no registration declares yields no files: the question is then
+    not answerable (``layer2.unanswerable``), which is the Factory's debt,
+    never a guess from how a path is spelled."""
+    root = Path(workspace)
+    trees: Dict[str, Any] = {}
+    for py in sorted(root.rglob("*.py")):
+        rel_parts = py.relative_to(root).parts
+        if set(rel_parts) & set(_RENDER_EXCLUDED_DIRS):
+            continue
+        try:
+            trees[py.relative_to(root).as_posix()] = ast.parse(py.read_text("utf-8", "strict"))
+        except (OSError, UnicodeDecodeError, SyntaxError, ValueError):
+            continue
+    py_files = frozenset(trees)
+    wanted = [n for n in names if n]
+    out: set = set()
+    for rel, tree in trees.items():
+        module_funcs = {
+            node.name: node
+            for node in tree.body
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        }
+        module_imports = [node for node in tree.body if isinstance(node, (ast.Import, ast.ImportFrom))]
+        for fn in module_funcs.values():
+            if not _route_paths(fn):
+                continue
+            called = {n.id for n in ast.walk(fn) if isinstance(n, ast.Name)}
+            scope = [fn] + [g for name, g in module_funcs.items() if name in called and g is not fn]
+            def _mentions(name: str) -> bool:
+                for node in _walk_all(scope):
+                    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                        if name in node.value.replace("-", "_"):
+                            return True
+                    elif isinstance(node, ast.Name) and name in node.id:
+                        return True
+                    elif isinstance(node, ast.Attribute) and name in node.attr:
+                        return True
+                    elif isinstance(node, (ast.Import, ast.ImportFrom)):
+                        dotted = [a.name for a in node.names]
+                        if getattr(node, "module", None):
+                            dotted.append(node.module)
+                        if any(name in d.replace(".", "_") for d in dotted if d):
+                            return True
+                return False
+            if not any(_mentions(name) for name in wanted):
+                continue
+            out.add(rel)
+            used = {node.id for node in _walk_all(scope) if isinstance(node, ast.Name)}
+            for node in _walk_all(scope):
+                if isinstance(node, (ast.Import, ast.ImportFrom)):
+                    out.update(rel2 for _bound, rel2 in _import_targets(node, py_files))
+            for node in module_imports:
+                targets = _import_targets(node, py_files)
+                if any(bound in used for bound, _rel in targets):
+                    out.update(rel2 for _bound, rel2 in targets)
+    return frozenset(out)
+
+
+def render_product(workspace: Path | str, first: Sequence[str] = (), via_routes: bool = False) -> RenderedProduct:
     """The files one Layer 2 question is about, each shown whole, sorted by
     relative path, scaffold directories excluded. No file is cut and no
     other file joins them, so no count of characters decides what the
     grading model sees.
 
-    ``first`` are path stems (the capability or screen under grade): the
-    files are those whose relative path contains one. With no stem (the
-    grounding question, which is about the writer's sources as a whole)
-    they are the writer's own files (``runner.rework_seed_paths``, the one
-    derivation of them) and the writer's source record
-    (``formula_resolution.WRITER_DEFINITIONS_REL``).
+    ``first`` are the names of the capability or screen under grade. With
+    ``via_routes`` (a capability) the files are the product's own routing's
+    (:func:`route_reachable_files`): the route registrations that declare
+    the name and the modules those handlers reach, one hop -- never a
+    path-name match, so wiring that lives in a differently-named file is
+    judged on its real files. Without it (a screen, whose module file name
+    the ui_surface gate declares) the files are those whose relative path
+    carries the name. With no name (the grounding question, which is about
+    the writer's sources as a whole) they are the writer's own files
+    (``runner.rework_seed_paths``, the one derivation of them) and the
+    writer's source record (``formula_resolution.WRITER_DEFINITIONS_REL``).
 
     Every file is read strictly, so no character of a number is replaced.
     One that cannot be read is listed in ``withheld`` with why, and the
@@ -160,6 +281,7 @@ def render_product(workspace: Path | str, first: Sequence[str] = ()) -> Rendered
 
     root = Path(workspace)
     stems = [s for s in first if s]
+    routed = route_reachable_files(root, stems) if (stems and via_routes) else None
     sources = set() if stems else {*rework_seed_paths(root), WRITER_DEFINITIONS_REL}
     blocks: List[str] = []
     shown: Dict[str, str] = {}
@@ -170,7 +292,10 @@ def render_product(workspace: Path | str, first: Sequence[str] = ()) -> Rendered
             continue
         top = rel_parts[0] if len(rel_parts) > 1 else ""
         rel = py.relative_to(root).as_posix()
-        if not (any(s in rel for s in stems) if stems else rel in sources):
+        if routed is not None:
+            if rel not in routed:
+                continue
+        elif not (any(s in rel for s in stems) if stems else rel in sources):
             continue
         if py.suffix != ".py" and rel != WRITER_DEFINITIONS_REL and not (
             top in ("app", "frontend") and py.suffix in (".ts", ".tsx", ".js", ".jsx", ".css", ".html", ".json", ".md")
@@ -996,7 +1121,10 @@ def run_grader(
         layer1_view = _layer2_layer1_view(fn_dict, ui_dict)
         l2_inputs = {"compiled_brief": shown_brief, "rendered_product": rendered, "layer1": layer1_view}
         l2 = layer2.run_layer2(
-            l2_inputs, blueprint, _grader_complete, render=lambda stems: render_product(root, first=stems)
+            l2_inputs,
+            blueprint,
+            _grader_complete,
+            render=lambda stems, capability=False: render_product(root, first=stems, via_routes=capability),
         )
         # A question the grader was not shown the files for (FG-6), or got
         # no verdict on, is the Factory's gap, quoted as ungraded -- never

@@ -121,7 +121,7 @@ def test_a_failing_route_step_is_billed_to_its_capability(cid):
 def test_layer2_renders_the_capability_module(cid):
     asked = []
 
-    def render(stems):
+    def render(stems, capability=False):
         asked.append(list(stems))
         return ""
 

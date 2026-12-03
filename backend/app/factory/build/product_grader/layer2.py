@@ -154,12 +154,14 @@ def run_layer2(
     inputs: Mapping[str, Any],
     blueprint: Mapping[str, Any],
     complete: Callable[[List[Dict[str, str]]], str],
-    render: Optional[Callable[[Sequence[str]], str]] = None,
+    render: Optional[Callable[..., str]] = None,
 ) -> Dict[str, Any]:
     """``complete`` is one fresh llm call. One call per question that is
     about named files -- a capability, a screen -- with those files
-    rendered whole (and only those) when ``render`` is given, then one
-    call for the rest. ``ran`` is False only when every call failed. The
+    rendered whole (and only those) when ``render`` is given: the render is
+    told whether the name is a capability (``capability=True``, so the view
+    follows the product's own routing, ``grader.route_reachable_files``) or
+    a screen (its declared module file). Then one call for the rest. ``ran`` is False only when every call failed. The
     grounding question is about no named file: it is asked over the
     writer's sources unless one of them is withheld. Only a verdict the
     grader returned by id is evidence about the product; a FAIL it returned
@@ -186,7 +188,7 @@ def run_layer2(
         about = group[0]["about"]
         view = dict(inputs)
         if render is not None and about:
-            view["rendered_product"] = render([about])
+            view["rendered_product"] = render([about], capability=bool(group[0].get("capability")))
         why = {q["id"]: unanswerable(view.get("rendered_product"), about) for q in group}
         unasked += [f"layer 2 not asked ({why[q['id']]}): {q['text']}" for q in group if why[q["id"]]]
         group = [q for q in group if not why[q["id"]]]
