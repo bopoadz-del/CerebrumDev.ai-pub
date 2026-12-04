@@ -724,8 +724,28 @@ def _draft_with_llm(
         },
         {"role": "user", "content": bounded_brief},
     ]
-    data = _llm_json_call(messages)
-    return _blueprint_from_llm_payload(data, bounded_brief, vertical_hint, dual)
+    # Draft-time provenance (Phase 3A): every requirement the model writes
+    # must be an exact span of the brief it was shown. The ladder is exactly
+    # retry <= MAX_RETRIES, then the deterministic fallback drops the
+    # untraceable lines, and only a fallback that still fails escalates.
+    from app.factory.requirement_provenance import (
+        GateContext,
+        brief_sha256,
+        run_requirement_provenance_gate,
+    )
+
+    brief_sha = brief_sha256(bounded_brief)
+    return run_requirement_provenance_gate(
+        lambda _attempt: _blueprint_from_llm_payload(
+            _llm_json_call(messages), bounded_brief, vertical_hint, dual
+        ),
+        bounded_brief,
+        brief_sha,
+        context=GateContext(
+            model_version=str(get_factory_llm_config().get("model") or ""),
+            brief_sha=brief_sha,
+        ),
+    )
 
 
 # --- Deterministic keyword drafting (offline / canned demo path) --------------
@@ -878,10 +898,17 @@ def _draft_blueprint_from_brief_inner(
         use_llm = llm_drafting_enabled()
     fallback_note = "LLM drafting disabled" if not use_llm else None
     if use_llm:
+        from app.factory.requirement_provenance import ProvenanceEscalation
+
         try:
             bp = _draft_with_llm(brief, vertical_hint=vertical_hint)
             bp.drafting_mode = "architect_llm"
             return bp
+        except ProvenanceEscalation:
+            # An operator escalation is not an availability failure: the
+            # deterministic fallback itself failed validation, and hiding
+            # that behind keyword templates would bill a guess as a draft.
+            raise
         except Exception as exc:
             # Falling back is right for availability; hiding it is not. The
             # note travels on the blueprint so the chat/UI can say templates

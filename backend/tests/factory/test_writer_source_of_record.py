@@ -147,16 +147,32 @@ def test_architect_llm_payload_refuses_malformed(payload):
 
 
 @pytest.mark.parametrize(
-    "user_brief,requirements",
+    "user_brief,requirements,kept",
     [
-        ("", []),
-        ("build me a claims ledger", ["clause 8.2 traceable", "BOQ P1-P5"]),
+        ("", [], []),
+        # Traceable: every requirement is an exact span of the user's brief.
+        (
+            "build me a claims ledger with clause 8.2 traceable and BOQ P1-P5",
+            ["clause 8.2 traceable", "BOQ P1-P5"],
+            ["clause 8.2 traceable", "BOQ P1-P5"],
+        ),
+        # Untraceable: the provenance gate drops requirements the user never
+        # wrote, so none reach the writer.
+        (
+            "build me a claims ledger",
+            ["clause 8.2 traceable", "BOQ P1-P5"],
+            [],
+        ),
     ],
 )
-def test_writer_seam_brief_carries_user_words_and_requirements(tmp_path, user_brief, requirements):
+def test_writer_seam_brief_carries_user_words_and_requirements(
+    tmp_path, user_brief, requirements, kept
+):
     """The WRITER seam (_compiled_writer_brief) is where the requirements
     actually reach the worker: the user's Floor words appear only when given,
-    and every requirement is rendered under its capability, none when empty."""
+    and a requirement is rendered under its capability exactly when it is an
+    exact span of the pinned brief (Phase 3A provenance gate), none when
+    empty."""
     from app.factory.build.authority import BuildRole
     from app.factory.build.roles_handlers import _compiled_writer_brief
     from app.factory.build.roles_models import RoleContext
@@ -177,6 +193,9 @@ def test_writer_seam_brief_carries_user_words_and_requirements(tmp_path, user_br
     assert ("USER BRIEF" in brief) == bool(user_brief)
     if user_brief:
         assert user_brief in brief
-    assert brief.count("requirement: ") == len(requirements)
-    for req in requirements:
+    assert brief.count("requirement: ") == len(kept)
+    for req in kept:
         assert f"    requirement: {req}" in brief
+    for req in requirements:
+        if req not in kept:
+            assert req not in brief
