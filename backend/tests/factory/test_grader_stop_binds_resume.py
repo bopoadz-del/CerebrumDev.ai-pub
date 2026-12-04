@@ -150,3 +150,55 @@ def test_certified_then_a_tester_failure_still_resumes_at_tester(
     result = again.run()
     assert result.ok, result.detail
     assert resumed == []
+
+
+@pytest.mark.parametrize("source_value", [1, 2])
+def test_a_resume_after_a_grader_stop_reads_the_runs_memory_and_the_fresh_grade_stands(
+    smoke_blueprint, tmp_path, monkeypatch, source_value  # noqa: F811
+):
+    """The run registry holds the stopped run's open finding; the resume
+    reads it (it is injected for the grader) AND the fresh CERTIFIED grade
+    of the re-entered writer's tree stands on its own -- the stopped run's
+    record is never this run's stabilization baseline."""
+    from app.factory.build import grader as grader_mod
+    from app.factory.build.authority import BuildRole
+    from app.factory.build.runner import RoleRunner
+    from tests.factory.test_a_grader import _fake_pass, _fake_pass_harness
+    from tests.factory.test_run_memory import _grade, _registry, _write_product
+
+    brief = '{"ask": "Count the items on hand.", "documents": {"file_types": [], "uploads": false}}'
+    bp = grader_mod._as_mapping(smoke_blueprint)
+    cid = str(bp["capabilities"][0]["id"])
+    out = tmp_path / "build"
+    _write_product(out, bp, marker=f"return {{'value': {source_value}}}")
+    item = f"function grade FAIL: {cid} -- why: observed failure"
+    key = grader_mod._writer_finding_key("function", cid)
+    refused = grader_mod.GraderVerdict(
+        tier=grader_mod.NOT_CERTIFIED,
+        items=(item,),
+        writer_items=(item,),
+        writer_keys=(key,),
+        grade=_grade(bp, failing=(cid,)),
+    )
+    monkeypatch.delenv(grader_mod.DISABLE_ENV, raising=False)
+    monkeypatch.setattr(grader_mod, "run_grader", lambda **kwargs: refused)
+    roles = _fake_pass_harness(monkeypatch)
+    roles[BuildRole.WRITER] = _fake_pass
+    runner = RoleRunner(smoke_blueprint, out, roles=roles, brief=brief)
+    assert not runner.run().ok
+    records = _registry(out, bp).read()
+    assert [r["finding_key"] for r in records] == [key]
+    assert records[0]["status"] == "open"
+
+    certified = grader_mod.GraderVerdict(tier=grader_mod.CERTIFIED, grade=_grade(bp))
+    graded: list = []
+    monkeypatch.setattr(
+        grader_mod, "run_grader", lambda **kw: graded.append(kw) or certified
+    )
+    again = RoleRunner(smoke_blueprint, out, roles=roles, brief=brief)
+    result = again.run()
+    assert result.ok, result.detail
+    # The stopped run's record was read on the resume and handed to the
+    # grader, yet the fresh grade passed on its first round.
+    assert graded and cid in str(graded[0].get("run_memory") or "")
+    assert len(graded) == 1

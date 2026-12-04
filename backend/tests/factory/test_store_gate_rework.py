@@ -276,6 +276,43 @@ def test_resetting_the_budget_gives_every_gate_its_rounds_back(blueprint, tmp_pa
     assert runner._last_rework_failures() == []
 
 
+@pytest.mark.parametrize(
+    "reason,round_no",
+    [("Continue", 3), ("owner ruling on the ceiling", 7)],
+)
+def test_this_run_reworks_never_counts_rounds_before_a_budget_reset(
+    blueprint, tmp_path, monkeypatch, reason, round_no
+):
+    """The grader's this-run view (``_this_run_reworks``) counts only the
+    rounds after the last budget reset: pre-reset rounds belong to the spent
+    budget and must never contest a fresh grade. This is the drop_rule target
+    on the reset guard in ``_this_run_reworks``."""
+    from app.factory.build import rule_decision as rd
+
+    wc = brief_gates.WRITER_BEHAVIOUR_CHECK
+    runner, outcome, _ = _run(
+        blueprint,
+        tmp_path,
+        monkeypatch,
+        {W: [_fail(W, wc, "a"), _fail(W, wc, "b"), _fail(W, wc, "c")]},
+    )
+    assert outcome.outcome is Outcome.FAILED_BUDGET_SPENT
+    # the run really holds pre-reset rework rounds (non-vacuous)
+    assert len(runner._this_run_reworks()) == 2
+
+    rd.reset_rework_budget(runner.ledger, reason=reason)
+    assert runner._this_run_reworks() == []
+
+    runner.ledger.append(
+        EventKind.REWORK,
+        role=W,
+        detail=f"round {round_no}",
+        payload={"gate": "TESTER", "round": round_no},
+    )
+    after = runner._this_run_reworks()
+    assert [(e.payload or {}).get("round") for e in after] == [round_no]
+
+
 # -- the N3 Store gate goes through the same rule ----------------------------
 
 

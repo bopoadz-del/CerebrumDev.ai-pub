@@ -37,7 +37,7 @@ import os
 import shutil
 import stat
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from pathlib import Path
 from typing import Any, Callable, Dict, FrozenSet, List, Mapping, Optional, Sequence, Tuple
@@ -366,6 +366,10 @@ UNCHANGED_NOTE = (
     " observation, so your last change did not reach what it checks; act on"
     " what it expected, not on its name]"
 )
+CONTESTED_NOTE = (
+    " [CONTESTED: this finding has not passed two consecutive grader rounds;"
+    " keep it open and re-check it]"
+)
 
 
 def failure_key(text: Any, port: Optional[int]) -> str:
@@ -385,17 +389,22 @@ def failure_key(text: Any, port: Optional[int]) -> str:
 
 
 def mark_unchanged(
-    items: Sequence[str], last_round: Sequence[str], keys: Optional[Sequence[str]] = None
+    items: Sequence[str],
+    last_round: Sequence[str],
+    keys: Optional[Sequence[str]] = None,
+    excluded: Sequence[str] = (),
 ) -> Tuple[List[str], List[str]]:
     """``items`` as handed to the writer -- each one whose comparison key is
     also in ``last_round`` (the keys of the findings the writer was handed
     last time) marked with ``UNCHANGED_NOTE`` -- and the unchanged items
     themselves. ``keys`` holds one key per item (:func:`failure_key`); an
-    item is its own key when ``keys`` is not given."""
+    item is its own key when ``keys`` is not given. ``excluded`` identities
+    did not fail this round and must not be described as unchanged failures."""
     last = {str(i) for i in last_round or ()}
+    skip = {str(k) for k in excluded}
     texts = [str(i) for i in items]
     keyed = [str(k) for k in keys] if keys is not None else texts
-    same = [k in last for k in keyed]
+    same = [k in last and k not in skip for k in keyed]
     unchanged = [t for t, s in zip(texts, same) if s]
     handed = [t + UNCHANGED_NOTE if s else t for t, s in zip(texts, same)]
     return handed, unchanged
@@ -408,6 +417,73 @@ def round_keys(payload: Mapping[str, Any]) -> List[str]:
     if keys is None:
         keys = payload.get("failure_names")
     return [str(k) for k in keys or ()]
+
+
+def round_observed_keys(payload: Mapping[str, Any]) -> List[str]:
+    """The findings that actually failed a round, excluding contested rows
+    retained by the stability rule. Legacy rounds have only the former list."""
+    keys = payload.get("observed_failure_keys")
+    if keys is None:
+        return round_keys(payload)
+    return [str(k) for k in keys or ()]
+
+
+def grader_writer_keys(verdict: Any) -> Tuple[str, ...]:
+    """One stable identity per writer finding, with the legacy text key as
+    the compatibility path for verdicts recorded before typed identities."""
+    items = tuple(str(i) for i in getattr(verdict, "writer_items", ()) or ())
+    keys = tuple(str(k) for k in getattr(verdict, "writer_keys", ()) or ())
+    if len(keys) == len(items):
+        return keys
+    port = getattr(verdict, "port", None)
+    return tuple(failure_key(item, port) for item in items)
+
+
+def stabilize_grader_verdict(verdict: Any, previous: Optional[Mapping[str, Any]] = None) -> Any:
+    """Keep an earlier finding open until two consecutive rounds pass it.
+
+    A present finding resets its pass streak. An absent finding is retained
+    as contested after its first pass and dropped after its second. Absence
+    on an ERROR or partly ungraded round is not a pass, so it cannot advance
+    a streak. The raw grade record is unchanged; this is the runner's handback
+    decision over the grader's observation.
+    """
+    from app.factory.build.grader import CERTIFIED, ERROR, NOT_CERTIFIED
+
+    current_items = tuple(str(i) for i in getattr(verdict, "writer_items", ()) or ())
+    current_keys = grader_writer_keys(verdict)
+    if not previous:
+        return replace(verdict, writer_keys=current_keys, contested_keys=())
+
+    previous_items = tuple(str(i) for i in previous.get("failure_names") or ())
+    previous_keys = tuple(round_keys(previous))
+    if len(previous_keys) != len(previous_items):
+        previous_keys = previous_items
+    was_contested = {str(k) for k in previous.get("contested_keys") or ()}
+    failing = set(current_keys)
+    can_pass = verdict.tier != ERROR and not getattr(verdict, "ungraded", ())
+
+    items = list(current_items)
+    keys = list(current_keys)
+    contested: List[str] = []
+    retained: List[str] = []
+    for item, key in zip(previous_items, previous_keys):
+        if key in failing or (can_pass and key in was_contested):
+            continue
+        items.append(item)
+        keys.append(key)
+        contested.append(key)
+        retained.append(item)
+    if not retained:
+        return replace(verdict, writer_keys=current_keys, contested_keys=())
+    return replace(
+        verdict,
+        tier=NOT_CERTIFIED if verdict.tier == CERTIFIED else verdict.tier,
+        items=tuple(verdict.items) + tuple(retained),
+        writer_items=tuple(items),
+        writer_keys=tuple(keys),
+        contested_keys=tuple(contested),
+    )
 
 
 def _test_defect_items(defects: Sequence[Dict[str, Any]]) -> list:
@@ -1561,10 +1637,14 @@ class RoleRunner:
 
     def _writer_grader(self) -> Optional[Any]:
         """The GRADER: the writer's tree is graded BEFORE the TESTER judges
-        it. Returns None when the grader is disabled or the verdict is
-        CERTIFIED (the run proceeds); otherwise returns the GraderVerdict
-        for the loop to end the run on -- the grader verdicts, it never
-        reworks: no decide(), no budget, no work list.
+        it. Returns None when the grader is disabled or the stabilized
+        verdict is CERTIFIED (the run proceeds); otherwise returns the
+        GraderVerdict for the loop to end the run on -- the grader verdicts,
+        it never reworks: no decide(), no budget, no work list. A finding
+        leaves the handback only after two consecutive grader rounds pass it.
+        Prior findings and overturned rulings come from the Factory-held run
+        registry; the current run's event history is only a compatibility path
+        for verdict doubles that carry no structured grade.
 
         Layer 2 runs only under an independent grader identity
         (CEREBRUM_GRADER_LLM_*); the vault and every grader scratch path
@@ -1598,11 +1678,21 @@ class RoleRunner:
             or str(self.state.get("platform_id") or "")
             or self.workspace.name
         )
+        capabilities = [c.capability_id for c in self.plan.capabilities]
+        from app.factory.build.run_memory import MemoryError, RunMemory
+
+        registry: RunMemory
+        try:
+            registry = RunMemory(self.workspace, capabilities, blueprint=self.blueprint)
+            memory_records = registry.read()
+            injection = registry.inject(memory_records, capability_ids=capabilities, role="grader")
+        except MemoryError as exc:
+            return self._grader_error(f"GRADER: {ERROR}: run memory refused: {exc}", str(exc))
         grader_inputs = dict(
             blueprint=self.blueprint,
             workspace=self.workspace,
             product_id=product_id,
-            plan_capabilities=[c.capability_id for c in self.plan.capabilities],
+            plan_capabilities=capabilities,
             state_specs=self.state.get("model_specs"),
             route_bodies=self.state.get("route_bodies"),
             compiled_brief=told["brief"],
@@ -1610,12 +1700,67 @@ class RoleRunner:
             store_root=self.store_root,
             # WK-1: the model the writer's run reported, recorded on the build.
             writer_run=self.state.get(WRITER_RUN_STATE_KEY),
+            run_memory=injection.text if memory_records else "",
+            blind_regrade_capabilities=injection.sampled_capabilities,
+            overturned_finding_keys=sorted(registry.overturned_keys(memory_records)),
         )
         try:
             verdict = run_grader(**grader_inputs)
         except Exception as exc:  # noqa: BLE001 -- named, never silent
             crashed = f"grader crashed: {type(exc).__name__}: {exc}"
             return self._grader_error(crashed, crashed, grader_crash=True)
+        can_pass = verdict.tier != ERROR and not verdict.ungraded
+        # The two-consecutive-pass rule is a handback decision over THIS
+        # run's grader rounds. A run's first grade stands on its own: a
+        # resume re-entered the writer seeded with the prior findings, so
+        # records or events left by the run that stopped must not contest
+        # the fresh grade of the new tree.
+        first_round = self._grader_round_baseline is None
+        if first_round:
+            self._grader_round_baseline = (
+                len(list(self.ledger.events())) if self.ledger.exists() else 0
+            )
+        previous = (
+            {"failure_names": [], "failure_keys": [], "contested_keys": []}
+            if first_round
+            else registry.previous_payload(memory_records)
+        )
+        if not previous["failure_keys"] and verdict.grade is None:
+            grader_events = [
+                e for e in self._this_run_reworks() if (e.payload or {}).get("gate") == GRADER_GATE
+            ]
+            previous = (grader_events[-1].payload or {}) if grader_events else previous
+        verdict = stabilize_grader_verdict(verdict, previous if previous["failure_keys"] else None)
+        memory_report: Dict[str, Any] = {
+            "records": len(memory_records),
+            "injected": injection.held,
+            "relevant": injection.relevant,
+            "stale_excluded": injection.stale,
+            "budget_excluded": injection.omitted,
+        }
+        if verdict.grade is not None:
+            try:
+                update = registry.record_grade(
+                    verdict.grade,
+                    build_id=self.build_id,
+                    can_pass=can_pass,
+                    pr=str(self.state.get("pr") or ""),
+                )
+            except MemoryError as exc:
+                return self._grader_error(f"GRADER: {ERROR}: run memory write refused: {exc}", str(exc))
+            memory_report.update({
+                "written": update.written,
+                "closed": update.closed,
+                "reopened": update.reopened,
+                "refused": list(update.refused),
+                "grade_file": update.grade_file,
+            })
+        evaluation = ((verdict.grade or {}).get("layer2") or {}).get("memory_evaluation") or {}
+        memory_report["blind_regrade"] = {
+            "sampled": evaluation.get("sampled", 0),
+            "compared": evaluation.get("compared", 0),
+            "disagreements": evaluation.get("disagreements", 0),
+        }
         # Every verdict's findings, one row each (what, where, which rule,
         # whose), into the ledger and the backend log under the session id:
         # what the grader asked for is read, never guessed.
@@ -1637,6 +1782,7 @@ class RoleRunner:
                 "grader_reasons": [dict(r) for r in verdict.reasons],
                 "grader_notes": list(verdict.notes),
                 "grader_findings": rows,
+                "run_memory": memory_report,
             },
         )
         if verdict.ok:
@@ -1648,6 +1794,10 @@ class RoleRunner:
     _exam_proofs_opened: bool = False
     _exam_proofs_store: Any = None
     _exam_proofs_refusal: str = ""
+    # Ledger event count when this run's first grader round began; None until
+    # then. Anything earlier belongs to a run that stopped (e.g. a grader
+    # stop) and is never this run's stabilization baseline.
+    _grader_round_baseline: Optional[int] = None
 
     @property
     def build_id(self) -> str:
@@ -2222,6 +2372,19 @@ class RoleRunner:
         from app.factory.build.rule_decision import BUDGET_RESET_KEY
 
         events = list(self.ledger.events()) if self.ledger.exists() else []
+        for index in range(len(events) - 1, -1, -1):
+            if (events[index].payload or {}).get(BUDGET_RESET_KEY):
+                events = events[index + 1 :]
+                break
+        return [e for e in events if e.kind is EventKind.REWORK]
+
+    def _this_run_reworks(self) -> list:
+        """Rework rounds of THIS run only: events from a run that stopped
+        (before ``_grader_round_baseline``) are never this run's rounds."""
+        from app.factory.build.rule_decision import BUDGET_RESET_KEY
+
+        events = list(self.ledger.events()) if self.ledger.exists() else []
+        events = events[self._grader_round_baseline or 0:]
         for index in range(len(events) - 1, -1, -1):
             if (events[index].payload or {}).get(BUDGET_RESET_KEY):
                 events = events[index + 1 :]
@@ -4065,20 +4228,26 @@ class RoleRunner:
                             if (e.payload or {}).get("gate") == GRADER_GATE
                         ]
                         rounds = len(grader_events)
-                        # "The same finding" is decided on comparison keys:
-                        # the round's own grading port masked (failure_key),
-                        # so a failure that quotes the address still matches
-                        # the round before. The findings are handed as written.
+                        # "The same finding" is decided on the grade record's
+                        # typed identity. Legacy verdicts use comparison keys
+                        # with the round's own grading port masked (failure_key).
+                        # The findings are handed as written.
                         previous = set()
                         for event in grader_events:
-                            previous.update(round_keys(event.payload or {}))
+                            previous.update(round_observed_keys(event.payload or {}))
                         items = tuple(grade_verdict.writer_items)
-                        port = getattr(grade_verdict, "port", None)
-                        keys = [failure_key(i, port) for i in items]
+                        keys = list(grader_writer_keys(grade_verdict))
                         last_round = (
-                            round_keys(grader_events[-1].payload or {}) if grader_events else []
+                            round_observed_keys(grader_events[-1].payload or {}) if grader_events else []
                         )
-                        handed, unchanged = mark_unchanged(items, last_round, keys)
+                        contested = set(grade_verdict.contested_keys)
+                        handed, unchanged = mark_unchanged(
+                            items, last_round, keys, excluded=tuple(contested)
+                        )
+                        handed = [
+                            item + CONTESTED_NOTE if key in contested else item
+                            for item, key in zip(handed, keys)
+                        ]
                         # The ceiling is asked FIRST: when the grader's last
                         # round is also the build's last, the build has no fix
                         # round left, and the stop must say so (rounds_spent,
@@ -4113,7 +4282,11 @@ class RoleRunner:
                             )
                         if rounds >= REWORK_BUDGET:
                             repeated = sorted(
-                                {i for i, k in zip(items, keys) if k in previous}
+                                {
+                                    i
+                                    for i, k in zip(items, keys)
+                                    if k in previous and k not in contested
+                                }
                             )
                             stop_reason = (
                                 "same failing items again: " + "; ".join(repeated)[:300]
@@ -4176,6 +4349,16 @@ class RoleRunner:
                                 "work_list": list(handed),
                                 "failure_names": list(items),
                                 "failure_keys": list(keys),
+                                "observed_failure_names": [
+                                    item for item, key in zip(items, keys) if key not in contested
+                                ],
+                                "observed_failure_keys": [
+                                    key for key in keys if key not in contested
+                                ],
+                                "contested_keys": sorted(contested),
+                                "contested_findings": [
+                                    item for item, key in zip(items, keys) if key in contested
+                                ],
                                 "round": rounds + 1,
                                 "round_build": build_rounds + 1,
                                 "grader_tier": NOT_CERTIFIED,
