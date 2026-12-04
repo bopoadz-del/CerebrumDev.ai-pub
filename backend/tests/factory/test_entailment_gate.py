@@ -10,6 +10,7 @@ from __future__ import annotations
 import pytest
 
 from app.factory.build.product_grader.entailment_gate import (
+    R_SCHEMA,
     DEFECT_CATALOGUE,
     MODE_ENFORCE,
     MODE_WARN,
@@ -251,3 +252,54 @@ def test_mixed_pointers_backed_count():
     res = check(v, SHA)
     assert res.decision == "reject"
     assert res.backed_claim_count == 1
+
+
+# Survivor-killers: real git reader, schema branches, symbol file-missing.
+import subprocess  # noqa: E402
+
+from app.factory.build.product_grader.entailment_gate import git_file_reader  # noqa: E402
+
+
+@pytest.mark.parametrize("name,body", [("one.py", "x = 1\n"), ("two.py", "y = 2\n")])
+def test_git_file_reader_reads_at_sha(tmp_path, name, body):
+    env = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
+           "GIT_COMMITTER_EMAIL": "t@t", "PATH": __import__("os").environ["PATH"]}
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, env=env, check=True)
+    (tmp_path / name).write_text(body)
+    subprocess.run(["git", "add", name], cwd=tmp_path, env=env, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "c"], cwd=tmp_path, env=env, check=True)
+    sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=tmp_path, env=env,
+                         capture_output=True, text=True, check=True).stdout.strip()
+    read = git_file_reader(tmp_path)
+    assert read(name, sha) == body
+    assert read("absent.py", sha) is None
+    assert read(name, "0" * 40) is None
+
+
+@pytest.mark.parametrize("kind", ["pass", None])
+def test_verdict_kind_schema(kind):
+    res = check(ok_verdict(verdict=kind))
+    assert res.decision == "reject"
+    assert R_SCHEMA in [r.reason_code for r in res.rejects]
+
+
+@pytest.mark.parametrize("pointer", ["not-a-mapping", {"type": "telepathy"}])
+def test_bad_pointer_schema(pointer):
+    res = check(ok_verdict(pointers=[pointer]))
+    assert res.decision == "reject"
+    assert R_SCHEMA in [r.reason_code for r in res.rejects]
+
+
+@pytest.mark.parametrize("path", ["pkg/gone.py", "pkg/nope.py"])
+def test_symbol_file_missing(path):
+    p = {"type": "symbol", "path": path, "symbol": "f", "quoted_span": "def f():"}
+    res = check(ok_verdict(pointers=[p]))
+    assert [r.reason_code for r in res.rejects] == [R_FILE_MISSING]
+
+
+@pytest.mark.parametrize("codes", [None, "REGRESSION", []])
+def test_fail_without_code_list(codes):
+    v = ok_verdict(verdict="FAIL", defect_codes=codes)
+    res = check(v)
+    assert res.decision == "reject"
+    assert R_SCHEMA in [r.reason_code for r in res.rejects]
