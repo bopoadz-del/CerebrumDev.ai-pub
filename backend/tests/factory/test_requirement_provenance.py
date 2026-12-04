@@ -48,9 +48,9 @@ def _blueprint(requirements, cap_id="cap_one"):
 
 
 class _Ctx:
-    def __init__(self, brief, capabilities):
+    def __init__(self, brief, capabilities, summary=""):
         self.state = {"brief": brief}
-        self.blueprint = SimpleNamespace(capabilities=capabilities, summary="")
+        self.blueprint = SimpleNamespace(capabilities=capabilities, summary=summary)
         self.workspace = SimpleNamespace(exists=lambda _rel: False)
 
 
@@ -231,7 +231,8 @@ def test_section_tagging(brief, req):
             "CAPABILITIES\n- cap: x",
             "STORE\nblocks",
             "LEDGER\nrecords",
-        ]
+        ],
+        brief,
     )
     assert [t.source for t in tagged] == [
         SOURCE_CUSTOMER_BRIEF,
@@ -241,6 +242,61 @@ def test_section_tagging(brief, req):
         "store",
         "ledger",
     ]
+
+
+@pytest.mark.parametrize(
+    "brief,invented,fabricated",
+    [
+        (
+            "Track pallets on the dock.",
+            "requirement: invented thing",
+            "requirement: fabricated one-liner",
+        ),
+        (
+            "Log each delivery at the gate.",
+            "requirement: invented manifest",
+            "requirement: fabricated label",
+        ),
+    ],
+)
+def test_headerless_single_line_section_is_provenance_not_format(
+    brief, invented, fabricated
+):
+    """Grader counterexample (PR #367 FAIL at a46f4a8): a header-less
+    single-line section is the customer brief only when it IS the pinned
+    quote; otherwise it is model-authored and its requirement lines are
+    validated — formatting never confers trust."""
+    sha = brief_sha256(brief)
+    sections = [brief, f"CAPABILITIES\n{invented}", fabricated]
+    tagged = tag_writer_brief_sections(sections, brief)
+    assert [t.source for t in tagged] == [
+        SOURCE_CUSTOMER_BRIEF,
+        SOURCE_BLUEPRINT,
+        SOURCE_BLUEPRINT,
+    ]
+    cleaned = enforce_writer_brief_provenance(sections, brief, sha)
+    body = "\n\n".join(cleaned)
+    assert brief in body
+    assert invented.split(": ", 1)[1] not in body
+    assert fabricated.split(": ", 1)[1] not in body
+    # A section whose every line was fabricated is dropped, not shipped empty.
+    assert all(s.strip() for s in cleaned)
+
+
+@pytest.mark.parametrize(
+    "summary_req",
+    ["requirement: fabricated one-liner", "requirement: another invented ask"],
+)
+def test_no_brief_composer_path_validates_headerless_summary(summary_req):
+    """The real no-brief composer path appends the model-authored summary
+    header-less; a single-line summary opening with ``requirement:`` must
+    not bypass the gate."""
+    fabricated = summary_req.split(": ", 1)[1]
+    ctx = _Ctx("", [], summary=summary_req)
+    out = _compiled_writer_brief(ctx)
+    assert fabricated not in out
+    events = ctx.state["requirement_provenance_events"]
+    assert any(e["decision"] == DECISION_FALLBACK for e in events)
 
 
 @pytest.mark.parametrize(
@@ -340,3 +396,103 @@ def test_compiled_writer_brief_public_path(ask, traced, fabricated):
     events = ctx.state["requirement_provenance_events"]
     assert events and all(e["gate_id"] == GATE_ID for e in events)
     assert any(e["decision"] == DECISION_FALLBACK for e in events)
+
+
+# --- draft-time enforcement through the public architect draft path ---------
+
+from app.factory import product_architect  # noqa: E402
+
+_DRAFT_BRIEF_A = "Track pallets on the dock and count items on hand each shift."
+_DRAFT_BRIEF_B = "Log every delivery and flag any crate that arrives damaged."
+_DRAFT_REQ_A = "count items on hand each shift"
+_DRAFT_REQ_B = "flag any crate that arrives damaged"
+
+
+def _llm_payload(requirements):
+    return {
+        "product_name": "Dock Platform",
+        "summary": "A platform for the dock.",
+        "capabilities": [
+            {
+                "id": "cap_one",
+                "description": "does a thing",
+                "requirements": list(requirements),
+                "block_ids": [],
+                "strategy_hint": "GENERATE",
+            }
+        ],
+    }
+
+
+def _draft_through_public_path(monkeypatch, brief, payloads):
+    """draft_blueprint_from_brief on the LLM path with a scripted model.
+
+    Returns (blueprint_or_exception, call_count)."""
+    calls = []
+
+    def fake_llm(messages):
+        calls.append(messages)
+        return payloads[min(len(calls) - 1, len(payloads) - 1)]
+
+    monkeypatch.setattr(product_architect, "_llm_json_call", fake_llm)
+    monkeypatch.setattr(product_architect, "dual_registered_ids", lambda: [])
+    return calls
+
+
+@pytest.mark.parametrize(
+    "brief,traced,fabricated",
+    [
+        (_DRAFT_BRIEF_A, _DRAFT_REQ_A, "email the supplier a weekly summary"),
+        (_DRAFT_BRIEF_B, _DRAFT_REQ_B, "forecast next quarter's demand"),
+    ],
+)
+def test_draft_path_fabricated_requirement_retries_then_fallback_drops(
+    monkeypatch, brief, traced, fabricated
+):
+    """Through the public draft path: a model that keeps inventing a
+    requirement is retried MAX_RETRIES times, then the deterministic
+    fallback drops the fabrication — the draft ships without it."""
+    calls = _draft_through_public_path(
+        monkeypatch, brief, [_llm_payload([traced, fabricated])]
+    )
+    bp = product_architect.draft_blueprint_from_brief(brief, use_llm=True)
+    assert len(calls) == MAX_RETRIES + 1
+    assert bp.drafting_mode == "architect_llm"
+    kept = [r for cap in bp.capabilities for r in cap.requirements]
+    assert traced in kept
+    assert fabricated not in kept
+
+
+@pytest.mark.parametrize(
+    "brief,traced",
+    [(_DRAFT_BRIEF_A, _DRAFT_REQ_A), (_DRAFT_BRIEF_B, _DRAFT_REQ_B)],
+)
+def test_draft_path_traced_requirement_passes_first_attempt(monkeypatch, brief, traced):
+    """Negative: a fully traced draft must not be retried or rewritten."""
+    calls = _draft_through_public_path(monkeypatch, brief, [_llm_payload([traced])])
+    bp = product_architect.draft_blueprint_from_brief(brief, use_llm=True)
+    assert len(calls) == 1
+    kept = [r for cap in bp.capabilities for r in cap.requirements]
+    assert kept == [traced]
+
+
+@pytest.mark.parametrize(
+    "brief,fabricated",
+    [
+        (_DRAFT_BRIEF_A, "email the supplier a weekly summary"),
+        (_DRAFT_BRIEF_B, "forecast next quarter's demand"),
+    ],
+)
+def test_draft_path_fallback_failure_escalates_not_falls_back(
+    monkeypatch, brief, fabricated
+):
+    """A fallback that fixes nothing escalates through the public draft
+    path as the typed operator_escalation — it is never hidden behind the
+    keyword-template availability fallback."""
+    import app.factory.requirement_provenance as rp
+
+    _draft_through_public_path(monkeypatch, brief, [_llm_payload([fabricated])])
+    monkeypatch.setattr(rp, "deterministic_fallback", lambda bp, _text: bp)
+    with pytest.raises(ProvenanceEscalation) as caught:
+        product_architect.draft_blueprint_from_brief(brief, use_llm=True)
+    assert caught.value.record.kind == "operator_escalation"

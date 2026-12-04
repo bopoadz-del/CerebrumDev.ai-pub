@@ -324,19 +324,27 @@ _HEADER_SOURCES = {
 _REQUIREMENT_PREFIX = "requirement:"
 
 
-def tag_writer_brief_sections(sections: Sequence[str]) -> List[TaggedSection]:
+def tag_writer_brief_sections(
+    sections: Sequence[str], brief_text: str
+) -> List[TaggedSection]:
     """Tag each composed section with the source that authored it.
 
-    A section whose first line is the pinned customer quote (no header) is
-    the customer brief byte for byte; an unknown header is treated as
-    model-authored so its requirement lines are never trusted by default.
+    Authorship is provenance, never formatting: a header-less section is
+    the customer brief only when it IS the pinned quote byte for byte.
+    Anything else without a known header — a single line or many — is
+    model-authored, so its requirement lines are validated, never trusted
+    by default.
     """
     tagged: List[TaggedSection] = []
     for section in sections:
-        head, _, _rest = section.partition("\n")
+        head = section.partition("\n")[0]
         source = _HEADER_SOURCES.get(head.strip())
         if source is None:
-            source = SOURCE_CUSTOMER_BRIEF if not _rest else SOURCE_BLUEPRINT
+            source = (
+                SOURCE_CUSTOMER_BRIEF
+                if brief_text and section == brief_text
+                else SOURCE_BLUEPRINT
+            )
         tagged.append(TaggedSection(source=source, text=section))
     return tagged
 
@@ -392,7 +400,7 @@ def enforce_writer_brief_provenance(
     a typed ``operator_escalation`` record.
     """
     ctx = context or GateContext(brief_sha=brief_sha)
-    tagged = tag_writer_brief_sections(sections)
+    tagged = tag_writer_brief_sections(sections, brief_text)
     failures = _validate_compiled_writer_brief(tagged, brief_text, brief_sha)
     if not failures:
         _emit(telemetry, ctx, DECISION_PASS, REASON_TRACED, 0, 0)
@@ -411,9 +419,13 @@ def enforce_writer_brief_provenance(
                 and line.strip()[len(_REQUIREMENT_PREFIX):].strip() in bad
             )
         ]
-        cleaned.append("\n".join(kept_lines))
+        text = "\n".join(kept_lines)
+        # A section whose every line was removed carries nothing; shipping
+        # the empty shell would only pad the writer brief.
+        if text.strip():
+            cleaned.append(text)
     remaining = _validate_compiled_writer_brief(
-        tag_writer_brief_sections(cleaned), brief_text, brief_sha
+        tag_writer_brief_sections(cleaned, brief_text), brief_text, brief_sha
     )
     if remaining:
         record = OperatorEscalation(
