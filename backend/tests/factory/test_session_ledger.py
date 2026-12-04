@@ -12,10 +12,12 @@ import pytest
 from app.factory.session_ledger import (
     MAX_INJECT_BYTES,
     MAX_INJECT_RECORDS,
+    LedgerRecord,
     LedgerRevisionConflict,
     LedgerSchemaError,
     LedgerWriteRefused,
     SessionLedger,
+    ledger_for_session,
 )
 
 
@@ -89,6 +91,52 @@ def test_unknown_subject_field_refused(tmp_path):
     for bad in ("wording", "user_message"):
         with pytest.raises(LedgerWriteRefused):
             _append_fact(led, subject={bad: "some free text"})
+
+
+def test_unknown_kind_and_scope_refused(tmp_path):
+    led = _ledger(tmp_path)
+    for bad_kind in ("note", "memo"):
+        with pytest.raises(LedgerWriteRefused):
+            led.append(
+                tenant="tenant-x", scope="session", owner="sess-a",
+                kind=bad_kind, subject={"action": "draft"},
+                summary="x", turn_id="t", writer="w",
+            )
+    for bad_scope in ("global", "org"):
+        with pytest.raises(LedgerWriteRefused):
+            led.append(
+                tenant="tenant-x", scope=bad_scope, owner="sess-a",
+                kind="ruling", subject={"action": "draft"},
+                summary="x", turn_id="t", writer="w", authorized=True,
+            )
+
+
+def test_empty_identifier_refused(tmp_path):
+    led = _ledger(tmp_path)
+    for bad_tenant in ("", "   "):
+        with pytest.raises(LedgerWriteRefused):
+            led.append(
+                tenant=bad_tenant, scope="session", owner="sess-a",
+                kind="session_fact", subject={"action": "draft"},
+                summary="x", turn_id="t", writer="w",
+            )
+    for bad_owner in ("", " \t "):
+        with pytest.raises(LedgerWriteRefused):
+            led.append(
+                tenant="tenant-x", scope="session", owner=bad_owner,
+                kind="session_fact", subject={"action": "draft"},
+                summary="x", turn_id="t", writer="w",
+            )
+
+
+def test_ledger_for_session_returns_ledger_bound_to_base_dir(tmp_path):
+    for name in ("one", "two"):
+        base = tmp_path / name
+        led = ledger_for_session(base)
+        assert isinstance(led, SessionLedger)
+        _append_fact(led, summary=f"fact in {name}")
+        assert led._path("tenant-x", "session", "sess-a").is_file()
+        assert str(led._path("tenant-x", "session", "sess-a")).startswith(str(base))
 
 
 def test_empty_subject_and_missing_provenance_refused(tmp_path):
@@ -289,6 +337,16 @@ def test_schema_version_mismatch_refused_at_read(tmp_path):
                 tenant="tenant-x", session_id="sess-a", account_id="acct-1",
                 subject={"action": "draft"},
             )
+
+
+def test_record_from_dict_schema_version_mismatch_refused(tmp_path):
+    led = _ledger(tmp_path)
+    rec = _append_fact(led)
+    raw = rec.to_dict()
+    for bad_version in (0, 99):
+        raw["schema_version"] = bad_version
+        with pytest.raises(LedgerSchemaError):
+            LedgerRecord.from_dict(raw)
 
 
 def test_atomic_write_leaves_no_tmp_files(tmp_path):
