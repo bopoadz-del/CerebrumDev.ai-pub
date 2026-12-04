@@ -3832,6 +3832,8 @@ def _compiled_writer_brief(ctx: RoleContext) -> str:
         sections.append(quoted)
     elif user_brief:
         sections.append(f"USER BRIEF\n{user_brief}")
+    # The pinned customer_brief.v1 text every requirement must trace to.
+    pinned_brief = quoted if quoted is not None else user_brief
     coder_brief_rel = Path("docs") / "coder_brief.md"
     if ctx.workspace.exists(coder_brief_rel):
         text = ctx.workspace.read_text(coder_brief_rel).strip()
@@ -3855,6 +3857,21 @@ def _compiled_writer_brief(ctx: RoleContext) -> str:
         summary = str(getattr(ctx.blueprint, "summary", "") or "").strip()
         if summary:
             sections.append(summary)
+    from app.factory.requirement_provenance import (
+        GateContext,
+        brief_sha256,
+        enforce_writer_brief_provenance,
+    )
+
+    brief_sha = brief_sha256(pinned_brief)
+    events = ctx.state.setdefault("requirement_provenance_events", [])
+    sections = enforce_writer_brief_provenance(
+        sections,
+        pinned_brief,
+        brief_sha,
+        telemetry=events.append,
+        context=GateContext(brief_sha=brief_sha),
+    )
     return "\n\n".join(sections)
 
 
