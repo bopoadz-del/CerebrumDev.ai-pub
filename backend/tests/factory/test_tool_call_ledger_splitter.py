@@ -290,3 +290,272 @@ def test_backed_claims_are_not_blanket_hedged():
     ]
     out = split_segments(segs, led)
     assert not any(s.hedged for s in out)
+
+
+# --- Correction bars: excerpt cap, telemetry, warn mode, staleness ---------
+
+import os  # noqa: E402
+
+from app.factory.claim_splitter import (  # noqa: E402
+    DECISION_HEDGE,
+    DECISION_PASS,
+    DECISION_REJECT,
+    DECISION_WOULD_BLOCK,
+    GATE_FLOOR_CLAIM_SPLITTER,
+    MODE_ENFORCE,
+    MODE_WARN,
+    REASON_BACKED,
+    REASON_NO_POINTER,
+    REASON_POINTER_STALE,
+    REASON_VALUE_NOT_MATCHED,
+    SplitterContext,
+    gate_mode,
+)
+
+TWO_KB = 2048
+
+
+@pytest.mark.parametrize("size", [TWO_KB + 1, TWO_KB * 3])
+def test_result_over_2kb_is_bounded_to_excerpt_cap(size):
+    led = _ledger()
+    head = "alpha-head-value"
+    tail = "omega-tail-value"
+    body = head + "x" * (size - len(head) - len(tail)) + tail
+    rec = led.record("log_tail", {"run": 47}, body)
+    assert len(body) >= TWO_KB
+    assert len(rec.result_excerpt) == MAX_RESULT_EXCERPT_CHARS
+    # Only the bounded excerpt is matched: the head value backs a claim,
+    # the tail value (beyond the excerpt) does not.
+    assert led.supports(rec.call_id, head)
+    assert not led.supports(rec.call_id, tail)
+
+
+def test_excerpt_cap_is_within_2kb_ceiling():
+    assert MAX_RESULT_EXCERPT_CHARS <= TWO_KB
+
+
+# --- Telemetry --------------------------------------------------------------
+
+
+def _collect():
+    events = []
+    return events, events.append
+
+
+@pytest.mark.parametrize(
+    "claim_text,state,expected_decision,expected_reason",
+    [
+        ("PR 47 merged.", "MERGED", DECISION_PASS, REASON_BACKED),
+        ("PR 47 merged.", "RUNNING", DECISION_HEDGE, REASON_VALUE_NOT_MATCHED),
+    ],
+)
+def test_telemetry_event_per_decision_with_all_fields(
+    claim_text, state, expected_decision, expected_reason
+):
+    led = _ledger()
+    rec = led.record("run_status", {"run": 47}, {"state": state})
+    events, sink = _collect()
+    ctx = SplitterContext(model_version="mv-test", brief_sha="briefsha123")
+    split_segments(
+        [
+            Segment(
+                kind=KIND_STATE_CLAIM,
+                text=claim_text,
+                pointers=(rec.call_id,),
+                asserted_values=("MERGED",),
+            )
+        ],
+        led,
+        context=ctx,
+        telemetry=sink,
+    )
+    (event,) = events
+    assert event == {
+        "gate_id": GATE_FLOOR_CLAIM_SPLITTER,
+        "role": "floor_chat",
+        "decision": expected_decision,
+        "reason_code": expected_reason,
+        "hedge_count": 0 if expected_decision == DECISION_PASS else 1,
+        "backed_claim_count": 1 if expected_decision == DECISION_PASS else 0,
+        "tool_call_count": 1,
+        "turn_id": "turn-1",
+        "model_version": "mv-test",
+        "brief_sha": "briefsha123",
+        "mode": MODE_ENFORCE,
+    }
+
+
+def test_telemetry_one_event_per_segment_two_inputs():
+    led = _ledger()
+    rec = led.record("run_status", {"run": 47}, {"state": "MERGED"})
+    events, sink = _collect()
+    split_segments(
+        [
+            Segment(
+                kind=KIND_STATE_CLAIM,
+                text="PR 47 merged.",
+                pointers=(rec.call_id,),
+                asserted_values=("MERGED",),
+            ),
+            Segment(kind=KIND_STATE_CLAIM, text="Queue is empty."),
+            Segment(kind=KIND_SUGGESTION_OR_QUESTION, text="Ship it?"),
+        ],
+        led,
+        telemetry=sink,
+    )
+    assert [e["decision"] for e in events] == [
+        DECISION_PASS,
+        DECISION_HEDGE,
+        DECISION_PASS,
+    ]
+    assert events[1]["reason_code"] == REASON_NO_POINTER
+    assert [e["tool_call_count"] for e in events] == [1, 1, 1]
+
+
+def test_telemetry_reject_event_on_malformed_segment():
+    led = _ledger()
+    events, sink = _collect()
+    with pytest.raises(ClaimSplitterError):
+        split_segments([Segment(kind="musing", text="x")], led, telemetry=sink)
+    (event,) = events
+    assert event["decision"] == DECISION_REJECT
+
+
+def test_no_telemetry_sink_still_splits():
+    led = _ledger()
+    (out,) = split_segments([Segment(kind=KIND_STATE_CLAIM, text="x")], led)
+    assert out.hedged
+
+
+# --- Rollback: per-gate warn/enforce mode -----------------------------------
+
+
+@pytest.mark.parametrize("gate", ["any_gate_a", "any_gate_b"])
+def test_gate_without_opt_in_refuses_warn_mode(gate):
+    # A gate that does not pass warn_allowed=True always enforces, whatever
+    # the environment says — the never-warn property is structural.
+    env = {f"GATE_MODE_{gate.upper()}": "warn"}
+    assert gate_mode(gate, env) == MODE_ENFORCE
+    assert gate_mode(gate, env, warn_allowed=True) == MODE_WARN
+
+
+@pytest.mark.parametrize(
+    "value,expected",
+    [
+        ("warn", MODE_WARN),
+        ("enforce", MODE_ENFORCE),
+        ("", MODE_ENFORCE),
+        ("WARN ", MODE_WARN),
+        ("off", MODE_ENFORCE),
+    ],
+)
+def test_gate_mode_resolution(value, expected):
+    env = {"GATE_MODE_FLOOR_CLAIM_SPLITTER": value}
+    assert gate_mode(GATE_FLOOR_CLAIM_SPLITTER, env, warn_allowed=True) == expected
+    assert gate_mode(GATE_FLOOR_CLAIM_SPLITTER, {}, warn_allowed=True) == MODE_ENFORCE
+
+
+def test_warn_mode_still_renders_hedge_and_logs_would_block():
+    led = _ledger()
+    seg = Segment(kind=KIND_STATE_CLAIM, text="PR 47 merged.")
+    (enforce_out,) = split_segments([seg], led, env={})
+    events, sink = _collect()
+    (warn_out,) = split_segments(
+        [seg],
+        led,
+        telemetry=sink,
+        env={"GATE_MODE_FLOOR_CLAIM_SPLITTER": "warn"},
+    )
+    # Hedge substitution is never disabled: identical rendered output.
+    assert warn_out.text == enforce_out.text
+    assert warn_out.hedged and not warn_out.backed
+    (event,) = events
+    assert event["decision"] == DECISION_WOULD_BLOCK
+    assert event["mode"] == MODE_WARN
+    assert event["hedge_count"] == 1
+
+
+def test_warn_mode_backed_claim_still_passes():
+    led = _ledger()
+    rec = led.record("run_status", {"run": 47}, {"state": "MERGED"})
+    events, sink = _collect()
+    (out,) = split_segments(
+        [
+            Segment(
+                kind=KIND_STATE_CLAIM,
+                text="PR 47 merged.",
+                pointers=(rec.call_id,),
+                asserted_values=("MERGED",),
+            )
+        ],
+        led,
+        telemetry=sink,
+        env={"GATE_MODE_FLOOR_CLAIM_SPLITTER": "warn"},
+    )
+    assert out.backed and not out.hedged
+    assert events[0]["decision"] == DECISION_PASS
+    assert events[0]["mode"] == MODE_WARN
+
+
+def test_gate_mode_reads_process_env(monkeypatch):
+    monkeypatch.setenv("GATE_MODE_FLOOR_CLAIM_SPLITTER", "warn")
+    assert gate_mode(GATE_FLOOR_CLAIM_SPLITTER, warn_allowed=True) == MODE_WARN
+    monkeypatch.delenv("GATE_MODE_FLOOR_CLAIM_SPLITTER")
+    assert gate_mode(GATE_FLOOR_CLAIM_SPLITTER, warn_allowed=True) == MODE_ENFORCE
+    assert os.environ.get("GATE_MODE_FLOOR_CLAIM_SPLITTER") is None
+
+
+# --- Stale fingerprints ------------------------------------------------------
+
+
+@pytest.mark.parametrize("stored,current", [("fp-a", "fp-b"), ("fp-1", "fp-2")])
+def test_stale_fingerprint_excludes_fact_and_counts(stored, current):
+    led = _ledger()
+    rec = led.record(
+        "read_doc", {"path": "spec"}, {"status": "SIGNED"}, fingerprint=stored
+    )
+    assert led.refresh_fingerprint(rec.call_id, stored)
+    assert not led.is_stale(rec.call_id)
+    assert not led.refresh_fingerprint(rec.call_id, current)
+    assert led.is_stale(rec.call_id)
+    assert led.stale_count == 1
+    # Stale facts no longer back a claim even though the excerpt matches.
+    assert not led.supports(rec.call_id, "SIGNED")
+    seg = Segment(
+        kind=KIND_STATE_CLAIM,
+        text="The spec is signed.",
+        pointers=(rec.call_id,),
+        asserted_values=("SIGNED",),
+    )
+    events, sink = _collect()
+    (out,) = split_segments([seg], led, telemetry=sink)
+    assert out.hedged and not out.backed
+    assert events[0]["reason_code"] == REASON_POINTER_STALE
+
+
+@pytest.mark.parametrize("value", ["STABLE", "PENDING"])
+def test_record_without_fingerprint_never_stale(value):
+    led = _ledger()
+    rec = led.record("run_status", {"run": 47}, {"state": value})
+    assert led.refresh_fingerprint(rec.call_id, "anything")
+    assert not led.is_stale(rec.call_id)
+    assert led.stale_count == 0
+    assert led.supports(rec.call_id, value)
+
+
+def test_fresh_pointer_backs_claim_even_when_sibling_is_stale():
+    led = _ledger()
+    stale = led.record("read_doc", {"path": "a"}, {"v": "1"}, fingerprint="fp-old")
+    fresh = led.record("read_doc", {"path": "b"}, {"v": "1"}, fingerprint="fp-new")
+    led.refresh_fingerprint(stale.call_id, "fp-changed")
+    assert led.refresh_fingerprint(fresh.call_id, "fp-new")
+    seg = Segment(
+        kind=KIND_STATE_CLAIM,
+        text="The value is 1.",
+        pointers=(stale.call_id, fresh.call_id),
+        asserted_values=("1",),
+    )
+    (out,) = split_segments([seg], led)
+    assert out.backed and not out.hedged
+    assert out.backing_call_ids == (fresh.call_id,)
+    assert led.stale_count == 1

@@ -19,7 +19,7 @@ import json
 import time
 import uuid
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set
 
 # Bounded excerpt of the tool result kept for claim string-matching. The
 # splitter must be able to find the asserted value in this excerpt before it
@@ -62,6 +62,10 @@ class ToolCallRecord:
     result_excerpt: str
     created_at: float
     result_ref: Optional[str] = None
+    # Content fingerprint for results that reference content that can change
+    # after the read (e.g. a file blob or a mutable record). ``None`` means
+    # the result is turn-stable and can never go stale.
+    fingerprint: Optional[str] = None
 
 
 @dataclass
@@ -69,6 +73,7 @@ class ToolCallLedger:
     turn_id: str
     _records: Dict[str, ToolCallRecord] = field(default_factory=dict)
     _order: List[str] = field(default_factory=list)
+    _stale: Set[str] = field(default_factory=set)
 
     def __post_init__(self) -> None:
         if not str(self.turn_id or "").strip():
@@ -80,6 +85,7 @@ class ToolCallLedger:
         params: Any,
         result: Any,
         result_ref: Optional[str] = None,
+        fingerprint: Optional[str] = None,
     ) -> ToolCallRecord:
         """Mint one id for one tool call. Ids are never reused within a turn."""
         name = str(tool_name or "").strip()
@@ -95,6 +101,7 @@ class ToolCallLedger:
             result_excerpt=_bounded_excerpt(result),
             created_at=time.time(),
             result_ref=result_ref,
+            fingerprint=fingerprint,
         )
         self._records[call_id] = rec
         self._order.append(call_id)
@@ -119,10 +126,36 @@ class ToolCallLedger:
         never takes the model's word that a value was read.
         """
         rec = self.resolve(call_id)
+        if self.is_stale(rec.call_id):
+            return False
         needle = str(asserted_value or "")
         if not needle:
             return False
         return needle in rec.result_excerpt
+
+    def refresh_fingerprint(self, call_id: str, current_fingerprint: str) -> bool:
+        """Re-check a fingerprinted record against the content's current state.
+
+        Returns True while the record is fresh. A record whose stored
+        fingerprint no longer matches is marked stale (permanently, for this
+        turn) and excluded from backing; the ledger counts stale records so
+        the exclusion is observable. Records minted without a fingerprint
+        reference turn-stable content and are never stale.
+        """
+        rec = self.resolve(call_id)
+        if rec.fingerprint is None:
+            return True
+        if rec.fingerprint != str(current_fingerprint or ""):
+            self._stale.add(rec.call_id)
+            return False
+        return rec.call_id not in self._stale
+
+    def is_stale(self, call_id: str) -> bool:
+        return str(call_id or "") in self._stale
+
+    @property
+    def stale_count(self) -> int:
+        return len(self._stale)
 
     def records(self) -> List[ToolCallRecord]:
         return [self._records[cid] for cid in self._order]
