@@ -167,11 +167,19 @@ def test_normalization_accepted(line, span):
     assert res.decision == "accept", [r.message for r in res.rejects]
 
 
-def test_normalize_span_locked():
-    assert normalize_span("a\r\n  b   c \r\n") == "a\n b c"
+@pytest.mark.parametrize(
+    "raw,expected",
+    [
+        ("a\r\n  b   c \r\n", "a\n b c"),
+        ("  x\ty  \r z\n\n", "x y\n z"),
+    ],
+)
+def test_normalize_span_locked(raw, expected):
+    assert normalize_span(raw) == expected
 
 
-# (h) PASS/FAIL with empty evidence set -> rejected
+# (h) empty evidence set -> rejected for its class; a Layer-1 deterministic
+# PASS is accepted with executed Layer-1 evidence (corrected bar, 05:55Z).
 @pytest.mark.parametrize("kind,extra", [("PASS", {}), ("FAIL", {"defect_codes": ["REGRESSION"]})])
 @pytest.mark.parametrize("pointers", [[], None])
 def test_empty_evidence_rejected(kind, extra, pointers):
@@ -179,6 +187,37 @@ def test_empty_evidence_rejected(kind, extra, pointers):
     res = check(v, SHA)
     assert res.decision == "reject"
     assert R_EMPTY_EVIDENCE in [r.reason_code for r in res.rejects]
+
+
+@pytest.mark.parametrize(
+    "kind,layer1,extra",
+    [
+        ("PASS", {"ok": True, "functions": {"ok": True}, "ui": {"ok": True}}, {}),
+        ("PASS", {"ok": True, "functions": {"ok": True, "seed": 7}, "ui": {"ok": True, "steps": 3}}, {}),
+        ("FAIL", {"ok": False, "functions": {"ok": False}, "ui": {"ok": True}}, {"defect_codes": ["REGRESSION"]}),
+    ],
+)
+def test_layer1_executed_evidence_accepted(kind, layer1, extra):
+    v = ok_verdict(verdict=kind, pointers=[], layer1=layer1, **extra)
+    res = check(v, SHA)
+    assert res.decision == "accept", [r.message for r in res.rejects]
+
+
+@pytest.mark.parametrize(
+    "layer1",
+    [
+        {"ok": "yes", "functions": {"ok": True}, "ui": {"ok": True}},
+        {"ok": True, "functions": {"ok": True}},
+        {"ok": True, "functions": {"ok": 1}, "ui": {"ok": True}},
+        {"ok": True, "functions": {"ok": True}, "ui": None},
+        "GREEN",
+    ],
+)
+def test_layer1_unexecuted_evidence_rejected(layer1):
+    v = ok_verdict(pointers=[], layer1=layer1)
+    res = check(v, SHA)
+    assert res.decision == "reject"
+    assert R_SCHEMA in [r.reason_code for r in res.rejects]
 
 
 # Symbol header rule (note 13): signature accepted; body line and whole
@@ -236,17 +275,25 @@ def test_warn_mode_passes_and_counts(path):
     assert enforced.decision == "reject"
 
 
-def test_telemetry_shape():
-    res = check(ok_verdict(), SHA, turn_id="t-9")
+@pytest.mark.parametrize("turn,backed", [("t-9", 1), ("t-42", 1)])
+def test_telemetry_shape(turn, backed):
+    res = check(ok_verdict(), SHA, turn_id=turn)
     for key in ("role", "decision", "reason_code", "hedge_count", "backed_claim_count", "tool_call_count", "turn_id"):
         assert key in res.telemetry
-    assert res.telemetry["turn_id"] == "t-9"
-    assert res.telemetry["backed_claim_count"] == 1
+    assert res.telemetry["turn_id"] == turn
+    assert res.telemetry["backed_claim_count"] == backed
 
 
-def test_mixed_pointers_backed_count():
-    v = ok_verdict(pointers=[
+@pytest.mark.parametrize(
+    "good",
+    [
         {"type": "file_line", "path": "pkg/alpha.py", "line": 1, "quoted_span": "import os"},
+        {"type": "test_run", "run_hash": "run-1", "test_name": "test_beta"},
+    ],
+)
+def test_mixed_pointers_backed_count(good):
+    v = ok_verdict(pointers=[
+        good,
         {"type": "file_line", "path": "pkg/gone.py", "line": 1, "quoted_span": "x"},
     ])
     res = check(v, SHA)

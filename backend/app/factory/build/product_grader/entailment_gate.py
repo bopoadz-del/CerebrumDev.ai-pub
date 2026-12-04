@@ -178,7 +178,7 @@ class EntailmentGate:
         pointers = verdict.get("pointers")
         backed = 0
         if not isinstance(pointers, Sequence) or isinstance(pointers, str) or not pointers:
-            rejects.append(Reject(R_EMPTY_EVIDENCE, f"{label}: {kind or 'verdict'} with empty evidence set"))
+            rejects.extend(self._check_layer1(label, kind, verdict.get("layer1")))
         else:
             for p in pointers:
                 if not isinstance(p, Mapping):
@@ -202,6 +202,26 @@ class EntailmentGate:
         }
         logger.info("entailment_gate %s", telemetry)
         return GateResult(decision=decision, rejects=rejects, backed_claim_count=backed, telemetry=telemetry)
+
+    def _check_layer1(self, label: str, kind: Any, layer1: Any) -> List[Reject]:
+        """Empty pointer evidence is rejected for its verdict class unless
+        the verdict carries executed Layer-1 deterministic evidence, shaped
+        as ``grade_record`` records it: ``ok`` bool plus ``functions`` and
+        ``ui`` parts that each ran and recorded a bool ``ok``."""
+        if layer1 is None:
+            return [Reject(R_EMPTY_EVIDENCE, f"{label}: {kind or 'verdict'} with empty evidence set")]
+        if not isinstance(layer1, Mapping):
+            return [Reject(R_SCHEMA, f"{label}: layer1 evidence is not a mapping")]
+        bad = []
+        if not isinstance(layer1.get("ok"), bool):
+            bad.append("ok is not a bool")
+        for part in ("functions", "ui"):
+            sub = layer1.get(part)
+            if not isinstance(sub, Mapping) or not isinstance(sub.get("ok"), bool):
+                bad.append(f"{part} is not a mapping with a bool ok")
+        if bad:
+            return [Reject(R_SCHEMA, f"{label}: layer1 evidence not executed ({'; '.join(bad)})")]
+        return []
 
     def _check_pointer(
         self,
