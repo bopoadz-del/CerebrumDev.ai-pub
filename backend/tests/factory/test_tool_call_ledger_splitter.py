@@ -26,10 +26,14 @@ def _ledger(turn="turn-1"):
 # --- ToolCallLedger -------------------------------------------------------
 
 
-def test_record_mints_one_unique_id_per_call():
+@pytest.mark.parametrize(
+    "tool_a,tool_b",
+    [("run_status", "queue_state"), ("test_result", "log_tail")],
+)
+def test_record_mints_one_unique_id_per_call(tool_a, tool_b):
     led = _ledger()
-    a = led.record("run_status", {"run": 47}, {"state": "RUNNING"})
-    b = led.record("run_status", {"run": 48}, {"state": "MERGED"})
+    a = led.record(tool_a, {"run": 47}, {"state": "RUNNING"})
+    b = led.record(tool_b, {"run": 48}, {"state": "MERGED"})
     assert a.call_id != b.call_id
     assert [r.call_id for r in led.records()] == [a.call_id, b.call_id]
 
@@ -64,20 +68,34 @@ def test_resolve_prior_turn_id_raises():
         led.resolve(rec.call_id, turn_id="turn-2")
 
 
-def test_digests_differ_for_different_params_and_results():
+@pytest.mark.parametrize(
+    "run_a,run_b,state_a,state_c",
+    [(47, 48, "RUNNING", "MERGED"), (7, 9, "QUEUED", "FAILED")],
+)
+def test_digests_differ_for_different_params_and_results(run_a, run_b, state_a, state_c):
     led = _ledger()
-    a = led.record("run_status", {"run": 47}, {"state": "RUNNING"})
-    b = led.record("run_status", {"run": 48}, {"state": "RUNNING"})
-    c = led.record("run_status", {"run": 47}, {"state": "MERGED"})
+    a = led.record("run_status", {"run": run_a}, {"state": state_a})
+    b = led.record("run_status", {"run": run_b}, {"state": state_a})
+    c = led.record("run_status", {"run": run_a}, {"state": state_c})
     assert a.params_digest != b.params_digest
     assert a.result_digest != c.result_digest
     assert a.result_digest == b.result_digest
 
 
-def test_excerpt_is_bounded():
+@pytest.mark.parametrize("multiplier", [2, 5])
+def test_excerpt_is_bounded(multiplier):
     led = _ledger()
-    rec = led.record("log_tail", {"run": 47}, "x" * (MAX_RESULT_EXCERPT_CHARS * 3))
+    rec = led.record("log_tail", {"run": 47}, "x" * (MAX_RESULT_EXCERPT_CHARS * multiplier))
     assert len(rec.result_excerpt) == MAX_RESULT_EXCERPT_CHARS
+
+
+@pytest.mark.parametrize("line", ["plain log line", "second run: ok"])
+def test_excerpt_keeps_str_results_unquoted(line):
+    led = _ledger()
+    rec = led.record("log_tail", {"run": 47}, line)
+    assert rec.result_excerpt == line
+    rec2 = led.record("run_status", {"run": 48}, {"state": "MERGED"})
+    assert '"state": "MERGED"' in rec2.result_excerpt
 
 
 def test_supports_string_match_two_inputs():
@@ -101,21 +119,25 @@ def test_b_unbacked_state_claim_zero_reads_blocked():
     assert "PR 47 is green." not in out.text
 
 
-def test_c_tool_backed_claim_plus_unhedged_question_passes():
+@pytest.mark.parametrize(
+    "run_id,state,claim_text",
+    [(47, "MERGED", "PR 47 merged."), (48, "RUNNING", "PR 48 is running.")],
+)
+def test_c_tool_backed_claim_plus_unhedged_question_passes(run_id, state, claim_text):
     led = _ledger()
-    rec = led.record("run_status", {"run": 47}, {"state": "MERGED"})
+    rec = led.record("run_status", {"run": run_id}, {"state": state})
     segs = [
         Segment(
             kind=KIND_STATE_CLAIM,
-            text="PR 47 merged.",
+            text=claim_text,
             pointers=(rec.call_id,),
-            asserted_values=("MERGED",),
+            asserted_values=(state,),
         ),
         Segment(kind=KIND_SUGGESTION_OR_QUESTION, text="Want the diff summary?"),
     ]
     out = split_segments(segs, led)
     assert out[0].backed and not out[0].hedged
-    assert out[0].text == "PR 47 merged."
+    assert out[0].text == claim_text
     assert out[1].kind == KIND_SUGGESTION_OR_QUESTION
     assert out[1].text == "Want the diff summary?" and not out[1].hedged
 
@@ -156,21 +178,25 @@ def test_f_parametric_claim_with_no_pointer_blocked():
     assert out.hedged and not out.backed
 
 
-def test_h_two_claims_sharing_one_pointer_both_pass():
+@pytest.mark.parametrize(
+    "run_id,state,sha",
+    [(47, "MERGED", "abc123"), (52, "RUNNING", "def456")],
+)
+def test_h_two_claims_sharing_one_pointer_both_pass(run_id, state, sha):
     led = _ledger()
-    rec = led.record("run_status", {"run": 47}, {"state": "MERGED", "sha": "abc123"})
+    rec = led.record("run_status", {"run": run_id}, {"state": state, "sha": sha})
     segs = [
         Segment(
             kind=KIND_STATE_CLAIM,
-            text="PR 47 merged.",
+            text=f"PR {run_id} is {state}.",
             pointers=(rec.call_id,),
-            asserted_values=("MERGED",),
+            asserted_values=(state,),
         ),
         Segment(
             kind=KIND_STATE_CLAIM,
-            text="The merge commit is abc123.",
+            text=f"The head is {sha}.",
             pointers=(rec.call_id,),
-            asserted_values=("abc123",),
+            asserted_values=(sha,),
         ),
     ]
     out = split_segments(segs, led)
