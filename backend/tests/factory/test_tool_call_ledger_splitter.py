@@ -385,17 +385,18 @@ def test_telemetry_event_per_decision_with_all_fields(
     }
 
 
-def test_telemetry_one_event_per_segment_two_inputs():
+@pytest.mark.parametrize("state", ["MERGED", "RUNNING"])
+def test_telemetry_one_event_per_segment_two_inputs(state):
     led = _ledger()
-    rec = led.record("run_status", {"run": 47}, {"state": "MERGED"})
+    rec = led.record("run_status", {"run": 47}, {"state": state})
     events, sink = _collect()
     split_segments(
         [
             Segment(
                 kind=KIND_STATE_CLAIM,
-                text="PR 47 merged.",
+                text=f"PR 47 is {state}.",
                 pointers=(rec.call_id,),
-                asserted_values=("MERGED",),
+                asserted_values=(state,),
             ),
             Segment(kind=KIND_STATE_CLAIM, text="Queue is empty."),
             Segment(kind=KIND_SUGGESTION_OR_QUESTION, text="Ship it?"),
@@ -412,11 +413,12 @@ def test_telemetry_one_event_per_segment_two_inputs():
     assert [e["tool_call_count"] for e in events] == [1, 1, 1]
 
 
-def test_telemetry_reject_event_on_malformed_segment():
+@pytest.mark.parametrize("bad_kind", ["musing", "aside"])
+def test_telemetry_reject_event_on_malformed_segment(bad_kind):
     led = _ledger()
     events, sink = _collect()
     with pytest.raises(ClaimSplitterError):
-        split_segments([Segment(kind="musing", text="x")], led, telemetry=sink)
+        split_segments([Segment(kind=bad_kind, text="x")], led, telemetry=sink)
     (event,) = events
     assert event["decision"] == DECISION_REJECT
 
@@ -455,9 +457,12 @@ def test_gate_mode_resolution(value, expected):
     assert gate_mode(GATE_FLOOR_CLAIM_SPLITTER, {}, warn_allowed=True) == MODE_ENFORCE
 
 
-def test_warn_mode_still_renders_hedge_and_logs_would_block():
+@pytest.mark.parametrize(
+    "claim_text", ["PR 47 merged.", "The deploy succeeded."]
+)
+def test_warn_mode_still_renders_hedge_and_logs_would_block(claim_text):
     led = _ledger()
-    seg = Segment(kind=KIND_STATE_CLAIM, text="PR 47 merged.")
+    seg = Segment(kind=KIND_STATE_CLAIM, text=claim_text)
     (enforce_out,) = split_segments([seg], led, env={})
     events, sink = _collect()
     (warn_out,) = split_segments(
@@ -475,17 +480,21 @@ def test_warn_mode_still_renders_hedge_and_logs_would_block():
     assert event["hedge_count"] == 1
 
 
-def test_warn_mode_backed_claim_still_passes():
+@pytest.mark.parametrize(
+    "run_id,state",
+    [(47, "MERGED"), (48, "RUNNING")],
+)
+def test_warn_mode_backed_claim_still_passes(run_id, state):
     led = _ledger()
-    rec = led.record("run_status", {"run": 47}, {"state": "MERGED"})
+    rec = led.record("run_status", {"run": run_id}, {"state": state})
     events, sink = _collect()
     (out,) = split_segments(
         [
             Segment(
                 kind=KIND_STATE_CLAIM,
-                text="PR 47 merged.",
+                text=f"PR {run_id} is {state}.",
                 pointers=(rec.call_id,),
-                asserted_values=("MERGED",),
+                asserted_values=(state,),
             )
         ],
         led,
@@ -497,12 +506,14 @@ def test_warn_mode_backed_claim_still_passes():
     assert events[0]["mode"] == MODE_WARN
 
 
-def test_gate_mode_reads_process_env(monkeypatch):
-    monkeypatch.setenv("GATE_MODE_FLOOR_CLAIM_SPLITTER", "warn")
-    assert gate_mode(GATE_FLOOR_CLAIM_SPLITTER, warn_allowed=True) == MODE_WARN
-    monkeypatch.delenv("GATE_MODE_FLOOR_CLAIM_SPLITTER")
-    assert gate_mode(GATE_FLOOR_CLAIM_SPLITTER, warn_allowed=True) == MODE_ENFORCE
-    assert os.environ.get("GATE_MODE_FLOOR_CLAIM_SPLITTER") is None
+@pytest.mark.parametrize("gate", ["floor_claim_splitter", "another_gate"])
+def test_gate_mode_reads_process_env(monkeypatch, gate):
+    key = f"GATE_MODE_{gate.upper()}"
+    monkeypatch.setenv(key, "warn")
+    assert gate_mode(gate, warn_allowed=True) == MODE_WARN
+    monkeypatch.delenv(key)
+    assert gate_mode(gate, warn_allowed=True) == MODE_ENFORCE
+    assert os.environ.get(key) is None
 
 
 # --- Stale fingerprints ------------------------------------------------------
@@ -543,17 +554,18 @@ def test_record_without_fingerprint_never_stale(value):
     assert led.supports(rec.call_id, value)
 
 
-def test_fresh_pointer_backs_claim_even_when_sibling_is_stale():
+@pytest.mark.parametrize("value", ["1", "42"])
+def test_fresh_pointer_backs_claim_even_when_sibling_is_stale(value):
     led = _ledger()
-    stale = led.record("read_doc", {"path": "a"}, {"v": "1"}, fingerprint="fp-old")
-    fresh = led.record("read_doc", {"path": "b"}, {"v": "1"}, fingerprint="fp-new")
+    stale = led.record("read_doc", {"path": "a"}, {"v": value}, fingerprint="fp-old")
+    fresh = led.record("read_doc", {"path": "b"}, {"v": value}, fingerprint="fp-new")
     led.refresh_fingerprint(stale.call_id, "fp-changed")
     assert led.refresh_fingerprint(fresh.call_id, "fp-new")
     seg = Segment(
         kind=KIND_STATE_CLAIM,
-        text="The value is 1.",
+        text=f"The value is {value}.",
         pointers=(stale.call_id, fresh.call_id),
-        asserted_values=("1",),
+        asserted_values=(value,),
     )
     (out,) = split_segments([seg], led)
     assert out.backed and not out.hedged
