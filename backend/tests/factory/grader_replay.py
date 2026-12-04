@@ -475,6 +475,15 @@ class _Ledger:
     def append(self, kind, role=None, detail="", payload=None):
         self.notes.append({"kind": kind, "detail": detail, "payload": dict(payload or {})})
 
+    def exists(self) -> bool:
+        """The double stands for a ledger that exists during a grade."""
+        return True
+
+    def events(self) -> List[Any]:
+        """An existing ledger with no run events: the double records only
+        the NOTEs the runner appends, which are never read back as events."""
+        return []
+
 
 def grade(
     composed: Composed,
