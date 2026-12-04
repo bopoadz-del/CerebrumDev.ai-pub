@@ -137,6 +137,18 @@ def test_phantom_file_refuses_the_whole_write(bp, tmp_path):
 
 
 @pytest.mark.parametrize("bp", BPS)
+def test_phantom_symbol_refuses_the_whole_write(bp, tmp_path):
+    cid = str(bp["capabilities"][0]["id"])
+    _write_product(tmp_path, bp)
+    target = tmp_path / "app" / "actions" / f"{cid.replace('-', '_')}.py"
+    target.write_text("def handler(payload):\n    return {'value': payload}\n", encoding="utf-8")
+    registry = _registry(tmp_path, bp)
+    with pytest.raises(memory.MemoryWriteRefused, match="exactly one existing symbol"):
+        registry.record_grade(_grade(bp, failing=(cid,)), build_id="build-a", can_pass=True)
+    assert not registry.path.exists()
+
+
+@pytest.mark.parametrize("bp", BPS)
 def test_changed_span_is_stale_counted_and_never_injected(bp, tmp_path):
     cid = str(bp["capabilities"][0]["id"])
     _write_product(tmp_path, bp, marker="return {'old': 1}")
