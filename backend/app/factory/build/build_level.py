@@ -13,19 +13,20 @@ CODE -> PRODUCT -> STORE ladder a run goes and how strict its top rung is:
 level       stops at     thin SUCCESS is failure  acceptance floor
 =========== ============ ======================== ==================================
 prototype   CODE         no                       not run (STORE is not reached)
-light       STORE        no                       production-only checks advisory
 pilot       STORE        yes                      production-only checks advisory
 production  STORE        yes                      the full floor, every check enforced
 =========== ============ ======================== ==================================
 
+Three levels (owner's ruling, 9 Dec 2026). "light" is folded into prototype:
+an old session or blueprint that carries "light" reads as prototype by DATA
+-- the alias is declared in ``grade_levels.v1.json``, not special-cased in
+code -- and prototype keeps its reach as today: DONE at CODE_GREEN, PRODUCT
+and STORE not run. Light's old reach (climb to STORE without the authorship
+floor) is dropped.
+
 * **prototype** is DONE at CODE_GREEN: the code-phase suite passes and the run
   ends there. No pilot cycle opens; PRODUCT and STORE are NOT RUN, and the
   ledger says so.
-* **light** climbs the whole ladder -- the pilot suite runs against the booted
-  product and the Store gate measures acceptance -- but a pass whose handlers
-  are mostly Factory templates still counts: a working demo, authorship not
-  required. Light differs from pilot in strictness, not in reach, so the
-  PRODUCT and STORE verdicts it reports are the same gates a pilot runs.
 * **pilot** adds "thin SUCCESS is a failure": the authorship floor applies.
 * **production** adds the acceptance floor in full: the production-only
   checks (the security scan) are enforced instead of advisory.
@@ -47,7 +48,6 @@ class BuildLevel(str, Enum):
     """The levels the Floor offers, lowest bar first."""
 
     PROTOTYPE = "prototype"
-    LIGHT = "light"
     PILOT = "pilot"
     PRODUCTION = "production"
 
@@ -84,21 +84,25 @@ class LevelBar:
 
 BARS: Mapping[BuildLevel, LevelBar] = {
     BuildLevel.PROTOTYPE: LevelBar(BuildLevel.PROTOTYPE, "CODE", False, False),
-    BuildLevel.LIGHT: LevelBar(BuildLevel.LIGHT, "STORE", False, False),
     BuildLevel.PILOT: LevelBar(BuildLevel.PILOT, "STORE", True, False),
     BuildLevel.PRODUCTION: LevelBar(BuildLevel.PRODUCTION, "STORE", True, True),
 }
 
 
 def parse_build_level(raw: Optional[str]) -> BuildLevel:
-    """The typed level, or BuildLevelError. Never a guess, never a default."""
-    try:
-        return BuildLevel(str(raw or "").strip())
-    except ValueError as exc:
+    """The typed level, or BuildLevelError. Never a guess, never a default.
+
+    A declared alias ("light") folds to its canonical level by the data
+    file's alias table, not by a special case here."""
+    from app.factory.build.grading_list import canonical_level
+
+    canonical = canonical_level(raw)
+    if canonical is None:
         raise BuildLevelError(
             f"unknown build level {raw!r}; expected one of "
             + ", ".join(level.value for level in BuildLevel)
-        ) from exc
+        )
+    return BuildLevel(canonical)
 
 
 def declared_level(blueprint: Any) -> Optional[BuildLevel]:

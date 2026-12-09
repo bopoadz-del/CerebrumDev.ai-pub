@@ -1,0 +1,66 @@
+{
+  "version": 1,
+  "blockers": [
+    {
+      "id": "zero_placeholders",
+      "text": "ZERO placeholders: no stub, no \"coming soon\", no dead button, no fake or sample data returned as real, no screen that leads nowhere."
+    },
+    {
+      "id": "zero_hardwiring",
+      "text": "ZERO hardwiring: nothing baked in for one customer, country, currency or name; what varies is a setting or data."
+    }
+  ],
+  "scope_rules": [
+    "The list for a build is fixed BEFORE coding and is the same list the writer is given.",
+    "At prototype and pilot a finding outside the list is recorded as out of scope, not failed; the two blockers are the exception and block at every level.",
+    "An item the grader could not observe is its own result (\"could not see it\"), never a silent pass; it blocks at pilot and production."
+  ],
+  "levels": {
+    "prototype": {
+      "aliases": ["light"],
+      "feature_lines": [
+        "The feature is reached from the real page, not only the API.",
+        "Its main action works end to end: entered, saved, still there after a reload.",
+        "A figure the product computes is right on one worked case."
+      ],
+      "product_lines": [
+        "The product starts and stays up through every listed feature.",
+        "If the product has a chat, an answer arrives.",
+        "One user, one screen size, valid input only."
+      ]
+    },
+    "pilot": {
+      "aliases": [],
+      "feature_lines": [
+        "Every prototype line for the feature holds.",
+        "The full life of the feature's records works: create, change, cancel or delete, status moves.",
+        "Wrong or missing input is refused with a clear message and nothing is half-saved.",
+        "Each role sees and does only its own part.",
+        "Two customers' data stay apart.",
+        "Money is right across cases (tax, deposit, totals) against a hand calculation.",
+        "One real outgoing message is actually delivered.",
+        "It works on a phone and on a desktop.",
+        "A failure is shown honestly on the page."
+      ],
+      "product_lines": [
+        "Every prototype product line holds.",
+        "The chat answers from the product's own data and says where from."
+      ]
+    },
+    "production": {
+      "aliases": [],
+      "feature_lines": [
+        "Every pilot line for the feature holds.",
+        "Speed under load is measured and the limits when overloaded are stated.",
+        "Backup and restore match.",
+        "Security headers are set and the dependency audit is clean.",
+        "Monitoring fires and a rollback works.",
+        "Recovery when a backend drops mid-use.",
+        "Accessibility."
+      ],
+      "product_lines": [
+        "No out-of-scope at this level: anything found is failed, and the two blockers apply to everything."
+      ]
+    }
+  }
+}
