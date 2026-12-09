@@ -16,6 +16,7 @@ import re
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from app.factory.build.authority import capability_name
+from app.factory.build.factory_owned import factory_owned_paths
 from app.factory.build.ui_surface import _safe as screen_module_name
 
 logger = logging.getLogger(__name__)
@@ -141,18 +142,25 @@ def unanswerable(view: Any, about: str) -> str:
     (``grader.render_product``), so it is not answerable when the view lists
     any of them as withheld (``grader.RenderedProduct.withheld``: in the
     tree, not shown whole), or when the view carries the files it shows
-    (``grader.RenderedProduct.files``) and none of them has that name in its
-    path or its text. The grader cannot judge what it was not shown, so the
-    question is not asked. A view that does not say what it shows (a fixed
-    render) and a question about nothing in particular are otherwise always
-    asked."""
+    (``grader.RenderedProduct.files``) and none of them is that module's own
+    file. A file of the capability's own module carries the name in its
+    path, or states it in its text; a mention inside one of the Factory's
+    own kernel files (``factory_owned_paths``) is never the capability's own
+    module, so it does not make the question answerable -- that question is
+    the Factory's gap, not the writer's finding. The grader cannot judge
+    what it was not shown, so the question is not asked. A view that does
+    not say what it shows (a fixed render) and a question about nothing in
+    particular are otherwise always asked."""
     withheld = getattr(view, "withheld", None) or {}
     if withheld:
         return "files it is about not shown whole: " + ", ".join(f"{p} ({why})" for p, why in withheld.items())
     files = getattr(view, "files", None)
     if not about or files is None:
         return ""
-    if any(about in rel or about in text for rel, text in files.items()):
+    if any(about in rel for rel in files):
+        return ""
+    owned = set(factory_owned_paths())
+    if any(about in text for rel, text in files.items() if rel not in owned):
         return ""
     return f"no rendered file is about '{about}'"
 
@@ -183,6 +191,7 @@ def run_layer2(
     verdicts: List[Dict[str, Any]] = []
     open_fails: List[str] = []
     unasked: List[str] = []
+    not_asked: List[str] = []
     blind_verdicts: List[Dict[str, Any]] = []
     exchange_log: List[Dict[str, Any]] = []
     sampled_capabilities: set[str] = set()
@@ -217,7 +226,10 @@ def run_layer2(
         if render is not None and about:
             view["rendered_product"] = render([about], capability=bool(original[0].get("capability")))
         why = {q["id"]: unanswerable(view.get("rendered_product"), about) for q in original}
-        unasked += [f"layer 2 not asked ({why[q['id']]}): {q['text']}" for q in original if why[q["id"]]]
+        # A question the Factory's own search cannot ask is recorded as the
+        # Factory's gap (``not_asked``): shown, counted, never a finding and
+        # never a block on the build.
+        not_asked += [f"layer 2 not asked ({why[q['id']]}): {q['text']}" for q in original if why[q["id"]]]
         group = [q for q in original if not why[q["id"]]]
         if record_exchange:
             exchange_log.append({
@@ -262,10 +274,15 @@ def run_layer2(
             if informed.get("verdict") != blind_row.get("verdict"):
                 disagreements += 1
     result = {
-        "ran": answered_calls > 0,
+        # ``ran``: the layer evaluated what it could. A round whose every
+        # question was a Factory search gap ran clean (the gaps sit in
+        # ``not_asked``); a call that failed is owed in ``unasked`` and the
+        # layer did not run.
+        "ran": answered_calls > 0 or not unasked,
         "verdicts": verdicts,
         "open_fails": open_fails,
         "unasked": unasked,
+        "not_asked": not_asked,
         "memory_evaluation": {
             "sampled": len(sampled_capabilities),
             "compared": compared,

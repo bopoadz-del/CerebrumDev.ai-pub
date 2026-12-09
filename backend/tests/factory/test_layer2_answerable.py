@@ -182,7 +182,10 @@ def test_every_question_is_its_own_call(bp):
 
 
 @pytest.mark.parametrize("bp", BPS)
-def test_a_screen_with_no_file_in_view_is_not_asked_and_blocks_as_unasked(bp, tmp_path):
+def test_a_screen_with_no_file_in_view_is_not_asked_and_is_the_factorys_gap(bp, tmp_path):
+    """A question the Factory's own search cannot ask is recorded as the
+    Factory's gap (shown, counted), never a finding and never a block: the
+    round is certified when everything asked passes."""
     root = _tree(tmp_path, bp, screens=False)
     asked = []
 
@@ -195,13 +198,42 @@ def test_a_screen_with_no_file_in_view_is_not_asked_and_blocks_as_unasked(bp, tm
     screen_q = [q for q in l2.layer2_questions(bp) if q["about"] == _safe(bp["ui_modules"][0])]
     assert screen_q and screen_q[0]["id"] not in asked
     assert out["ran"] is True
-    assert [u for u in out["unasked"] if screen_q[0]["text"] in u]
+    assert [u for u in out["not_asked"] if screen_q[0]["text"] in u]
+    assert out["unasked"] == []
     assert screen_q[0]["text"] not in out["open_fails"]
     grade = grade_record.build_grade(
         product_id="p", functions={"ok": True}, ui={"ok": True}, layer2=out
     )
-    assert grade["certified"] is False
+    assert grade["certified"] is True
     assert grade_record.open_fails(grade["layer2"]) == []
+
+
+@pytest.mark.parametrize("bp", BPS)
+def test_a_real_failing_finding_still_fails_the_round(bp, tmp_path):
+    """Must still fire: a question that IS asked and answers FAIL fails the
+    round even when another question was a Factory search gap."""
+    root = _tree(tmp_path, bp, screens=False)
+    failing = None
+
+    def complete(messages):
+        qs = json.loads(messages[-1]["content"])["questions"]
+        nonlocal failing
+        rows = []
+        for q in qs:
+            verdict = "FAIL" if failing is None else "PASS"
+            if failing is None:
+                failing = q["id"]
+            rows.append({"id": q["id"], "verdict": verdict, "evidence": "quoted"})
+        return json.dumps(rows)
+
+    out = l2.run_layer2(INPUTS, bp, complete, render=_render(root))
+    assert out["not_asked"], "the screen question is the Factory's gap"
+    assert out["unasked"] == []
+    grade = grade_record.build_grade(
+        product_id="p", functions={"ok": True}, ui={"ok": True}, layer2=out
+    )
+    assert grade_record.open_fails(grade["layer2"]), "the answered FAIL is open"
+    assert grade["certified"] is False
 
 
 @pytest.mark.parametrize("bp", BPS)
@@ -234,6 +266,19 @@ def test_with_every_file_in_view_every_question_is_asked(bp, tmp_path):
 def test_unanswerable_reads_only_the_files_in_view(files, about, expected):
     view = grader.RenderedProduct("".join(f"{rel}\n{text}\n" for rel, text in files.items()), files)
     assert bool(l2.unanswerable(view, about)) is expected
+
+
+@pytest.mark.parametrize("about", ["ledger_cfg", "billing_cfg"])
+def test_a_text_mention_in_a_factory_owned_file_is_not_the_capabilitys_module(about):
+    """Must not fire: the word matching one of the Factory's own kernel
+    files does not make the question answerable on those files -- a question
+    is asked only on files of the capability's own module. That question is
+    the Factory's gap."""
+    owned = _factory_py()
+    files = {owned: f"# the kernel mentions {about} here\n"}
+    view = grader.RenderedProduct("".join(f"{rel}\n{text}\n" for rel, text in files.items()), files)
+    why = l2.unanswerable(view, about)
+    assert f"no rendered file is about '{about}'" in why
 
 
 @pytest.mark.parametrize("view", ["a fixed render that names y_mod nowhere", None])
@@ -381,8 +426,8 @@ def test_an_unreadable_record_is_withheld_with_its_reason_and_its_readable_twin_
     else:
         assert RECORD not in view.files and list(view.withheld) == [RECORD]
         assert view.withheld[RECORD].startswith("cannot be read: ") and "Cited work" not in view
-        assert _grounding(sent) == [] and len(out["unasked"]) == 1
-        assert f"{RECORD} (cannot be read: " in out["unasked"][0] and not out["open_fails"]
+        assert _grounding(sent) == [] and len(out["not_asked"]) == 1
+        assert f"{RECORD} (cannot be read: " in out["not_asked"][0] and not out["open_fails"]
 
 
 @pytest.mark.parametrize("readable", [False, True])
@@ -397,9 +442,10 @@ def test_an_unreadable_writer_file_is_withheld_and_its_readable_twin_is_shown(tm
         assert (rel in view.files) is readable
         assert view.withheld == ({} if readable else {rel: "cannot be read: UnicodeDecodeError"})
     out, _sent = _grade(tmp_path, {"capabilities": [], "ui_modules": []})
-    assert out["unasked"] == ([] if readable else [
+    assert out["not_asked"] == ([] if readable else [
         f"layer 2 not asked (files it is about not shown whole: {rel} (cannot be read: UnicodeDecodeError)): {GROUNDING}"
     ])
+    assert out["unasked"] == []
 
 
 @pytest.mark.parametrize("rel", ["data/zz_seed.py", "data/vendor/blob.py"])

@@ -98,7 +98,8 @@ def test_not_asked_questions_record_the_reason(bp):
     not_asked = {qid: why for e in selection for qid, why in e["not_asked"].items()}
     assert not_asked, "the capability question was not asked and the reason is recorded"
     assert any(about in str(why) for why in not_asked.values())
-    assert any("not asked" in u for u in result["unasked"])
+    assert any("not asked" in u for u in result["not_asked"])
+    assert result["unasked"] == []
 
 
 @pytest.mark.parametrize(

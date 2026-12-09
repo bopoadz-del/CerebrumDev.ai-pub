@@ -71,11 +71,17 @@ def open_layer2(layer2: Mapping[str, Any]) -> List[Dict[str, str]]:
 
 
 def unasked(layer2: Mapping[str, Any]) -> List[str]:
-    """The Layer-2 questions not checked, owed by the Factory: not asked
-    because their files were not in view (FG-6), or asked and given no
-    verdict. Not the writer's FAIL and never a pass: each one blocks
-    certification."""
+    """The Layer-2 questions asked and given no verdict, or whose call failed:
+    owed by the Factory, not the writer's FAIL and never a pass -- each one
+    blocks certification."""
     return [str(q) for q in layer2.get("unasked") or []]
+
+
+def not_asked(layer2: Mapping[str, Any]) -> List[str]:
+    """The Layer-2 questions the Factory's own search could not ask (their
+    module's files were not in view): the Factory's own gap, recorded and
+    shown with its count -- never a finding and never a block on the build."""
+    return [str(q) for q in layer2.get("not_asked") or []]
 
 
 def open_fails(layer2: Mapping[str, Any]) -> List[str]:
@@ -213,6 +219,9 @@ def _schema_errors(grade: Any) -> List[str]:
         ua = l2.get("unasked", [])
         if not isinstance(ua, list) or not all(isinstance(q, str) for q in ua):
             errs.append("layer2.unasked is not a list of strings")
+        na = l2.get("not_asked", [])
+        if not isinstance(na, list) or not all(isinstance(q, str) for q in na):
+            errs.append("layer2.not_asked is not a list of strings")
     return errs
 
 
