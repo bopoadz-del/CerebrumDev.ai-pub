@@ -101,20 +101,30 @@ def test_not_asked_questions_record_the_reason(bp):
     assert any("not asked" in u for u in result["unasked"])
 
 
-def test_append_exchange_round_indexes_and_reads_back(tmp_path):
-    first = exchange.append_exchange(tmp_path, {"product_id": "one", "grade": {"ok": True}})
-    second = exchange.append_exchange(tmp_path, {"product_id": "two", "grade": {"ok": False}})
+@pytest.mark.parametrize(
+    ("first_pid", "second_pid"),
+    [("one", "two"), ("alpha", "beta")],
+)
+def test_append_exchange_round_indexes_and_reads_back(tmp_path, first_pid, second_pid):
+    first = exchange.append_exchange(tmp_path, {"product_id": first_pid, "grade": {"ok": True}})
+    second = exchange.append_exchange(tmp_path, {"product_id": second_pid, "grade": {"ok": False}})
     assert (first, second) == (1, 2)
     rounds = exchange.read_exchange(tmp_path)
     assert [r["round"] for r in rounds] == [1, 2]
-    assert [r["product_id"] for r in rounds] == ["one", "two"]
+    assert [r["product_id"] for r in rounds] == [first_pid, second_pid]
     assert all(r["schema"] == exchange.SCHEMA for r in rounds)
 
 
-def test_read_exchange_missing_or_broken_file_is_no_rounds(tmp_path):
-    assert exchange.read_exchange(tmp_path) == []
-    (tmp_path / exchange.EXCHANGE_JSONL).write_text("not json\n{}\n", encoding="utf-8")
-    assert exchange.read_exchange(tmp_path) == [{}]
+@pytest.mark.parametrize(
+    "broken_content",
+    [None, "not json\n{}\n"],
+)
+def test_read_exchange_missing_or_broken_file_is_no_rounds(tmp_path, broken_content):
+    if broken_content is not None:
+        (tmp_path / exchange.EXCHANGE_JSONL).write_text(broken_content, encoding="utf-8")
+        assert exchange.read_exchange(tmp_path) == [{}]
+    else:
+        assert exchange.read_exchange(tmp_path) == []
 
 
 IDS = ["intake_form", "invoice_total", "visit_log", "tenant_notice"]
