@@ -1704,6 +1704,8 @@ class RoleRunner:
             blind_regrade_capabilities=injection.sampled_capabilities,
             overturned_finding_keys=sorted(registry.overturned_keys(memory_records)),
         )
+        _lvl = getattr(self.level_bar, "level", None)
+        grader_inputs["level"] = str(_lvl.value if _lvl is not None else "")
         try:
             verdict = run_grader(**grader_inputs)
         except Exception as exc:  # noqa: BLE001 -- named, never silent
