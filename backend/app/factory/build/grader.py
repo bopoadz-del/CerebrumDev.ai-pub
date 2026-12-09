@@ -1072,6 +1072,7 @@ def run_grader(
     run_memory: str = "",
     blind_regrade_capabilities: Sequence[str] = (),
     overturned_finding_keys: Sequence[str] = (),
+    level: str = "",
 ) -> GraderVerdict:
     """Grade the writer's tree and write the record into it. Returns the
     verdict; raises nothing (an outage is an ERROR verdict, never an
@@ -1079,7 +1080,8 @@ def run_grader(
 
     ``plan_capabilities`` is the plan's capability list TESTER iterates;
     ``state_specs`` / ``route_bodies`` are the build state TESTER reads its
-    spec from -- the function grade samples exactly what TESTER samples."""
+    spec from -- the function grade samples exactly what TESTER samples.
+    ``level`` is recorded in the round exchange; it changes nothing here."""
     root = Path(workspace)
     blueprint = _as_mapping(blueprint)
     gradroot = Path(grader_root) if grader_root else root.parent / (root.name + ".grader")
@@ -1094,6 +1096,7 @@ def run_grader(
     ]
 
     from app.factory.build.product_grader import (
+        exchange as exchange_record,
         function_grader as fg,
         grade_record,
         grade_writer,
@@ -1102,6 +1105,33 @@ def run_grader(
         vault,
     )
     from app.factory.build.product_grader.grade_md import render_md as render_grade_md
+
+    exchange_log: Optional[List[Any]] = None
+
+    def emit_exchange(handed_items: Sequence[str], handed_keys: Sequence[str]) -> None:
+        """Append this round's whole exchange to the round-indexed record.
+        Recording only: a write failure is logged here, never raised into
+        the verdict, and nothing is read back to decide anything."""
+        try:
+            exchange_record.append_exchange(root, {
+                "product_id": product_id,
+                "level": str(level or ""),
+                "shown_brief": shown_brief,
+                "rendered_files": [
+                    {"path": rel, "size": len(text)}
+                    for rel, text in (getattr(rendered, "files", None) or {}).items()
+                ],
+                "withheld": dict(getattr(rendered, "withheld", None) or {}),
+                "layer2_exchange": exchange_log or [],
+                "grade": grade,
+                "handed_to_writer": {
+                    "items": [str(i) for i in handed_items],
+                    "keys": [str(k) for k in handed_keys],
+                },
+                "ungraded": [str(u) for u in ungraded],
+            })
+        except OSError:
+            logger.exception("grader could not write the exchange record")
 
     # --- Layer 1 functions + the writer-blind vault -----------------------
     functions: Any = None
@@ -1192,7 +1222,9 @@ def run_grader(
             render=lambda stems, capability=False: render_product(root, first=stems, via_routes=capability),
             run_memory=run_memory,
             blind_regrade_capabilities=blind_regrade_capabilities,
+            record_exchange=True,
         )
+        exchange_log = l2.pop("exchange_log", None)
         evaluation = l2.get("memory_evaluation") or {}
         if evaluation.get("sampled"):
             notes += (
@@ -1234,7 +1266,11 @@ def run_grader(
             outage = f"grade record could not be written: {type(exc).__name__}: {exc}"
 
     # --- the verdict --------------------------------------------------------
+    # One exchange line per grade round, written once the round's hand-off
+    # exists: the early-return paths record their own single line, and the
+    # normal paths record exactly one line after the items are computed.
     if brief_blocked and not outage:
+        emit_exchange((), ())
         return GraderVerdict(
             tier=NOT_CERTIFIED,
             items=(_ui_steps.BRIEF_UNREADABLE,),
@@ -1243,6 +1279,7 @@ def run_grader(
             notes=notes,
         )
     if outage:
+        emit_exchange((), ())
         return GraderVerdict(tier=ERROR, items=(outage,), ungraded=tuple(ungraded), grade=grade, notes=notes)
 
     # Deterministic reds, computed once and quoted whatever the tier. Each
@@ -1294,6 +1331,7 @@ def run_grader(
     # A refused layer is a quoted NOT_CERTIFIED gap -- the report says what
     # it did not check, and no tier is issued over the gap.
     reasons = tuple(reason_classes(grade, cids))
+    emit_exchange(items, item_keys)
     if refusal:
         return GraderVerdict(
             tier=NOT_CERTIFIED,

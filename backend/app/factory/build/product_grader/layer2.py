@@ -165,11 +165,14 @@ def run_layer2(
     *,
     run_memory: str = "",
     blind_regrade_capabilities: Sequence[str] = (),
+    record_exchange: bool = False,
 ) -> Dict[str, Any]:
     """Grade each answerable question through the product's route-aware view.
     Capabilities with fresh relevant memory also receive a paired blind
     re-grade. Blind answers only measure anchoring; the informed answer remains
-    the product verdict."""
+    the product verdict. With ``record_exchange`` the exact messages and raw
+    replies of every call are collected under the result's ``exchange_log``
+    key, for the round record; the caller pops it before the grade is built."""
     questions = layer2_questions(blueprint)
     groups = [[q] for q in questions if q["about"]]
     tail = [q for q in questions if not q["about"]]
@@ -181,14 +184,29 @@ def run_layer2(
     open_fails: List[str] = []
     unasked: List[str] = []
     blind_verdicts: List[Dict[str, Any]] = []
+    exchange_log: List[Dict[str, Any]] = []
     sampled_capabilities: set[str] = set()
     compared = 0
     disagreements = 0
     answered_calls = 0
     blind_caps = {str(c) for c in blind_regrade_capabilities} if run_memory else set()
 
-    def answer(view: Mapping[str, Any], group: Sequence[Mapping[str, str]], memory: str) -> List[Any]:
-        parsed = json.loads(_strip_fences(complete(layer2_messages(view, group, run_memory=memory))))
+    def answer(
+        view: Mapping[str, Any], group: Sequence[Mapping[str, str]], memory: str, *, blind: bool = False
+    ) -> List[Any]:
+        messages = layer2_messages(view, group, run_memory=memory)
+        raw = complete(messages)
+        if record_exchange:
+            exchange_log.append({
+                "blind": blind,
+                "questions": [
+                    {"id": q["id"], "text": q["text"], "about": str(q.get("about") or "")}
+                    for q in group
+                ],
+                "messages": messages,
+                "raw_reply": raw,
+            })
+        parsed = json.loads(_strip_fences(raw))
         if not isinstance(parsed, list):
             raise ValueError("not a JSON list")
         return parsed
@@ -201,6 +219,17 @@ def run_layer2(
         why = {q["id"]: unanswerable(view.get("rendered_product"), about) for q in original}
         unasked += [f"layer 2 not asked ({why[q['id']]}): {q['text']}" for q in original if why[q["id"]]]
         group = [q for q in original if not why[q["id"]]]
+        if record_exchange:
+            exchange_log.append({
+                "blind": False,
+                "call": "question_selection",
+                "questions": [
+                    {"id": q["id"], "text": q["text"], "about": str(q.get("about") or "")}
+                    for q in original
+                ],
+                "asked": [q["id"] for q in group],
+                "not_asked": {q["id"]: why[q["id"]] for q in original if why[q["id"]]},
+            })
         if not group:
             continue
         try:
@@ -218,7 +247,7 @@ def run_layer2(
             continue
         sampled_capabilities.update(str(q["capability"]) for q in sampled)
         try:
-            blind_raw = answer(view, sampled, "")
+            blind_raw = answer(view, sampled, "", blind=True)
         except Exception as exc:  # noqa: BLE001 -- measurement gap is reported, not guessed
             logger.warning("blind memory re-grade did not answer: %s", type(exc).__name__)
             continue
@@ -232,7 +261,7 @@ def run_layer2(
             compared += 1
             if informed.get("verdict") != blind_row.get("verdict"):
                 disagreements += 1
-    return {
+    result = {
         "ran": answered_calls > 0,
         "verdicts": verdicts,
         "open_fails": open_fails,
@@ -244,3 +273,6 @@ def run_layer2(
             "blind_verdicts": blind_verdicts,
         },
     }
+    if record_exchange:
+        result["exchange_log"] = exchange_log
+    return result
