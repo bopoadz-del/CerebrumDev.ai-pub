@@ -36,6 +36,13 @@ GRADER_SYSTEM_PROMPT = (
 )
 EVIDENCE_MAX = 500
 
+#: A view that withholds a file the question is about (in the tree, not
+#: shown whole) is the writer's tree not showing it: the grader cannot
+#: judge what it was not shown, the question is owed in ``unasked`` and
+#: blocks the round. Only the Factory's own search gap (no rendered file
+#: is about the question's module) is recorded as ``not_asked``.
+WITHHELD_REASON = "files it is about not shown whole"
+
 _FENCE_START = re.compile(r"^```[A-Za-z0-9_+-]*\s*\n?")
 _FENCE_END = re.compile(r"\n?```\s*$")
 
@@ -153,13 +160,13 @@ def unanswerable(view: Any, about: str) -> str:
     particular are otherwise always asked."""
     withheld = getattr(view, "withheld", None) or {}
     if withheld:
-        return "files it is about not shown whole: " + ", ".join(f"{p} ({why})" for p, why in withheld.items())
+        return WITHHELD_REASON + ": " + ", ".join(f"{p} ({why})" for p, why in withheld.items())
     files = getattr(view, "files", None)
     if not about or files is None:
         return ""
-    if any(about in rel for rel in files):
-        return ""
     owned = set(factory_owned_paths())
+    if any(about in rel for rel in files if rel not in owned):
+        return ""
     if any(about in text for rel, text in files.items() if rel not in owned):
         return ""
     return f"no rendered file is about '{about}'"
@@ -226,10 +233,21 @@ def run_layer2(
         if render is not None and about:
             view["rendered_product"] = render([about], capability=bool(original[0].get("capability")))
         why = {q["id"]: unanswerable(view.get("rendered_product"), about) for q in original}
-        # A question the Factory's own search cannot ask is recorded as the
-        # Factory's gap (``not_asked``): shown, counted, never a finding and
-        # never a block on the build.
-        not_asked += [f"layer 2 not asked ({why[q['id']]}): {q['text']}" for q in original if why[q["id"]]]
+        # A withheld file is the writer's tree not showing a file the
+        # question is about: the question is owed (``unasked``) and blocks.
+        # Only the Factory's own search gap (no rendered file is about the
+        # question's module) is recorded as the Factory's gap
+        # (``not_asked``): shown, counted, never a finding and never a block.
+        unasked += [
+            f"layer 2 not asked ({why[q['id']]}): {q['text']}"
+            for q in original
+            if why[q["id"]].startswith(WITHHELD_REASON)
+        ]
+        not_asked += [
+            f"layer 2 not asked ({why[q['id']]}): {q['text']}"
+            for q in original
+            if why[q["id"]] and not why[q["id"]].startswith(WITHHELD_REASON)
+        ]
         group = [q for q in original if not why[q["id"]]]
         if record_exchange:
             exchange_log.append({

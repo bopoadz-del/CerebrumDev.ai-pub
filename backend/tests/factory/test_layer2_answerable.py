@@ -281,6 +281,20 @@ def test_a_text_mention_in_a_factory_owned_file_is_not_the_capabilitys_module(ab
     assert f"no rendered file is about '{about}'" in why
 
 
+@pytest.mark.parametrize("about", ["ledger_cfg", "billing_cfg"])
+def test_a_path_match_in_a_factory_owned_file_is_not_the_capabilitys_module(monkeypatch, about):
+    """Must not fire: the capability's name appearing only in the PATH of one
+    of the Factory's own kernel files does not make the question answerable
+    on those files -- the owned path is excluded from the path match exactly
+    as it is from the text match. That question is the Factory's gap."""
+    owned = f"kernel/{about}_store.py"
+    monkeypatch.setattr(l2, "factory_owned_paths", lambda: (owned,))
+    files = {owned: "# the kernel file: no mention of the capability's text\n"}
+    view = grader.RenderedProduct("".join(f"{rel}\n{text}\n" for rel, text in files.items()), files)
+    why = l2.unanswerable(view, about)
+    assert f"no rendered file is about '{about}'" in why
+
+
 @pytest.mark.parametrize("view", ["a fixed render that names y_mod nowhere", None])
 def test_a_view_that_does_not_say_what_it_shows_is_always_asked(view):
     assert l2.unanswerable(view, "y_mod") == ""
@@ -426,8 +440,9 @@ def test_an_unreadable_record_is_withheld_with_its_reason_and_its_readable_twin_
     else:
         assert RECORD not in view.files and list(view.withheld) == [RECORD]
         assert view.withheld[RECORD].startswith("cannot be read: ") and "Cited work" not in view
-        assert _grounding(sent) == [] and len(out["not_asked"]) == 1
-        assert f"{RECORD} (cannot be read: " in out["not_asked"][0] and not out["open_fails"]
+        assert _grounding(sent) == [] and len(out["unasked"]) == 1
+        assert f"{RECORD} (cannot be read: " in out["unasked"][0] and not out["open_fails"]
+        assert out["not_asked"] == []
 
 
 @pytest.mark.parametrize("readable", [False, True])
@@ -442,10 +457,18 @@ def test_an_unreadable_writer_file_is_withheld_and_its_readable_twin_is_shown(tm
         assert (rel in view.files) is readable
         assert view.withheld == ({} if readable else {rel: "cannot be read: UnicodeDecodeError"})
     out, _sent = _grade(tmp_path, {"capabilities": [], "ui_modules": []})
-    assert out["not_asked"] == ([] if readable else [
+    assert out["unasked"] == ([] if readable else [
         f"layer 2 not asked (files it is about not shown whole: {rel} (cannot be read: UnicodeDecodeError)): {GROUNDING}"
     ])
-    assert out["unasked"] == []
+    assert out["not_asked"] == []
+    # A round whose only question was withheld did not run.
+    assert out["ran"] is readable
+    grade = grade_record.build_grade(
+        product_id="p", functions={"ok": True}, ui={"ok": True}, layer2=out
+    )
+    # A withheld writer file blocks: the round is not certified when a file
+    # the question is about was not shown whole.
+    assert grade["certified"] is readable
 
 
 @pytest.mark.parametrize("rel", ["data/zz_seed.py", "data/vendor/blob.py"])

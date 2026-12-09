@@ -375,7 +375,10 @@ def test_a_finding_that_passed_is_gone_the_round_it_passed(
 
     clean = grader.GraderVerdict(tier=grader.CERTIFIED)
     r, handed = _run_rounds(monkeypatch, tmp_path, smoke_blueprint, [_nc(item), clean])
-    assert handed == [(item,), ()]
+    # The writer's first pass builds ungraded (empty work list); the failed
+    # grade hands the finding back for the second pass; the clean grade then
+    # lets the run succeed.
+    assert handed == [(), (item,)]
     reworks = [e for e in r.ledger.events() if e.kind is EventKind.REWORK
                and (e.payload or {}).get("gate") == grader.GRADER_GATE]
     assert reworks[-1].payload["observed_failure_names"] == [item]
