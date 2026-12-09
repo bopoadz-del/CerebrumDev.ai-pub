@@ -1266,8 +1266,11 @@ def run_grader(
             outage = f"grade record could not be written: {type(exc).__name__}: {exc}"
 
     # --- the verdict --------------------------------------------------------
-    emit_exchange((), ())
+    # One exchange line per grade round, written once the round's hand-off
+    # exists: the early-return paths record their own single line, and the
+    # normal paths record exactly one line after the items are computed.
     if brief_blocked and not outage:
+        emit_exchange((), ())
         return GraderVerdict(
             tier=NOT_CERTIFIED,
             items=(_ui_steps.BRIEF_UNREADABLE,),
@@ -1276,6 +1279,7 @@ def run_grader(
             notes=notes,
         )
     if outage:
+        emit_exchange((), ())
         return GraderVerdict(tier=ERROR, items=(outage,), ungraded=tuple(ungraded), grade=grade, notes=notes)
 
     # Deterministic reds, computed once and quoted whatever the tier. Each
