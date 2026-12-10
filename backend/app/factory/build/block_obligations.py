@@ -562,13 +562,6 @@ DISTRIBUTIONS: Dict[str, str] = {
     "sentry_sdk": "sentry-sdk",
     "specklepy": "specklepy",
     "trimesh": "trimesh",
-    # Store host server modules (app/main.py, app/routers/, app/tasks/) ship
-    # with the whole app package; their imports are declared the same way.
-    "anyio": "anyio",
-    "celery": "celery",
-    "dotenv": "python-dotenv",
-    "magic": "python-magic",
-    "prometheus_client": "prometheus-client",
     # Runtime floor packages. Present so a vendored module that imports one
     # is not reported as unknown; _render_requirements dedupes them.
     "fastapi": "fastapi",

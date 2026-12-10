@@ -67,7 +67,7 @@ IMPORT = "from app.dependencies import _create_block_instance"
 
 def _vendor(source: str, module: str = "app.blocks.notification") -> str:
     return _prepare_cloned_python(
-        _rewrite_runtime_imports(emit_runtime_module(module, source)),
+        emit_runtime_module(module, _rewrite_runtime_imports(source)),
         label=f"vendor/cerebrum/blocks/{module.rsplit('.', 1)[-1]}.py",
     )
 
@@ -76,9 +76,7 @@ def test_the_stores_guarded_notification_still_parses_after_vendoring():
     out = _vendor(STORE_GUARDED)
 
     compile(out, "notification.py", "exec")
-    assert "from vendor.cerebrum.dependencies import _create_block_instance" in out, (
-        "the guarded import must stay, rewritten to the vendored package, so the Store's fallback runs"
-    )
+    assert IMPORT in out, "the guarded import must stay so the Store's fallback runs"
     assert "def _create_block_instance(block_class, config=None, allow_platform=True)" in out
 
 
@@ -127,12 +125,12 @@ def test_a_bom_prefixed_store_file_vendors_cleanly():
 
 
 def test_every_vendored_module_goes_through_the_guard():
-    """All three call sites in _vendor_runtime_slice label their module."""
+    """Both call sites in _vendor_runtime_slice label their module."""
     import inspect
 
     src = inspect.getsource(roles_handlers._vendor_runtime_slice)
-    assert src.count("_prepare_cloned_python(") == 3
-    assert src.count("label=") >= 3
+    assert src.count("_prepare_cloned_python(") == 2
+    assert src.count("label=") >= 2
 
 
 # app/blocks/video_anomaly_trigger.py shape: a docstring, then

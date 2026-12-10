@@ -288,10 +288,9 @@ def test_block_registry_is_exported_for_cross_block_dispatch(tmp_path):
 
 
 @pytest.mark.parametrize("lazy", [False, True])
-def test_a_store_sibling_app_import_is_carried_whole_not_refused(tmp_path, lazy):
-    """Nothing in the Store's own ``app`` package is judged foreign: a
-    module-level or function-local import of ``app.dependencies`` is carried
-    into ``vendor/cerebrum/`` with the one package rewrite applied."""
+def test_a_store_sibling_app_import_is_not_refused_at_clone_or_copied(tmp_path, lazy):
+    """The Cloner copies only the Collector's list: a Store sibling module
+    (``app.dependencies``) is neither refused at clone time nor copied."""
     store = _faux_store(tmp_path)
     (store / "app" / "dependencies.py").write_text(
         "def create_instance():\n    return 'made'\n", encoding="utf-8"
@@ -312,18 +311,27 @@ def test_a_store_sibling_app_import_is_carried_whole_not_refused(tmp_path, lazy)
 
     ws, result = _clone(tmp_path, store)
     assert result.ok, result.detail
-
-    vendored_dep = ws.destination / "vendor" / "cerebrum" / "dependencies.py"
-    assert vendored_dep.is_file()
-    assert "def create_instance():" in vendored_dep.read_text(encoding="utf-8")
+    assert not (ws.destination / "vendor" / "cerebrum" / "dependencies.py").exists()
     assert "lazy_foreign_imports" not in json.loads(
         (ws.destination / "blocks.lock.json").read_text(encoding="utf-8")
     )["runtime"]
 
-    gate = gate_blocks_import_offline(
-        GateContext(workspace=ws.destination, role=BuildRole.CLONER, vendored_blocks=("greeting",))
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "from vendor.cerebrum.blocks import get_block; get_block('greeting')",
+        ],
+        cwd=ws.destination,
+        capture_output=True,
+        text=True,
     )
-    assert gate.ok, f"{gate.reason}: {gate.findings}"
+    if lazy:
+        assert proc.returncode == 0, proc.stderr
+    else:
+        assert proc.returncode != 0
+        assert "from app.dependencies import create_instance" in proc.stderr
+        assert "No module named 'app'" in proc.stderr
 
 
 def test_an_unresolvable_runtime_import_fails_the_clone_loudly(tmp_path):
@@ -1581,19 +1589,13 @@ def _add_scheduler_block(store: Path, core_import: str) -> Path:
     return store
 
 
-@pytest.mark.parametrize(
-    "block_ids, values, expected",
-    [
-        (("scheduler",), [3, 4], "'total': 7"),
-        (("scheduler", "greeting"), [2, 5, 6], "'total': 13"),
-    ],
-)
-def test_a_core_module_sibling_app_imports_are_vendored_and_run_offline(
-    tmp_path, block_ids, values, expected
+@pytest.mark.parametrize("block_ids", [("scheduler",), ("scheduler", "greeting")])
+def test_a_core_module_sibling_app_import_is_cloned_not_copied_and_named_on_import(
+    tmp_path, block_ids
 ):
-    """The Store's ``app`` package is vendored whole under ``vendor/cerebrum/``
-    (sibling code and data files alike) and rewritten, so the slice imports
-    and runs offline instead of aborting the clone."""
+    """Only the Collector's list is vendored: a sibling ``app.schemas`` import
+    inside a copied core module is not refused at clone time and is not
+    fetched into ``vendor/cerebrum/``; importing the block names it."""
     from app.factory.blocks_lock import generate_lock
 
     store = _add_scheduler_block(
@@ -1611,29 +1613,25 @@ def test_a_core_module_sibling_app_imports_are_vendored_and_run_offline(
     )
     result = run_cloner(ctx)
     assert result.ok, result.detail
-    assert (ws.destination / "vendor" / "cerebrum" / "schemas" / "step_spec.py").is_file()
-    assert (ws.destination / "vendor" / "cerebrum" / "lib" / "step_math.py").is_file()
-    rates = ws.destination / "vendor" / "cerebrum" / "knowledge" / "units.json"
-    assert json.loads(rates.read_text(encoding="utf-8")) == {"metre": 1, "millimetre": 1000}
-
-    gate = gate_blocks_import_offline(
-        GateContext(workspace=ws.destination, role=BuildRole.CLONER, vendored_blocks=block_ids)
-    )
-    assert gate.ok, f"{gate.reason}: {gate.findings}"
+    assert (ws.destination / "vendor" / "cerebrum" / "core" / "__init__.py").is_file()
+    assert (ws.destination / "vendor" / "cerebrum" / "core" / "plan_runner.py").is_file()
+    assert not (ws.destination / "vendor" / "cerebrum" / "schemas").exists()
+    assert not (ws.destination / "vendor" / "cerebrum" / "lib").exists()
+    assert not (ws.destination / "vendor" / "cerebrum" / "knowledge").exists()
 
     proc = subprocess.run(
         [
             sys.executable,
             "-c",
-            "import asyncio; from vendor.cerebrum.blocks import get_block; "
-            f"print(asyncio.run(get_block('scheduler')().execute({{'values': {values}}}, {{}})))",
+            "from vendor.cerebrum.blocks import get_block; get_block('scheduler')",
         ],
         cwd=ws.destination,
         capture_output=True,
         text=True,
     )
-    assert proc.returncode == 0, proc.stderr
-    assert expected in proc.stdout
+    assert proc.returncode != 0
+    assert "from app.schemas.step_spec import StepSpec" in proc.stderr
+    assert "No module named 'app'" in proc.stderr
 
 
 @pytest.mark.parametrize("missing_mod", ["absent_spec", "missing_record"])
