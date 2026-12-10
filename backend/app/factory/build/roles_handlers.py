@@ -695,9 +695,12 @@ def _code_only(text: str) -> str:
         return text
 
 
-def _rewrite_runtime_imports(text: str) -> str:
+def _rewrite_runtime_imports(text: str, sibling_pkgs: Iterable[str] = ()) -> str:
     text = re.sub(r"\bapp\.blocks\b", "vendor.cerebrum.blocks", text)
-    return re.sub(r"\bapp\.core\b", "vendor.cerebrum.core", text)
+    text = re.sub(r"\bapp\.core\b", "vendor.cerebrum.core", text)
+    for pkg in sorted(set(sibling_pkgs)):
+        text = re.sub(rf"\bapp\.{re.escape(pkg)}\b", f"vendor.cerebrum.{pkg}", text)
+    return text
 
 
 def _rewrite_shim_constructors(text: str) -> str:
@@ -1003,8 +1006,96 @@ def _resolve_shadowed_wrapper(blocks_dir: Path, mod: str) -> Optional[Path]:
     return wrapper
 
 
+def _module_level_app_imports(text: str, current_pkg: str = "") -> List[Tuple[str, bool]]:
+    """Unconditional module-level ``app.*`` imports as ``(dotted, is_module)``.
+
+    ``from app.pkg import Symbol`` names an attribute of ``app/pkg`` (or a
+    submodule), whereas ``from app.pkg.mod import Symbol`` requires the module
+    ``app/pkg/mod`` itself to exist.
+    """
+    tree = _parsed(text)
+    if tree is None:
+        return []
+    found: List[Tuple[str, bool]] = []
+    root_name = _STORE_CORE_PKG[0]
+    for node in tree.body:
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name.split(".")[0] == root_name:
+                    found.append((alias.name, True))
+        elif isinstance(node, ast.ImportFrom):
+            parts = node.module.split(".") if node.module else []
+            if node.level == 0 and parts and parts[0] == root_name:
+                found.append((node.module, True))
+                found.extend((f"{node.module}.{alias.name}", False) for alias in node.names)
+            elif node.level == 1 and current_pkg.split(".")[0] == root_name:
+                base = current_pkg.split(".")
+                if node.module:
+                    base += node.module.split(".")
+                dotted = ".".join(base)
+                found.append((dotted, True))
+                found.extend((f"{dotted}.{alias.name}", False) for alias in node.names)
+    return found
+
+
+def _collect_sibling_closure(
+    blocks_root: Path,
+    seeds: Iterable[Tuple[str, bool]],
+    sibling_files: Optional[Dict[str, Path]] = None,
+) -> set:
+    """Resolve non-``blocks``/``core`` module-level ``app.*`` imports transitively.
+
+    Records workspace-relative paths (under ``app/``) into ``sibling_files``
+    when given, and returns the top-level ``app`` subpackages/modules carried.
+    A hard module-level import with no source in the Store checkout fails closed.
+    """
+    app_root = blocks_root / "app"
+    todo: List[Tuple[str, bool]] = list(dict.fromkeys(seeds))
+    seen: set = set()
+    pkgs: set = set()
+    while todo:
+        dotted, is_module = todo.pop()
+        if dotted in seen:
+            continue
+        seen.add(dotted)
+        parts = dotted.split(".")
+        if len(parts) < 2 or parts[0] != "app" or parts[1] in ("blocks", "core"):
+            continue
+        target = app_root.joinpath(*parts[1:])
+        module_file = target.with_suffix(".py")
+        pkg_init = target / "__init__.py"
+        if module_file.is_file():
+            files = [module_file]
+        elif pkg_init.is_file():
+            files = sorted(
+                py for py in target.rglob("*.py") if "__pycache__" not in py.parts
+            )
+        else:
+            if not is_module and len(parts) > 2:
+                todo.append((".".join(parts[:-1]), True))
+                continue
+            raise RoleError(
+                f"runtime slice needs {dotted} ({module_file.as_posix()} or "
+                f"{pkg_init.as_posix()}) which does not exist in the Store checkout"
+            )
+        pkgs.add(parts[1])
+        for py in files:
+            if sibling_files is not None:
+                sibling_files[py.relative_to(app_root).as_posix()] = py
+            pkg_name = ".".join(py.relative_to(app_root).with_suffix("").parts[:-1])
+            text = py.read_text(encoding="utf-8", errors="replace")
+            for imported in _module_level_app_imports(text, current_pkg=pkg_name):
+                if imported[0] not in seen:
+                    todo.append(imported)
+    return pkgs
+
+
 def _closure_over_runtime(
-    blocks_root: Path, block_ids: Sequence[str], defs: Dict[str, tuple]
+    blocks_root: Path,
+    block_ids: Sequence[str],
+    defs: Dict[str, tuple],
+    sibling_files: Optional[Dict[str, Path]] = None,
+    sibling_pkgs: Optional[set] = None,
 ) -> tuple:
     """(block modules, core modules) the vendored blocks transitively need.
 
@@ -1041,6 +1132,7 @@ def _closure_over_runtime(
     core_mods: Dict[str, None] = {}
     hard_blocks: set = set()
     hard_cores: set = set()
+    sibling_seeds: List[str] = []
     todo: List[str] = []
 
     for bid in block_ids:
@@ -1110,6 +1202,9 @@ def _closure_over_runtime(
             )
         block_mods[mod] = None
         for raw_text in sources:
+            sibling_seeds.extend(
+                _module_level_app_imports(raw_text, current_pkg="app.blocks")
+            )
             # Reached by real code == HARD; named only in a comment or string
             # literal == SOFT. See the docstring for why both are followed and
             # only the first is fatal when absent.
@@ -1182,6 +1277,9 @@ def _closure_over_runtime(
             )
         seen_core[name] = None
         for raw_text in sources:
+            sibling_seeds.extend(
+                _module_level_app_imports(raw_text, current_pkg="app.core")
+            )
             code_refs, prose_refs = _dotted_mentions(raw_text)
             hard_cores.update(_submodules(code_refs, _STORE_CORE_PKG))
             core_todo.extend(
@@ -1196,6 +1294,9 @@ def _closure_over_runtime(
                 hard_cores.update(relative)  # a real import statement
                 core_todo.extend(relative)
 
+    found_pkgs = _collect_sibling_closure(blocks_root, sibling_seeds, sibling_files)
+    if sibling_pkgs is not None:
+        sibling_pkgs.update(found_pkgs)
     return tuple(block_mods), tuple(seen_core)
 
 
@@ -1291,7 +1392,15 @@ def _vendor_runtime_slice(
     """
     blocks_root = Path(ctx.blocks_root)
     defs = _store_block_defs(blocks_root)
-    block_mods, core_mods = _closure_over_runtime(blocks_root, runtime_block_ids, defs)
+    sibling_files: Dict[str, Path] = {}
+    sibling_pkgs: set = set()
+    block_mods, core_mods = _closure_over_runtime(
+        blocks_root,
+        runtime_block_ids,
+        defs,
+        sibling_files=sibling_files,
+        sibling_pkgs=sibling_pkgs,
+    )
 
     written: List[str] = []
     lazy_foreign: List[str] = []
@@ -1308,7 +1417,7 @@ def _vendor_runtime_slice(
 
     def _emit_store_module(mod: str, source: str) -> str:
         return _prepare_cloned_python(
-            emit_runtime_module(mod, _rewrite_runtime_imports(source)),
+            emit_runtime_module(mod, _rewrite_runtime_imports(source, sibling_pkgs)),
             label=f"vendor/cerebrum/blocks/{mod.rsplit('.', 1)[-1]}.py",
         )
 
@@ -1334,13 +1443,23 @@ def _vendor_runtime_slice(
                 source = py.read_text(encoding="utf-8", errors="replace")
                 _write(
                     base / "core" / name / py.relative_to(pkg_dir),
-                    _rewrite_runtime_imports(source),
+                    _rewrite_runtime_imports(source, sibling_pkgs),
                 )
             continue
         source = (core_src_dir / f"{name}.py").read_text(
             encoding="utf-8", errors="replace"
         )
-        _write(base / "core" / f"{name}.py", _rewrite_runtime_imports(source))
+        _write(base / "core" / f"{name}.py", _rewrite_runtime_imports(source, sibling_pkgs))
+
+    for rel, py in sorted(sibling_files.items()):
+        source = py.read_text(encoding="utf-8", errors="replace")
+        _write(
+            base / Path(rel),
+            _prepare_cloned_python(
+                _rewrite_runtime_imports(source, sibling_pkgs),
+                label=(base / Path(rel)).as_posix(),
+            ),
+        )
 
     shim_texts: Dict[str, str] = {}
     for bid in runtime_block_ids:
@@ -1430,7 +1549,9 @@ def _vendor_runtime_slice(
                 continue
             rel = shim_dir / py.relative_to(ctx.workspace.workspace / shim_dir)
             text = _prepare_cloned_python(
-                _rewrite_runtime_imports(py.read_text(encoding="utf-8", errors="replace")),
+                _rewrite_runtime_imports(
+                    py.read_text(encoding="utf-8", errors="replace"), sibling_pkgs
+                ),
                 label=rel.as_posix(),
             )
             lazy_foreign.extend(_check_foreign_app_imports(rel.as_posix(), text))
@@ -1554,6 +1675,16 @@ def _emit_adapter_for_manifest_only_block(
     return True
 
 
+def _plan_block_ids(plan: Any) -> tuple:
+    """Ordered unique block ids bound by the plan (the source COLLECTOR reads)."""
+    seen: Dict[str, None] = {}
+    for cap in getattr(plan, "capabilities", ()) or ():
+        for bid in getattr(cap, "block_ids", ()) or ():
+            if bid:
+                seen.setdefault(str(bid), None)
+    return tuple(seen)
+
+
 def run_cloner(ctx: RoleContext) -> RoleResult:
     """Block stocker: vendor each resolved block's real source into the workspace.
 
@@ -1562,7 +1693,9 @@ def run_cloner(ctx: RoleContext) -> RoleResult:
     Store registrar can later tell a Store-sourced clone from a mirror stub.
     No agent. Published on the product as ``GET /v1/inventory``.
     """
-    block_ids = tuple(ctx.state.get("resolved_blocks", ()))
+    block_ids = tuple(ctx.state.get("resolved_blocks", ())) or _plan_block_ids(
+        getattr(ctx, "plan", None)
+    )
     if not block_ids:
         # A plan of pure-GENERATE capabilities is legitimate; there is simply
         # nothing to vendor. Say so rather than inventing an empty lockfile.

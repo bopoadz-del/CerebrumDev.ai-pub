@@ -1520,3 +1520,185 @@ def test_a_block_the_store_has_no_source_for_is_refused_by_name(tmp_path, ghost)
         _clone_ids(tmp_path, store, block_ids=("greeting", ghost), lock_ids=("greeting",))
     assert ghost in str(err.value)
     assert "greeting" not in str(err.value).split("do not invent:")[-1]
+
+
+def _add_scheduler_block(store: Path, core_import: str) -> Path:
+    """Add a block whose core module imports sibling ``app.*`` packages at module level."""
+    reg = store / "block_registry" / "scheduler"
+    reg.mkdir(parents=True, exist_ok=True)
+    (reg / "block.json").write_text(
+        json.dumps({"id": "scheduler", "name": "Scheduler"}), encoding="utf-8"
+    )
+    (reg / "block.py").write_text(_SHIM.replace('"greeting"', '"scheduler"'), encoding="utf-8")
+    blocks = store / "app" / "blocks"
+    (blocks / "__init__.py").write_text(
+        _BLOCKS_INIT.replace(
+            '"farewell": ("app.blocks.farewell", "FarewellBlock"),',
+            '"farewell": ("app.blocks.farewell", "FarewellBlock"),\n'
+            '    "scheduler": ("app.blocks.scheduler", "SchedulerBlock"),',
+        ),
+        encoding="utf-8",
+    )
+    (blocks / "scheduler.py").write_text(
+        "from app.core.plan_runner import PlanRunner\n\n\n"
+        "class SchedulerBlock:\n"
+        "    def __init__(self, hal_block=None, config=None):\n"
+        "        self.runner = PlanRunner()\n"
+        "    async def execute(self, input_data, params):\n"
+        "        return {'status': 'ok', 'result': self.runner.total(input_data)}\n",
+        encoding="utf-8",
+    )
+    core = store / "app" / "core"
+    (core / "plan_runner.py").write_text(
+        f"{core_import}\n"
+        "from app.lib.step_math import total_steps\n\n\n"
+        "class PlanRunner:\n"
+        "    def total(self, data):\n"
+        "        spec = StepSpec(values=list((data or {}).get('values', [])))\n"
+        "        return {'total': total_steps(spec)}\n",
+        encoding="utf-8",
+    )
+    schemas = store / "app" / "schemas"
+    schemas.mkdir(exist_ok=True)
+    (schemas / "__init__.py").write_text("", encoding="utf-8")
+    (schemas / "step_spec.py").write_text(
+        "class StepSpec:\n"
+        "    def __init__(self, values):\n"
+        "        self.values = list(values)\n",
+        encoding="utf-8",
+    )
+    lib = store / "app" / "lib"
+    lib.mkdir(exist_ok=True)
+    (lib / "__init__.py").write_text("", encoding="utf-8")
+    (lib / "step_math.py").write_text(
+        "from app.schemas.step_spec import StepSpec\n\n\n"
+        "def total_steps(spec: StepSpec) -> int:\n"
+        "    return sum(spec.values)\n",
+        encoding="utf-8",
+    )
+    return store
+
+
+@pytest.mark.parametrize("block_ids", [("scheduler",), ("scheduler", "greeting")])
+def test_a_core_module_sibling_app_imports_are_vendored_and_run_offline(tmp_path, block_ids):
+    """A module-level ``app.schemas`` / ``app.lib`` import inside a carried core
+    module is vendored under ``vendor/cerebrum/`` and rewritten, so the slice
+    imports and runs offline instead of aborting the clone."""
+    from app.factory.blocks_lock import generate_lock
+
+    store = _add_scheduler_block(
+        _faux_store(tmp_path), "from app.schemas.step_spec import StepSpec"
+    )
+    ws = RoleWorkspace(BuildRole.CLONER, tmp_path / "build")
+    ctx = RoleContext(
+        role=BuildRole.CLONER,
+        workspace=ws,
+        blueprint=None,
+        plan=None,
+        blocks_root=store,
+        blocks_lock=generate_lock(store, consumed_ids=block_ids),
+        state={"resolved_blocks": block_ids},
+    )
+    result = run_cloner(ctx)
+    assert result.ok, result.detail
+    assert (ws.destination / "vendor" / "cerebrum" / "schemas" / "step_spec.py").is_file()
+    assert (ws.destination / "vendor" / "cerebrum" / "lib" / "step_math.py").is_file()
+
+    gate = gate_blocks_import_offline(
+        GateContext(workspace=ws.destination, role=BuildRole.CLONER, vendored_blocks=block_ids)
+    )
+    assert gate.ok, f"{gate.reason}: {gate.findings}"
+
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import asyncio; from vendor.cerebrum.blocks import get_block; "
+            "print(asyncio.run(get_block('scheduler')().execute({'values': [3, 4]}, {})))",
+        ],
+        cwd=ws.destination,
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "'total': 7" in proc.stdout
+
+
+def test_a_missing_sibling_app_module_still_fails_closed_at_cloner(tmp_path):
+    """A hard module-level sibling import absent from the Store checkout is named."""
+    store = _add_scheduler_block(
+        _faux_store(tmp_path), "from app.schemas.absent_spec import AbsentSpec"
+    )
+    with pytest.raises(RoleError, match=r"app\.schemas\.absent_spec"):
+        _clone_ids(tmp_path, store, block_ids=("scheduler",))
+
+
+@pytest.mark.parametrize("plan_block_ids", [("greeting",), ("scheduler", "greeting")])
+def test_a_resumed_cloner_with_no_collector_state_clones_the_plans_blocks(tmp_path, plan_block_ids):
+    """A skipped COLLECTOR leaves ``state`` without ``resolved_blocks``; CLONER
+    must recover the plan's block list rather than report 'no blocks to vendor'."""
+    from types import SimpleNamespace
+
+    store = _faux_store(tmp_path)
+    if "scheduler" in plan_block_ids:
+        store = _add_scheduler_block(
+            store, "from app.schemas.step_spec import StepSpec"
+        )
+    plan = SimpleNamespace(
+        capabilities=(
+            SimpleNamespace(capability_id="cap_a", block_ids=plan_block_ids),
+        )
+    )
+    ws = RoleWorkspace(BuildRole.CLONER, tmp_path / "build")
+    from app.factory.blocks_lock import generate_lock
+
+    ctx = RoleContext(
+        role=BuildRole.CLONER,
+        workspace=ws,
+        blueprint=None,
+        plan=plan,
+        blocks_root=store,
+        blocks_lock=generate_lock(store, consumed_ids=plan_block_ids),
+        state={},
+    )
+    result = run_cloner(ctx)
+    assert len(result.vendored_blocks) == len(plan_block_ids)
+    assert set(result.vendored_blocks) == set(plan_block_ids)
+    assert (ws.destination / "blocks.lock.json").is_file()
+
+
+@pytest.mark.parametrize(
+    "cap_block_ids, expected",
+    [
+        ((("greeting",),), ("greeting",)),
+        ((("greeting",), ("greeting", "scheduler")), ("greeting", "scheduler")),
+    ],
+)
+def test_restore_workspace_state_recovers_resolved_blocks_from_plan(tmp_path, cap_block_ids, expected):
+    """Runner re-entry after a failed CLONER restores ``resolved_blocks`` when
+    COLLECTOR already passed in the ledger."""
+    from types import SimpleNamespace
+
+    from app.factory.build.ledger import BuildLedger, EventKind
+    from app.factory.build.runner import RoleRunner
+
+    store = _faux_store(tmp_path)
+    blueprint = SimpleNamespace(
+        product_name="Demo",
+        capabilities=(),
+        model_dump=lambda **_: {"product_name": "Demo", "capabilities": []},
+    )
+    plan = SimpleNamespace(
+        capabilities=tuple(
+            SimpleNamespace(capability_id=f"cap_{i}", block_ids=ids)
+            for i, ids in enumerate(cap_block_ids)
+        ),
+        budget_class="small",
+    )
+    workspace = tmp_path / "out"
+    workspace.mkdir()
+    ledger = BuildLedger(workspace / "build_ledger.jsonl")
+    ledger.append(EventKind.GATE_PASSED, role=BuildRole.COLLECTOR, detail="1 block resolved")
+    runner = RoleRunner(blueprint, workspace, blocks_root=store, plan=plan, ledger=ledger)
+    runner._restore_workspace_state()
+    assert tuple(runner.state.get("resolved_blocks", ())) == expected

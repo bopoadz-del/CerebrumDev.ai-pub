@@ -48,6 +48,8 @@ def test_code_is_the_stable_token_before_the_colon(reason, expected_code):
         ("docker_unavailable", _FAILURE_SUMMARIES["docker_unavailable"]),
         ("writer_no_output", _FAILURE_SUMMARIES["writer_no_output"]),
         ("packager_failed", _FAILURE_SUMMARIES["packager_failed"]),
+        ("cloner_role_failed", _FAILURE_SUMMARIES["cloner_role_failed"]),
+        ("block_import_offline_failed", _FAILURE_SUMMARIES["block_import_offline_failed"]),
     ],
 )
 def test_mapped_code_gets_its_sentence(code, expected):
