@@ -543,3 +543,27 @@ def test_writer_memory_survives_specialist_scope_rendering(dispatched):
     prompt = render_writer_prompt(bp, run_memory=marker, dispatched_specialists=dispatched)
     assert marker in prompt and "YOUR SCOPE: BACKEND" in prompt
     assert SPECIALISTS_HEAD not in prompt
+
+
+def test_previous_payload_names_only_open_failures(tmp_path):
+    registry = memory.RunMemory(tmp_path, ["cap_a", "cap_b"])
+    records = [
+        {"status": "open", "writer_item": "alpha_fn", "finding_key": "k_alpha"},
+        {"status": "open", "writer_item": "beta_fn", "finding_key": "k_beta"},
+        {"status": "resolved", "writer_item": "gamma_fn", "finding_key": "k_gamma"},
+        {"status": "overturned", "writer_item": "delta_fn", "finding_key": "k_delta"},
+    ]
+    payload = registry.previous_payload(records)
+    assert payload == {
+        "failure_names": ["alpha_fn", "beta_fn"],
+        "failure_keys": ["k_alpha", "k_beta"],
+    }
+
+
+def test_previous_payload_empty_when_nothing_open(tmp_path):
+    registry = memory.RunMemory(tmp_path, ["cap_a"])
+    payload = registry.previous_payload(
+        [{"status": "resolved", "writer_item": "gamma_fn", "finding_key": "k_gamma"}]
+    )
+    assert payload == {"failure_names": [], "failure_keys": []}
+    assert registry.previous_payload([]) == {"failure_names": [], "failure_keys": []}
