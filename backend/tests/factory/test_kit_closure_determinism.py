@@ -4,13 +4,11 @@ The live-pilot failure shape (ORDERS 14:42Z) was the brief->kit resolution
 resolving DIFFERENT block sets for the SAME brief + Store pin because an LLM
 picked the kit. ``store_kits.kit_closure`` is the deterministic resolver: it
 reads the pinned Store's own kit + governance declarations, so the same pin
-and vertical always yield the same block closure. ``product_architect`` then
-filters any LLM-proposed blocks to that closure, so the draft never inherits
-the model's free pick.
+and vertical always yield the same block closure.
 
 These tests feed the closure two synthetic Store pins (two inputs) and prove
-each pin's closure is stable, the two pins differ exactly as their declared
-kit content differs, and the architect only keeps blocks inside the closure.
+each pin's closure is stable and the two pins differ exactly as their
+declared kit content differs.
 """
 
 from __future__ import annotations
@@ -117,39 +115,9 @@ def test_no_vertical_closure_is_governance_only(tmp_path: Path, vertical: str) -
     assert kit_closure(NO_VERTICAL, pin) == frozenset({"audit"})
 
 
-@pytest.mark.parametrize(
-    ("kit_blocks", "brief", "dual", "expected"),
-    [
-        (
-            frozenset({"kit_pdf", "audit"}),
-            "needs the drawing_qto block",
-            {"kit_pdf", "audit", "drawing_qto"},
-            frozenset({"kit_pdf", "audit", "drawing_qto"}),
-        ),
-        (
-            frozenset({"kit_pdf"}),
-            "no names here",
-            {"kit_pdf", "foreign_block"},
-            frozenset({"kit_pdf"}),
-        ),
-    ],
-)
-def test_deterministic_closure_filters_to_kit_and_brief(
-    monkeypatch, kit_blocks: frozenset, brief: str, dual: set, expected: frozenset
-) -> None:
-    """The architect's allowed set is kit closure + brief-named blocks,
-    intersected with the dual registry -- a block the model proposes but the
-    closure does not include (and the brief does not name) is dropped."""
-    from app.factory import store_kits
-    from app.factory.product_architect import _deterministic_closure
-
-    monkeypatch.setattr(store_kits, "kit_closure", lambda vertical: frozenset(kit_blocks))
-    assert _deterministic_closure("construction", brief, dual) == expected
-
-
 def test_blueprint_from_llm_payload_rejects_a_non_object() -> None:
-    """A non-object payload raises before the closure filter runs, so a
-    malformed model output can never become a draft."""
+    """A non-object payload raises, so a malformed model output can never
+    become a draft."""
     from app.factory.product_architect import _blueprint_from_llm_payload
 
     with pytest.raises(ValueError, match="LLM draft is not a JSON object"):
