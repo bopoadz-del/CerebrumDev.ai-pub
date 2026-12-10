@@ -890,11 +890,8 @@ class GraderVerdict:
     #: (``ungraded``, a refusal) are not writer items.
     writer_items: Tuple[str, ...] = ()
     #: Stable identities parallel to ``writer_items``, derived from the grade
-    #: record rather than its changeable evidence. The runner uses these to
-    #: keep a finding open through one passing sample.
+    #: record rather than its changeable evidence.
     writer_keys: Tuple[str, ...] = ()
-    #: Identities within ``writer_keys`` retained pending a second pass.
-    contested_keys: Tuple[str, ...] = ()
     #: Build notes that change no tier (e.g. which writer identity the
     #: independence check used).
     notes: Tuple[str, ...] = ()
@@ -1129,6 +1126,8 @@ def run_grader(
                     "keys": [str(k) for k in handed_keys],
                 },
                 "ungraded": [str(u) for u in ungraded],
+                "not_asked": [str(g) for g in not_asked_gaps],
+                "factory_search_gap_count": len(not_asked_gaps),
             })
         except OSError:
             logger.exception("grader could not write the exchange record")
@@ -1188,6 +1187,7 @@ def run_grader(
 
     # --- Layer 2, under an independent grader identity --------------------
     l2: Mapping[str, Any]
+    not_asked_gaps: List[str] = []
     if ui_not_run:
         ungraded.append(ui_not_run)
     refusal = graded_writer_refusal(writer_run, grader_llm_config())
@@ -1233,10 +1233,21 @@ def run_grader(
                 f"{evaluation.get('compared', 0)} paired answers across "
                 f"{evaluation.get('sampled', 0)} sampled capabilities",
             )
-        # A question the grader was not shown the files for (FG-6), or got
-        # no verdict on, is the Factory's gap, quoted as ungraded -- never
-        # the writer's FAIL.
+        # A question asked and given no verdict, or whose call failed, is
+        # owed by the Factory and quoted as ungraded -- never the writer's
+        # FAIL, but an honest gap in the grade, so it still blocks.
         ungraded.extend(grade_record.unasked(l2))
+        # A question the Factory's own search could not ask (its module's
+        # files were not in view) is the Factory's gap: recorded in the
+        # exchange record with its count and shown -- never an ungraded line,
+        # never a finding, never a block on the build.
+        not_asked_gaps = grade_record.not_asked(l2)
+        if not_asked_gaps:
+            notes += (
+                f"layer 2: {len(not_asked_gaps)} question(s) the Factory's own "
+                "search could not ask, recorded as the Factory's gap and not "
+                "counted against the build",
+            )
 
     # --- the record --------------------------------------------------------
     if functions is not None:

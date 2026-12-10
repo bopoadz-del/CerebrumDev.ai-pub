@@ -37,7 +37,7 @@ import os
 import shutil
 import stat
 import time
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
 from typing import Any, Callable, Dict, FrozenSet, List, Mapping, Optional, Sequence, Tuple
@@ -366,10 +366,6 @@ UNCHANGED_NOTE = (
     " observation, so your last change did not reach what it checks; act on"
     " what it expected, not on its name]"
 )
-CONTESTED_NOTE = (
-    " [CONTESTED: this finding has not passed two consecutive grader rounds;"
-    " keep it open and re-check it]"
-)
 
 
 def failure_key(text: Any, port: Optional[int]) -> str:
@@ -420,8 +416,9 @@ def round_keys(payload: Mapping[str, Any]) -> List[str]:
 
 
 def round_observed_keys(payload: Mapping[str, Any]) -> List[str]:
-    """The findings that actually failed a round, excluding contested rows
-    retained by the stability rule. Legacy rounds have only the former list."""
+    """The findings that actually failed a round, excluding rows a pre-rule
+    record retained through its old stability rule. Legacy rounds have only
+    the former list."""
     keys = payload.get("observed_failure_keys")
     if keys is None:
         return round_keys(payload)
@@ -437,53 +434,6 @@ def grader_writer_keys(verdict: Any) -> Tuple[str, ...]:
         return keys
     port = getattr(verdict, "port", None)
     return tuple(failure_key(item, port) for item in items)
-
-
-def stabilize_grader_verdict(verdict: Any, previous: Optional[Mapping[str, Any]] = None) -> Any:
-    """Keep an earlier finding open until two consecutive rounds pass it.
-
-    A present finding resets its pass streak. An absent finding is retained
-    as contested after its first pass and dropped after its second. Absence
-    on an ERROR or partly ungraded round is not a pass, so it cannot advance
-    a streak. The raw grade record is unchanged; this is the runner's handback
-    decision over the grader's observation.
-    """
-    from app.factory.build.grader import CERTIFIED, ERROR, NOT_CERTIFIED
-
-    current_items = tuple(str(i) for i in getattr(verdict, "writer_items", ()) or ())
-    current_keys = grader_writer_keys(verdict)
-    if not previous:
-        return replace(verdict, writer_keys=current_keys, contested_keys=())
-
-    previous_items = tuple(str(i) for i in previous.get("failure_names") or ())
-    previous_keys = tuple(round_keys(previous))
-    if len(previous_keys) != len(previous_items):
-        previous_keys = previous_items
-    was_contested = {str(k) for k in previous.get("contested_keys") or ()}
-    failing = set(current_keys)
-    can_pass = verdict.tier != ERROR and not getattr(verdict, "ungraded", ())
-
-    items = list(current_items)
-    keys = list(current_keys)
-    contested: List[str] = []
-    retained: List[str] = []
-    for item, key in zip(previous_items, previous_keys):
-        if key in failing or (can_pass and key in was_contested):
-            continue
-        items.append(item)
-        keys.append(key)
-        contested.append(key)
-        retained.append(item)
-    if not retained:
-        return replace(verdict, writer_keys=current_keys, contested_keys=())
-    return replace(
-        verdict,
-        tier=NOT_CERTIFIED if verdict.tier == CERTIFIED else verdict.tier,
-        items=tuple(verdict.items) + tuple(retained),
-        writer_items=tuple(items),
-        writer_keys=tuple(keys),
-        contested_keys=tuple(contested),
-    )
 
 
 def _test_defect_items(defects: Sequence[Dict[str, Any]]) -> list:
@@ -1637,12 +1587,12 @@ class RoleRunner:
 
     def _writer_grader(self) -> Optional[Any]:
         """The GRADER: the writer's tree is graded BEFORE the TESTER judges
-        it. Returns None when the grader is disabled or the stabilized
-        verdict is CERTIFIED (the run proceeds); otherwise returns the
-        GraderVerdict for the loop to end the run on -- the grader verdicts,
-        it never reworks: no decide(), no budget, no work list. A finding
-        leaves the handback only after two consecutive grader rounds pass it.
-        Prior findings and overturned rulings come from the Factory-held run
+        it. Returns None when the grader is disabled or the verdict is
+        CERTIFIED (the run proceeds); otherwise returns the GraderVerdict for
+        the loop to end the run on -- the grader verdicts, it never reworks:
+        no decide(), no budget, no work list. The verdict of a round is the
+        grader's verdict of that round: a finding that passed is gone that
+        round. Prior findings and overturned rulings come from the Factory-held run
         registry; the current run's event history is only a compatibility path
         for verdict doubles that carry no structured grade.
 
@@ -1712,27 +1662,17 @@ class RoleRunner:
             crashed = f"grader crashed: {type(exc).__name__}: {exc}"
             return self._grader_error(crashed, crashed, grader_crash=True)
         can_pass = verdict.tier != ERROR and not verdict.ungraded
-        # The two-consecutive-pass rule is a handback decision over THIS
-        # run's grader rounds. A run's first grade stands on its own: a
-        # resume re-entered the writer seeded with the prior findings, so
-        # records or events left by the run that stopped must not contest
-        # the fresh grade of the new tree.
+        # The verdict of a round is the grader's verdict of that round: a
+        # finding that passed is gone that round; there is no stability rule
+        # over rounds. A run's first grade stands on its own: a resume
+        # re-entered the writer seeded with the prior findings, so records or
+        # events left by the run that stopped must not shadow the fresh grade
+        # of the new tree.
         first_round = self._grader_round_baseline is None
         if first_round:
             self._grader_round_baseline = (
                 len(list(self.ledger.events())) if self.ledger.exists() else 0
             )
-        previous = (
-            {"failure_names": [], "failure_keys": [], "contested_keys": []}
-            if first_round
-            else registry.previous_payload(memory_records)
-        )
-        if not previous["failure_keys"] and verdict.grade is None:
-            grader_events = [
-                e for e in self._this_run_reworks() if (e.payload or {}).get("gate") == GRADER_GATE
-            ]
-            previous = (grader_events[-1].payload or {}) if grader_events else previous
-        verdict = stabilize_grader_verdict(verdict, previous if previous["failure_keys"] else None)
         memory_report: Dict[str, Any] = {
             "records": len(memory_records),
             "injected": injection.held,
@@ -1798,7 +1738,7 @@ class RoleRunner:
     _exam_proofs_refusal: str = ""
     # Ledger event count when this run's first grader round began; None until
     # then. Anything earlier belongs to a run that stopped (e.g. a grader
-    # stop) and is never this run's stabilization baseline.
+    # stop) and is never counted as this run's rounds.
     _grader_round_baseline: Optional[int] = None
 
     @property
@@ -4242,14 +4182,7 @@ class RoleRunner:
                         last_round = (
                             round_observed_keys(grader_events[-1].payload or {}) if grader_events else []
                         )
-                        contested = set(grade_verdict.contested_keys)
-                        handed, unchanged = mark_unchanged(
-                            items, last_round, keys, excluded=tuple(contested)
-                        )
-                        handed = [
-                            item + CONTESTED_NOTE if key in contested else item
-                            for item, key in zip(handed, keys)
-                        ]
+                        handed, unchanged = mark_unchanged(items, last_round, keys)
                         # The ceiling is asked FIRST: when the grader's last
                         # round is also the build's last, the build has no fix
                         # round left, and the stop must say so (rounds_spent,
@@ -4287,7 +4220,7 @@ class RoleRunner:
                                 {
                                     i
                                     for i, k in zip(items, keys)
-                                    if k in previous and k not in contested
+                                    if k in previous
                                 }
                             )
                             stop_reason = (
@@ -4351,16 +4284,8 @@ class RoleRunner:
                                 "work_list": list(handed),
                                 "failure_names": list(items),
                                 "failure_keys": list(keys),
-                                "observed_failure_names": [
-                                    item for item, key in zip(items, keys) if key not in contested
-                                ],
-                                "observed_failure_keys": [
-                                    key for key in keys if key not in contested
-                                ],
-                                "contested_keys": sorted(contested),
-                                "contested_findings": [
-                                    item for item, key in zip(items, keys) if key in contested
-                                ],
+                                "observed_failure_names": list(items),
+                                "observed_failure_keys": list(keys),
                                 "round": rounds + 1,
                                 "round_build": build_rounds + 1,
                                 "grader_tier": NOT_CERTIFIED,

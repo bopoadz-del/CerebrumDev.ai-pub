@@ -254,7 +254,6 @@ def extract_findings(
             "writer_item": item,
             "pointer": pointer,
             "source": {"build_id": build_id, "grade_file": grade_file, "finding_index": index},
-            "pass_streak": 0,
             "last_head": "",
             "history": [],
         })
@@ -468,7 +467,6 @@ class RunMemory:
         return {
             "failure_names": [str(r.get("writer_item") or "") for r in active],
             "failure_keys": [str(r["finding_key"]) for r in active],
-            "contested_keys": [str(r["finding_key"]) for r in active if r.get("pass_streak") == 1],
         }
 
     def overturned_keys(self, records: Sequence[Mapping[str, Any]]) -> frozenset[str]:
@@ -507,7 +505,6 @@ class RunMemory:
             if old.get("status") == "fixed":
                 reopened += 1
             old["status"] = "open"
-            old["pass_streak"] = 0
             old["finding"] = new["finding"]
             old["writer_item"] = new["writer_item"]
             old["pointer"] = new["pointer"]
@@ -522,12 +519,10 @@ class RunMemory:
                 continue
             if not can_pass or record.get("last_head") == head:
                 continue
-            streak = int(record.get("pass_streak") or 0) + 1
-            record["pass_streak"] = streak
+            # A finding the current grade does not raise has passed: it is
+            # fixed this round. One observed pass closes it -- there is no
+            # two-round stability rule.
             record["last_head"] = head
-            if streak < 2:
-                record.setdefault("history", []).append({"status": "passed_once", "build_id": build_id, "grade_file": grade_file, "head": head})
-                continue
             record["status"] = "fixed"
             active = record.get("pointer") or {}
             try:
@@ -536,7 +531,6 @@ class RunMemory:
                 )
             except MemoryWriteRefused:
                 record["status"] = "open"
-                record["pass_streak"] = 1
                 continue
             record["fix"] = {"build_id": build_id, "pr": str(pr or ""), "pointer": fix_pointer, "grade_file": grade_file}
             record.setdefault("history", []).append({"status": "fixed", "build_id": build_id, "grade_file": grade_file, "head": head})
@@ -553,7 +547,6 @@ class RunMemory:
             raise MemoryWriteRefused("an overturned finding must name exactly one recorded finding")
         record = matches[0]
         record["status"] = "overturned"
-        record["pass_streak"] = 0
         record["ruling"] = {"id": str(ruling_id).strip(), "build_id": str(build_id)}
         record.setdefault("history", []).append({"status": "overturned", "ruling_id": str(ruling_id).strip(), "build_id": str(build_id)})
         self._write(records)

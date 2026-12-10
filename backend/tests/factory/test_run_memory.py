@@ -84,47 +84,40 @@ def test_record_grade_stores_verbatim_fields_without_probe_and_reopens_with_rese
     assert stored["finding"]["capability_id"] == cid
     assert stored["finding"]["detail"] == "observed failure"
     assert "probe" not in stored["finding"]
-    assert stored["status"] == "open" and stored["pass_streak"] == 0
+    assert stored["status"] == "open"
     assert stored["pointer"]["line_start"] == 1 and stored["pointer"]["line_end"] == 2
     first = registry.inject(registry.read(), capability_ids=[cid])
     assert first.held == 1 and "return {'value': 1}" in first.text
 
+    # One observed pass closes the finding: there is no two-round rule.
     _write_product(tmp_path, bp, marker="return {'value': 2}")
-    registry.record_grade(_grade(bp), build_id="build-b", can_pass=True)
+    closed = registry.record_grade(_grade(bp), build_id="build-b", can_pass=True, pr="pr-b")
     once = registry.read()[0]
-    assert once["status"] == "open" and once["pass_streak"] == 1
-    assert registry.previous_payload(registry.read())["contested_keys"] == [once["finding_key"]]
-
-    _write_product(tmp_path, bp, marker="return {'value': 3}")
-    closed = registry.record_grade(_grade(bp), build_id="build-c", can_pass=True, pr="pr-c")
-    fixed = registry.read()[0]
-    assert closed.closed == 1 and fixed["status"] == "fixed"
-    assert fixed["fix"]["pr"] == "pr-c"
-    assert "return {'value': 3}" in registry.inject(registry.read(), capability_ids=[cid]).text
+    assert closed.closed == 1 and once["status"] == "fixed"
+    assert once["fix"]["pr"] == "pr-b"
+    assert "return {'value': 2}" in registry.inject(registry.read(), capability_ids=[cid]).text
 
     _write_product(tmp_path, bp, marker="return {'value': 4}")
     reopened = registry.record_grade(_grade(bp, failing=(cid,)), build_id="build-d", can_pass=True)
     current = registry.read()[0]
     assert reopened.reopened == 1
-    assert current["status"] == "open" and current["pass_streak"] == 0
+    assert current["status"] == "open"
     assert [h["status"] for h in current["history"]][-1] == "reopened"
 
 
 @pytest.mark.parametrize("bp", BPS)
-def test_repeated_grade_at_one_head_is_not_a_second_pass(bp, tmp_path):
+def test_a_grade_that_cannot_pass_does_not_close_anything(bp, tmp_path):
     cid = str(bp["capabilities"][0]["id"])
     _write_product(tmp_path, bp)
     registry = _registry(tmp_path, bp)
     registry.record_grade(_grade(bp, failing=(cid,)), build_id="build-a", can_pass=True)
-    registry.record_grade(_grade(bp), build_id="build-b", can_pass=True)
-    registry.record_grade(_grade(bp), build_id="build-c", can_pass=True)
+    registry.record_grade(_grade(bp), build_id="build-b", can_pass=False)
     record = registry.read()[0]
-    assert record["status"] == "open" and record["pass_streak"] == 0
+    assert record["status"] == "open"
     _write_product(tmp_path, bp, marker="return {'value': 'changed'}")
-    registry.record_grade(_grade(bp), build_id="build-d", can_pass=True)
-    registry.record_grade(_grade(bp), build_id="build-e", can_pass=True)
+    update = registry.record_grade(_grade(bp), build_id="build-d", can_pass=True)
     record = registry.read()[0]
-    assert record["status"] == "open" and record["pass_streak"] == 1
+    assert update.closed == 1 and record["status"] == "fixed"
 
 
 @pytest.mark.parametrize("bp", BPS)
@@ -550,3 +543,45 @@ def test_writer_memory_survives_specialist_scope_rendering(dispatched):
     prompt = render_writer_prompt(bp, run_memory=marker, dispatched_specialists=dispatched)
     assert marker in prompt and "YOUR SCOPE: BACKEND" in prompt
     assert SPECIALISTS_HEAD not in prompt
+
+
+@pytest.mark.parametrize(
+    ("records", "names", "keys"),
+    [
+        (
+            [
+                {"status": "open", "writer_item": "alpha_fn", "finding_key": "k_alpha"},
+                {"status": "open", "writer_item": "beta_fn", "finding_key": "k_beta"},
+                {"status": "resolved", "writer_item": "gamma_fn", "finding_key": "k_gamma"},
+                {"status": "overturned", "writer_item": "delta_fn", "finding_key": "k_delta"},
+            ],
+            ["alpha_fn", "beta_fn"],
+            ["k_alpha", "k_beta"],
+        ),
+        (
+            [
+                {"status": "open", "writer_item": "only_fn", "finding_key": "k_only"},
+                {"status": "fixed", "writer_item": "done_fn", "finding_key": "k_done"},
+            ],
+            ["only_fn"],
+            ["k_only"],
+        ),
+    ],
+)
+def test_previous_payload_names_only_open_failures(tmp_path, records, names, keys):
+    registry = memory.RunMemory(tmp_path, ["cap_a", "cap_b"])
+    payload = registry.previous_payload(records)
+    assert payload == {"failure_names": names, "failure_keys": keys}
+
+
+@pytest.mark.parametrize(
+    "records",
+    [
+        [{"status": "resolved", "writer_item": "gamma_fn", "finding_key": "k_gamma"}],
+        [{"status": "overturned", "writer_item": "delta_fn", "finding_key": "k_delta"}],
+    ],
+)
+def test_previous_payload_empty_when_nothing_open(tmp_path, records):
+    registry = memory.RunMemory(tmp_path, ["cap_a"])
+    assert registry.previous_payload(records) == {"failure_names": [], "failure_keys": []}
+    assert registry.previous_payload([]) == {"failure_names": [], "failure_keys": []}
