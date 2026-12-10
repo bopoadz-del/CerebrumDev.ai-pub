@@ -694,7 +694,8 @@ def _code_only(text: str) -> str:
 
 
 def _rewrite_runtime_imports(text: str) -> str:
-    return re.sub(r"\bapp\.([A-Za-z_]\w*)", r"vendor.cerebrum.\1", text)
+    text = re.sub(r"\bapp\.blocks\b", "vendor.cerebrum.blocks", text)
+    return re.sub(r"\bapp\.core\b", "vendor.cerebrum.core", text)
 
 
 def _rewrite_shim_constructors(text: str) -> str:
@@ -1261,15 +1262,14 @@ def _vendor_runtime_slice(
 ) -> List[str]:
     """Vendor the Store runtime the given blocks stand on.
 
-    The Store's own ``app`` package comes whole into ``vendor/cerebrum``
-    (code and data files, with the one ``app.*`` -> ``vendor.cerebrum.*``
-    import rewrite), except ``app/blocks``, which is vendored per selected
-    block below behind the rendered vendored registry. Returns the
-    workspace-relative paths written, for the lockfile.
+    Copies the resolved ``app.core`` slice and the given blocks' own
+    ``app/blocks`` modules behind the rendered vendored registry, without
+    the rest of the Store's ``app`` package. Returns the workspace-relative
+    paths written, for the lockfile.
     """
     blocks_root = Path(ctx.blocks_root)
     defs = _store_block_defs(blocks_root)
-    block_mods, _ = _closure_over_runtime(blocks_root, runtime_block_ids, defs)
+    block_mods, core_mods = _closure_over_runtime(blocks_root, runtime_block_ids, defs)
 
     written: List[str] = []
     # Every vendored file's final text, keyed by workspace path. The
@@ -1293,23 +1293,30 @@ def _vendor_runtime_slice(
         base / "__init__.py",
         '"""Cerebrum Store runtime, vendored at build time (see blocks.lock.json)."""\n',
     )
-    app_src_dir = blocks_root / "app"
-    for src in sorted(app_src_dir.rglob("*")):
-        rel = src.relative_to(app_src_dir)
-        if not src.is_file() or "__pycache__" in rel.parts or rel.parts[0] == "blocks":
+    _write(
+        base / "core" / "__init__.py",
+        '"""Vendored slice of the Store\'s app.core. Deliberately minimal."""\n',
+    )
+    core_src_dir = blocks_root / "app" / "core"
+    for name in sorted(core_mods):
+        # Packages as well as flat modules -- see _closure_over_runtime. A
+        # package copied as "<name>.py" would ship an empty file and turn a
+        # resolved slice back into a ModuleNotFoundError on the customer's box.
+        pkg_dir = core_src_dir / name
+        if (pkg_dir / "__init__.py").is_file():
+            for py in sorted(pkg_dir.rglob("*.py")):
+                if "__pycache__" in py.parts:
+                    continue
+                source = py.read_text(encoding="utf-8", errors="replace")
+                _write(
+                    base / "core" / name / py.relative_to(pkg_dir),
+                    _rewrite_runtime_imports(source),
+                )
             continue
-        dest = base / rel
-        if src.suffix != ".py":
-            ctx.workspace.copy_file(src, dest)
-            written.append(dest.as_posix())
-            continue
-        _write(
-            dest,
-            _prepare_cloned_python(
-                _rewrite_runtime_imports(src.read_text(encoding="utf-8", errors="replace")),
-                label=dest.as_posix(),
-            ),
+        source = (core_src_dir / f"{name}.py").read_text(
+            encoding="utf-8", errors="replace"
         )
+        _write(base / "core" / f"{name}.py", _rewrite_runtime_imports(source))
 
     shim_texts: Dict[str, str] = {}
     for bid in runtime_block_ids:
