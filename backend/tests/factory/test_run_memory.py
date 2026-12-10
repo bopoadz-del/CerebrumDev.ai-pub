@@ -545,25 +545,43 @@ def test_writer_memory_survives_specialist_scope_rendering(dispatched):
     assert SPECIALISTS_HEAD not in prompt
 
 
-def test_previous_payload_names_only_open_failures(tmp_path):
+@pytest.mark.parametrize(
+    ("records", "names", "keys"),
+    [
+        (
+            [
+                {"status": "open", "writer_item": "alpha_fn", "finding_key": "k_alpha"},
+                {"status": "open", "writer_item": "beta_fn", "finding_key": "k_beta"},
+                {"status": "resolved", "writer_item": "gamma_fn", "finding_key": "k_gamma"},
+                {"status": "overturned", "writer_item": "delta_fn", "finding_key": "k_delta"},
+            ],
+            ["alpha_fn", "beta_fn"],
+            ["k_alpha", "k_beta"],
+        ),
+        (
+            [
+                {"status": "open", "writer_item": "only_fn", "finding_key": "k_only"},
+                {"status": "fixed", "writer_item": "done_fn", "finding_key": "k_done"},
+            ],
+            ["only_fn"],
+            ["k_only"],
+        ),
+    ],
+)
+def test_previous_payload_names_only_open_failures(tmp_path, records, names, keys):
     registry = memory.RunMemory(tmp_path, ["cap_a", "cap_b"])
-    records = [
-        {"status": "open", "writer_item": "alpha_fn", "finding_key": "k_alpha"},
-        {"status": "open", "writer_item": "beta_fn", "finding_key": "k_beta"},
-        {"status": "resolved", "writer_item": "gamma_fn", "finding_key": "k_gamma"},
-        {"status": "overturned", "writer_item": "delta_fn", "finding_key": "k_delta"},
-    ]
     payload = registry.previous_payload(records)
-    assert payload == {
-        "failure_names": ["alpha_fn", "beta_fn"],
-        "failure_keys": ["k_alpha", "k_beta"],
-    }
+    assert payload == {"failure_names": names, "failure_keys": keys}
 
 
-def test_previous_payload_empty_when_nothing_open(tmp_path):
+@pytest.mark.parametrize(
+    "records",
+    [
+        [{"status": "resolved", "writer_item": "gamma_fn", "finding_key": "k_gamma"}],
+        [{"status": "overturned", "writer_item": "delta_fn", "finding_key": "k_delta"}],
+    ],
+)
+def test_previous_payload_empty_when_nothing_open(tmp_path, records):
     registry = memory.RunMemory(tmp_path, ["cap_a"])
-    payload = registry.previous_payload(
-        [{"status": "resolved", "writer_item": "gamma_fn", "finding_key": "k_gamma"}]
-    )
-    assert payload == {"failure_names": [], "failure_keys": []}
+    assert registry.previous_payload(records) == {"failure_names": [], "failure_keys": []}
     assert registry.previous_payload([]) == {"failure_names": [], "failure_keys": []}
