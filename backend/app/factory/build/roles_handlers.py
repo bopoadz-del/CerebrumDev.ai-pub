@@ -92,8 +92,6 @@ from app.factory.build.roles_constants import (
     _PY_DEFAULTS,
     _REGISTRY_API_NAMES,
     _SAMPLE_VALUES,
-    _STORE_FOREIGN_LAZY_RE,
-    _STORE_FOREIGN_TOP_RE,
     _STORE_RUNTIME_RE,
 )
 from app.factory.build.roles_models import RoleContext, RoleError, RoleResult
@@ -695,12 +693,8 @@ def _code_only(text: str) -> str:
         return text
 
 
-def _rewrite_runtime_imports(text: str, sibling_pkgs: Iterable[str] = ()) -> str:
-    text = re.sub(r"\bapp\.blocks\b", "vendor.cerebrum.blocks", text)
-    text = re.sub(r"\bapp\.core\b", "vendor.cerebrum.core", text)
-    for pkg in sorted(set(sibling_pkgs)):
-        text = re.sub(rf"\bapp\.{re.escape(pkg)}\b", f"vendor.cerebrum.{pkg}", text)
-    return text
+def _rewrite_runtime_imports(text: str) -> str:
+    return re.sub(r"\bapp\.([A-Za-z_]\w*)", r"vendor.cerebrum.\1", text)
 
 
 def _rewrite_shim_constructors(text: str) -> str:
@@ -1006,96 +1000,8 @@ def _resolve_shadowed_wrapper(blocks_dir: Path, mod: str) -> Optional[Path]:
     return wrapper
 
 
-def _module_level_app_imports(text: str, current_pkg: str = "") -> List[Tuple[str, bool]]:
-    """Unconditional module-level ``app.*`` imports as ``(dotted, is_module)``.
-
-    ``from app.pkg import Symbol`` names an attribute of ``app/pkg`` (or a
-    submodule), whereas ``from app.pkg.mod import Symbol`` requires the module
-    ``app/pkg/mod`` itself to exist.
-    """
-    tree = _parsed(text)
-    if tree is None:
-        return []
-    found: List[Tuple[str, bool]] = []
-    root_name = _STORE_CORE_PKG[0]
-    for node in tree.body:
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                if alias.name.split(".")[0] == root_name:
-                    found.append((alias.name, True))
-        elif isinstance(node, ast.ImportFrom):
-            parts = node.module.split(".") if node.module else []
-            if node.level == 0 and parts and parts[0] == root_name:
-                found.append((node.module, True))
-                found.extend((f"{node.module}.{alias.name}", False) for alias in node.names)
-            elif node.level == 1 and current_pkg.split(".")[0] == root_name:
-                base = current_pkg.split(".")
-                if node.module:
-                    base += node.module.split(".")
-                dotted = ".".join(base)
-                found.append((dotted, True))
-                found.extend((f"{dotted}.{alias.name}", False) for alias in node.names)
-    return found
-
-
-def _collect_sibling_closure(
-    blocks_root: Path,
-    seeds: Iterable[Tuple[str, bool]],
-    sibling_files: Optional[Dict[str, Path]] = None,
-) -> set:
-    """Resolve non-``blocks``/``core`` module-level ``app.*`` imports transitively.
-
-    Records workspace-relative paths (under ``app/``) into ``sibling_files``
-    when given, and returns the top-level ``app`` subpackages/modules carried.
-    A hard module-level import with no source in the Store checkout fails closed.
-    """
-    app_root = blocks_root / "app"
-    todo: List[Tuple[str, bool]] = list(dict.fromkeys(seeds))
-    seen: set = set()
-    pkgs: set = set()
-    while todo:
-        dotted, is_module = todo.pop()
-        if dotted in seen:
-            continue
-        seen.add(dotted)
-        parts = dotted.split(".")
-        if len(parts) < 2 or parts[0] != "app" or parts[1] in ("blocks", "core"):
-            continue
-        target = app_root.joinpath(*parts[1:])
-        module_file = target.with_suffix(".py")
-        pkg_init = target / "__init__.py"
-        if module_file.is_file():
-            files = [module_file]
-        elif pkg_init.is_file():
-            files = sorted(
-                py for py in target.rglob("*.py") if "__pycache__" not in py.parts
-            )
-        else:
-            if not is_module and len(parts) > 2:
-                todo.append((".".join(parts[:-1]), True))
-                continue
-            raise RoleError(
-                f"runtime slice needs {dotted} ({module_file.as_posix()} or "
-                f"{pkg_init.as_posix()}) which does not exist in the Store checkout"
-            )
-        pkgs.add(parts[1])
-        for py in files:
-            if sibling_files is not None:
-                sibling_files[py.relative_to(app_root).as_posix()] = py
-            pkg_name = ".".join(py.relative_to(app_root).with_suffix("").parts[:-1])
-            text = py.read_text(encoding="utf-8", errors="replace")
-            for imported in _module_level_app_imports(text, current_pkg=pkg_name):
-                if imported[0] not in seen:
-                    todo.append(imported)
-    return pkgs
-
-
 def _closure_over_runtime(
-    blocks_root: Path,
-    block_ids: Sequence[str],
-    defs: Dict[str, tuple],
-    sibling_files: Optional[Dict[str, Path]] = None,
-    sibling_pkgs: Optional[set] = None,
+    blocks_root: Path, block_ids: Sequence[str], defs: Dict[str, tuple]
 ) -> tuple:
     """(block modules, core modules) the vendored blocks transitively need.
 
@@ -1132,7 +1038,6 @@ def _closure_over_runtime(
     core_mods: Dict[str, None] = {}
     hard_blocks: set = set()
     hard_cores: set = set()
-    sibling_seeds: List[str] = []
     todo: List[str] = []
 
     for bid in block_ids:
@@ -1202,9 +1107,6 @@ def _closure_over_runtime(
             )
         block_mods[mod] = None
         for raw_text in sources:
-            sibling_seeds.extend(
-                _module_level_app_imports(raw_text, current_pkg="app.blocks")
-            )
             # Reached by real code == HARD; named only in a comment or string
             # literal == SOFT. See the docstring for why both are followed and
             # only the first is fatal when absent.
@@ -1277,9 +1179,6 @@ def _closure_over_runtime(
             )
         seen_core[name] = None
         for raw_text in sources:
-            sibling_seeds.extend(
-                _module_level_app_imports(raw_text, current_pkg="app.core")
-            )
             code_refs, prose_refs = _dotted_mentions(raw_text)
             hard_cores.update(_submodules(code_refs, _STORE_CORE_PKG))
             core_todo.extend(
@@ -1294,31 +1193,7 @@ def _closure_over_runtime(
                 hard_cores.update(relative)  # a real import statement
                 core_todo.extend(relative)
 
-    found_pkgs = _collect_sibling_closure(blocks_root, sibling_seeds, sibling_files)
-    if sibling_pkgs is not None:
-        sibling_pkgs.update(found_pkgs)
     return tuple(block_mods), tuple(seen_core)
-
-
-def _check_foreign_app_imports(rel: str, text: str) -> List[str]:
-    """Fail on a module-level foreign ``app`` import; return the lazy ones.
-
-    A top-level import executes when the block loads, so the block cannot
-    import offline at all -- the clone must fail with the module named. An
-    indented one only breaks the single feature that runs it; it is returned
-    so the lockfile records the limitation instead of shipping a surprise.
-    """
-    leftover = _STORE_FOREIGN_TOP_RE.search(text)
-    if leftover:
-        raise RoleError(
-            f"{rel} imports the Store's app package outside blocks/core at "
-            f"module level ({leftover.group(0).strip()!r}); the factory "
-            "cannot vendor that"
-        )
-    return [
-        f"{rel}: {module}"
-        for module in _STORE_FOREIGN_LAZY_RE.findall(text)
-    ]
 
 
 def _render_vendored_registry(entries: Dict[str, tuple]) -> str:
@@ -1383,41 +1258,33 @@ def __getattr__(name):
 
 def _vendor_runtime_slice(
     ctx: RoleContext, runtime_block_ids: Sequence[str]
-) -> tuple:
+) -> List[str]:
     """Vendor the Store runtime the given blocks stand on.
 
-    Returns ``(files, lazy_foreign_imports)`` -- the workspace-relative paths
-    written and any function-local imports of unvendorable Store packages,
-    both for the lockfile.
+    The Store's own ``app`` package comes whole into ``vendor/cerebrum``
+    (code and data files, with the one ``app.*`` -> ``vendor.cerebrum.*``
+    import rewrite), except ``app/blocks``, which is vendored per selected
+    block below behind the rendered vendored registry. Returns the
+    workspace-relative paths written, for the lockfile.
     """
     blocks_root = Path(ctx.blocks_root)
     defs = _store_block_defs(blocks_root)
-    sibling_files: Dict[str, Path] = {}
-    sibling_pkgs: set = set()
-    block_mods, core_mods = _closure_over_runtime(
-        blocks_root,
-        runtime_block_ids,
-        defs,
-        sibling_files=sibling_files,
-        sibling_pkgs=sibling_pkgs,
-    )
+    block_mods, _ = _closure_over_runtime(blocks_root, runtime_block_ids, defs)
 
     written: List[str] = []
-    lazy_foreign: List[str] = []
     # Every vendored file's final text, keyed by workspace path. The
     # dependency obligation is read off THIS -- the bytes that ship -- not
     # off the Store checkout, which the rewrites have already diverged from.
     shipped: Dict[str, str] = {}
 
     def _write(rel: Path, text: str) -> None:
-        lazy_foreign.extend(_check_foreign_app_imports(rel.as_posix(), text))
         ctx.workspace.write_text(rel, text)
         written.append(rel.as_posix())
         shipped[rel.as_posix()] = text
 
     def _emit_store_module(mod: str, source: str) -> str:
         return _prepare_cloned_python(
-            emit_runtime_module(mod, _rewrite_runtime_imports(source, sibling_pkgs)),
+            _rewrite_runtime_imports(emit_runtime_module(mod, source)),
             label=f"vendor/cerebrum/blocks/{mod.rsplit('.', 1)[-1]}.py",
         )
 
@@ -1426,38 +1293,21 @@ def _vendor_runtime_slice(
         base / "__init__.py",
         '"""Cerebrum Store runtime, vendored at build time (see blocks.lock.json)."""\n',
     )
-    _write(
-        base / "core" / "__init__.py",
-        '"""Vendored slice of the Store\'s app.core. Deliberately minimal."""\n',
-    )
-    core_src_dir = blocks_root / "app" / "core"
-    for name in sorted(core_mods):
-        # Packages as well as flat modules -- see _closure_over_runtime. A
-        # package copied as "<name>.py" would ship an empty file and turn a
-        # resolved slice back into a ModuleNotFoundError on the customer's box.
-        pkg_dir = core_src_dir / name
-        if (pkg_dir / "__init__.py").is_file():
-            for py in sorted(pkg_dir.rglob("*.py")):
-                if "__pycache__" in py.parts:
-                    continue
-                source = py.read_text(encoding="utf-8", errors="replace")
-                _write(
-                    base / "core" / name / py.relative_to(pkg_dir),
-                    _rewrite_runtime_imports(source, sibling_pkgs),
-                )
+    app_src_dir = blocks_root / "app"
+    for src in sorted(app_src_dir.rglob("*")):
+        rel = src.relative_to(app_src_dir)
+        if not src.is_file() or "__pycache__" in rel.parts or rel.parts[0] == "blocks":
             continue
-        source = (core_src_dir / f"{name}.py").read_text(
-            encoding="utf-8", errors="replace"
-        )
-        _write(base / "core" / f"{name}.py", _rewrite_runtime_imports(source, sibling_pkgs))
-
-    for rel, py in sorted(sibling_files.items()):
-        source = py.read_text(encoding="utf-8", errors="replace")
+        dest = base / rel
+        if src.suffix != ".py":
+            ctx.workspace.copy_file(src, dest)
+            written.append(dest.as_posix())
+            continue
         _write(
-            base / Path(rel),
+            dest,
             _prepare_cloned_python(
-                _rewrite_runtime_imports(source, sibling_pkgs),
-                label=(base / Path(rel)).as_posix(),
+                _rewrite_runtime_imports(src.read_text(encoding="utf-8", errors="replace")),
+                label=dest.as_posix(),
             ),
         )
 
@@ -1550,11 +1400,10 @@ def _vendor_runtime_slice(
             rel = shim_dir / py.relative_to(ctx.workspace.workspace / shim_dir)
             text = _prepare_cloned_python(
                 _rewrite_runtime_imports(
-                    py.read_text(encoding="utf-8", errors="replace"), sibling_pkgs
+                    py.read_text(encoding="utf-8", errors="replace")
                 ),
                 label=rel.as_posix(),
             )
-            lazy_foreign.extend(_check_foreign_app_imports(rel.as_posix(), text))
             ctx.workspace.write_text(rel, text)
             shipped[rel.as_posix()] = text
 
@@ -1564,7 +1413,7 @@ def _vendor_runtime_slice(
     # as a dead feature in the customer's platform rather than a build error.
     ctx.state["vendored_dependencies"] = dependency_obligations(shipped)
 
-    return written, sorted(set(lazy_foreign))
+    return written
 
 
 def _runtime_pin(blocks_root: Path) -> str:
@@ -1806,7 +1655,7 @@ def run_cloner(ctx: RoleContext) -> RoleResult:
 
     if runtime_blocks:
         try:
-            runtime_files, lazy_foreign = _vendor_runtime_slice(ctx, runtime_blocks)
+            runtime_files = _vendor_runtime_slice(ctx, runtime_blocks)
         except BlockObligationError as exc:
             # Fail-closed is unchanged: an unknown import still refuses the
             # build. Convert to RoleError so RoleRunner records RUN_FAILED
@@ -1820,10 +1669,6 @@ def run_cloner(ctx: RoleContext) -> RoleResult:
             "path": "vendor/cerebrum",
             "for_blocks": sorted(runtime_blocks),
             "files": sorted(runtime_files),
-            # Function-local imports of Store packages the factory cannot
-            # vendor. Each breaks only the feature that runs it; listed so
-            # the limitation ships in the artifact instead of as a surprise.
-            "lazy_foreign_imports": lazy_foreign,
         }
 
     ctx.workspace.write_text(

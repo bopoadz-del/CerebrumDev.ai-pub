@@ -14,19 +14,6 @@ from app.factory.build.deploy_time_settings import (
 
 #: Any reference to the Store's runtime packages, in code or import strings.
 _STORE_RUNTIME_RE = re.compile(r"\bapp\.(blocks|core)\b")
-#: A module-level reference to the Store's ``app`` package that is NOT
-#: blocks/core -- it executes at import time, so the block cannot load
-#: offline at all. Column 0 on purpose: an indented (function-local) import
-#: only breaks the one feature that runs it, and is recorded instead.
-_STORE_FOREIGN_TOP_RE = re.compile(
-    r"^(?:from\s+app(?:\.(?!blocks\b|core\b)[\w.]+)?\s+import|import\s+app\b)",
-    re.MULTILINE,
-)
-#: The same reference inside a function body (indented).
-_STORE_FOREIGN_LAZY_RE = re.compile(
-    r"^\s+from\s+(app(?:\.(?!blocks\b|core\b)[\w.]+)?)\s+import",
-    re.MULTILINE,
-)
 #: Names importable from ``app.blocks`` that are registry API, not block
 #: classes. The generated registry provides them (or core does).
 _REGISTRY_API_NAMES = frozenset(
