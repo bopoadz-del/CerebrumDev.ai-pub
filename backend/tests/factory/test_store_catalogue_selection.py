@@ -446,45 +446,41 @@ def test_a_keyed_form_pick_is_checked_on_the_public_path(fake_store, cap, want) 
     assert _bound(_draft(cap))["hook_in"] == want
 
 
-# --- a kit block on a capability that carries its id: the same fact check -------
+# --- a block of the vertical's kit the model did not pick is not bound ----------
 
 
 @pytest.mark.parametrize(
-    "bid, inputs, outputs",
-    [("slate", ["no_such_field"], ["output"]), ("quill_roster", None, None)],
+    "kit, cap",
+    [
+        (
+            frozenset({"slate", "quill_roster"}),
+            {"id": "glider_balances", "description": "d", "block_ids": ["ledger_glider"], "inputs": ["period"], "outputs": ["holdback_total"]},
+        ),
+        (frozenset({"ledger_glider"}), {"id": "notes", "description": "d", "block_ids": []}),
+    ],
 )
-def test_a_kit_block_is_not_rebound_onto_an_uncovered_capability_of_its_id(
-    fake_store, monkeypatch, bid, inputs, outputs
-) -> None:
-    cap = {"id": bid, "description": "d", "block_ids": [bid], "inputs": inputs, "outputs": outputs}
-    bound = _bound(_draft(cap, closure=frozenset({bid}), monkeypatch=monkeypatch))
-    # The same uncovered pick under any other id gives the same result.
-    assert bound[bid] == ([], "GENERATE")
-    assert bound[f"{bid}_2"] == ([bid], "REUSE")
-    other = _bound(_draft({**cap, "id": "elsewhere"}, closure=frozenset({bid}), monkeypatch=monkeypatch))
-    assert other["elsewhere"] == ([], "GENERATE") and other[bid] == ([bid], "REUSE")
+def test_a_kit_block_the_model_did_not_pick_adds_no_capability(fake_store, monkeypatch, kit, cap) -> None:
+    bound = _bound(_draft(cap, closure=kit, monkeypatch=monkeypatch))
+    # The draft is the model's own list: one capability, its own kept picks.
+    assert list(bound) == [cap["id"]]
+    assert not set(bound[cap["id"]][0]) & set(kit)
 
 
 @pytest.mark.parametrize(
     "bid, inputs, outputs",
     [("slate", ["script"], ["output"]), ("quill_roster", ["action"], None)],
 )
-def test_a_kit_block_binds_onto_a_covered_capability_of_its_id(
+def test_a_capability_named_after_a_kit_block_stays_as_the_model_drafted_it(
     fake_store, monkeypatch, bid, inputs, outputs
 ) -> None:
-    # The model named the capability after the block but picked nothing: the
-    # closure binds it there only because the declared contract covers it.
+    # The model named the capability after the block and picked nothing. The
+    # block's contract covers the capability, and it is still not bound.
     cap = {"id": bid, "description": "d", "block_ids": [], "inputs": inputs, "outputs": outputs}
     bound = _bound(_draft(cap, closure=frozenset({bid}), monkeypatch=monkeypatch))
-    assert bound == {bid: ([bid], "REUSE")}
-
-
-@pytest.mark.parametrize(
-    "base, taken, want",
-    [("slate", set(), "slate"), ("slate", {"slate"}, "slate_2"), ("slate", {"slate", "slate_2"}, "slate_3")],
-)
-def test_free_id_is_the_first_id_no_capability_holds(base, taken, want) -> None:
-    assert product_architect._free_id(base, set(taken)) == want
+    assert bound == {bid: ([], "GENERATE")}
+    # The same capability with the block picked is kept: the pick decides.
+    picked = _bound(_draft({**cap, "block_ids": [bid]}, closure=frozenset({bid}), monkeypatch=monkeypatch))
+    assert picked == {bid: ([bid], "REUSE")}
 
 
 # --- the entry's text and names are trimmed as the manifest is read -------------

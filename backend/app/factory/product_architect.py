@@ -456,29 +456,6 @@ def _snake_slug(text: str, default: str = "product") -> str:
     return slug or default
 
 
-def _deterministic_closure(
-    vertical: str, brief: str, dual_ids: Any
-) -> frozenset:
-    """The block closure a draft may vendor for one vertical + brief.
-
-    The model can propose blocks; this is the set it is ALLOWED to keep. It
-    is a pure function of the pinned Store + typed vertical + brief: the
-    vertical's serving kit blocks, every block the Store declares governance,
-    and any dual-registered block the brief names by id. No Store reachable ->
-    only the brief-named blocks survive, so the model never invents domain
-    depth when the pin cannot say what it holds.
-    """
-    from app.factory.store_kits import kit_closure
-
-    dual = set(dual_ids or ())
-    allowed = set(kit_closure(vertical))
-    text = (brief or "").lower()
-    for bid in dual:
-        if bid in text or bid.replace("_", " ") in text:
-            allowed.add(bid)
-    return frozenset(allowed & dual)
-
-
 def _sanitize_requirements(value: Any) -> List[str]:
     """Keep only the customer's real clause-level asks, bounded.
 
@@ -508,15 +485,6 @@ def raw_picks(item: Dict[str, Any]) -> List[str]:
     return [b for b in picks if isinstance(b, str)] if isinstance(picks, list) else []
 
 
-def _free_id(base: str, taken: set) -> str:
-    """``base`` when no capability holds it, else the first ``base_N`` (N>=2) free."""
-    cand, n = base, 1
-    while cand in taken:
-        n += 1
-        cand = f"{base}_{n}"
-    return cand
-
-
 def _blueprint_from_llm_payload(
     data: Dict[str, Any],
     brief: str,
@@ -535,7 +503,6 @@ def _blueprint_from_llm_payload(
     from app.factory.store_kits import chosen_vertical
 
     vertical = chosen_vertical(vertical_hint)
-    allowed = _deterministic_closure(vertical, brief, dual)
     from app.factory.store_catalog import contract_covers
     from app.factory.store_kits import block_manifests
 
@@ -550,9 +517,6 @@ def _blueprint_from_llm_payload(
         raise ValueError("LLM draft has no capabilities")
 
     caps = []
-    # What each capability declares it takes and gives: a closure block is
-    # bound onto a capability only on the same fact check as a model's pick.
-    declared: Dict[str, tuple] = {}
     for item in raw_caps[:8]:
         if not isinstance(item, dict):
             continue
@@ -580,7 +544,6 @@ def _blueprint_from_llm_payload(
             for s in (connector_slug(c) for c in (item.get("connectors") or []) if isinstance(c, str))
             if s and s not in dual
         ]
-        declared[cap_id.replace("-", "_")] = (item.get("inputs"), item.get("outputs"))
         caps.append(
             {
                 "id": cap_id.replace("-", "_"),
@@ -596,33 +559,6 @@ def _blueprint_from_llm_payload(
         )
     if not caps:
         raise ValueError("LLM draft produced no usable capabilities")
-
-    # The closure is the source of record, not a filter on the model's pick:
-    # the model chooses WHERE a closure block goes, it cannot drop one. Every
-    # closure block no capability bound is bound anyway, the way the no-LLM
-    # draft binds a block: its own REUSE capability. A capability that carries
-    # the block's id takes it only when the block's declared contract covers
-    # what that capability declares, the same check as any pick; otherwise it
-    # stays GENERATE and the block gets its own capability under a free id.
-    # An empty closure adds nothing, so the draft stays an honest
-    # pure-GENERATE plan.
-    bound = {b for cap in caps for b in cap["block_ids"]}
-    for bid in sorted(allowed - bound):
-        same = next((c for c in caps if c["id"] == bid), None)
-        if same is not None and contract_covers(manifests.get(bid), *declared.get(bid, (None, None))):
-            same["block_ids"].append(bid)
-            same["strategy_hint"] = "REUSE"
-            continue
-        own_id = _free_id(bid, {c["id"] for c in caps})
-        caps.append(
-            {
-                "id": own_id,
-                "description": f"{bid.replace('_', ' ').title()} capability (reused from the block store)",
-                "block_ids": [bid],
-                "strategy_hint": "REUSE",
-                "connectors": [],
-            }
-        )
 
     # An empty kit closure while the pinned registry holds blocks has two
     # causes the draft cannot tell apart; say so instead of drafting silently.
