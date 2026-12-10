@@ -289,8 +289,7 @@ Store-Manager harvest loop working end to end.
 
 **Still true and registered:** blocks whose features need external services
 (notification email/webhook/slack, anything with lazy `app.dependencies`-class
-imports) carry those limits into the platform; they are listed per-clone in
-`blocks.lock.json` under `lazy_foreign_imports`, and delivery-style features
+imports) carry those limits into the platform, and delivery-style features
 need operator config in production. The offline guarantee covers what the
 suite enforces: local execution, no store, no network.
 

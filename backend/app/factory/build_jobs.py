@@ -1214,6 +1214,8 @@ _FAILURE_SUMMARIES = {
     "writer_no_output": "The coder produced no output for this step.",
     "codewhale_worker_failed": "The coding agent's session ended before it finished this step.",
     "packager_failed": "The build failed while packaging the product for delivery.",
+    "cloner_role_failed": "The build could not package a required block from the block library; no code was written.",
+    "block_import_offline_failed": "The build could not package a required block from the block library; no code was written.",
 }
 
 

@@ -92,8 +92,6 @@ from app.factory.build.roles_constants import (
     _PY_DEFAULTS,
     _REGISTRY_API_NAMES,
     _SAMPLE_VALUES,
-    _STORE_FOREIGN_LAZY_RE,
-    _STORE_FOREIGN_TOP_RE,
     _STORE_RUNTIME_RE,
 )
 from app.factory.build.roles_models import RoleContext, RoleError, RoleResult
@@ -1199,27 +1197,6 @@ def _closure_over_runtime(
     return tuple(block_mods), tuple(seen_core)
 
 
-def _check_foreign_app_imports(rel: str, text: str) -> List[str]:
-    """Fail on a module-level foreign ``app`` import; return the lazy ones.
-
-    A top-level import executes when the block loads, so the block cannot
-    import offline at all -- the clone must fail with the module named. An
-    indented one only breaks the single feature that runs it; it is returned
-    so the lockfile records the limitation instead of shipping a surprise.
-    """
-    leftover = _STORE_FOREIGN_TOP_RE.search(text)
-    if leftover:
-        raise RoleError(
-            f"{rel} imports the Store's app package outside blocks/core at "
-            f"module level ({leftover.group(0).strip()!r}); the factory "
-            "cannot vendor that"
-        )
-    return [
-        f"{rel}: {module}"
-        for module in _STORE_FOREIGN_LAZY_RE.findall(text)
-    ]
-
-
 def _render_vendored_registry(entries: Dict[str, tuple]) -> str:
     defs = "\n".join(
         f'    "{name}": ("vendor.cerebrum.blocks.{mod}", "{cls}"),'
@@ -1282,33 +1259,32 @@ def __getattr__(name):
 
 def _vendor_runtime_slice(
     ctx: RoleContext, runtime_block_ids: Sequence[str]
-) -> tuple:
+) -> List[str]:
     """Vendor the Store runtime the given blocks stand on.
 
-    Returns ``(files, lazy_foreign_imports)`` -- the workspace-relative paths
-    written and any function-local imports of unvendorable Store packages,
-    both for the lockfile.
+    Copies the resolved ``app.core`` slice and the given blocks' own
+    ``app/blocks`` modules behind the rendered vendored registry, without
+    the rest of the Store's ``app`` package. Returns the workspace-relative
+    paths written, for the lockfile.
     """
     blocks_root = Path(ctx.blocks_root)
     defs = _store_block_defs(blocks_root)
     block_mods, core_mods = _closure_over_runtime(blocks_root, runtime_block_ids, defs)
 
     written: List[str] = []
-    lazy_foreign: List[str] = []
     # Every vendored file's final text, keyed by workspace path. The
     # dependency obligation is read off THIS -- the bytes that ship -- not
     # off the Store checkout, which the rewrites have already diverged from.
     shipped: Dict[str, str] = {}
 
     def _write(rel: Path, text: str) -> None:
-        lazy_foreign.extend(_check_foreign_app_imports(rel.as_posix(), text))
         ctx.workspace.write_text(rel, text)
         written.append(rel.as_posix())
         shipped[rel.as_posix()] = text
 
     def _emit_store_module(mod: str, source: str) -> str:
         return _prepare_cloned_python(
-            emit_runtime_module(mod, _rewrite_runtime_imports(source)),
+            _rewrite_runtime_imports(emit_runtime_module(mod, source)),
             label=f"vendor/cerebrum/blocks/{mod.rsplit('.', 1)[-1]}.py",
         )
 
@@ -1430,10 +1406,11 @@ def _vendor_runtime_slice(
                 continue
             rel = shim_dir / py.relative_to(ctx.workspace.workspace / shim_dir)
             text = _prepare_cloned_python(
-                _rewrite_runtime_imports(py.read_text(encoding="utf-8", errors="replace")),
+                _rewrite_runtime_imports(
+                    py.read_text(encoding="utf-8", errors="replace")
+                ),
                 label=rel.as_posix(),
             )
-            lazy_foreign.extend(_check_foreign_app_imports(rel.as_posix(), text))
             ctx.workspace.write_text(rel, text)
             shipped[rel.as_posix()] = text
 
@@ -1443,7 +1420,7 @@ def _vendor_runtime_slice(
     # as a dead feature in the customer's platform rather than a build error.
     ctx.state["vendored_dependencies"] = dependency_obligations(shipped)
 
-    return written, sorted(set(lazy_foreign))
+    return written
 
 
 def _runtime_pin(blocks_root: Path) -> str:
@@ -1554,6 +1531,16 @@ def _emit_adapter_for_manifest_only_block(
     return True
 
 
+def _plan_block_ids(plan: Any) -> tuple:
+    """Ordered unique block ids bound by the plan (the source COLLECTOR reads)."""
+    seen: Dict[str, None] = {}
+    for cap in getattr(plan, "capabilities", ()) or ():
+        for bid in getattr(cap, "block_ids", ()) or ():
+            if bid:
+                seen.setdefault(str(bid), None)
+    return tuple(seen)
+
+
 def run_cloner(ctx: RoleContext) -> RoleResult:
     """Block stocker: vendor each resolved block's real source into the workspace.
 
@@ -1562,7 +1549,9 @@ def run_cloner(ctx: RoleContext) -> RoleResult:
     Store registrar can later tell a Store-sourced clone from a mirror stub.
     No agent. Published on the product as ``GET /v1/inventory``.
     """
-    block_ids = tuple(ctx.state.get("resolved_blocks", ()))
+    block_ids = tuple(ctx.state.get("resolved_blocks", ())) or _plan_block_ids(
+        getattr(ctx, "plan", None)
+    )
     if not block_ids:
         # A plan of pure-GENERATE capabilities is legitimate; there is simply
         # nothing to vendor. Say so rather than inventing an empty lockfile.
@@ -1673,7 +1662,7 @@ def run_cloner(ctx: RoleContext) -> RoleResult:
 
     if runtime_blocks:
         try:
-            runtime_files, lazy_foreign = _vendor_runtime_slice(ctx, runtime_blocks)
+            runtime_files = _vendor_runtime_slice(ctx, runtime_blocks)
         except BlockObligationError as exc:
             # Fail-closed is unchanged: an unknown import still refuses the
             # build. Convert to RoleError so RoleRunner records RUN_FAILED
@@ -1687,10 +1676,6 @@ def run_cloner(ctx: RoleContext) -> RoleResult:
             "path": "vendor/cerebrum",
             "for_blocks": sorted(runtime_blocks),
             "files": sorted(runtime_files),
-            # Function-local imports of Store packages the factory cannot
-            # vendor. Each breaks only the feature that runs it; listed so
-            # the limitation ships in the artifact instead of as a surprise.
-            "lazy_foreign_imports": lazy_foreign,
         }
 
     ctx.workspace.write_text(

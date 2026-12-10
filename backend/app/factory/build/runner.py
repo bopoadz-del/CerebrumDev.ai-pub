@@ -1126,6 +1126,15 @@ class RoleRunner:
             )
             if blocks:
                 self.state.setdefault("vendored_blocks", blocks)
+        if (
+            "resolved_blocks" not in self.state
+            and BuildRole.COLLECTOR in self.ledger.completed_roles()
+        ):
+            from app.factory.build.roles_handlers import _plan_block_ids
+
+            planned = _plan_block_ids(self.plan)
+            if planned:
+                self.state["resolved_blocks"] = list(planned)
         # An attached cerebrum-builds branch travels in the ledger's RESUMED
         # note; every checkpoint and the Docker gate go back to that branch.
         if self.ledger.exists() and "attached_branch" not in self.state:
