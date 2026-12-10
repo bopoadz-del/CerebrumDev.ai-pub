@@ -1519,6 +1519,67 @@ def test_a_plan_with_no_blocks_vendors_nothing_and_writes_no_lockfile(tmp_path, 
     assert "lock" not in (result.notes or {})
 
 
+@pytest.mark.parametrize("ghost", ["ghost_alpha", "ghost_beta_block"])
+def test_a_block_module_the_slice_cannot_copy_stops_the_build_plainly(
+    tmp_path, monkeypatch, ghost
+):
+    """The vendoring loop re-checks every module on the Collector's list: a
+    module with neither ``<mod>.py`` nor ``<mod>/`` nor a declaring sibling
+    wrapper must stop the build with the plain refusal naming it -- not fall
+    through. The closure normally raises first for the same condition; the
+    loop's own guard is the fail-closed backstop, so it is pinned directly.
+    (Mutation-gate survivor: swallowing this raise turned the suite timeout
+    red on a defensive line no integration test can reach.)"""
+    from app.factory.build import roles_handlers
+
+    store = _faux_store(tmp_path)
+    ws = RoleWorkspace(BuildRole.CLONER, tmp_path / "build")
+    ctx = RoleContext(
+        role=BuildRole.CLONER,
+        workspace=ws,
+        blueprint=None,
+        plan=None,
+        blocks_root=store,
+        blocks_lock=None,
+        state={},
+    )
+    monkeypatch.setattr(
+        roles_handlers,
+        "_closure_over_runtime",
+        lambda root, ids, defs: ({ghost: None}, set()),
+    )
+    with pytest.raises(RoleError, match=f"app/blocks/{ghost}") as err:
+        roles_handlers._vendor_runtime_slice(ctx, ["greeting"])
+    assert f"app/blocks/{ghost}.py" in str(err.value)
+
+
+def test_a_block_module_that_resolves_is_not_refused_by_the_slice_guard(
+    tmp_path, monkeypatch
+):
+    """Negative case for the loop's guard: a module that exists is vendored
+    and the build completes -- the refusal must not fire."""
+    from app.factory.build import roles_handlers
+
+    store = _faux_store(tmp_path)
+    ws = RoleWorkspace(BuildRole.CLONER, tmp_path / "build")
+    ctx = RoleContext(
+        role=BuildRole.CLONER,
+        workspace=ws,
+        blueprint=None,
+        plan=None,
+        blocks_root=store,
+        blocks_lock=None,
+        state={},
+    )
+    monkeypatch.setattr(
+        roles_handlers,
+        "_closure_over_runtime",
+        lambda root, ids, defs: ({"greeting": None}, set()),
+    )
+    written = roles_handlers._vendor_runtime_slice(ctx, ["greeting"])
+    assert "vendor/cerebrum/blocks/greeting.py" in written
+
+
 @pytest.mark.parametrize("ghost", ["ghost_block", "never_registered"])
 def test_a_block_the_store_has_no_source_for_is_refused_by_name(tmp_path, ghost):
     """A resolved block with no Store source fails CLONER and is named; nothing is invented."""
