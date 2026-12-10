@@ -247,6 +247,14 @@ STOP_ENTRIES: Dict[str, Tuple[str, str]] = {
     # Nothing was produced.
     "writer_no_output": (STOP_NOTHING_PRODUCED, "This step finished without producing any code."),
     "FAILED_ROLE_ERROR": (STOP_NOTHING_PRODUCED, "A build step could not finish."),
+    "cloner_role_failed": (
+        STOP_NOTHING_PRODUCED,
+        "The build could not package a required block from the block library; no code was written.",
+    ),
+    "block_import_offline_failed": (
+        STOP_NOTHING_PRODUCED,
+        "The build could not package a required block from the block library; no code was written.",
+    ),
     # Our service was interrupted.
     "build_thread_crashed": (STOP_SERVICE_INTERRUPTED, "Our build service stopped while this step was running."),
     "BUILD_THREAD_CRASHED": (STOP_SERVICE_INTERRUPTED, "Our build service stopped while this step was running."),
