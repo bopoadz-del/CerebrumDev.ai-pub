@@ -1,0 +1,117 @@
+{
+  "$defs": {
+    "OrderBlock": {
+      "additionalProperties": false,
+      "properties": {
+        "block_id": {
+          "minLength": 1,
+          "title": "Block Id",
+          "type": "string"
+        },
+        "suggestion": {
+          "default": "",
+          "title": "Suggestion",
+          "type": "string"
+        },
+        "usage": {
+          "$ref": "#/$defs/Usage"
+        }
+      },
+      "required": [
+        "block_id",
+        "usage"
+      ],
+      "title": "OrderBlock",
+      "type": "object"
+    },
+    "OrderCapability": {
+      "additionalProperties": false,
+      "properties": {
+        "blocks": {
+          "items": {
+            "$ref": "#/$defs/OrderBlock"
+          },
+          "title": "Blocks",
+          "type": "array"
+        },
+        "description": {
+          "minLength": 1,
+          "title": "Description",
+          "type": "string"
+        },
+        "id": {
+          "minLength": 1,
+          "title": "Id",
+          "type": "string"
+        },
+        "origin": {
+          "$ref": "#/$defs/Origin"
+        },
+        "requirements": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Requirements",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "description",
+        "origin"
+      ],
+      "title": "OrderCapability",
+      "type": "object"
+    },
+    "Origin": {
+      "enum": [
+        "user",
+        "architect"
+      ],
+      "title": "Origin",
+      "type": "string"
+    },
+    "Usage": {
+      "enum": [
+        "whole",
+        "partial",
+        "none"
+      ],
+      "title": "Usage",
+      "type": "string"
+    }
+  },
+  "$id": "architect_order.v1",
+  "additionalProperties": false,
+  "properties": {
+    "capabilities": {
+      "items": {
+        "$ref": "#/$defs/OrderCapability"
+      },
+      "title": "Capabilities",
+      "type": "array"
+    },
+    "level": {
+      "minLength": 1,
+      "title": "Level",
+      "type": "string"
+    },
+    "product_name": {
+      "minLength": 1,
+      "title": "Product Name",
+      "type": "string"
+    },
+    "summary": {
+      "default": "",
+      "title": "Summary",
+      "type": "string"
+    }
+  },
+  "required": [
+    "level",
+    "product_name",
+    "capabilities"
+  ],
+  "title": "ArchitectOrder",
+  "type": "object"
+}
