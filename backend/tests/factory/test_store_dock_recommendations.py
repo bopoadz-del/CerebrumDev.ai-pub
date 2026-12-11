@@ -118,3 +118,32 @@ def test_write_recommendations_failure_is_a_note_never_a_raise(tmp_path: Path, b
     assert out.written is None
     assert out.offered == ()
     assert len(out.notes) == 1 and out.notes[0].startswith("not written: ")
+
+
+@pytest.mark.parametrize(
+    ("unreadable", "exc"),
+    [
+        ("cap_ledger", PermissionError(13, "Permission denied", "blocks/cap_ledger/block.py")),
+        ("cap_mailer", FileNotFoundError(2, "No such file or directory", "blocks/cap_mailer/block.json")),
+    ],
+)
+def test_write_recommendations_unhashable_folder_is_a_note_never_a_raise(tmp_path: Path, monkeypatch, unreadable, exc):
+    product = tmp_path / "product"
+    scratch = [{"capability_id": "cap_ledger", "reason": "architect"}, {"capability_id": "cap_mailer", "reason": "architect"}]
+    for row in scratch:
+        _ship(product, row["capability_id"], "def run(x):\n    return x\n")
+
+    def hash_or_fail(folder):
+        if Path(folder).name == unreadable:
+            raise exc
+        return tree_hash(folder)
+
+    monkeypatch.setattr(dock_recs, "tree_hash", hash_or_fail)
+    receipts, receipts_file = _receipts(tmp_path)
+    out = dock_recs.write_recommendations(
+        tmp_path / "record", product, _manifest(scratch).build_from_scratch, receipts, receipts_file, checks_passed=True
+    )
+    assert out.written is None
+    assert out.offered == ()
+    assert out.notes == (f"not written: {unreadable}: blocks/{unreadable}/ could not be hashed: {exc}",)
+    assert not (tmp_path / "record" / dock_recs.RECOMMENDATIONS_FILE).exists()

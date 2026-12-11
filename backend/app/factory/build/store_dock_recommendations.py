@@ -8,8 +8,9 @@ QA receipts for the Store Manager: both verdicts and the hash of the receipts
 file they were read from. A block is offered with the hash of the folder it
 ships, so the Store Manager can tell the offered bytes from any later copy.
 
-This check never blocks the build: a write failure is returned as a note and
-nothing is raised.
+This check never blocks the build: a folder that cannot be hashed or a file
+that cannot be written is returned as a note naming the block or file and the
+error, and nothing is raised.
 """
 
 from __future__ import annotations
@@ -71,13 +72,19 @@ def write_recommendations(
         if not folder.is_dir():
             notes.append(f"{cid}: left out, the build ships no {BUILT_BLOCKS}/{cid}/")
             continue
+        try:
+            content_hash = tree_hash(folder)
+        except OSError as exc:
+            return Recommendations(
+                None, (), (f"not written: {cid}: {BUILT_BLOCKS}/{cid}/ could not be hashed: {exc}",)
+            )
         blocks.append(
             {
                 "capability_id": cid,
                 "reason": str(row.reason),
                 "store_block_id": str(getattr(row, "block_id", "") or ""),
                 "folder": f"{BUILT_BLOCKS}/{cid}",
-                "content_hash": tree_hash(folder),
+                "content_hash": content_hash,
                 "receipts": dict(carried),
             }
         )

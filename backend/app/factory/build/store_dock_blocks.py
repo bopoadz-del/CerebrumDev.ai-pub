@@ -2,11 +2,12 @@
 
 Locked spec D.2, constraint 3a.5 and the owner's ruling 6.11: a fetched
 block, ``usage: partial`` included, is STRICTLY byte-identical to the Store
-version. One strict comparison: the product's copy ``vendor/blocks/<block_id>/``,
-every file on disk counted (an added file included), must hash to the
-manifest row's ``content_hash`` (contract 3). That ``content_hash`` is itself
-checked against ``block_content_hash`` of the block at the pinned Store root,
-so the hash compared is the Store's, not a number the product carries.
+version. One strict comparison: the product's copy ``vendor/blocks/<block_id>/``
+and the block's folder at the pinned Store root must give the same
+``strict_block_hash`` (raw bytes, every file on disk, an added file or a
+changed line ending included). The manifest row's ``content_hash`` (contract
+3) is also checked against ``block_content_hash`` of that Store folder, so
+neither the manifest's link nor the shipped copy's is taken on trust.
 
 Nobody's change to a fetched block's folder is accepted, the Factory's
 included: the Factory's own changes live outside it, in an adapter layer.
@@ -28,7 +29,8 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, Optional, Tuple
 
 from app.factory.blocks_lock import _block_dir_in_store, block_content_hash
-from app.factory.build.store_override import VENDOR_BLOCKS, tree_hash
+from app.factory.build.block_strict_hash import BlockStrictHashError, strict_block_hash
+from app.factory.build.store_override import VENDOR_BLOCKS
 
 #: Where a build-from-scratch capability ships its block (ruling 6.8 Q5).
 BUILT_BLOCKS = "blocks"
@@ -89,8 +91,12 @@ def _refusal(product_root: Path, blocks_root: Path, row: FetchedRow) -> Optional
     shipped = product_root.joinpath(*VENDOR_BLOCKS, row.block_id)
     if not shipped.is_dir():
         return f"the shipped copy {'/'.join(VENDOR_BLOCKS + (row.block_id,))} is missing"
-    if tree_hash(shipped) != row.content_hash:
-        return "the shipped files are not byte-identical to the Store's content_hash"
+    try:
+        identical = strict_block_hash(shipped) == strict_block_hash(store_dir)
+    except BlockStrictHashError as exc:
+        return f"strict hash failed: {exc.reason}"
+    if not identical:
+        return "the shipped files are not byte-identical to the pinned Store copy"
     return None
 
 
@@ -115,6 +121,18 @@ def store_form_audit(blocks_root: Path) -> Optional[Callable[[Path], Dict[str, A
     return audit if callable(audit) else None
 
 
+def _audit_errors(audit: Callable[[Path], Dict[str, Any]], folder: Path) -> list:
+    """The Store audit's errors for ``folder``; an audit that raises is one error."""
+    try:
+        return list(audit(folder).get("errors") or [])
+    except Exception as exc:  # the Store's code: any raise is this block's failing reason
+        return [_audit_failure(exc)]
+
+
+def _audit_failure(exc: Exception) -> str:
+    return f"audit failed: {type(exc).__name__}: {exc}"
+
+
 def certify_built(
     product_root: Path,
     blocks_root: Path,
@@ -127,7 +145,11 @@ def certify_built(
     root fails every capability: an unchecked form is not a pass.
     """
     ids = tuple(capability_ids)
-    audit = store_form_audit(Path(blocks_root))
+    try:
+        audit = store_form_audit(Path(blocks_root))
+    except Exception as exc:  # the Store's module failed to load: every capability fails with it
+        failed = _audit_failure(exc)
+        return BuiltCertificate(ok=not ids, conforming=(), reasons=tuple(f"{cid}: {failed}" for cid in ids))
     if audit is None:
         where = "/".join(STORE_FORM_AUDIT)
         return BuiltCertificate(
@@ -142,7 +164,7 @@ def certify_built(
         if not (folder / "block.json").is_file():
             reasons.append(f"{cid}: ships no {BUILT_BLOCKS}/{cid}/block.json")
             continue
-        errors = list(audit(folder).get("errors") or [])
+        errors = _audit_errors(audit, folder)
         if errors:
             reasons.extend(f"{cid}: {err}" for err in errors)
         else:

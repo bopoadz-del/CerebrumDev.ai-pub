@@ -1,13 +1,16 @@
 """Store dock check 2 (fetched half): one strict comparison (ruling 6.11).
 
-The shipped ``vendor/blocks/<block_id>/``, every file on disk counted, must
-hash to the manifest's ``content_hash``, which must be the pinned Store's.
-Each failure names its block and its reason.
+The shipped ``vendor/blocks/<block_id>/`` and the pinned Store's folder must
+give the same ``strict_block_hash`` (raw bytes, every file on disk), and the
+manifest's ``content_hash`` must be the pinned Store's. Each failure names its
+block and its reason. The build-from-scratch half's tests here use a synthetic
+Store audit, so they run without a Store checkout.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -54,7 +57,7 @@ def test_unmodified_fetched_blocks_pass_with_their_pristine_hash(tmp_path, block
     assert len({h for _, h in cert.pristine}) == len(block_ids)
 
 
-NOT_IDENTICAL = "the shipped files are not byte-identical to the Store's content_hash"
+NOT_IDENTICAL = "the shipped files are not byte-identical to the pinned Store copy"
 
 
 @pytest.mark.parametrize(
@@ -137,3 +140,80 @@ def test_an_untracked_file_in_a_git_product_still_fails(tmp_path, block_id, untr
     cert = dock_blocks.certify_fetched(product, store, rows)
     assert not cert.ok
     assert cert.reasons == (f"{block_id}: {NOT_IDENTICAL}",)
+
+
+@pytest.mark.parametrize(("block_id", "rel"), [("alpha_block", "block.py"), ("beta_block", "helpers/util.py")])
+def test_a_line_ending_changed_in_the_shipped_copy_fails(tmp_path, block_id, rel):
+    # The normalised hashes cannot see CRLF; the strict comparison does.
+    store, product, rows = _store_and_product(tmp_path)
+    shipped = product / "vendor" / "blocks" / block_id / rel
+    shipped.write_bytes(shipped.read_bytes().replace(b"\n", b"\r\n"))
+    cert = dock_blocks.certify_fetched(product, store, rows)
+    assert not cert.ok
+    assert cert.reasons == (f"{block_id}: {NOT_IDENTICAL}",)
+    assert cert.unmodified == tuple(b for b in BLOCKS if b != block_id)
+
+
+@pytest.mark.parametrize(("block_id", "link", "is_dir"), [("alpha_block", "link.py", False), ("beta_block", "linked", True)])
+def test_a_shipped_entry_that_cannot_be_hashed_strictly_fails_with_its_reason(tmp_path, block_id, link, is_dir):
+    store, product, rows = _store_and_product(tmp_path)
+    shipped = product / "vendor" / "blocks" / block_id
+    os.symlink(shipped / ("helpers" if is_dir else "block.py"), shipped / link, target_is_directory=is_dir)
+    cert = dock_blocks.certify_fetched(product, store, rows)
+    assert not cert.ok
+    assert len(cert.reasons) == 1
+    assert cert.reasons[0].startswith(f"{block_id}: strict hash failed: {link} under ")
+    assert "neither a regular file nor a directory" in cert.reasons[0]
+    assert cert.unmodified == tuple(b for b in BLOCKS if b != block_id)
+
+
+def _synthetic_store(tmp_path: Path, audit_source: str) -> Path:
+    store = tmp_path / "store"
+    script = store.joinpath(*dock_blocks.STORE_FORM_AUDIT)
+    script.parent.mkdir(parents=True)
+    script.write_text(audit_source, encoding="utf-8")
+    return store
+
+
+def _ship_built(product: Path, capability_ids) -> None:
+    for cid in capability_ids:
+        folder = product / dock_blocks.BUILT_BLOCKS / cid
+        folder.mkdir(parents=True)
+        (folder / "block.json").write_text(json.dumps({"name": cid}), encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("audit_body", "error"),
+    [
+        ("    raise ValueError('probe form broke')\n", "ValueError: probe form broke"),
+        ("    return None\n", "AttributeError: 'NoneType' object has no attribute 'get'"),
+    ],
+)
+def test_a_store_audit_that_raises_fails_that_capability_with_its_reason(tmp_path, audit_body, error):
+    source = (
+        "def audit_block(folder):\n"
+        "    if folder.name != 'cap_bad':\n"
+        "        return {'errors': []}\n" + audit_body
+    )
+    store = _synthetic_store(tmp_path, source)
+    _ship_built(tmp_path / "product", ("cap_good", "cap_bad"))
+    cert = dock_blocks.certify_built(tmp_path / "product", store, ("cap_good", "cap_bad"))
+    assert not cert.ok
+    assert cert.conforming == ("cap_good",)
+    assert cert.reasons == (f"cap_bad: audit failed: {error}",)
+
+
+@pytest.mark.parametrize(
+    ("module_source", "error"),
+    [
+        ("raise RuntimeError('probe load broke')\n", "RuntimeError: probe load broke"),
+        ("import probe_module_that_is_not_there\n", "ModuleNotFoundError: No module named 'probe_module_that_is_not_there'"),
+    ],
+)
+def test_a_store_audit_that_fails_to_load_fails_every_capability(tmp_path, module_source, error):
+    store = _synthetic_store(tmp_path, module_source + "def audit_block(folder):\n    return {'errors': []}\n")
+    _ship_built(tmp_path / "product", ("cap_one", "cap_two"))
+    cert = dock_blocks.certify_built(tmp_path / "product", store, ("cap_one", "cap_two"))
+    assert not cert.ok
+    assert cert.conforming == ()
+    assert cert.reasons == (f"cap_one: audit failed: {error}", f"cap_two: audit failed: {error}")
