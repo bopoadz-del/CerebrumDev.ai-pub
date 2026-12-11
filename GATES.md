@@ -70,7 +70,7 @@ product repo carries the gate artifacts and fails otherwise.
 
 ## A gate exists only if a brief can turn it on
 
-A gate failure the brief never defined means the GATE is wrong, not the
+A gate failure the QA brief never defined means the GATE is wrong, not the
 product: the gate goes advisory immediately, with the reason in the ledger,
 and no patch is written. A gate exists only if a brief can turn it on.
 

@@ -9,7 +9,7 @@ repos.
 
 - A platform build must pass gates G0–G7 before it is pushed.
 - A platform PR must map its acceptance criteria to GATES.md gates.
-- A gate failure the brief never defined means the GATE is wrong, not the
+- A gate failure the QA brief never defined means the GATE is wrong, not the
   product: the gate goes advisory immediately, with the reason in the
   ledger, and no patch is written. A gate exists only if a brief can turn
   it on. (The build runner enforces this: each round's failures are

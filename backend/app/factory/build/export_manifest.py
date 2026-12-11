@@ -123,9 +123,12 @@ def assert_zip_eligibility(
             f"{ZIP_REQUIRES_GREEN_CI}: the artifact gate did not pass "
             f"(agent_written={agent_written})"
         )
-    level = str(
-        build_level if build_level is not None else status.get("build_level") or ""
-    ).strip().lower()
+    recorded: Any = build_level if build_level is not None else status.get("build_level")
+    # The build status carries the run's recorded level as the ledger_bar
+    # record {"build_level": <id>, "stop_gate": ...}; the gate reads its id.
+    if isinstance(recorded, dict):
+        recorded = recorded.get("build_level")
+    level = str(recorded or "").strip().lower()
     if level == "prototype":
         # CODE_GREEN is the prototype's definition of done; the Store gate and
         # CI do not run at this level, so there is no CI run id to require.
