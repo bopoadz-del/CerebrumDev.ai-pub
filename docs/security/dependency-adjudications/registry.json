@@ -74,6 +74,78 @@
         "latest_published": "1.5.9",
         "factory_client": "chromadb.PersistentClient"
       }
+    },
+    {
+      "id": "PYSEC-2026-4403",
+      "aliases": [
+        "CVE-2026-111182",
+        "GHSA-8w9h-qcf8-jg86"
+      ],
+      "package": "orjson",
+      "date": "2026-12-11",
+      "note": "docs/security/dependency-adjudications/2026-12-11-orjson.md",
+      "decision": "accept_until_fix",
+      "evidence": {
+        "kind": "no_fixed_version",
+        "installed_pin": "3.13.0",
+        "latest_published": "3.13.0",
+        "declared_by": "chromadb 1.5.9 Requires-Dist orjson>=3.9.12",
+        "factory_client": "chromadb.PersistentClient"
+      }
+    },
+    {
+      "id": "PYSEC-2026-4404",
+      "aliases": [
+        "CVE-2026-111186",
+        "GHSA-gxwc-9pfr-x84p"
+      ],
+      "package": "orjson",
+      "date": "2026-12-11",
+      "note": "docs/security/dependency-adjudications/2026-12-11-orjson.md",
+      "decision": "accept_until_fix",
+      "evidence": {
+        "kind": "no_fixed_version",
+        "installed_pin": "3.13.0",
+        "latest_published": "3.13.0",
+        "declared_by": "chromadb 1.5.9 Requires-Dist orjson>=3.9.12",
+        "factory_client": "chromadb.PersistentClient"
+      }
+    },
+    {
+      "id": "PYSEC-2026-4405",
+      "aliases": [
+        "CVE-2026-111189",
+        "GHSA-xx49-6mph-j9xm"
+      ],
+      "package": "orjson",
+      "date": "2026-12-11",
+      "note": "docs/security/dependency-adjudications/2026-12-11-orjson.md",
+      "decision": "accept_until_fix",
+      "evidence": {
+        "kind": "no_fixed_version",
+        "installed_pin": "3.13.0",
+        "latest_published": "3.13.0",
+        "declared_by": "chromadb 1.5.9 Requires-Dist orjson>=3.9.12",
+        "factory_client": "chromadb.PersistentClient"
+      }
+    },
+    {
+      "id": "PYSEC-2026-4406",
+      "aliases": [
+        "CVE-2026-120506",
+        "GHSA-x24x-6cph-g679"
+      ],
+      "package": "orjson",
+      "date": "2026-12-11",
+      "note": "docs/security/dependency-adjudications/2026-12-11-orjson.md",
+      "decision": "accept_until_fix",
+      "evidence": {
+        "kind": "no_fixed_version",
+        "installed_pin": "3.13.0",
+        "latest_published": "3.13.0",
+        "declared_by": "chromadb 1.5.9 Requires-Dist orjson>=3.9.12",
+        "factory_client": "chromadb.PersistentClient"
+      }
     }
   ]
 }
