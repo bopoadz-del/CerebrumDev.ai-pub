@@ -447,3 +447,35 @@ def test_a_prototype_does_not_open_a_pilot_cycle_on_continue(session, monkeypatc
     monkeypatch.setattr(platform_chat_flow, "generate_product", _boom)
     result = platform_chat_flow.resume_pilot_cycle(session)
     assert result["already_complete"] is True
+
+
+@pytest.mark.parametrize("level_index", [0, -1])
+def test_a_pilot_ready_build_gets_the_finished_reply_at_any_level(session, monkeypatch, level_index):
+    """A build already pilot-ready is answered as finished, whatever its level:
+    no pilot cycle is opened and nothing is generated. Levels read from the data."""
+    import app.factory.platform_chat_flow as flow
+    from app.factory.build.level_specs import level_ids
+
+    session.product_design.build_level = level_ids()[level_index]
+    finished = {"ok": True, "already_complete": True, "summary": f"done-{level_index}"}
+    monkeypatch.setattr(flow, "is_pilot_ready", lambda *a, **k: True)
+    monkeypatch.setattr(flow, "already_complete_reply", lambda state: finished)
+
+    def _boom(*a, **k):
+        raise AssertionError("a pilot-ready build must not be generated again")
+
+    monkeypatch.setattr(flow, "generate_product", _boom)
+    assert flow.resume_pilot_cycle(session) is finished
+    assert session.product_design.blueprint_approved is not True
+
+
+@pytest.mark.parametrize("blueprint", [None, {}])
+def test_a_continue_with_no_blueprint_is_refused_with_its_reason(session, monkeypatch, blueprint):
+    """No drafted blueprint: the continue is refused with the plain reason,
+    never carried into a build."""
+    import app.factory.platform_chat_flow as flow
+
+    session.product_design.blueprint = blueprint
+    monkeypatch.setattr(flow, "is_pilot_ready", lambda *a, **k: False)
+    with pytest.raises(ValueError, match="no blueprint drafted"):
+        flow.resume_pilot_cycle(session)
