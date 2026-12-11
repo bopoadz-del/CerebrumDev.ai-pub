@@ -751,6 +751,7 @@ def order_to_blueprint(order: ArchitectOrder, *, vertical: str) -> ProductBluepr
                 "block_ids": picks,
                 "strategy_hint": "REUSE" if picks else "GENERATE",
                 "requirements": list(cap.requirements),
+                "origin": cap.origin.value,
             }
         )
     return ProductBlueprint.model_validate(

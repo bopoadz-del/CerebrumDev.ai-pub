@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 import app.factory.architect_draft as architect_draft
@@ -175,29 +177,92 @@ def test_a_user_capability_citing_no_line_goes_back_once(lines):
 
 
 @pytest.mark.parametrize("count", [1, 3])
-def test_a_second_unbacked_reply_is_recorded_as_it_stands(count):
+def test_an_unbacked_user_capability_on_every_reply_is_refused_never_recorded(count):
+    # Golden rule 3: a capability marked as the user's is never recorded without the user's line.
     reply = _draft("prototype", count, refs=())
-    llm = _Llm([reply, reply, reply])
-    order = architect_draft.draft_order(_brief(BRIEFS[0]), "prototype", [], llm)
-    assert len(llm.seen) == 2
-    assert architect_draft.unbacked_user_capabilities(order) == [f"c{i}" for i in range(count)]
+    llm = _Llm([reply] * (MAX_RETRIES + 1))
+    with pytest.raises(architect_draft.DraftRefused) as info:
+        architect_draft.draft_order(_brief(BRIEFS[0]), "prototype", [], llm)
+    assert info.value.attempts == MAX_RETRIES + 1
+    assert len(llm.seen) == MAX_RETRIES + 1
+    unbacked = ", ".join(f"c{i}" for i in range(count))
+    assert f"cite no USER LINE: {unbacked}" in str(info.value.reason)
+    for returned in llm.seen[1:]:
+        assert f"cite no USER LINE: {unbacked}" in returned[-1]["content"]
 
 
-@pytest.mark.parametrize("origin, expected_calls", [("architect", 1), ("user", 2)])
+@pytest.mark.parametrize("origin, expected_calls", [("architect", 1), ("user", MAX_RETRIES + 1)])
 def test_only_user_origin_is_returned_for_citing_no_line(origin, expected_calls):
     reply = _draft("pilot", 1, refs=())
     reply["capabilities"][0]["origin"] = origin
-    llm = _Llm([reply, reply])
-    architect_draft.draft_order(_brief(BRIEFS[1]), "pilot", [], llm)
+    llm = _Llm([reply] * (MAX_RETRIES + 1))
+    if origin == "architect":
+        order = architect_draft.draft_order(_brief(BRIEFS[1]), "pilot", [], llm)
+        assert order.capabilities[0].requirements == []
+    else:
+        with pytest.raises(architect_draft.DraftRefused):
+            architect_draft.draft_order(_brief(BRIEFS[1]), "pilot", [], llm)
     assert len(llm.seen) == expected_calls
 
 
 @pytest.mark.parametrize("level_id", ["prototype", "pilot"])
-def test_the_one_return_does_not_spend_the_retry_allowance(level_id):
+def test_the_unbacked_return_spends_the_retry_allowance(level_id):
     limit = level_specs.max_capabilities(level_id)
     over = _draft(level_id, limit + 1)
     replies = [_draft(level_id, 1, refs=())] + [over] * MAX_RETRIES + [_draft(level_id, 1)]
     llm = _Llm(replies)
+    with pytest.raises(architect_draft.DraftRefused) as info:
+        architect_draft.draft_order(_brief(BRIEFS[0]), level_id, [], llm)
+    assert isinstance(info.value.reason, DraftOverLimit)
+    assert len(llm.seen) == MAX_RETRIES + 1
+
+
+@pytest.mark.parametrize("as_text", [False, True])
+@pytest.mark.parametrize("level_id, other", [("prototype", "production"), ("pilot", "prototype")])
+def test_the_orders_level_is_the_chosen_level_written_by_code(level_id, other, as_text):
+    # The typed level is compared when present; the recorded level is always the caller's.
+    typed_other = _draft(other, 1)
+    omitted = _draft(level_id, 1)
+    del omitted["level"]
+    replies = [typed_other, omitted]
+    if as_text:
+        replies = [json.dumps(r) for r in replies]
+    llm = _Llm(replies)
     order = architect_draft.draft_order(_brief(BRIEFS[0]), level_id, [], llm)
-    assert len(llm.seen) == MAX_RETRIES + 2
-    assert order.capabilities[0].requirements == [BRIEFS[0][0]]
+    assert order.level == level_id
+    assert len(llm.seen) == 2
+    assert f"the draft says level {other!r}, but the chosen level is {level_id!r}" in llm.seen[1][-1]["content"]
+
+
+@pytest.mark.parametrize(
+    "bad, reason",
+    [("not json at all", "the draft is not valid JSON"), ("[1, 2]", "the draft must be a JSON object, not list")],
+)
+def test_a_reply_that_is_not_an_object_is_returned_with_the_reason(bad, reason):
+    llm = _Llm([bad, _draft("pilot", 1)])
+    order = architect_draft.draft_order(_brief(BRIEFS[1]), "pilot", [], llm)
+    assert order.level == "pilot"
+    assert reason in llm.seen[1][-1]["content"]
+
+
+@pytest.mark.parametrize("level_id", ["no_such_level", "level_x9"])
+def test_an_unknown_level_is_refused_typed_before_any_call(level_id):
+    llm = _Llm([_draft(level_id, 1)])
+    with pytest.raises(architect_draft.UnknownBuildLevel) as info:
+        architect_draft.draft_order(_brief(BRIEFS[0]), level_id, [], llm)
+    assert repr(level_id) in str(info.value)
+    assert llm.seen == []
+
+
+@pytest.mark.parametrize("index", ["missing", None, "not a number"])
+def test_a_turn_without_turn_index_is_refused_typed_before_any_call(index):
+    brief = _brief(BRIEFS[0])
+    if index == "missing":
+        del brief["user_turns"][1]["turn_index"]
+    else:
+        brief["user_turns"][1]["turn_index"] = index
+    llm = _Llm([_draft("pilot", 1)])
+    with pytest.raises(architect_draft.ChatBriefMalformed) as info:
+        architect_draft.draft_order(brief, "pilot", [], llm)
+    assert "turn_index" in str(info.value)
+    assert llm.seen == []

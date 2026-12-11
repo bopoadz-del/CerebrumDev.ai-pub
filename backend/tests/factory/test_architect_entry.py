@@ -154,7 +154,8 @@ def test_a_provider_refusal_stays_the_ladders_own_type(monkeypatch, tmp_path, ki
     assert not isinstance(got.value, architect_draft.ArchitectProviderFailure)
 
 
-def _order(level_id, usages):
+def _order(level_id, usages, origins=None):
+    origins = origins or ["user"] * len(usages)
     return validate_order(
         {
             "level": level_id,
@@ -165,7 +166,7 @@ def _order(level_id, usages):
                     "id": f"cap_{n}",
                     "description": "d",
                     "requirements": [f"user line {n}"],
-                    "origin": "user",
+                    "origin": origins[n],
                     "blocks": [{"block_id": f"blk_{n}", "usage": u, "suggestion": ""}],
                 }
                 for n, u in enumerate(usages)
@@ -190,3 +191,15 @@ def test_interim_blueprint_binds_whole_and_partial_never_none(level_id, usages, 
     assert bp.build_level == level_id
     assert bp.connectors == []
     assert len(bp.capabilities) == len(usages)
+
+
+@pytest.mark.parametrize(
+    "origins, usages",
+    [(["user", "architect"], ["whole", "none"]), (["architect", "user", "architect"], ["none", "partial", "whole"])],
+)
+def test_interim_blueprint_carries_each_capabilitys_origin(origins, usages):
+    bp = product_architect.order_to_blueprint(_order("pilot", usages, origins), vertical="v")
+    assert [c.origin.value for c in bp.capabilities] == origins
+    assert [c.strategy_hint.value for c in bp.capabilities] == [
+        "GENERATE" if u == "none" else "REUSE" for u in usages
+    ]

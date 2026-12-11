@@ -81,6 +81,10 @@ class ChatBriefMalformed(ValueError):
     """The chat brief does not carry the user's turns (contract 0, ``user_turns``)."""
 
 
+class UnknownBuildLevel(ValueError):
+    """The level the caller passed is not in the build level data: nothing is drafted."""
+
+
 class ArchitectProviderFailure(RuntimeError):
     """The provider's reply was not a JSON object: the provider failed, not the
     draft. Surfaced to the caller as it is; no retry loop of the Architect's own
@@ -97,15 +101,35 @@ def user_lines(chat_brief: Dict[str, Any]) -> List[str]:
     turns = chat_brief.get("user_turns")
     if not isinstance(turns, list):
         raise ChatBriefMalformed("the chat brief carries no user_turns list; nothing was drafted")
-    ordered = sorted(turns, key=lambda t: int(t["turn_index"]))
+    ordered = sorted(turns, key=_turn_index)
     return [str(t["text"]) for t in ordered if str(t.get("text") or "").strip()]
+
+
+def _turn_index(turn: Any) -> int:
+    """A user turn's place in the chat; a turn without one cannot be ordered."""
+    index = turn.get("turn_index") if isinstance(turn, dict) else None
+    try:
+        return int(index)
+    except (TypeError, ValueError) as exc:
+        raise ChatBriefMalformed(
+            f"a user turn carries no whole-number turn_index ({turn!r}); "
+            "the user's lines cannot be ordered and nothing was drafted"
+        ) from exc
 
 
 def draft_messages(
     chat_brief: Dict[str, Any], level_id: str, store_blocks: Sequence[str]
 ) -> Messages:
     """The draft request: teaching, golden rules, the level and the Store's blocks
-    (system), then the user's numbered lines and the brief text (user)."""
+    (system), then the user's numbered lines and the brief text (user).
+
+    A level that is not in the build level data is ``UnknownBuildLevel``.
+    """
+    if level_id not in level_specs.level_ids():
+        raise UnknownBuildLevel(
+            f"build level {level_id!r} is not in the build level data "
+            f"({', '.join(level_specs.level_ids())}); nothing was drafted"
+        )
     rules = "\n".join(f"{n}. {r}" for n, r in enumerate(level_specs.golden_rules(), 1))
     outside = "\n".join(f"- {item}" for item in level_specs.not_at_this_level(level_id))
     blocks = "\n".join(store_blocks) or "- (the Store list is empty: every capability is built new)"
@@ -123,10 +147,33 @@ def draft_messages(
     return [{"role": "system", "content": system}, {"role": "user", "content": user}]
 
 
-def _check_level(raw: Any, level_id: str) -> None:
-    got = raw.get("level") if isinstance(raw, dict) else None
+def _check_level(raw: Any, level_id: str) -> Any:
+    """Compare the level the LLM typed, when it typed one, with the chosen
+    level (a mismatch goes back to the LLM), then write the chosen level into
+    the reply: the order's level is set by code, never taken from the LLM."""
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except ValueError as exc:
+            raise OrderError(f"the draft is not valid JSON: {exc}") from exc
+    if not isinstance(raw, dict):
+        raise OrderError(f"the draft must be a JSON object, not {type(raw).__name__}")
+    got = raw.get("level")
     if got is not None and got != level_id:
         raise OrderError(f"the draft says level {got!r}, but the chosen level is {level_id!r}")
+    return {**raw, "level": level_id}
+
+
+def _check_backed(order: ArchitectOrder) -> None:
+    """A capability marked as the user's must cite a user line; it is never
+    recorded as the user's without one (golden rule 3)."""
+    unbacked = unbacked_user_capabilities(order)
+    if unbacked:
+        raise OrderError(
+            "these capabilities say origin \"user\" but cite no USER LINE: "
+            f"{', '.join(unbacked)}. Cite the lines they serve, or mark them "
+            "\"architect\" if they are your own"
+        )
 
 
 def draft_order(
@@ -138,43 +185,30 @@ def draft_order(
     """Ask the LLM for the draft and turn it into the architect order.
 
     A reply that fails a check (shape, the level's limit, a cited line that
-    does not exist, the wrong level) is returned to the LLM with the reason,
-    at most ``MAX_RETRIES`` times; then ``DraftRefused`` carries the last
-    reason (``DraftOverLimit`` included). The list is never cut.
+    does not exist, the wrong level, a capability marked as the user's that
+    cites no user line) is returned to the LLM with the reason, at most
+    ``MAX_RETRIES`` times; then ``DraftRefused`` carries the last reason
+    (``DraftOverLimit`` included). The list is never cut. The order's level
+    is the chosen ``level_id``, written by code.
     """
     if llm is None:
         raise ArchitectUnavailable("no Architect LLM is configured; nothing was drafted")
+    messages = draft_messages(chat_brief, level_id, store_blocks)
     limit = level_specs.max_capabilities(level_id)
     lines = user_lines(chat_brief)
-    messages = draft_messages(chat_brief, level_id, store_blocks)
-    last: OrderError | None = None
     failed = 0
-    unbacked_returned = False
-    while failed <= MAX_RETRIES:
+    while True:
         raw = llm(messages)
         try:
-            _check_level(raw, level_id)
-            order = order_from_draft(raw, lines, limit)
+            order = order_from_draft(_check_level(raw, level_id), lines, limit)
+            _check_backed(order)
         except OrderError as err:
-            last = err
             failed += 1
+            if failed > MAX_RETRIES:
+                raise DraftRefused(failed, err) from err
             messages = _returned(messages, raw, f"Your draft was returned: {err}.")
             continue
-        unbacked = unbacked_user_capabilities(order)
-        if not unbacked or unbacked_returned:
-            return order
-        # Returned once, outside the retry allowance; the next valid reply is
-        # recorded as it stands (ruling 6.2).
-        unbacked_returned = True
-        messages = _returned(
-            messages,
-            raw,
-            "Your draft was returned once: these capabilities say origin \"user\" "
-            f"but cite no USER LINE: {', '.join(unbacked)}. Cite the lines they serve, "
-            "or mark them \"architect\" if they are your own.",
-        )
-    assert last is not None
-    raise DraftRefused(MAX_RETRIES + 1, last)
+        return order
 
 
 def unbacked_user_capabilities(order: ArchitectOrder) -> List[str]:
