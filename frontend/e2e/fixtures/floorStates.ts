@@ -11,7 +11,6 @@ import type { Page, Route } from '@playwright/test'
 import type {
   BillingStatus,
   BuildStatus,
-  DeclaredVertical,
   IntakeFields,
   IntakeState,
   ProductDesign,
@@ -72,15 +71,13 @@ const EMAIL = 'e2e.phone@factory.dev'
 
 const BRIEF =
   'Build me a contracts platform for my contracting company — register contracts, track variation orders and payment certificates, with approvals.'
-const ANSWER = 'We are in the UAE and we work in dirhams. A prototype is enough for now.'
+const ANSWER = 'A prototype is enough for now.'
 const DRAFT_ASK =
   'Register contracts, raise variation orders and issue payment certificates, each with an approval step. Draft it.'
-const ASKS =
-  'Got it — a contracts platform. Three things I need before I draft it: which country do you operate in, which currency do you work in, and which build level do you want — prototype, light, pilot or production?'
+const ASKS = 'Got it — a contracts platform. Which build level do you want: prototype, pilot or production?'
 const PROPOSES =
-  'Thanks. I have put country AE, currency AED and build level prototype on the intake line as a proposal — press Confirm to store them, or Change to edit. Then tell me what the platform must do and I will draft the feature list.'
-const CONFIRMED =
-  'Confirmed: country AE, currency AED, build level prototype. Build level prototype — the build is done when the code passes (CODE_GREEN); the pilot suite and the Store gate do not run.'
+  'Thanks. Build level prototype is waiting for your Save on the brief card. Then tell me what the platform must do and I will draft the feature list.'
+const CONFIRMED = 'Build level prototype is saved.'
 
 interface Cap {
   id: string
@@ -110,11 +107,7 @@ const INTAKE_BP = {
   roles: { value: ['admin', 'approver', 'viewer'] },
   done_when: { value: ['A variation order cannot be approved by the person who raised it'] },
 }
-const DECLARED: IntakeFields = { vertical: 'construction', country: 'AE', currency: 'AED', build_level: 'prototype' }
-const VERTICALS: DeclaredVertical[] = [
-  { vertical: 'construction', kit: 'construction', build_ready: true },
-  { vertical: 'retail', kit: 'retailops', build_ready: true },
-]
+const DECLARED: IntakeFields = { build_level: 'prototype' }
 const UPLOAD: UploadAllowed = {
   extensions: ['.pdf', '.docx', '.xlsx'],
   accept: '.pdf,.docx,.xlsx',
@@ -514,7 +507,7 @@ function builtSession(sid: string, build: BuildStatus): SessionWorld {
 function makeSessions(): Record<string, SessionWorld> {
   const suggest = emptySession(SID['suggestion-pending'])
   suggest.history = TALK
-  suggest.intake = { declared: {}, proposal: { country: 'AE', currency: 'AED', build_level: 'prototype' } }
+  suggest.intake = { declared: {}, proposal: { build_level: 'prototype' } }
   const draft = emptySession(SID['feature-list-pending'])
   draft.design = {
     session_id: draft.design.session_id,
@@ -549,7 +542,7 @@ function makeSessions(): Record<string, SessionWorld> {
  *  (declared, or a pending suggestion) and the length of the feature list. */
 export function briefFixture(state: FloorState): { fields: IntakeFields; suggested: boolean; features: number | null } {
   const w = makeSessions()[SID[state]]
-  const suggested = !w.intake.declared.country && Boolean(w.intake.proposal)
+  const suggested = !w.intake.declared.build_level && Boolean(w.intake.proposal)
   const caps = (w.design.blueprint as { capabilities?: unknown[] } | undefined)?.capabilities
   return {
     fields: suggested ? (w.intake.proposal as IntakeFields) : w.intake.declared,
@@ -606,15 +599,7 @@ export async function mockFloorStates(page: Page): Promise<void> {
         if (rest === '') return json({ session_id: sid, chat_history: w.history })
         if (rest === '/product') return json(w.design)
         if (rest === '/product/verticals') {
-          return json({
-            verticals: VERTICALS,
-            chosen: w.intake.declared.vertical ?? null,
-            default: 'product',
-            country: w.intake.declared.country ?? null,
-            currency: w.intake.declared.currency ?? null,
-            build_level: w.intake.declared.build_level ?? null,
-            intake: w.intake,
-          })
+          return json({ build_level: w.intake.declared.build_level ?? null, intake: w.intake })
         }
         if (rest === '/product/build-status') {
           // The server sends its allowed actions beside the build, not in it.
@@ -627,21 +612,13 @@ export async function mockFloorStates(page: Page): Promise<void> {
         }
         if (rest === '/upload/allowed') return json(UPLOAD)
         if (rest === '/chat') {
-          // The edit sheet's Save: the answers and the typed Confirm in one
-          // request. Like the server, Confirm stores the suggestion with the
-          // changed answers laid over it; an empty country or currency is
-          // "not changed".
+          // The edit sheet's Save: the level and the typed Confirm in one
+          // request. Like the server, Confirm saves the level the sheet sent,
+          // or the suggested one when it sent none.
           const sent = (req.postDataJSON() ?? {}) as Record<string, string | undefined>
           if (sent.action === 'confirm_intake') {
-            const changed = Object.fromEntries(
-              (['vertical', 'country', 'currency', 'build_level'] as const)
-                .filter((k) => sent[k] !== undefined && (k === 'vertical' || sent[k]))
-                .map((k) => [k, sent[k] || null]),
-            )
-            w.intake = {
-              declared: { ...w.intake.declared, ...(w.intake.proposal ?? {}), ...changed },
-              proposal: null,
-            }
+            const level = sent.build_level || w.intake.proposal?.build_level || w.intake.declared.build_level
+            w.intake = { declared: { build_level: level ?? null }, proposal: null }
           }
           if (sent.action === 'continue_with_intake') {
             // Like the server: the intake opens again, pre-filled with the

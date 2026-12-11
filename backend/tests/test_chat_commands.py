@@ -34,9 +34,7 @@ def test_optional_blocks_are_a_typed_request(client):
     ["set lora rank to 64", "use domain zorblat", "set hnsw to accurate", "list blocks"],
 )
 def test_configurator_words_in_chat_change_no_setting(client, message, monkeypatch):
-    from app.factory import platform_chat_llm
-
-    monkeypatch.setattr(platform_chat_llm, "chat_llm_enabled", lambda: False)
+    monkeypatch.setattr(chat_router, "chat_provider_configured", lambda: False)
     session = create_session(session_id="sess_zorblat_cfg", user_id="anonymous")
     before = session.config.model_dump()
     res = client.post(f"/v1/sessions/{session.session_id}/chat", json={"message": message})
@@ -45,11 +43,3 @@ def test_configurator_words_in_chat_change_no_setting(client, message, monkeypat
     assert get_session(session.session_id).config.model_dump() == before
 
 
-def test_the_mock_chain_is_built_from_available_blocks_not_words():
-    from app.core.chain_generator import _mock_response
-
-    blocks = [{"name": "pdf"}, {"name": "ocr"}, {"name": "chat"}]
-    plain = _mock_response("zorblat", "zorblat_domain", blocks)
-    worded = _mock_response("always scan this image, rule: urgent", "zorblat_domain", blocks)
-    assert plain["chain"] == worded["chain"]
-    assert plain["rules"] == worded["rules"] == []

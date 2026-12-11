@@ -1,14 +1,23 @@
 import { useId, useState } from 'react'
 import type { IntakeFields, IntakeState, TypedFloorAction } from './api/factory'
 
-/** The answers a build cannot start without (the vertical is optional). */
-const REQUIRED: (keyof IntakeFields)[] = ['country', 'currency', 'build_level']
+/** The answers a build cannot start without: the build level. */
+const REQUIRED: (keyof IntakeFields)[] = ['build_level']
 
 const FIELD_NAMES: Record<keyof IntakeFields, string> = {
-  vertical: 'industry',
-  country: 'country',
-  currency: 'currency',
   build_level: 'build level',
+}
+
+/** The brief as the Floor holds it: the build level and nothing else, from
+ *  whatever the server's intake line carries. */
+export function levelIntake(raw: IntakeState): IntakeState {
+  const declared = raw.declared?.build_level ?? null
+  const proposed = raw.proposal?.build_level ?? null
+  return {
+    declared: { build_level: declared },
+    proposal: proposed ? { build_level: proposed } : null,
+    reopened: Boolean(raw.reopened),
+  }
 }
 
 export type BriefStatus = 'draft' | 'suggested by chat' | 'locked' | 'stopped' | 'built'
@@ -58,42 +67,11 @@ export function readableName(raw: string): string {
   return words ? words[0].toUpperCase() + words.slice(1) : raw
 }
 
-/** A display name from the browser's own Intl data; the code when it has none. */
-function intlName(type: 'region' | 'currency', code: string): string | null {
-  try {
-    const names = new Intl.DisplayNames(undefined, { type })
-    const name = names.of(type === 'region' ? code.toUpperCase() : code.toUpperCase())
-    return name && name.toUpperCase() !== code.toUpperCase() ? name : null
-  } catch {
-    return null
-  }
-}
-
-/** "United Arab Emirates (AE)": the browser's name with the code. */
-export function nameWithCode(type: 'region' | 'currency', code: string): string {
-  const name = intlName(type, code)
-  return name ? `${name} (${code.toUpperCase()})` : code.toUpperCase()
-}
-
-/** The short form for the collapsed line: country by name, currency by code. */
-function shortValue(key: keyof IntakeFields, value: string): string {
-  if (key === 'country') return intlName('region', value) ?? value.toUpperCase()
-  if (key === 'currency') return value.toUpperCase()
-  return readableName(value)
-}
-
-/** The long form for a brief row: names with codes. */
-function longValue(key: keyof IntakeFields, value: string): string {
-  if (key === 'country') return nameWithCode('region', value)
-  if (key === 'currency') return nameWithCode('currency', value)
-  return readableName(value)
-}
-
-const ORDER: (keyof IntakeFields)[] = ['vertical', 'country', 'currency', 'build_level']
+const ORDER: (keyof IntakeFields)[] = ['build_level']
 
 function oneLine(fields: IntakeFields): string {
   return ORDER.filter((k) => fields[k])
-    .map((k) => shortValue(k, String(fields[k])))
+    .map((k) => readableName(String(fields[k])))
     .join(' · ')
 }
 
@@ -185,7 +163,7 @@ export function BriefCard({
           <p className="brief-suggestion-text">
             <span className="brief-suggestion-label">Suggested by chat: </span>
             {ORDER.filter((k) => proposal[k])
-              .map((k) => longValue(k, String(proposal[k])))
+              .map((k) => readableName(String(proposal[k])))
               .join(' · ')}
           </p>
           <button
@@ -251,9 +229,7 @@ export function BriefCard({
               <dt>{readableName(FIELD_NAMES[k])}</dt>
               <dd data-testid={`brief-${k}`}>
                 {declared[k] ? (
-                  longValue(k, String(declared[k]))
-                ) : k === 'vertical' ? (
-                  'General'
+                  readableName(String(declared[k]))
                 ) : (
                   <span className="brief-missing">Not set</span>
                 )}

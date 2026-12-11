@@ -6,32 +6,23 @@ draft_blueprint_from_brief / plan_blueprint / generate_product functions,
 the same ProductDesignState on the session. The chat is simply a second
 front door onto the same house.
 
-Routing contract (this is law, the smoke tests enforce it):
-    1. Explicit commands ALWAYS enter the platform flow:
-     "/platform <brief>", "new platform <brief>", "platform: <brief>".
-    2. Free-text NLP intent ("build me a platform for hotels") enters the
-     platform flow by DEFAULT — factory doctrine: the chat's purpose is
-     building platforms. Set PLATFORM_CHAT_FLOW_ENABLED=off to keep the
-     legacy kit-configurator routing for unauthenticated deployments.
-    3. When a factory LLM key is configured, the chat LLM decides the action
-     (draft / start_coder / reply). start_coder is the only chat door that
-     launches the WRITER coding agent. Regex approval ("approve") is the
-     offline fallback when the LLM is unset or the call fails.
-    4. Approval starts WRITER when a blueprint is pending. continue/resume
+Routing contract:
+    1. Free text goes to the flow's chat (app.factory.flow, step 1) when a
+     chat provider is configured; with none, the Floor says why and points
+     at its controls. Nothing reads the user's words to pick an action.
+    2. Typed Floor actions (app.factory.floor_actions) are dispatched
+     deterministically. A build starts or resumes only from a typed control:
+     Approve starts WRITER when a blueprint is pending; continue/resume
      resumes an in-flight or interrupted (non-terminal) run even after the
-     blueprint is already approved — a pending unapproved blueprint is not
-     required. After code-phase 5/5 SUCCESS, continue opens a pilot cycle
-     on the same workspace (pytest -m pilot + STORE ops), not a new product.
-     A RUN_FAILED / rework-exhausted ledger is terminal: Try again resumes
-     the same workspace at its failing phase with the rework budget it had
-     left; only Start from scratch or a new brief makes a fresh workspace,
-     never a no-op resume of the dead run. ``HANDOFF_TO_N3`` is
-     also not a coding-failure terminal: continue / start_coder ingests
-     the cerebrum-builds ``store-gate`` 12/12 status and must not
+     blueprint is already approved. After code-phase 5/5 SUCCESS, continue
+     opens a pilot cycle on the same workspace (pytest -m pilot + STORE ops),
+     not a new product. A RUN_FAILED / rework-exhausted ledger is terminal:
+     Try again resumes the same workspace at its failing phase with the
+     rework budget it had left; only Start from scratch or a new brief makes
+     a fresh workspace, never a no-op resume of the dead run.
+     ``HANDOFF_TO_N3`` is also not a coding-failure terminal: continue
+     ingests the cerebrum-builds ``store-gate`` 12/12 status and must not
      re-enter WRITER or launch another Background Agent.
-    5. Kit-configurator vocabulary (chain/blocks/kits/domain/lora/...) stays
-     in the legacy chat flow even when it also mentions a platform noun.
-    6. Anything else falls through to the normal kit-configurator chat.
 """
 
 from __future__ import annotations
@@ -51,15 +42,11 @@ from .floor_actions import (
     VALUE_REQUIRED,
     FloorAction,
     FloorActionError,
-    parse_level,
 )
 from .locale_choice import (
     confirm_intake,
     declared_intake,
-    edit_differs_from_declared,
     intake_state,
-    propose_intake_edit,
-    shaped_intake_edit,
     sync_blueprint_intake,
 )
 from .blocks_source import resolve_blocks_root
@@ -73,30 +60,6 @@ from .product_architect import (
 )
 from .build.coder_session import NAMED_BLOCKER_CLI, CodeCliUnavailable
 from .build.platform_identity import ensure_platform_id, platform_id_of
-
-# --- Routing ---------------------------------------------------------------
-#
-# The Floor never decides what the user wants from the words they typed.
-# Actions arrive typed (app.factory.floor_actions); free text goes to the
-# Floor chat LLM, whose decision is typed too. The regexes that used to
-# detect "a platform brief", "approve", "continue", "run the pilot" in the
-# message are gone.
-
-
-def platform_chat_enabled() -> bool:
-    """Free-text NLP interception gate.
-
-    Default ON (factory doctrine: the chat's purpose is building platforms).
-    Set PLATFORM_CHAT_FLOW_ENABLED to 0/false/no/off to force the legacy
-    kit-configurator routing.
-    """
-    return os.getenv("PLATFORM_CHAT_FLOW_ENABLED", "true").strip().lower() not in {
-        "0",
-        "false",
-        "no",
-        "off",
-    }
-
 
 # --- State helpers ----------------------------------------------------------
 
@@ -147,33 +110,8 @@ _RESULT_ACTION = {
     FloorAction.ADD_CAPABILITY: "add_capability",
     FloorAction.REMOVE_CAPABILITY: "remove_capability",
     FloorAction.RENAME: "rename_product",
-    FloorAction.SET_VERTICAL: "set_vertical",
     FloorAction.LIST_CAPABILITIES: "list_capabilities",
 }
-
-
-def _level_bar_sentence(level: str) -> str:
-    """What the chosen level asks of the build, read from its bar."""
-    from app.factory.build.build_level import BARS, BuildLevel
-
-    bar = BARS[BuildLevel(level)]
-    if not bar.reaches_pilot:
-        return (
-            f"{level} — the build is done when the code passes (CODE_GREEN); "
-            "the pilot suite and the Store gate do not run."
-        )
-    reach = "the build climbs to the Store gate (pilot suite, then acceptance)"
-    thin = (
-        "; a templates-only pass counts as a failure"
-        if bar.thin_success_is_failure
-        else "; a pass on Factory-template handlers still counts"
-    )
-    floor = (
-        "; every acceptance check is enforced, the security scan included."
-        if bar.full_floor
-        else "; the security scan is advisory, every other check enforced."
-    )
-    return f"{level} — {reach}{thin}{floor}"
 
 
 def intake_frozen(state: Any) -> bool:
@@ -245,113 +183,6 @@ def blueprint_takes_declared_vertical(state: Any, confirmed: Optional[Dict[str, 
     state.config.domain = session_domain_from_blueprint(ProductBlueprint.model_validate(blueprint))
 
 
-def edit_intake(
-    state: Any,
-    vertical: Optional[str] = None,
-    country: Optional[str] = None,
-    currency: Optional[str] = None,
-    build_level: Optional[str] = None,
-) -> Optional[Dict[str, Any]]:
-    """The answers a chat request carries beside its action (industry,
-    country, currency, build level), through the one write path: they change the pending
-    proposal, and only Confirm stores them.
-
-    None when the request changes nothing. Otherwise a result: ``ok`` True
-    when the proposal took the edit; ``ok`` False when it is refused -- an
-    answer that does not fit its field, or a changed answer while the intake
-    is frozen (approved and not reopened, or building). A refused edit keeps
-    nothing, and the request's action does not run.
-    """
-    pd = state.product_design
-    edit, error = shaped_intake_edit(vertical, country, currency, build_level)
-    if error:
-        return {"sse": "info", "ok": False, "summary": error, "intake": intake_view(state)}
-    if not edit:
-        return None
-    if intake_frozen(state):
-        if not edit_differs_from_declared(pd, edit):
-            return None  # the answers the frozen blueprint already holds
-        return {
-            "sse": "info",
-            "ok": False,
-            "refused": INTAKE_FROZEN,
-            "summary": (
-                "The blueprint is approved: its answers (industry, country, "
-                "currency and build level) are frozen with it, so nothing was "
-                "changed. After a build stops with a failure, Change answers "
-                "opens them again."
-            ),
-            "intake": intake_view(state),
-        }
-    # Every answer the user sent goes onto the proposal, an answer equal to
-    # the declared one included: the user's pick replaces a chat suggestion
-    # for that field, so Confirm stores exactly what the user picked.
-    propose_intake_edit(pd, edit)
-    return {
-        "sse": "info",
-        "ok": True,
-        "summary": "Your answers are waiting to be saved.",
-        "intake": intake_view(state),
-    }
-
-
-def apply_intake_action(
-    state: Any, action: FloorAction, value: Optional[str] = None
-) -> Dict[str, Any]:
-    """The user's TYPED intake on the Confirm / Change line. ``set_build_level``
-    (Change) puts the chosen level on the proposal; only ``confirm_intake``
-    (Confirm) stores the proposal as the session's typed fields. Works before
-    any blueprint exists. Refused once the blueprint is approved: the level is
-    part of the frozen blueprint hashed at approval, never added afterwards."""
-    pd = state.product_design
-    if intake_frozen(state):
-        return {
-            "sse": "info",
-            "ok": False,
-            "refused": INTAKE_FROZEN,
-            "summary": (
-                "The blueprint is approved: its answers, build level included, "
-                "are frozen with it, so nothing was changed."
-            ),
-            "intake": intake_view(state),
-        }
-    if action is FloorAction.SET_BUILD_LEVEL:
-        try:
-            level = parse_level(value).value
-        except FloorActionError as exc:
-            return {"sse": "info", "ok": False, "summary": str(exc), "intake": intake_view(state)}
-        pd.intake_proposal = {**(pd.intake_proposal or {}), "build_level": level}
-        summary = (
-            "Proposed build level " + _level_bar_sentence(level)
-            + " Save the brief to use it."
-        )
-    elif action is FloorAction.CONFIRM_INTAKE:
-        stored = confirm_intake(pd)
-        if not stored:
-            return {
-                "sse": "info",
-                "ok": False,
-                "summary": "There is no proposed intake to confirm.",
-                "intake": intake_view(state),
-            }
-        blueprint_takes_declared_vertical(state, stored)
-        parts = [f"{k.replace('_', ' ')} {v or 'cleared'}" for k, v in stored.items()]
-        summary = "Confirmed: " + ", ".join(parts) + "."
-        if stored.get("build_level"):
-            summary += " Build level " + _level_bar_sentence(stored["build_level"])
-    else:
-        raise FloorActionError(f"{action.value} is not an intake action")
-    result: Dict[str, Any] = {
-        "sse": "info",
-        "ok": True,
-        "summary": summary,
-        "intake": intake_view(state),
-    }
-    if pd.blueprint:
-        result["blueprint"] = pd.blueprint
-    return result
-
-
 def apply_refinement(
     state: Any, action: FloorAction, value: Optional[str] = None
 ) -> Optional[Dict[str, Any]]:
@@ -382,8 +213,6 @@ def apply_refinement(
         args["cap_id"] = value
     elif action is FloorAction.RENAME:
         args["name"] = value
-    elif action is FloorAction.SET_VERTICAL:
-        args["vertical"] = value
     action = _RESULT_ACTION[action]  # the body below speaks the wire names
 
     sync_blueprint_intake(pd)  # the user's declared locale and build level, never a guess
@@ -437,26 +266,6 @@ def apply_refinement(
             "summary": f"Product renamed to '{bp.product_name}'.",
             "blueprint": pd.blueprint,
             "yaml": blueprint_to_yaml(bp),
-        }
-
-    elif action == "set_vertical":
-        # The user TYPED the vertical (an explicit command, not inference):
-        # it becomes the session's choice, exactly like the Floor picker.
-        from app.factory.store_kits import chosen_vertical
-
-        vertical = chosen_vertical(args["vertical"])
-        # One write path: the industry goes onto the proposal only. The
-        # declared field and the blueprint both take it on Confirm
-        # (blueprint_takes_declared_vertical), so Approve never builds on an
-        # answer the brief still shows as unsaved.
-        propose_intake_edit(pd, {"vertical": vertical})
-        return {
-            "ok": True,
-            "refined": False,
-            "action": action,
-            "summary": f"Industry '{vertical}' is waiting to be saved. Save the brief to use it.",
-            "blueprint": pd.blueprint,
-            "intake": intake_view(state),
         }
 
     elif action == "list_capabilities":
@@ -981,20 +790,6 @@ def _generation_status(
         return {}
     persisted = gen.get("build")
     return dict(persisted) if isinstance(persisted, dict) else {}
-
-
-def _ledger_resume_point(state: Any, output_root: Optional[Path] = None) -> Optional[str]:
-    out = _generation_output_dir(state, output_root)
-    if not out:
-        return None
-    try:
-        ledger = _ledger_for(out)
-        if not ledger.exists():
-            return None
-        point = ledger.resume_point()
-        return point.value if point else None
-    except Exception:  # noqa: BLE001 — a torn ledger must not block chat
-        return None
 
 
 def _artifacts_remain(status: Dict[str, Any]) -> bool:

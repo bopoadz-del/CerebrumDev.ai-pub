@@ -2,7 +2,11 @@
 
 A domain smoke contract proves the full factory flow without real LLM credentials:
 
-  user need -> proposed chain -> validation -> approval -> platform package -> package inspection
+  approved chain on the session -> platform package -> package inspection
+
+The chat no longer proposes or approves kit chains (the configurator was
+deleted with the old chat); the contract starts from a session that already
+holds an approved chain, which is what the deploy route reads.
 """
 
 from __future__ import annotations
@@ -12,11 +16,10 @@ import json
 import zipfile
 from pathlib import Path
 from typing import Any, Dict
-from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
-from app.core.session_store import create_session, get_session
+from app.core.session_store import create_session, get_session, update_session
 
 
 def create_fake_engine(
@@ -80,10 +83,6 @@ def create_fake_engine(
     return engine_root
 
 
-async def _mock_generate_chain_suggestion(chain: Dict[str, Any], *args, **kwargs):
-    return chain
-
-
 def run_domain_smoke_contract(
     client: TestClient,
     tmp_path: Path,
@@ -95,61 +94,28 @@ def run_domain_smoke_contract(
 ) -> None:
     """Execute the full domain smoke contract and assert package contents.
 
-    This helper patches the LLM chain generator and block registry fetch so the
-    test runs without real AI keys or a running Cerebrum-Blocks backend.
+    The session carries the approved chain the deploy route packages; no LLM
+    keys or running Cerebrum-Blocks backend are needed.
     """
     block_filename = block_filename or f"{block_id}.py"
     monkeypatch.setenv("STORAGE_PATH", str(tmp_path / "storage"))
 
-    # 1. Create a session for this domain
+    # 1. A session for this domain holding the approved chain
     session = create_session(session_id=f"sess_{domain}_smoke", user_id="test_user")
     session.config.domain = domain
+    session.proposed_chain = chain["chain"]
+    session.extracted_rules = list(chain.get("rules") or [])
+    session.validation_passed = True
+    session.chain_approved = True
+    update_session(session.session_id, session)
 
-    # 2. Submit a workflow prompt with patched chain generator/registry
-    fake_registry = {b["id"]: {"name": b["id"]} for b in chain["chain"]["blocks"]}
-    with patch(
-        "app.routers.chat.generate_chain_suggestion",
-        new=lambda *a, **k: _mock_generate_chain_suggestion(chain, *a, **k),
-    ), patch(
-        "app.routers.chat.fetch_block_registry",
-        return_value=fake_registry,
-    ):
-        response = client.post(
-            f"/v1/sessions/{session.session_id}/chat",
-            json={
-                "message": f"Build a {domain} analysis chain using document_engine, pdf, and chat blocks.",
-                "action": "chain",
-            },
-        )
-    assert response.status_code == 200
-
-    # 3. Assert proposed chain was saved and contains required blocks
     state = get_session(session.session_id)
     assert state is not None
-    assert state.proposed_chain is not None
-    assert state.validation_passed is True
-
     block_ids = {b["id"] for b in state.proposed_chain["blocks"]}
     assert block_id in block_ids
     assert "chat" in block_ids
-    assert block_ids & {"document_engine", "pdf", "vector_search", "ocr", "ocr_v2"}
 
-    # 4. Chain preview endpoint returns the chain
-    response = client.get(f"/v1/sessions/{session.session_id}/chain/preview")
-    assert response.status_code == 200
-    preview = response.json()
-    assert preview["chain"] == state.proposed_chain
-
-    # 5. Approve the chain
-    response = client.post(
-        f"/v1/sessions/{session.session_id}/chain/approve",
-        json={"approve": True},
-    )
-    assert response.status_code == 200
-    data = response.json()
-    assert data["chain_approved"] is True
-
-    # 6. Generate platform package
+    # 2. Generate platform package
     response = client.post(
         f"/v1/sessions/{session.session_id}/deploy?target=platform"
     )
@@ -158,7 +124,7 @@ def run_domain_smoke_contract(
     assert deploy_data["status"] == "packaged"
     assert "variant=platform" in deploy_data["download_url"]
 
-    # 7. Download and inspect the zip
+    # 3. Download and inspect the zip
     response = client.get(
         f"/v1/sessions/{session.session_id}/deploy/package?variant=platform"
     )

@@ -276,7 +276,7 @@ describe('Floor header follows the resolved design (F-4b, F6)', () => {
       })
     })
     chatStreamMock.mockImplementation(
-      async (_sid: string, _m: string, onEvent: (ev: { event: string; data: unknown }) => void, _v?: unknown, _l?: unknown, typed?: { action: string }) => {
+      async (_sid: string, _m: string, onEvent: (ev: { event: string; data: unknown }) => void, typed?: { action: string }) => {
         if (typed?.action === 'approve') {
           onEvent({
             event: 'generation',

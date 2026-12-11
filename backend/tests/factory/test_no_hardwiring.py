@@ -353,17 +353,6 @@ def test_every_drafted_vertical_comes_from_the_users_choice_only():
         assert key != "vertical", f"a vertical is read from data: {ast.unparse(node)}"
 
 
-def test_the_chat_model_picks_no_kit_and_the_notice_reads_the_session_choice():
-    import ast
-
-    tree, src = _module_tree("factory/platform_chat_llm.py")
-    assert "kit_match" not in src
-    notice = next(
-        n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "_kit_notice"
-    )
-    assert [a.arg for a in notice.args.args] == ["state"], "the notice must take no message text"
-
-
 # -- samples follow declarations; source questions go to the parser --------
 
 

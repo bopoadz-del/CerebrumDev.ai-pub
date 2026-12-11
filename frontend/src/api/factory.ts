@@ -316,12 +316,9 @@ export const BUILD_LEVELS: readonly string[] = floorActionSpec.actions.set_build
 export const BUILD_LEVEL_SENTENCES: Readonly<Record<string, string>> =
   floorActionSpec.actions.set_build_level.value.sentences
 
-/** The user's typed intake as the server holds it: what they declared, and
- *  what the chat PROPOSED from their answer (stored only on Confirm). */
+/** The user's build level as the server holds it: the one they saved, and
+ *  the one waiting for their Save. The brief holds the level and nothing else. */
 export interface IntakeFields {
-  vertical?: string | null
-  country?: string | null
-  currency?: string | null
   build_level?: string | null
 }
 
@@ -342,19 +339,13 @@ export async function chatStream(
   sessionId: string,
   message: string,
   onEvent: (ev: ChatEvent) => void,
-  vertical?: string | null,
-  locale?: DeclaredLocale | null,
   typed?: TypedFloorAction | null,
   buildLevel?: string | null,
 ): Promise<void> {
-  // The vertical, country, currency and build level travel as their own typed fields,
-  // never inside the message: the user types them on the Floor and the
-  // Factory never infers them.
+  // The build level travels as its own typed field, never inside the
+  // message: the user picks it on the Floor and the Factory never infers it.
   const body: {
     message: string
-    vertical?: string
-    country?: string
-    currency?: string
     build_level?: string
     action?: FloorAction
     value?: string
@@ -362,11 +353,6 @@ export async function chatStream(
   if (typed) {
     body.action = typed.action
     if (typed.value !== undefined) body.value = typed.value
-  }
-  if (vertical !== undefined && vertical !== null) body.vertical = vertical
-  if (locale) {
-    body.country = locale.country
-    body.currency = locale.currency
   }
   if (buildLevel) body.build_level = buildLevel
   const res = await fetch(`${API_BASE}/v1/sessions/${sessionId}/chat`, {
@@ -466,36 +452,11 @@ export interface ProductDesign {
   last_error?: string | null
 }
 
-/** A vertical a Store kit DECLARES it serves (its own serves_verticals). */
-export interface DeclaredVertical {
-  vertical: string
-  kit: string
-  build_ready: boolean
-}
-
-/** The country (ISO 3166 alpha-2) and currency (ISO 4217) the user typed. */
-export interface DeclaredLocale {
-  country: string
-  currency: string
-}
-
 export const product = {
   get: (sid: string) => req<ProductDesign>('GET', `/v1/sessions/${sid}/product`),
-  /** The Floor's vertical picker: options from the Store kits' declarations,
-   *  plus the user's current choice and declared country/currency. */
-  verticals: (sid: string) =>
-    req<{
-      verticals: DeclaredVertical[]
-      chosen: string | null
-      default: string
-      country?: string | null
-      currency?: string | null
-      build_level?: string | null
-      intake?: IntakeState
-    }>(
-      'GET',
-      `/v1/sessions/${sid}/product/verticals`,
-    ),
+  /** The session's saved build level and the one waiting for Save. */
+  intake: (sid: string) =>
+    req<{ intake?: IntakeState }>('GET', `/v1/sessions/${sid}/product/verticals`),
   draft: (sid: string, brief: string, vertical_hint?: string) =>
     req<ProductDesign & { source?: string; yaml?: string; golden_suggestion?: GoldenSuggestion | null }>(
       'POST',

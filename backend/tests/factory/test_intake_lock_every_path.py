@@ -7,9 +7,8 @@ build that finished never counts as reopened, whatever the stored mark says.
 A Save on a running or finished build is refused with a typed reason and
 starts nothing. Every route that writes the blueprint obeys the same rule.
 
-The Save also stores exactly what the user picked: an answer equal to the
-declared one beats a chat suggestion for that field, and an empty country /
-currency clears it. A request refused at the tenant guard parks nothing.
+The Save also stores exactly the level the user picked, over a chat
+suggestion. A request refused at the tenant guard parks nothing.
 """
 
 from __future__ import annotations
@@ -21,6 +20,7 @@ import pytest
 from app.core.session_store import get_session, update_session
 from app.factory import platform_chat_flow
 from app.factory.build.ledger import BuildLedger, EventKind
+from app.factory.flow import runner as flow_runner
 from tests.factory.test_branch_is_platform import _failed_platform
 from tests.factory.test_brief_one_write_path import _events, _infos, _open_session, client  # noqa: F401
 
@@ -89,17 +89,16 @@ def test_reopen_then_start_then_finish_then_save_is_refused_and_starts_nothing(
     _finish(state.product_design.generation["output_dir"])
     assert len(calls) == 1
 
-    resp = _save(client, sid, country="zr", currency="zrx")
+    resp = _save(client, sid, build_level="pilot")
     assert resp.status_code == 200, resp.text
     infos = _infos(resp.text)
     assert infos and infos[0]["ok"] is False
-    assert infos[0]["refused"] == platform_chat_flow.INTAKE_FROZEN
+    assert infos[0]["refused"] == flow_runner.LEVEL_FROZEN
     assert len(calls) == 1  # nothing started
-    pd = get_session(sid).product_design
-    assert (pd.country, pd.currency) == (None, None)
+    assert get_session(sid).product_design.build_level == "production"
 
 
-@pytest.mark.parametrize("answers", [{}, {"country": "zr", "currency": "zrx"}])
+@pytest.mark.parametrize("answers", [{}, {"build_level": "pilot"}])
 def test_a_stale_reopened_mark_on_a_finished_build_opens_nothing(
     tmp_path, monkeypatch, client, answers  # noqa: F811
 ):
@@ -118,8 +117,7 @@ def test_a_stale_reopened_mark_on_a_finished_build_opens_nothing(
     assert resp.status_code == 200, resp.text
     assert all(i["ok"] is False for i in _infos(resp.text))
     assert calls == []
-    pd = get_session(sid).product_design
-    assert (pd.country, pd.currency) == (None, None)
+    assert get_session(sid).product_design.build_level == "production"
 
 
 @pytest.mark.parametrize("finished", [True, False])
@@ -159,7 +157,7 @@ def test_resume_failed_platform_runs_only_on_a_terminal_failure(tmp_path, monkey
 
 @pytest.mark.parametrize(
     "answers, stored",
-    [({"country": "zr", "currency": "zrx"}, ("ZR", "ZRX")), ({}, (None, None))],
+    [({"build_level": "pilot"}, "pilot"), ({}, "production")],
 )
 def test_save_and_try_again_on_a_reopened_failure_still_resumes(
     tmp_path, monkeypatch, client, answers, stored  # noqa: F811
@@ -179,46 +177,37 @@ def test_save_and_try_again_on_a_reopened_failure_still_resumes(
     assert resp.status_code == 200, resp.text
     assert len(calls) == 1 and calls[0][2] is True
     pd = get_session(sid).product_design
-    assert (pd.country, pd.currency, pd.intake_reopened) == (*stored, False)
+    assert (pd.build_level, pd.intake_reopened) == (stored, False)
 
 
 # -- the Save stores exactly what the user picked -----------------------------
 
 
 @pytest.mark.parametrize(
-    "suggested, picked, stored",
-    [
-        # The pick equals the declared answer: it beats the chat's suggestion.
-        ({"country": "ZR", "currency": "ZRX"}, {"country": "zq", "currency": "zqx"}, ("ZQ", "ZQX")),
-        # Clearing both fields stores "not declared", suggestion or not.
-        ({"country": "ZR", "currency": "ZRX"}, {"country": "", "currency": ""}, (None, None)),
-        ({}, {"country": "", "currency": ""}, (None, None)),
-    ],
+    "suggested, picked",
+    [({"build_level": "pilot"}, "prototype"), ({"build_level": "prototype"}, "production")],
 )
-def test_save_stores_the_users_pick_over_a_chat_suggestion(client, suggested, picked, stored):  # noqa: F811
-    sid = "sess_lock_pick_" + (picked["country"] or "clear") + str(len(suggested))
-    state = _open_session(sid, suggested)
-    state.product_design.country, state.product_design.currency = "ZQ", "ZQX"
-    update_session(sid, state)
+def test_save_stores_the_users_pick_over_a_chat_suggestion(client, suggested, picked):  # noqa: F811
+    sid = "sess_lock_pick_" + picked
+    _open_session(sid, suggested)
 
-    resp = _save(client, sid, **picked)
+    resp = _save(client, sid, build_level=picked)
 
     assert resp.status_code == 200, resp.text
     pd = get_session(sid).product_design
-    assert (pd.country, pd.currency) == stored
-    assert pd.intake_proposal is None
+    assert (pd.build_level, pd.intake_proposal) == (picked, None)
 
 
 # -- the tenant guard runs before an edit is parked ---------------------------
 
 
 @pytest.mark.parametrize(
-    "answers", [{"country": "zr", "currency": "zrx"}, {"vertical": "kiln works"}]
+    "answers", [{"build_level": "pilot"}, {}]
 )
 def test_a_request_refused_at_the_tenant_guard_parks_no_answer(tmp_path, client, answers):  # noqa: F811
     """The failed platform belongs to another tenant than the dev caller: the
     Save that would resume it is refused 403 and the session keeps nothing."""
-    sid = "sess_lock_tenant_first_" + "_".join(answers)
+    sid = "sess_lock_tenant_first_" + str(len(answers))
     _out, state = _failed_platform(tmp_path, sid)
     platform_chat_flow.continue_with_intake(state)
     state.product_design.intake_proposal = None
@@ -282,27 +271,6 @@ def test_accept_golden_route_is_refused_on_a_frozen_blueprint(tmp_path, client, 
     assert get_session(sid).product_design.blueprint == before
 
 
-@pytest.mark.parametrize("vertical", ["kiln_works", "quarry_yards"])
-def test_set_vertical_proposes_the_industry_only(client, vertical):  # noqa: F811
-    """Neither the declared field nor the draft takes the typed industry
-    until the brief is saved: Approve never builds on an unsaved answer."""
-    from app.factory.floor_actions import FloorAction
-    from tests.factory.test_platform_chat_refinement import _draft_retail
-
-    state = _open_session("sess_lock_set_vertical_" + vertical, {})
-    _draft_retail(state)
-    declared = state.product_design.vertical
-    before = dict(state.product_design.blueprint)
-
-    result = platform_chat_flow.apply_refinement(state, FloorAction.SET_VERTICAL, vertical)
-
-    assert result["ok"] is True and result["refined"] is False
-    assert state.product_design.blueprint == before
-    assert state.product_design.vertical == declared  # never written directly
-    assert state.product_design.intake_proposal["vertical"] == vertical
-    assert result["intake"]["proposal"]["vertical"] == vertical
-
-
 @pytest.mark.parametrize("finished", [True, False])
 def test_the_floor_reads_reopened_from_the_build_not_the_stored_mark(
     tmp_path, client, finished  # noqa: F811
@@ -324,7 +292,7 @@ def test_the_floor_reads_reopened_from_the_build_not_the_stored_mark(
     assert platform_chat_flow.intake_view(get_session(sid))["reopened"] is (not finished)
 
 
-@pytest.mark.parametrize("answers", [{}, {"country": "zr", "currency": "zrx"}])
+@pytest.mark.parametrize("answers", [{}, {"build_level": "pilot"}])
 def test_a_refused_save_on_a_finished_build_sends_a_closed_brief(
     tmp_path, monkeypatch, client, answers  # noqa: F811
 ):
@@ -451,21 +419,13 @@ def test_a_stalled_build_names_the_try_again_control(tmp_path, phase):
 
 
 @pytest.mark.parametrize(
-    "text",
-    [
-        pytest.param("prototype", id="prototype-note-in-download"),
-        pytest.param("kit", id="uncertified-kit-notice"),
-    ],
+    "offered",
+    [["download_platform", "run_pilot"], ["run_pilot"]],
 )
-def test_user_notices_name_a_floor_control_not_a_word_to_type(text):
-    from app.factory import platform_chat_llm
+def test_user_notices_name_a_floor_control_not_a_word_to_type(offered):
     from app.routers import session_product
 
-    body = (
-        session_product._prototype_marker_body(["download_platform", "run_pilot"])
-        if text == "prototype"
-        else platform_chat_llm.UNCERTIFIED_KIT_NOTICE % ("k", "k")
-    )
+    body = session_product._prototype_marker_body(offered)
     assert any(name in body for name in _FLOOR_CONTROLS), body
     assert "say continue" not in body.lower()
     assert "/product/" not in body
@@ -511,30 +471,6 @@ def test_a_recorded_start_reads_an_unknown_build_from_its_ledger(tmp_path, build
     assert pd.generation["build"].get("state") == "failed", pd.generation["build"]
 
 
-@pytest.mark.parametrize("country", ["", "zq"])
-def test_intake_facts_are_empty_without_a_design_and_listed_with_one(country):
-    from app.factory import platform_chat_llm
-
-    assert platform_chat_llm._intake_facts(None) == ""
-    state = _blank_session(f"sess_lock_facts_{country or 'none'}")
-    state.product_design.country = country or None
-    assert platform_chat_llm._intake_facts(state.product_design) != ""
-
-
-@pytest.mark.parametrize("drafted", [True, False])
-def test_the_chat_summary_says_whether_a_blueprint_was_drafted(tmp_path, drafted):
-    from app.routers import chat
-
-    if drafted:
-        _out, state = _failed_platform(tmp_path, "sess_lock_summary_drafted")
-    else:
-        state = _blank_session("sess_lock_summary_blank")
-    summary = chat._session_state_summary(state)
-    assert isinstance(summary, str)
-    assert ("Drafted blueprint" in summary) is drafted, summary
-    assert ("No platform blueprint" in summary) is not drafted, summary
-
-
 @pytest.mark.parametrize(
     "link",
     [
@@ -542,14 +478,18 @@ def test_the_chat_summary_says_whether_a_blueprint_was_drafted(tmp_path, drafted
         "https://github.com/x/y/tree/build/sess_1-2",
     ],
 )
-def test_a_pasted_link_to_another_repo_is_refused_in_the_chat(client, link):  # noqa: F811
-    from app.factory.build.branch_attach import NOT_A_BUILD_LINK
+def test_a_pasted_link_is_a_user_turn_and_attaches_nothing(client, monkeypatch, link):  # noqa: F811
+    from app.routers import chat as chat_router
 
+    attached: list = []
+    monkeypatch.setattr(platform_chat_flow, "attach_from_link", lambda *a, **k: attached.append(a))
+    monkeypatch.setattr(chat_router, "chat_provider_configured", lambda: False)
     sid = "sess_lock_link_" + str(abs(hash(link)) % 10_000)
     _open_session(sid, {})
     resp = client.post(f"/v1/sessions/{sid}/chat", json={"message": link})
     assert resp.status_code == 200, resp.text
-    assert [i["summary"] for i in _infos(resp.text)] == [NOT_A_BUILD_LINK]
+    assert attached == []
+    assert get_session(sid).product_design.user_turns == [link]
 
 
 @pytest.mark.parametrize("sid", ["sess_lock_plan_a", "sess_lock_plan_b"])
@@ -587,51 +527,17 @@ def test_the_download_note_names_run_pilot_checks_only_when_offered(tmp_path, st
     assert "%s" not in note
 
 
-@pytest.mark.parametrize("pending", [False, True])
-def test_the_uncertified_kit_notice_waits_for_the_approve_and_build_control(monkeypatch, pending):
-    from app.factory import platform_chat_llm, store_kits
-
-    monkeypatch.setattr(
-        store_kits,
-        "domain_kits",
-        lambda *a, **k: {"zq": {"serves_verticals": ["zq_yards"], "build_ready": False}},
-    )
-    state = _blank_session(f"sess_lock_kit_{pending}")
-    pd = state.product_design
-    pd.vertical = "zq_yards"
-    if pending:
-        pd.blueprint = {"product_name": "zq"}
-    notice = platform_chat_llm._kit_notice(state)
-    assert ("Approve & build" in notice) is pending, notice
-    assert bool(pd.kit_notice_given) is pending
-    # Given once per session: the next turn says nothing.
-    if pending:
-        assert platform_chat_llm._kit_notice(state) == ""
-
-
 @pytest.mark.parametrize("finished", [False, True])
 def test_the_model_is_told_try_again_keeps_the_rework_budget(tmp_path, finished):
-    from app.factory import platform_chat_llm
+    from app.factory.flow import chat as flow_chat
+    from app.routers import chat as chat_router
 
     out, state = _failed_platform(tmp_path, f"sess_lock_model_{finished}")
     if finished:
         _finish(out)
-    facts = " ".join(platform_chat_llm._session_facts(state).split())
+    facts = flow_chat.render_facts(chat_router._session_facts(state))
     assert "reset rework budget" not in facts
-    assert "Start over" not in facts
     assert ("rework budget it had left" in facts) is not finished, facts
-
-
-@pytest.mark.parametrize("drafted", [True, False])
-def test_the_model_facts_forbid_start_coder_only_without_a_blueprint(tmp_path, drafted):
-    from app.factory import platform_chat_llm
-
-    if drafted:
-        _out, state = _failed_platform(tmp_path, "sess_lock_mfacts_drafted")
-    else:
-        state = _blank_session("sess_lock_mfacts_blank")
-    facts = platform_chat_llm._session_facts(state)
-    assert ("no pending blueprint. start_coder is forbidden" in facts) is not drafted, facts
 
 
 @pytest.mark.parametrize("handoff", [True, False])

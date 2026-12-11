@@ -44,7 +44,7 @@ def test_retail_domain_smoke_contract(
     monkeypatch,
     tmp_path: Path,
 ):
-    """Full retail concept flow: chat -> preview -> approve -> package -> inspect."""
+    """Full retail concept flow: approved chain -> package -> inspect."""
     run_domain_smoke_contract(
         client=client,
         tmp_path=tmp_path,

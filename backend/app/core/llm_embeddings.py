@@ -5,7 +5,7 @@ download, a native wheel, or a second network door, this module reuses the
 exact egress the Floor chat already owns: :func:`app.core.llm_config.get_llm_config`
 resolves the OpenAI-compatible ``{base_url, api_key, model}`` triple, and the
 embeddings call is the same provider's ``POST {base_url}/embeddings`` — the
-sibling of the ``/chat/completions`` call in ``chain_generator``. No new SDK
+sibling of the chat's ``/chat/completions`` call. No new SDK
 (``httpx`` is already a dependency), no new host (same ``base_url``), no new
 credential (same key).
 

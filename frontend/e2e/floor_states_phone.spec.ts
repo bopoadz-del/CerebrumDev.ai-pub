@@ -9,11 +9,12 @@
  *   4. every enabled action button and the composer are inside the viewport,
  *      or reachable by scrolling the stream.
  *   2. the "Your brief" card is inside the viewport and shows the fixture's
- *      country, currency, build level and feature count (from PR-04).
+ *      build level and feature count (from PR-04).
  *
  * PR-02 adds the phone shell: the bottom tab bar, the top bar, the Sessions
  * drawer and its delete control, and no sideways scroll on any tab.
  */
+import { readFileSync } from 'node:fs'
 import { expect, test, type Page } from '@playwright/test'
 import {
   BUILD_STATES,
@@ -24,6 +25,11 @@ import {
   mockFloorStates,
   type FloorState,
 } from './fixtures/floorStates'
+
+// The levels the shared action spec defines; the spec names none itself.
+const BUILD_LEVELS: string[] = JSON.parse(
+  readFileSync(new URL('../src/api/floor_actions.json', import.meta.url), 'utf-8'),
+).actions.set_build_level.value.one_of
 
 const PHONES = [
   { width: 360, height: 640 },
@@ -176,20 +182,11 @@ for (const state of FLOOR_STATES) {
         expect(box!.x).toBeGreaterThanOrEqual(0)
         expect(box!.x + box!.width).toBeLessThanOrEqual(vp.width + 1)
         const want = briefFixture(state)
-        if (want.fields.country) {
-          // The country by name, from the browser's own data.
-          const name = await page.evaluate(
-            (code) => new Intl.DisplayNames(undefined, { type: 'region' }).of(code) ?? code,
-            want.fields.country,
-          )
-          await expect(card).toContainText(name)
-        } else {
-          await expect(card).toContainText('Not set')
-        }
-        if (want.fields.currency) await expect(card).toContainText(want.fields.currency)
         if (want.fields.build_level) {
           const level = want.fields.build_level
           await expect(card).toContainText(level[0].toUpperCase() + level.slice(1))
+        } else {
+          await expect(card).toContainText('Not set')
         }
         if (want.suggested) await expect(card.getByRole('button', { name: 'Confirm these' })).toBeVisible()
         await expect(page.getByTestId('brief-feature-count')).toContainText(
@@ -475,8 +472,8 @@ test.describe('pointer hover at 360x780', () => {
 /**
  * PR-06: the edit-brief sheet. At 360px every label sits above its field,
  * every control is at least 44px tall, nothing overflows sideways with the
- * sheet open, and suggest -> change -> Save shows the changed country in the
- * brief card (the card shows what the server returned).
+ * sheet open, and suggest -> change -> Save shows the changed build level in
+ * the brief card (the card shows what the server returned).
  */
 test.describe('edit-brief sheet at 360x780', () => {
   test.use({ viewport: { width: 360, height: 780 }, hasTouch: true, isMobile: true })
@@ -496,7 +493,7 @@ test.describe('edit-brief sheet at 360x780', () => {
         [...root.querySelectorAll('.sheet-field')].map((field) => {
           const label = field.querySelector(':scope > .field-label') as HTMLElement
           const control = field.querySelector(
-            ':scope > input, :scope > .chip-row, :scope > .level-card',
+            ':scope > .level-card',
           ) as HTMLElement
           return {
             name: label?.textContent ?? '?',
@@ -505,7 +502,7 @@ test.describe('edit-brief sheet at 360x780', () => {
           }
         }),
       )
-      expect(pairs.map((p) => p.name)).toEqual(['Build level', 'Industry', 'Country', 'Currency'])
+      expect(pairs.map((p) => p.name)).toEqual(['Build level'])
       for (const p of pairs) expect(p.labelBottom, p.name).toBeLessThanOrEqual(p.controlTop + 0.5)
     })
 
@@ -515,7 +512,7 @@ test.describe('edit-brief sheet at 360x780', () => {
       const levelCards = await sheet.locator('.level-card').evaluateAll((els) =>
         els.map((el) => el.getBoundingClientRect().height),
       )
-      expect(levelCards).toHaveLength(4)
+      expect(levelCards).toHaveLength(BUILD_LEVELS.length)
       for (const h of levelCards) expect(h).toBeGreaterThanOrEqual(44)
       const overflow = await page.evaluate(() => {
         const sheetEl = document.querySelector('[data-testid="brief-sheet"]') as HTMLElement
@@ -539,27 +536,21 @@ test.describe('edit-brief sheet at 360x780', () => {
     })
   }
 
-  test('suggest, change, save: the brief card shows the changed country', async ({ page }) => {
+  test('suggest, change, save: the brief card shows the changed build level', async ({ page }) => {
     const sheet = await openSheet(page, 'suggestion-pending')
-    const country = sheet.getByLabel('Country')
-    // Pre-filled with the chat's suggestion, by name and code.
-    await expect(country).toHaveValue(/\(AE\)$/)
-    await country.fill('Swed')
-    await sheet.getByRole('option', { name: /\(SE\)$/ }).click()
-    await sheet.getByLabel('Currency').fill('SEK')
+    const [suggested, other] = BUILD_LEVELS
+    const name = (level: string) => level[0].toUpperCase() + level.slice(1)
+    // Pre-filled with the chat's suggestion.
+    await expect(sheet.getByRole('radio', { name: new RegExp(name(suggested)) })).toBeChecked()
+    await sheet.getByRole('radio', { name: new RegExp(name(other)) }).check()
     await sheet.getByTestId('brief-save').click()
     await expect(sheet).toBeHidden()
-    const values = page.getByTestId('brief-values')
-    await expect(values).toContainText(/Sweden/)
-    await expect(values).toContainText('SEK')
+    await expect(page.getByTestId('brief-values')).toContainText(name(other))
     await expect(page.getByTestId('intake-proposal')).toHaveCount(0)
   })
 
-  test('an unknown code and half a pair each show an error, and Save waits', async ({ page }) => {
+  test('with nothing picked, Save waits and says why', async ({ page }) => {
     const sheet = await openSheet(page, 'new-session')
-    await sheet.getByLabel('Country').fill('QQ')
-    await expect(sheet.getByText(/Not a country this browser knows/)).toBeVisible()
-    await expect(sheet.getByTestId('pair-error')).toBeVisible()
     await expect(sheet.getByTestId('brief-save')).toBeDisabled()
     await expect(sheet.getByTestId('brief-save-reason')).toBeVisible()
   })
@@ -570,7 +561,7 @@ test.describe('edit-brief sheet at 360x780', () => {
       if (r.url().endsWith('/chat')) chats += 1
     })
     const sheet = await openSheet(page, 'suggestion-pending')
-    await sheet.getByLabel('Country').fill('Japan')
+    await sheet.getByRole('radio').last().check()
     await sheet.getByRole('button', { name: 'Cancel' }).click()
     await expect(sheet).toBeHidden()
     expect(chats).toBe(0)

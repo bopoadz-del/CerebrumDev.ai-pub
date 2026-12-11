@@ -8,16 +8,15 @@ the session's product design and are copied onto the stored blueprint
 reads, so the money contract and the build's bar judge the build against what
 the user said and nothing else. Never inferred from the brief's prose.
 
-The Floor chat ASKS for them and may PROPOSE values from the user's answer
-(``intake_proposal``). An answer the user changes on the Floor goes onto the
-same proposal (``propose_intake_edit``). A proposal stores nothing: only the
-typed ``confirm_intake`` action -- the user pressing Confirm -- turns it into
-the typed fields. That is the one write path.
+A pending proposal (``intake_proposal``) stores nothing: only the typed
+``confirm_intake`` action -- the user pressing Confirm -- turns it into the
+typed fields. The flow's chat (app.factory.flow.runner) proposes and saves the
+build level only.
 """
 
 from __future__ import annotations
 
-from typing import Any, Dict, Mapping, Optional, Tuple
+from typing import Any, Dict, Mapping, Optional
 
 from app.factory.build.build_level import BuildLevelError, parse_build_level
 from app.factory.build.money_contract import declared_locale, shaped_country, shaped_currency
@@ -89,79 +88,12 @@ def shaped_proposal(raw: Any) -> Optional[Dict[str, str]]:
     return shaped or None
 
 
-#: What a typed answer must look like, said back when one does not fit.
-_EDIT_SHAPES = (
-    ("country", shaped_country, "a two-letter country code"),
-    ("currency", shaped_currency, "a three-letter currency code"),
-)
-
-
 #: An answer the user cleared on the Floor. It rides on the proposal like any
 #: other answer, and Confirm stores it as "not declared".
 CLEARED = ""
 
 #: The answers a user may clear; the chat's proposal never carries a clear.
 _CLEARABLE = ("country", "currency")
-
-
-def shaped_intake_edit(
-    vertical: Optional[str],
-    country: Optional[str],
-    currency: Optional[str],
-    build_level: Optional[str] = None,
-) -> Tuple[Dict[str, str], Optional[str]]:
-    """The answers the user sent from the Floor, shaped, and the refusal for
-    one that does not fit its field (then nothing is kept at all).
-
-    ``None`` is "not sent". An empty country or currency is the user's
-    explicit "clear it" (``CLEARED``); an empty build level is "not sent".
-    An empty vertical is the user's explicit "no industry" choice.
-    """
-    edit: Dict[str, str] = {}
-    if vertical is not None:
-        from app.factory.store_kits import chosen_vertical
-
-        edit["vertical"] = chosen_vertical(vertical)
-    for field, shape, hint in _EDIT_SHAPES:
-        raw = {"country": country, "currency": currency}[field]
-        if raw is None:
-            continue
-        text = str(raw).strip()
-        if not text:
-            edit[field] = CLEARED
-            continue
-        value = shape(text)
-        if not value:
-            return {}, f"{field} {text!r} is not {hint}; nothing was changed."
-        edit[field] = value
-    level = str(build_level or "").strip()
-    if level:
-        try:
-            edit["build_level"] = parse_build_level(level).value
-        except BuildLevelError as exc:
-            return {}, f"{exc}; nothing was changed."
-    return edit, None
-
-
-def edit_differs_from_declared(pd: Any, edit: Mapping[str, str]) -> bool:
-    """True when the edit would change an answer the session already holds."""
-    from app.factory.store_kits import NO_VERTICAL
-
-    for field, value in edit.items():
-        held = getattr(pd, field, None)
-        if field == "vertical":
-            held = held or NO_VERTICAL
-        if held != value:
-            return True
-    return False
-
-
-def propose_intake_edit(pd: Any, edit: Mapping[str, str]) -> None:
-    """The one write path for a changed answer: it goes onto the pending
-    proposal, beside the declared fields, and only ``confirm_intake`` stores
-    it. A typed answer never lands on the declared fields by itself."""
-    if edit:
-        pd.intake_proposal = {**(getattr(pd, "intake_proposal", None) or {}), **edit}
 
 
 def confirm_intake(pd: Any) -> Optional[Dict[str, str]]:

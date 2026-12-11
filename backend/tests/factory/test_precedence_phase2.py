@@ -88,15 +88,15 @@ def test_client_document_outranks_certified_text():
 def test_precedence_is_not_model_decided(monkeypatch):
     """Even with every LLM leg patched to 'prefer' the L1 value, the emitted
     winner is L3 — the resolver has no model path to consult."""
-    from app.core import chain_generator
+    from app.factory import product_architect
 
     tried = []
 
-    async def prefer_l1(*args, **kwargs):
+    def prefer_l1(*args, **kwargs):
         tried.append(args)
-        return {"message": "use the certified 40.0", "chain": [], "rules": []}
+        return {"message": "use the certified 40.0"}
 
-    monkeypatch.setattr(chain_generator, "_call_llm", prefer_l1)
+    monkeypatch.setattr(product_architect, "_llm_json_call", prefer_l1)
 
     taught = _taught_formula(42.0)
     certified = _certified_formula(40.0)

@@ -1591,10 +1591,7 @@ button.icon-button:active:not(:disabled) { background: none; color: var(--text);
 .sheet-body { overflow-y: auto; padding: var(--space-3) var(--space-4); display: grid; gap: var(--space-4); overscroll-behavior: contain; }
 .sheet-field { margin: 0; padding: 0; border: 0; min-width: 0; display: grid; gap: var(--space-2); }
 .field-label { display: block; padding: 0; color: var(--text); font-size: var(--text-sm); line-height: var(--lh-sm); font-weight: var(--weight-strong); }
-.field-input { width: 100%; box-sizing: border-box; min-height: var(--control-h-primary); }
-.field-hint { margin: 0; color: var(--text-muted); font-size: var(--text-sm); line-height: var(--lh-sm); }
 .field-error { margin: 0; color: var(--danger-text); font-size: var(--text-sm); line-height: var(--lh-sm); }
-.field-input[aria-invalid='true'] { border-color: var(--danger-edge); }
 .level-card {
   display: flex;
   align-items: flex-start;
@@ -1612,39 +1609,6 @@ button.icon-button:active:not(:disabled) { background: none; color: var(--text);
 .level-text { display: grid; gap: var(--space-1); min-width: 0; }
 .level-name { font-size: var(--text-md); line-height: var(--lh-md); font-weight: var(--weight-strong); }
 .level-sentence { color: var(--text-muted); font-size: var(--text-sm); line-height: var(--lh-sm); }
-.chip-row { display: flex; flex-wrap: wrap; gap: var(--space-2); }
-.sheet button.chip-choice {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2);
-  min-height: var(--control-h);
-  padding: 0 var(--space-3);
-  background: transparent;
-  color: var(--text);
-  border: 1px solid var(--control-border);
-  border-radius: var(--radius-sm);
-  font-size: var(--text-sm);
-  font-weight: var(--weight-regular);
-  white-space: nowrap;
-}
-.sheet button.chip-choice.chip-on { border-color: var(--accent); background: var(--surface-2); font-weight: var(--weight-strong); }
-.sheet button.chip-choice:active:not(:disabled) { background: var(--surface-2); }
-.chip-sub { color: var(--text-muted); font-size: var(--text-xs); line-height: var(--lh-xs); }
-.code-options { list-style: none; margin: 0; padding: var(--space-1) 0; border: 1px solid var(--control-border); border-radius: var(--radius-sm); background: var(--surface-1); }
-.sheet button.code-option {
-  display: block;
-  width: 100%;
-  min-height: var(--control-h);
-  padding: 0 var(--space-3);
-  text-align: left;
-  background: none;
-  color: var(--text);
-  border: 0;
-  border-radius: 0;
-  font-weight: var(--weight-regular);
-  overflow-wrap: anywhere;
-}
-.sheet button.code-option:active:not(:disabled) { background: var(--surface-3); }
 .sheet-foot {
   display: flex;
   align-items: flex-start;
@@ -1658,14 +1622,9 @@ button.icon-button:active:not(:disabled) { background: none; color: var(--text);
 .sheet-save > button { min-height: var(--control-h-primary); min-width: 8em; }
 .button-sub { color: var(--text-muted); font-size: var(--text-xs); line-height: var(--lh-xs); text-align: right; }
 @media (hover: hover) {
-  .sheet button.chip-choice:hover:not(:disabled),
-  .sheet button.code-option:hover:not(:disabled) { background: var(--surface-2); }
   .level-card:hover { border-color: var(--text-muted); }
 }
 @media (min-width: 768px) {
   .sheet-layer { align-items: center; padding: var(--space-5); }
   .sheet { max-width: 560px; max-height: 86vh; border-radius: var(--radius); }
-}
-@media (prefers-reduced-motion: reduce) {
-  .sheet button.chip-choice, .sheet button.code-option { transition: none; }
 }

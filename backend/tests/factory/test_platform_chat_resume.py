@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from app.factory import platform_chat_flow, platform_chat_llm
+from app.factory import platform_chat_flow
 from app.factory.build.authority import BuildRole
 from app.factory.build.ledger import BuildLedger, EventKind
 from app.models.session import ProductDesignState, SessionState
@@ -107,8 +107,7 @@ def test_successful_generation_is_not_resumable(tmp_path):
 
 def test_start_coder_on_approved_incomplete_resumes_not_pending_error(tmp_path, monkeypatch):
     """The live Floor reply was 'no blueprint pending'. A resumable run is
-    resumed -- by the typed Continue action (owner ruling: the chat model's
-    start_coder decision never builds; it points at the Continue control)."""
+    resumed by the typed Continue action; the chat never builds."""
     state = _state_with_approved_run(tmp_path)
     captured = {}
 
@@ -127,13 +126,6 @@ def test_start_coder_on_approved_incomplete_resumes_not_pending_error(tmp_path, 
         }
 
     monkeypatch.setattr(platform_chat_flow, "generate_product", fake_generate)
-    pointer = platform_chat_llm.apply_decision(
-        state, "continue", {"action": "start_coder"}
-    )
-    assert pointer.get("awaiting_action") == "continue"
-    assert "no blueprint" not in (pointer.get("summary") or "").lower()
-    assert not captured, "the model's start_coder decision must not build"
-
     result = platform_chat_flow.start_or_resume_coder(state)
     assert "no blueprint" not in (result.get("summary") or "").lower()
     assert result.get("resumed") is True
@@ -315,22 +307,17 @@ async def test_chat_continue_resumes_instead_of_no_blueprint_pending(tmp_path, m
         }
 
     monkeypatch.setattr(platform_chat_flow, "generate_product", fake_generate)
-    # The typed Continue action is dispatched before the model is asked, so
-    # a model that repeats the live refusal never surfaces that text.
-    monkeypatch.setattr(platform_chat_llm, "chat_llm_enabled", lambda: True)
+    # The typed Continue action is dispatched before the chat model is asked,
+    # so a model that repeats the live refusal is never reached.
+    from app.routers import chat as chat_router
+
+    asked: list = []
+    monkeypatch.setattr(chat_router, "chat_provider_configured", lambda: True)
     monkeypatch.setattr(
-        platform_chat_llm,
-        "decide",
-        lambda s, m: {
-            "action": "reply",
-            "brief": "",
-            "refine": {"op": "", "value": ""},
-            "message": (
-                "I can't resume a coding run because no blueprint is currently "
-                "pending. If you want to build Dealership Command Center, please "
-                "confirm the blueprint and I'll start the coding agent."
-            ),
-        },
+        chat_router,
+        "_chat_call",
+        lambda messages: asked.append(messages)
+        or {"action": "reply", "message": "no blueprint is currently pending"},
     )
 
     try:
@@ -342,6 +329,7 @@ async def test_chat_continue_resumes_instead_of_no_blueprint_pending(tmp_path, m
         str(e["data"]) for e in events if e["event"] in {"delta", "generation", "info"}
     ).lower()
     assert captured.get("called") is True
+    assert asked == []
     assert "no blueprint" not in text
     assert "pending" not in text or "resum" in text
     kinds = [e["event"] for e in events]
@@ -384,42 +372,19 @@ async def test_chat_continue_after_success_opens_pilot(tmp_path, monkeypatch):
     assert "generation" in [e["event"] for e in events]
 
 
-def test_session_facts_allow_start_coder_when_resumable(tmp_path):
-    state = _state_with_approved_run(tmp_path)
-    facts = platform_chat_llm._session_facts(state)
-    assert "incomplete" in facts.lower()
-    assert "forbidden" not in facts
-    assert "start_coder" in facts
+@pytest.mark.parametrize(
+    "succeeded, build",
+    # An incomplete ledger reads as building (the same rule that answers "a
+    # build is running" on the Floor); a finished one reads as finished.
+    [(False, "running"), (True, "finished")],
+)
+def test_the_chats_build_fact_reads_the_run(tmp_path, succeeded, build):
+    from app.routers import chat as chat_router
 
-
-def test_session_facts_allow_start_coder_for_pilot_after_code_phase(tmp_path):
-    state = _state_with_approved_run(tmp_path, succeeded=True)
-    facts = platform_chat_llm._session_facts(state)
-    assert "NOT pilot-ready" in facts
-    assert "start_coder" in facts
-    assert "forbidden" not in facts
-
-
-def test_session_facts_require_start_coder_when_ledger_pilot_lacks_acceptance(
-    tmp_path,
-):
-    state = _state_with_approved_run(tmp_path, succeeded=True)
-    out = Path(state.product_design.generation["output_dir"])
-    _close_pilot_ready(out)
-    facts = platform_chat_llm._session_facts(state)
-    assert "NOT pilot-ready" in facts
-    assert "start_coder" in facts
-    assert "forbidden" not in facts
-
-
-def test_session_facts_forbid_start_coder_after_pilot_ready(tmp_path):
-    state = _state_with_approved_run(tmp_path, succeeded=True)
-    out = Path(state.product_design.generation["output_dir"])
-    _close_pilot_ready(out)
-    _write_acceptance_kk(out)
-    facts = platform_chat_llm._session_facts(state)
-    assert "pilot-ready" in facts
-    assert "forbidden" in facts
+    state = _state_with_approved_run(tmp_path, succeeded=succeeded)
+    facts = chat_router._session_facts(state)
+    assert facts.build.value == build
+    assert facts.blueprint_pending is False
 
 
 def test_interrupted_pilot_without_terminal_still_resumes_as_pilot(tmp_path, monkeypatch):

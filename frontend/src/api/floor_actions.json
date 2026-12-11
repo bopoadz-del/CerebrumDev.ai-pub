@@ -23,22 +23,17 @@
     "rename": {
       "value": "string"
     },
-    "set_vertical": {
-      "value": "string"
-    },
     "set_build_level": {
       "value": {
         "one_of": [
           "prototype",
-          "light",
           "pilot",
           "production"
         ],
         "sentences": {
-          "prototype": "Done when the code passes its own tests; the product is not started or checked against your acceptance tests.",
-          "light": "The finished product is started and checked against your acceptance tests; code that is mostly Factory templates still passes; the security scan is advice only.",
-          "pilot": "The finished product is started and checked against your acceptance tests; code that is mostly Factory templates fails it; the security scan is advice only.",
-          "production": "The finished product is started and checked against your acceptance tests; code that is mostly Factory templates fails it; every check must pass, the security scan included."
+          "prototype": "Goal: a fast, working slice of the core idea, zero enterprise bloat. Max 10 capabilities. Free tier, no document uploads.",
+          "pilot": "Goal: a real customer can run their daily work on it. Max 20 capabilities. Standard tier.",
+          "production": "Goal: an enterprise can depend on it: scale, security, compliance. Max 40 capabilities. Paid tier, which unlocks documents and formulas."
         }
       }
     },
@@ -55,9 +50,6 @@
       "value": null
     },
     "continue_with_intake": {
-      "value": null
-    },
-    "chain": {
       "value": null
     }
   }

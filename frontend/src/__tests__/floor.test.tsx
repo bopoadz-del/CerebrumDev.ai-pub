@@ -118,7 +118,7 @@ describe('Factory Floor — architect LLM then coding agent', () => {
 
   it('approve starts a coding-agent runner build', async () => {
     const goPlatforms = vi.fn()
-    chatStreamMock.mockImplementation(async (_sid: string, _message: string, onEvent: (ev: { event: string; data: unknown }) => void, _v?: unknown, _l?: unknown, typed?: { action: string }) => {
+    chatStreamMock.mockImplementation(async (_sid: string, _message: string, onEvent: (ev: { event: string; data: unknown }) => void, typed?: { action: string }) => {
       if (typed?.action === 'approve') {
         onEvent({
           event: 'generation',
@@ -173,7 +173,7 @@ describe('Factory Floor — architect LLM then coding agent', () => {
       screen.queryByRole('button', { name: 'Open Your Platforms' }),
     ).not.toBeInTheDocument()
     expect(goPlatforms).not.toHaveBeenCalled()
-    expect(chatStreamMock).toHaveBeenCalledWith('sess_ui', '', expect.any(Function), undefined, undefined, { action: 'approve' })
+    expect(chatStreamMock).toHaveBeenCalledWith('sess_ui', '', expect.any(Function), { action: 'approve' })
     expect(watchBuildMock).toHaveBeenCalled()
   })
 
@@ -789,7 +789,7 @@ describe('Factory Floor — architect LLM then coding agent', () => {
     })
     render(<Floor sessionId="sess_cta" goPlatforms={() => {}} />)
     fireEvent.click(await screen.findByRole('button', { name: 'Run pilot checks' }))
-    await waitFor(() => expect(chatStreamMock).toHaveBeenCalledWith('sess_cta', '', expect.any(Function), undefined, undefined, { action: 'run_pilot' }))
+    await waitFor(() => expect(chatStreamMock).toHaveBeenCalledWith('sess_cta', '', expect.any(Function), { action: 'run_pilot' }))
     expect(await screen.findByRole('heading', { name: /^Building/ })).toBeInTheDocument()
     expect(screen.queryByRole('heading', { name: /Coding agent finished/ })).not.toBeInTheDocument()
   })
@@ -1020,14 +1020,14 @@ describe('Factory Floor — architect LLM then coding agent', () => {
       /built again in a fresh workspace/i,
     )
     expect(chatStreamMock).not.toHaveBeenCalledWith(
-      'sess_failed_platform', '', expect.any(Function), undefined, undefined,
+      'sess_failed_platform', '', expect.any(Function),
       expect.objectContaining({ action: 'start_over' }),
     )
     // Only the confirming click rebuilds, and it carries the confirm token.
     fireEvent.click(screen.getByTestId('floor-confirm-go'))
     await waitFor(() =>
       expect(chatStreamMock).toHaveBeenCalledWith(
-        'sess_failed_platform', '', expect.any(Function), undefined, undefined,
+        'sess_failed_platform', '', expect.any(Function),
         { action: 'start_over', value: 'confirmed' },
       ),
     )
@@ -1062,11 +1062,11 @@ describe('Factory Floor — architect LLM then coding agent', () => {
     fireEvent.click(screen.getByTestId('floor-try-again'))
     await waitFor(() =>
       expect(chatStreamMock).toHaveBeenCalledWith(
-        'sess_failed_resume', '', expect.any(Function), undefined, undefined, { action: 'continue' },
+        'sess_failed_resume', '', expect.any(Function), { action: 'continue' },
       ),
     )
     expect(chatStreamMock).not.toHaveBeenCalledWith(
-      'sess_failed_resume', '', expect.any(Function), undefined, undefined,
+      'sess_failed_resume', '', expect.any(Function),
       expect.objectContaining({ action: 'start_over' }),
     )
   })
@@ -1108,7 +1108,7 @@ describe('Factory Floor — architect LLM then coding agent', () => {
     fireEvent.click(screen.getByTestId('floor-take-copy'))
     await waitFor(() =>
       expect(chatStreamMock).toHaveBeenCalledWith(
-        'sess_f5', '', expect.any(Function), undefined, undefined, { action: 'take_copy' },
+        'sess_f5', '', expect.any(Function), { action: 'take_copy' },
       ),
     )
     await waitFor(() => expect(downloadMock).toHaveBeenCalledWith('sess_f5', { asIs: true }))
@@ -1116,7 +1116,7 @@ describe('Factory Floor — architect LLM then coding agent', () => {
     fireEvent.click(screen.getByTestId('floor-continue-with-intake'))
     await waitFor(() =>
       expect(chatStreamMock).toHaveBeenCalledWith(
-        'sess_f5', '', expect.any(Function), undefined, undefined, { action: 'continue_with_intake' },
+        'sess_f5', '', expect.any(Function), { action: 'continue_with_intake' },
       ),
     )
   })
@@ -1235,7 +1235,7 @@ describe('Factory Floor — architect LLM then coding agent', () => {
       releaseApprove = resolve
     })
     chatStreamMock.mockImplementation(
-      async (_sid: string, _message: string, onEvent: (ev: { event: string; data: unknown }) => void, _v?: unknown, _l?: unknown, typed?: { action: string }) => {
+      async (_sid: string, _message: string, onEvent: (ev: { event: string; data: unknown }) => void, typed?: { action: string }) => {
         if (typed?.action === 'approve') {
           await approveGate
           onEvent({
@@ -1297,7 +1297,7 @@ describe('Factory Floor — architect LLM then coding agent', () => {
   })
 
   it('does not offer Floor download while the coding agent is still writing', async () => {
-    chatStreamMock.mockImplementation(async (_sid: string, _message: string, onEvent: (ev: { event: string; data: unknown }) => void, _v?: unknown, _l?: unknown, typed?: { action: string }) => {
+    chatStreamMock.mockImplementation(async (_sid: string, _message: string, onEvent: (ev: { event: string; data: unknown }) => void, typed?: { action: string }) => {
       if (typed?.action === 'approve') {
         onEvent({
           event: 'generation',
@@ -1395,10 +1395,10 @@ describe('Factory Floor — architect LLM then coding agent', () => {
     expect(screen.getByPlaceholderText(/Try:/)).toBeEnabled()
   })
 
-  it('does not wipe a streamed Floor reply when a leftover chain event arrives', async () => {
+  it.each(['chain', 'rules'])('an event the Floor does not know (%s) leaves the streamed reply alone', async (name) => {
     chatStreamMock.mockImplementation(async (_sid: string, _msg: string, onEvent: (ev: { event: string; data: unknown }) => void) => {
       onEvent({ event: 'delta', data: 'Drafting a tasting-room platform for the winery. ' })
-      onEvent({ event: 'chain', data: { chain: ['audit'] } })
+      onEvent({ event: name, data: { [name]: ['audit'] } })
     })
     render(<Floor sessionId="sess_ui" goPlatforms={() => {}} />)
     fireEvent.change(screen.getByPlaceholderText(/Try:/), {
@@ -1853,7 +1853,7 @@ describe('Factory Floor — architect LLM then coding agent', () => {
     // bakery-operations: a session started on the Floor loads its design on
     // mount (empty), and after approve the newest card is the generation
     // card, which carries no blueprint -- the header read "Untitled platform".
-    chatStreamMock.mockImplementation(async (_sid: string, _message: string, onEvent: (ev: { event: string; data: unknown }) => void, _v?: unknown, _l?: unknown, typed?: { action: string }) => {
+    chatStreamMock.mockImplementation(async (_sid: string, _message: string, onEvent: (ev: { event: string; data: unknown }) => void, typed?: { action: string }) => {
       if (typed?.action === 'approve') {
         onEvent({
           event: 'generation',

@@ -20,6 +20,7 @@ from pathlib import Path
 import pytest
 
 from app.factory import floor_actions as fa
+from app.factory.flow import levels as flow_levels
 
 REPO = Path(__file__).resolve().parents[3]
 SPEC_FILE = REPO / fa.ACTION_SPEC_PATH
@@ -50,11 +51,7 @@ def test_value_shapes_match_the_backend_rules():
         action = fa.FloorAction(name)
         assert (rule["value"] is not None) == (action in fa.VALUE_REQUIRED), name
     levels = _committed()["actions"][fa.FloorAction.SET_BUILD_LEVEL.value]["value"]["one_of"]
-    assert levels == [level.value for level in fa.BuildLevel]
-    for level in levels:
-        assert fa.parse_level(level).value == level
-    with pytest.raises(fa.FloorActionError):
-        fa.parse_level("standard")
+    assert levels == flow_levels.level_ids()
 
 
 def test_the_smoke_and_the_e2e_build_requests_from_the_spec_file():

@@ -18,7 +18,7 @@ import json
 import pytest
 
 from app.factory.dual_registry import certified_ids, load_block_certifications
-from app.factory.store_catalog import build_store_catalog, render_for_chat
+from app.factory.store_catalog import build_store_catalog
 
 
 def _store(tmp_path, blocks, certifications=None):
@@ -79,17 +79,6 @@ class TestTheCatalogCarriesIt:
         # Clearance and certification answer different questions: a block can
         # be cleared to attach without anyone having proved it works.
         assert catalog["certified"] == ["proven"]
-
-    def test_the_chat_is_told_what_is_proven_and_what_is_merely_unproven(self):
-        text = render_for_chat({"blocks": ["a"], "certified": ["a"]})
-
-        assert "CERTIFIED" in text
-        assert "unproven, not unusable" in text
-
-    def test_no_certifications_says_none_yet_rather_than_going_silent(self):
-        text = render_for_chat({"blocks": ["a"], "certified": []})
-
-        assert "(none yet)" in text
 
 
 class TestTheArchitectIsToldWhichBlocksAreProven:

@@ -59,15 +59,15 @@ class ProductDesignState(BaseModel):
     generation: Optional[Dict[str, Any]] = None
     last_error: Optional[str] = None
     brief_lint: Optional[Dict[str, Any]] = None
-    #: What the user has said so far while the Floor chat is still asking
-    #: about the platform -- first brief included, verbatim. Folded into the
-    #: brief the architect drafts from, then cleared.
-    elicitation_turns: List[str] = Field(default_factory=list)
-    #: How many times the Floor chat has asked. Capped in code, not by the
-    #: model: a chat that can ask forever is a chat that never builds.
-    elicitation_rounds: int = 0
-    #: The "no ready kit for this" notice is said once per session.
-    kit_notice_given: bool = False
+    #: Every free-text line the user typed in the chat, verbatim, in order
+    #: (app.factory.flow.runner). A line's place here is its ``turn_index``
+    #: in ``chat_brief.v1``.
+    user_turns: List[str] = Field(default_factory=list)
+    #: The ``turn_index`` of the first line said after the build level was
+    #: saved: ``chat_brief.v1`` ``user_turns`` start there.
+    level_turn_mark: Optional[int] = None
+    #: The ids of the saved level's questions the chat has asked.
+    level_questions_asked: List[str] = Field(default_factory=list)
     #: The vertical the USER chose on the Floor (picked or typed). The only
     #: source of a product's vertical: None means "product" (no domain kit).
     #: The Factory never infers it from the brief's prose or its blocks.
@@ -78,13 +78,16 @@ class ProductDesignState(BaseModel):
     #: guessed (app.factory.locale_choice / money_contract).
     country: Optional[str] = None
     currency: Optional[str] = None
-    #: The BUILD LEVEL the USER chose (prototype | light | pilot | production)
-    #: -- typed, copied onto the blueprint's ``build_level``. None means not
-    #: chosen yet, and a build cannot start (no default, never inferred).
+    #: The BUILD LEVEL the USER saved -- one of the ids in the level data
+    #: (app/factory/flow/standards/build_levels.json), saved only by the
+    #: user's typed Save, copied onto the blueprint's ``build_level``. None
+    #: means not saved yet, and a build cannot start (no default, never inferred).
     build_level: Optional[str] = None
-    #: What the Floor chat PROPOSED from the user's answer -- {vertical?,
-    #: country?, currency?, build_level?}. A proposal only: it becomes the
-    #: typed fields above solely through the typed ``confirm_intake`` action.
+    #: A proposal waiting for the user's Save: the chat proposes only
+    #: ``build_level`` (the user's pick, or a level the chat model heard the
+    #: user name); "Change answers" on a failed build also pre-fills the
+    #: declared answers here. It becomes the typed fields above solely through
+    #: the typed ``confirm_intake`` action.
     intake_proposal: Optional[Dict[str, str]] = None
     #: Set by the typed ``continue_with_intake`` on a FAILED build: the
     #: intake is editable again, and the next typed ``confirm_intake``

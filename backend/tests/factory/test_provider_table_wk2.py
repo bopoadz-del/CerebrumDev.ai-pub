@@ -361,16 +361,7 @@ def test_the_architect_raises_an_ambiguous_config_even_with_a_free_leg(
     assert sent == []
 
 
-# -- the chain generator and the rule parser read the table ------------------
-
-
-@pytest.mark.parametrize("provider", [*PROVIDER_TABLE, *_REFUSED_NAMES])
-def test_the_chain_generator_takes_exactly_the_tables_openai_wire(provider):
-    from app.core import chain_generator
-
-    cfg = {"provider": provider, "api_key": "k", "base_url": "https://llm.example.test/v1"}
-    expected = provider in PROVIDER_TABLE and PROVIDER_TABLE[provider]["wire"] == "openai"
-    assert chain_generator._is_usable_openai_chat_cfg(cfg) is expected
+# -- the rule parser reads the table ------------------
 
 
 @pytest.mark.parametrize("provider", [*PROVIDER_TABLE, *_REFUSED_NAMES])

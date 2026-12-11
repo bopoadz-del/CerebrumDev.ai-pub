@@ -13,6 +13,7 @@
       "goal": "a fast, working slice of the core idea, zero enterprise bloat.",
       "max_capabilities": 10,
       "tier": "Free tier, no document uploads.",
+      "uploads": false,
       "environment": ["Dockerized and boots cleanly."],
       "specs": [
         {"topic": "Features", "text": "the core ones the user named, on their main path."},
@@ -43,6 +44,7 @@
       "goal": "a real customer can run their daily work on it.",
       "max_capabilities": 20,
       "tier": "Standard tier.",
+      "uploads": false,
       "environment": ["Dockerized and boots cleanly.", "Deployment scripts present and valid.", "Environment settings present and valid."],
       "specs": [
         {"topic": "Features", "text": "everything in Prototype, plus the full life of every record (create, change, close, remove)."},
@@ -75,6 +77,7 @@
       "goal": "an enterprise can depend on it: scale, security, compliance.",
       "max_capabilities": 40,
       "tier": "Paid tier, which unlocks documents and formulas.",
+      "uploads": true,
       "environment": ["Dockerized and boots cleanly.", "Deployment scripts present and valid.", "Environment settings present and valid."],
       "specs": [
         {"topic": "Features", "text": "everything in Pilot, plus enterprise operations."},

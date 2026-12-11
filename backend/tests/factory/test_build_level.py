@@ -354,59 +354,55 @@ def test_the_level_is_part_of_the_hashed_blueprint():
     )
 
 
-def test_the_model_proposal_alone_stores_nothing(session):
-    """The chat model's answer is a PROPOSAL: the typed fields stay unset."""
-    from app.factory import platform_chat_llm
+def _chat_model_says(monkeypatch, *answers):
+    """The chat model answers each turn with the next of ``answers``."""
+    from app.routers import chat as chat_router
 
-    decision = {
-        "action": "reply",
-        "message": "Shall I use these?",
-        "brief": "",
-        "refine": {"op": "set_vertical", "value": "zorblat_yards"},
-        "connectors": [],
-        "missing_connectors": [],
-        "intake": {"country": "zq", "currency": "zqx", "build_level": "pilot"},
-    }
-    result = platform_chat_llm.apply_decision(session, "zq, zqx, pilot please", decision)
-    pd = session.product_design
-    assert (pd.vertical, pd.country, pd.currency, pd.build_level) == (None, None, None, None)
-    assert session.product_design.blueprint.get("build_level") is None
-    assert result["intake"]["proposal"] == {
-        "vertical": "zorblat_yards",
-        "country": "ZQ",
-        "currency": "ZQX",
-        "build_level": "pilot",
-    }
-    assert result["intake"]["declared"]["build_level"] is None
-
-
-def test_a_proposed_level_outside_the_four_is_dropped_not_mapped(session):
-    from app.factory import platform_chat_llm
-
-    platform_chat_llm.record_intake_proposal(
-        session, {"intake": {"build_level": "standard", "country": "zq"}}
-    )
-    assert session.product_design.intake_proposal == {"country": "ZQ"}
+    queue = list(answers)
+    monkeypatch.setattr(chat_router, "chat_provider_configured", lambda: True)
+    monkeypatch.setattr(chat_router, "_chat_call", lambda messages: queue.pop(0))
 
 
 @pytest.mark.asyncio
-async def test_confirm_intake_stores_every_proposed_field(session):
-    session.product_design.intake_proposal = {
-        "vertical": "zorblat_yards",
-        "country": "ZQ",
-        "currency": "ZQX",
-        "build_level": "light",
-    }
+@pytest.mark.parametrize("level", ["prototype", "pilot"])
+async def test_the_model_proposal_alone_stores_nothing(session, monkeypatch, level):
+    """The chat model may name a level: it is a PROPOSAL, the typed field stays unset."""
+    _chat_model_says(
+        monkeypatch,
+        {"action": "ask_level", "message": "Which build level?", "proposed_level": level},
+    )
+    events = await _events(session.session_id, message=f"{level} please")
+    pd = session.product_design
+    assert pd.build_level is None
+    assert session.product_design.blueprint.get("build_level") is None
+    intake = next(json.loads(e["data"]) for e in events if e["event"] == "intake")
+    assert intake["proposal"] == {"build_level": level}
+    assert intake["declared"]["build_level"] is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("level", ["standard", "enterprise"])
+async def test_a_proposed_level_outside_the_data_is_refused_not_mapped(session, monkeypatch, level):
+    bad = {"action": "ask_level", "message": "Which build level?", "proposed_level": level}
+    _chat_model_says(monkeypatch, bad, bad)
+    events = await _events(session.session_id, message=f"{level} please")
+    info = next(json.loads(e["data"]) for e in events if e["event"] == "info")
+    assert info["ok"] is False
+    assert session.product_design.intake_proposal is None
+    assert session.product_design.build_level is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("level", ["prototype", "production"])
+async def test_confirm_intake_stores_the_proposed_level(session, level):
+    session.product_design.intake_proposal = {"build_level": level}
     events = await _events(session.session_id, action="confirm_intake")
     pd = session.product_design
-    assert pd.vertical == "zorblat_yards"
-    assert (pd.country, pd.currency, pd.build_level) == ("ZQ", "ZQX", "light")
-    assert pd.intake_proposal is None
-    assert pd.blueprint["build_level"] == "light"
-    assert pd.blueprint["locale"] == {"country": "ZQ", "currency": "ZQX"}
+    assert (pd.build_level, pd.intake_proposal) == (level, None)
+    assert pd.blueprint["build_level"] == level
     intake = next(json.loads(e["data"]) for e in events if e["event"] == "intake")
     assert intake["proposal"] is None
-    assert intake["declared"]["build_level"] == "light"
+    assert intake["declared"]["build_level"] == level
 
 
 @pytest.mark.asyncio

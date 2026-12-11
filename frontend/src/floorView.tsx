@@ -9,8 +9,6 @@ import {
   watchBuildStatus,
   type BuildStatus,
   type ChatEvent,
-  type DeclaredLocale,
-  type DeclaredVertical,
   type GoldenSuggestion,
   type IntakeState,
   type ProductDesign,
@@ -40,7 +38,7 @@ import { BuildCard, RunningLine, errorReport } from './buildCard'
 import { ActionBar, useWideLayout } from './actionBar'
 import { buildActions, type ActionId } from './buildActions'
 import { actionOutcome, doneText, holdCardTop, humanError, type ActionOutcome, type InfoReply } from './actionResult'
-import { BriefCard, briefStatus } from './briefCard'
+import { BriefCard, briefStatus, levelIntake } from './briefCard'
 import { BriefSheet, type BriefAnswers } from './briefSheet'
 import { FloorUpload } from './FloorUpload'
 import { displayProductName, humanizeProductId, latestBlueprintIn } from './productDisplay'
@@ -456,13 +454,6 @@ function safeJson(text: string): unknown {
   }
 }
 
-/** A suggestion's answers without its empty fields, to lay over the declared. */
-function definedOnly(fields: IntakeState['proposal']): Partial<NonNullable<IntakeState['proposal']>> {
-  return Object.fromEntries(Object.entries(fields ?? {}).filter(([, v]) => v)) as Partial<
-    NonNullable<IntakeState['proposal']>
-  >
-}
-
 export function Floor({
   sessionId,
   goPlans,
@@ -488,8 +479,6 @@ export function Floor({
   // The brief: what the server holds as declared and what the chat proposed.
   // Only the server's answer is shown; nothing typed lands here ahead of it.
   const [intake, setIntake] = useState<IntakeState>({ declared: {}, proposal: null })
-  // The industries the Store's kits declare, for the edit sheet's chips.
-  const [verticalOptions, setVerticalOptions] = useState<DeclaredVertical[]>([])
   // The edit-brief sheet, and the server's refusal of its last Save.
   const [sheetOpen, setSheetOpen] = useState(false)
   const [sheetError, setSheetError] = useState<string | null>(null)
@@ -570,15 +559,14 @@ export function Floor({
     }
   }, [sessionId])
 
-  // The session's saved intake (declared fields + any pending proposal).
+  // The session's saved build level and the one waiting for Save.
   useEffect(() => {
     let cancelled = false
     Promise.resolve()
-      .then(() => product.verticals(sessionId))
+      .then(() => product.intake(sessionId))
       .then((res) => {
         if (cancelled || !res) return
-        if (res.intake) setIntake(res.intake)
-        setVerticalOptions(res.verticals || [])
+        if (res.intake) setIntake(levelIntake(res.intake))
       })
       .catch(() => {})
     return () => {
@@ -726,22 +714,12 @@ export function Floor({
         : message
       setMsgs((m) => [...m, { role: 'user', text: shown }, { role: 'factory', text: '' }])
       try {
-        // The brief's answers travel only with the edit sheet's Save, all
-        // four in one request; nothing rides along with any other request.
-        const trailing: [
-          vertical?: string | null,
-          locale?: DeclaredLocale | null,
-          typed?: TypedFloorAction | null,
-          buildLevel?: string | null,
-        ] = answers
-          ? [
-              answers.vertical,
-              { country: answers.country, currency: answers.currency },
-              typed,
-              answers.build_level,
-            ]
+        // The build level travels only with the edit sheet's Save; nothing
+        // rides along with any other request.
+        const trailing: [typed?: TypedFloorAction | null, buildLevel?: string | null] = answers
+          ? [typed, answers.build_level]
           : typed
-            ? [undefined, undefined, typed]
+            ? [typed]
             : []
         await chatStream(
           sessionId,
@@ -779,8 +757,9 @@ export function Floor({
           if (ev.event === 'intake') {
             const d = (typeof ev.data === 'string' ? JSON.parse(ev.data) : ev.data) as IntakeState | null
             if (d && typeof d === 'object' && d.declared) {
-              reopened = Boolean(d.reopened)
-              setIntake({ declared: d.declared, proposal: d.proposal ?? null, reopened })
+              const level = levelIntake(d)
+              reopened = Boolean(level.reopened)
+              setIntake(level)
             }
             return
           }
@@ -845,18 +824,6 @@ export function Floor({
             const errorText = humanError(String(ev.data ?? ''), 'The Factory could not do that. Nothing was changed.')
             failed = errorText
             setMsgs((m) => [...m.slice(0, -1), { role: 'factory', text: errorText, card: 'error' }])
-          } else if (ev.event === 'chain' || ev.event === 'rules') {
-            setMsgs((m) => {
-              const copy = [...m]
-              const last = copy[copy.length - 1]
-              if (last?.text?.trim()) return copy
-              copy[copy.length - 1] = {
-                ...last,
-                text: 'That sounds like kit configuration. The floor builds whole platforms — describe the platform you want instead.',
-                card: 'info',
-              }
-              return copy
-            })
           }
           },
           ...trailing,
@@ -1290,8 +1257,7 @@ export function Floor({
       />
       {sheetOpen && briefEditable && (
         <BriefSheet
-          initial={{ ...intake.declared, ...definedOnly(intake.proposal) }}
-          verticals={verticalOptions}
+          initial={{ build_level: intake.proposal?.build_level || intake.declared.build_level }}
           resume={Boolean(intake.reopened)}
           busy={busy}
           error={sheetError}

@@ -81,3 +81,18 @@ def environment_for(level_id: str) -> list[str]:
 
 def max_capabilities(level_id: str) -> int:
     return int(level(level_id)["max_capabilities"])
+
+
+def specs_head(level_id: str) -> str:
+    """The level's one-line summary: its goal, capability limit and tier."""
+    return specs_text(level_id).splitlines()[0]
+
+
+def allows_uploads(level_id: str) -> bool:
+    """Whether the level's data lets uploaded documents reach the chat and the
+    build (the level's ``uploads`` field). A field that is not a true/false
+    value is malformed data, never read as either."""
+    value = level(level_id).get("uploads")
+    if not isinstance(value, bool):
+        raise LevelDataError(f"build level {level_id!r} carries no true/false 'uploads' field")
+    return value

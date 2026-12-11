@@ -1,14 +1,13 @@
 """The intake lock, one rule at every door (follow-up to the lock on every path).
 
-1. The typed industry goes through the one write path: it is proposed, and
-   the declared field and the blueprint take it together on Confirm. Approve
-   never builds on an answer the brief still shows as unsaved, and a later
-   Save never switches the blueprint back.
+1. A proposed industry (a session's earlier proposal) reaches the declared
+   field and the blueprint together on Confirm of a reopened build; a saved
+   level never moves a draft's industry or identity.
 2. The chat's Draft obeys the same frozen rule as POST /product/draft: a
    draft is refused on a frozen intake, except over a terminal failure,
    where a new brief replaces the dead build at both doors.
-3. Every refusal on a frozen intake carries the typed INTAKE_FROZEN, a Save
-   whose answers equal the declared ones included.
+3. Every level control on a frozen intake is refused typed (LEVEL_FROZEN), a
+   Save of the level the blueprint already holds included.
 """
 
 from __future__ import annotations
@@ -18,6 +17,7 @@ import pytest
 from app.core.session_store import get_session, update_session
 from app.factory import platform_chat_flow
 from app.factory.floor_actions import FloorAction
+from app.factory.flow import runner as flow_runner
 from app.models.session import ProductDesignState, SessionState
 from tests.factory.test_branch_is_platform import _failed_platform
 from tests.factory.test_brief_one_write_path import _frozen_session, _infos, client  # noqa: F401
@@ -123,47 +123,6 @@ def _record_builds(monkeypatch) -> list:
 
 
 @pytest.mark.parametrize("industry", ["quarry_yards", "salt_pans"])
-def test_typed_industry_then_approve_builds_on_the_declared_answer(tmp_path, monkeypatch, industry):
-    """The reviewer's path: declared Y, typed X, Approve with X unsaved. The
-    build runs on Y; only Save moves the declared answer and the blueprint
-    together, and a build approved after the Save runs on X."""
-    built = _record_builds(monkeypatch)
-
-    unsaved = _state(_draft("kiln_works"), vertical="kiln_works", approved=False)
-    platform_chat_flow.apply_refinement(unsaved, FloorAction.SET_VERTICAL, industry)
-    pd = unsaved.product_design
-    assert (pd.vertical, pd.blueprint["vertical"]) == ("kiln_works", "kiln_works")
-    platform_chat_flow.approve_and_generate(unsaved, output_root=tmp_path / "unsaved")
-    assert built[-1][0] == "kiln_works"
-
-    saved = _state(_draft("kiln_works"), vertical="kiln_works", approved=False)
-    platform_chat_flow.apply_refinement(saved, FloorAction.SET_VERTICAL, industry)
-    platform_chat_flow.apply_intake_action(saved, FloorAction.CONFIRM_INTAKE)
-    pd = saved.product_design
-    assert (pd.vertical, pd.blueprint["vertical"]) == (industry, industry)
-    platform_chat_flow.approve_and_generate(saved, output_root=tmp_path / "saved")
-    assert built[-1][0] == industry
-    assert len(built) == 2
-
-
-@pytest.mark.parametrize("cleared", ["product", "Product"])
-def test_clearing_the_industry_on_a_draft_takes_it_off_the_blueprint(cleared):
-    """Confirm clears the declared industry: the blueprint takes the value a
-    draft without an industry carries, so Approve never builds on the old one."""
-    from app.factory.store_kits import NO_VERTICAL
-
-    state = _state(_draft("kiln_works"), vertical="kiln_works", approved=False)
-    state.product_design.intake_proposal = {"vertical": cleared}
-
-    reply = platform_chat_flow.apply_intake_action(state, FloorAction.CONFIRM_INTAKE)
-
-    assert reply["ok"] is True
-    pd = state.product_design
-    assert pd.vertical is None
-    assert (pd.blueprint["vertical"], pd.blueprint["product_id"]) == (NO_VERTICAL, NO_VERTICAL)
-
-
-@pytest.mark.parametrize("industry", ["quarry_yards", "salt_pans"])
 def test_confirm_on_a_reopened_failed_build_resumes_on_the_declared_industry(
     tmp_path, monkeypatch, industry
 ):
@@ -184,7 +143,7 @@ def test_confirm_on_a_reopened_failed_build_resumes_on_the_declared_industry(
     assert built == [(industry, product_id)]
 
 
-@pytest.mark.parametrize(("industry", "cleared"), [("kiln_works", ""), ("salt_pans", "product")])
+@pytest.mark.parametrize(("industry", "cleared"), [("kiln_works", "Product"), ("salt_pans", "product")])
 def test_clearing_the_industry_on_a_reopened_failed_build_resumes_without_it(
     tmp_path, monkeypatch, industry, cleared
 ):
@@ -201,8 +160,7 @@ def test_clearing_the_industry_on_a_reopened_failed_build_resumes_without_it(
     built = _record_builds(monkeypatch)
     product_id = pd.blueprint["product_id"]
     assert platform_chat_flow.continue_with_intake(state)["ok"] is True
-    # The answer goes through the one write path the chat request uses.
-    platform_chat_flow.edit_intake(state, vertical=cleared)
+    pd.intake_proposal = {"vertical": cleared}
 
     reply = platform_chat_flow.confirm_and_continue(state)
 
@@ -213,17 +171,19 @@ def test_clearing_the_industry_on_a_reopened_failed_build_resumes_without_it(
     assert built == [(NO_VERTICAL, product_id)]
 
 
-@pytest.mark.parametrize("answer",[{"country": "zr"}, {"currency": "zrx"}])
-def test_confirming_another_answer_on_a_draft_keeps_its_identity(answer):
+@pytest.mark.parametrize("level", ["prototype", "pilot"])
+def test_saving_a_level_on_a_draft_keeps_its_identity(level):
+    from app.routers import chat as chat_router
+
     blueprint = {**_draft("kiln_works"), "product_id": "own_id"}
     state = _state(blueprint, vertical="kiln_works", approved=False)
-    state.product_design.intake_proposal = dict(answer)
+    state.product_design.intake_proposal = {"build_level": level}
 
-    reply = platform_chat_flow.apply_intake_action(state, FloorAction.CONFIRM_INTAKE)
+    reply = chat_router._level_action(state, FloorAction.CONFIRM_INTAKE, None)
 
     assert reply["ok"] is True
     bp = state.product_design.blueprint
-    assert (bp["vertical"], bp["product_id"]) == ("kiln_works", "own_id")
+    assert (bp["vertical"], bp["product_id"], bp["build_level"]) == ("kiln_works", "own_id", level)
 
 
 # -- 2. Draft: the chat door and the route refuse the same request ------------
@@ -254,9 +214,12 @@ def test_chat_draft_on_a_frozen_intake_is_refused_like_the_route(tmp_path, clien
 
 
 @pytest.mark.parametrize("door", ["chat", "route"])
-def test_a_new_brief_over_a_dead_build_drafts_at_both_doors(tmp_path, client, door):  # noqa: F811
+def test_a_new_brief_over_a_dead_build_drafts_at_both_doors(tmp_path, monkeypatch, client, door):  # noqa: F811
     """A terminal failure is the one approved state a new brief may replace:
     both doors draft it, and the draft starts nothing."""
+    from tests.factory.test_chat_router_flow import real_architect
+
+    real_architect(monkeypatch)
     sid = "sess_one_rule_dead_" + door
     state = _frozen_session(tmp_path, sid)
     assert platform_chat_flow.intake_frozen(state) is True
@@ -279,8 +242,8 @@ def test_a_new_brief_over_a_dead_build_drafts_at_both_doors(tmp_path, client, do
 # -- 3. every frozen refusal is typed ----------------------------------------
 
 
-@pytest.mark.parametrize("answers", [{"country": "ZQ", "currency": "ZQX"}, {}])
-def test_a_save_equal_to_the_declared_answers_is_refused_typed(tmp_path, client, answers):  # noqa: F811
+@pytest.mark.parametrize("answers", [{"build_level": "production"}, {}])
+def test_a_save_of_the_held_level_is_refused_typed(tmp_path, client, answers):  # noqa: F811
     sid = "sess_one_rule_same_" + str(len(answers))
     _frozen_session(tmp_path, sid)
 
@@ -292,24 +255,25 @@ def test_a_save_equal_to_the_declared_answers_is_refused_typed(tmp_path, client,
     assert resp.status_code == 200, resp.text
     infos = _infos(resp.text)
     assert infos and infos[0]["ok"] is False
-    assert infos[0]["refused"] == platform_chat_flow.INTAKE_FROZEN
-    pd = get_session(sid).product_design
-    assert (pd.country, pd.currency) == ("ZQ", "ZQX")
+    assert infos[0]["refused"] == flow_runner.LEVEL_FROZEN
+    assert get_session(sid).product_design.build_level == "production"
 
 
 @pytest.mark.parametrize(
     "action, value", [(FloorAction.CONFIRM_INTAKE, None), (FloorAction.SET_BUILD_LEVEL, "pilot")]
 )
-def test_every_intake_action_on_a_frozen_intake_is_refused_typed(tmp_path, action, value):
+def test_every_level_control_on_a_frozen_intake_is_refused_typed(tmp_path, action, value):
+    from app.routers import chat as chat_router
+
     state = _frozen_session(tmp_path, "sess_one_rule_action_" + action.value)
-    state.product_design.intake_proposal = {"country": "ZR"}
+    state.product_design.intake_proposal = {"build_level": "pilot"}
     update_session(state.session_id, state)
 
-    reply = platform_chat_flow.apply_intake_action(state, action, value)
+    reply = chat_router._level_action(state, action, value)
 
-    assert reply["ok"] is False
-    assert reply["refused"] == platform_chat_flow.INTAKE_FROZEN
-    assert state.product_design.country == "ZQ"
+    assert (reply["ok"], reply["refused"]) == (False, flow_runner.LEVEL_FROZEN)
+    assert state.product_design.build_level == "production"
+    assert state.product_design.intake_proposal == {"build_level": "pilot"}
 
 
 # -- 4. the chat model's Draft obeys the same rule ---------------------------
@@ -320,43 +284,45 @@ def test_the_chat_models_draft_obeys_the_frozen_rule(tmp_path, monkeypatch, clie
     """Free text the chat model turns into a Draft is the third door that
     replaces the blueprint: refused on a finished build, allowed over a
     terminal failure, like the typed Draft and POST /product/draft."""
-    from app.factory import platform_chat_llm
+    from app.routers import chat as chat_router
 
     sid = f"sess_one_rule_model_draft_{int(finished)}"
     out, state = _failed_platform(tmp_path, sid)
     if finished:
         _finish(out)
+    update_session(sid, state)
     before = dict(state.product_design.blueprint)
     decision = {
-        "action": "draft_platform",
-        "brief": "a kiln rental desk",
+        "action": "draft",
         "message": "",
-        "refine": {"op": "", "value": ""},
-        "connectors": [],
-        "missing_connectors": [],
+        "features": ["kiln rentals"],
+        "brief": "a kiln rental desk",
     }
-    monkeypatch.setattr(platform_chat_llm, "should_orchestrate", lambda *a, **k: True)
-    monkeypatch.setattr(platform_chat_llm, "try_decide_with_reason", lambda *a, **k: (dict(decision), None))
+    monkeypatch.setattr(chat_router, "chat_provider_configured", lambda: True)
+    monkeypatch.setattr(chat_router, "_chat_call", lambda messages: dict(decision))
     drafted: list = []
-    real_draft = platform_chat_flow.draft_from_chat
 
-    def draft(st, brief):
-        drafted.append(brief)
-        return real_draft(st, brief)
+    def door(_state):
+        def draft(brief, level_id):
+            drafted.append((brief["text"], level_id))
+            return {"sse": "blueprint", "ok": True, "summary": "Feature list drafted."}
 
-    monkeypatch.setattr(platform_chat_flow, "draft_from_chat", draft)
+        return draft
+
+    monkeypatch.setattr(chat_router, "_architect_door", door)
 
     resp = client.post(f"/v1/sessions/{sid}/chat", json={"message": "make it a kiln rental desk"})
 
     assert resp.status_code == 200, resp.text
     pd = get_session(sid).product_design
-    refusals = [i for i in _infos(resp.text) if i.get("refused") == platform_chat_flow.INTAKE_FROZEN]
+    refusals = [i for i in _infos(resp.text) if i.get("ok") is False]
     if finished:
-        assert refusals and drafted == []
+        assert [i["refused"] for i in refusals] == [flow_runner.DECISION_REFUSED]
+        assert drafted == []
         assert pd.blueprint_approved is True
         assert {k: v for k, v in pd.blueprint.items() if k != "locale"} == {
             k: v for k, v in before.items() if k != "locale"
         }
     else:
-        assert refusals == [] and len(drafted) == 1
-        assert pd.blueprint_approved is False
+        assert refusals == []
+        assert drafted == [("a kiln rental desk", "production")]

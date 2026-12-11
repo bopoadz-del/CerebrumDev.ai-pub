@@ -2,7 +2,7 @@
 
 Two paths are configured independently:
 
-* Chat / chain_generator / platform_chat_llm path: ``get_llm_config()``
+* Chat path (the flow's chat, app.factory.flow): ``get_llm_config()``
   - Preferred: ``CEREBRUM_CHAT_LLM_API_KEY / BASE_URL / MODEL`` (authoritative)
   - Fallback: the shared ``CEREBRUM_LLM_*`` slot / ``ANTHROPIC_*``
   - Cursor keys never select a chat-completions host. Cursor has no public

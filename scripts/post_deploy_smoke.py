@@ -352,9 +352,8 @@ def chat(sid, tok, msg, retries=4, action=None, value=None, fields=None):
     """POST one Floor chat turn. ``action``/``value`` are the TYPED Floor
     action (approve, continue, draft, ...), built by ``typed_action`` from the
     shared spec: the Factory never decides an action from the words in ``msg``.
-    ``fields`` are typed intake fields the request carries beside it (the chat
-    body's ``country`` / ``currency`` / ``vertical``), as the intake line sends
-    what the user typed."""
+    ``fields`` are typed fields the request carries beside it (the chat body's
+    ``build_level``), as the level control sends what the user picked."""
     typed = typed_action(action, value) if action else {}
     last_err = None
     for attempt in range(retries + 1):

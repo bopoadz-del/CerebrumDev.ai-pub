@@ -5,11 +5,11 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { BriefCard, briefStatus, nameWithCode, type BriefStatus } from '../briefCard'
-import type { IntakeState } from '../api/factory'
+import { BriefCard, briefStatus, levelIntake, readableName, type BriefStatus } from '../briefCard'
+import { BUILD_LEVELS, type IntakeState } from '../api/factory'
 
 const getMock = vi.fn()
-const verticalsMock = vi.fn()
+const intakeMock = vi.fn()
 const sessionStateMock = vi.fn()
 const watchBuildMock = vi.fn()
 const getHealthMock = vi.fn()
@@ -23,7 +23,7 @@ vi.mock('../api/factory', async (importOriginal) => {
     product: {
       ...actual.product,
       get: (...args: unknown[]) => getMock(...args),
-      verticals: (...args: unknown[]) => verticalsMock(...args),
+      intake: (...args: unknown[]) => intakeMock(...args),
     },
     sessions: {
       ...actual.sessions,
@@ -32,7 +32,9 @@ vi.mock('../api/factory', async (importOriginal) => {
   }
 })
 
-const DECLARED = { vertical: 'shipyards', country: 'NO', currency: 'NOK', build_level: 'light' }
+// The levels come from the shared action spec; the card names none itself.
+const [LEVEL, OTHER] = BUILD_LEVELS
+const DECLARED = { build_level: LEVEL }
 
 function brief(intake: IntakeState, status: BriefStatus, features: string[] | null = null, approved = false) {
   return render(
@@ -54,7 +56,7 @@ describe('briefStatus: one word for the state of the brief', () => {
   const declared: IntakeState = { declared: DECLARED, proposal: null }
   it.each([
     [{ intake: { declared: {}, proposal: null }, approved: false }, 'draft'],
-    [{ intake: { declared: {}, proposal: { country: 'NO' } }, approved: false }, 'suggested by chat'],
+    [{ intake: { declared: {}, proposal: { build_level: OTHER } }, approved: false }, 'suggested by chat'],
     [{ intake: declared, approved: true, buildState: 'building' }, 'locked'],
     [{ intake: declared, approved: true, buildState: 'failed' }, 'stopped'],
     [{ intake: declared, approved: true, buildState: 'stalled' }, 'stopped'],
@@ -63,7 +65,7 @@ describe('briefStatus: one word for the state of the brief', () => {
     // PR-09: a reopened brief is pre-filled with the declared answers; a
     // proposal that changes nothing is not a suggestion.
     [{ intake: { declared: DECLARED, proposal: { ...DECLARED }, reopened: true }, approved: true, buildState: 'failed' }, 'draft'],
-    [{ intake: { declared: DECLARED, proposal: { ...DECLARED, country: 'DK' }, reopened: true }, approved: true, buildState: 'failed' }, 'suggested by chat'],
+    [{ intake: { declared: DECLARED, proposal: { build_level: OTHER }, reopened: true }, approved: true, buildState: 'failed' }, 'suggested by chat'],
   ] as const)('%o -> %s', (input, want) => {
     expect(briefStatus(input as Parameters<typeof briefStatus>[0])).toBe(want)
   })
@@ -76,39 +78,36 @@ describe('the brief card', () => {
       brief({ declared: DECLARED, proposal: null }, status, ['dock_bookings'], status !== 'draft')
       const card = screen.getByTestId('brief-card')
       expect(screen.getByTestId('brief-status')).toHaveTextContent(status)
-      expect(screen.getByTestId('brief-values')).toHaveTextContent('Shipyards')
-      expect(screen.getByTestId('brief-values')).toHaveTextContent('NOK')
-      expect(screen.getByTestId('brief-values')).toHaveTextContent('Light')
+      expect(screen.getByTestId('brief-values')).toHaveTextContent(readableName(LEVEL))
       expect(card.className).not.toMatch(/\bdim\b/)
       const editable = status === 'draft' || status === 'suggested by chat'
       expect(screen.queryByTestId('intake-change') !== null).toBe(editable)
     },
   )
 
-  it('names appear with codes, from the browser data', () => {
-    brief({ declared: DECLARED, proposal: null }, 'locked', ['dock_bookings'], true)
+  it.each([0, 1])('the brief holds the build level and no other answer (level %i)', (i) => {
+    const level = BUILD_LEVELS[i]
+    brief({ declared: { build_level: level }, proposal: null }, 'locked', ['dock_bookings'], true)
     fireEvent.click(screen.getByTestId('brief-expand'))
-    expect(screen.getByTestId('brief-country')).toHaveTextContent(nameWithCode('region', 'NO'))
-    expect(screen.getByTestId('brief-country')).toHaveTextContent('(NO)')
-    expect(screen.getByTestId('brief-currency')).toHaveTextContent('(NOK)')
-    // The browser knows these codes, so a name sits beside each code.
-    expect(nameWithCode('region', 'NO')).not.toBe('NO')
-    expect(nameWithCode('currency', 'NOK')).not.toBe('NOK')
+    expect(screen.getByTestId('brief-build_level')).toHaveTextContent(readableName(level))
+    for (const gone of ['vertical', 'country', 'currency']) {
+      expect(screen.queryByTestId(`brief-${gone}`)).toBeNull()
+    }
+    expect(screen.getByTestId('brief-details')).not.toHaveTextContent(/industry|country|currency/i)
   })
 
-  it('a missing required answer reads "Not set"', () => {
-    brief({ declared: { vertical: null, country: 'NO', currency: null, build_level: null }, proposal: null }, 'draft')
-    expect(screen.getByTestId('brief-missing')).toHaveTextContent('Not set: currency, build level')
+  it('a missing build level reads "Not set"', () => {
+    brief({ declared: { build_level: null }, proposal: null }, 'draft')
+    expect(screen.getByTestId('brief-missing')).toHaveTextContent('Not set: build level')
     fireEvent.click(screen.getByTestId('brief-expand'))
-    expect(screen.getByTestId('brief-currency')).toHaveTextContent('Not set')
     expect(screen.getByTestId('brief-build_level')).toHaveTextContent('Not set')
-    expect(screen.getByTestId('brief-vertical')).toHaveTextContent('General')
   })
 
-  it('a suggestion is its own strip and does not replace the confirmed values', () => {
-    brief({ declared: DECLARED, proposal: { country: 'IS' } }, 'suggested by chat')
-    expect(screen.getByTestId('intake-proposal')).toHaveTextContent('(IS)')
-    expect(screen.getByTestId('brief-values')).not.toHaveTextContent('IS')
+  it('a suggested level is its own strip and does not replace the saved level', () => {
+    brief({ declared: DECLARED, proposal: { build_level: OTHER } }, 'suggested by chat')
+    expect(screen.getByTestId('intake-proposal')).toHaveTextContent(readableName(OTHER))
+    expect(screen.getByTestId('brief-values')).toHaveTextContent(readableName(LEVEL))
+    expect(screen.getByTestId('brief-values')).not.toHaveTextContent(readableName(OTHER))
     expect(screen.getByRole('button', { name: 'Confirm these' })).toBeEnabled()
   })
 
@@ -126,18 +125,13 @@ describe('the brief card', () => {
 describe('the Floor restores the approved features from GET /product', () => {
   beforeEach(() => {
     getMock.mockReset()
-    verticalsMock.mockReset()
+    intakeMock.mockReset()
     sessionStateMock.mockReset()
     watchBuildMock.mockReset()
     getHealthMock.mockReset()
     getHealthMock.mockResolvedValue({ factory_code_cli: { available: true, credentials_file_present: true } })
     sessionStateMock.mockResolvedValue({ chat_history: [{ role: 'user', content: 'A ledger for dock bookings.' }] })
-    verticalsMock.mockResolvedValue({
-      verticals: [],
-      chosen: DECLARED.vertical,
-      default: '',
-      intake: { declared: DECLARED, proposal: null },
-    })
+    intakeMock.mockResolvedValue({ intake: { declared: DECLARED, proposal: null } })
     watchBuildMock.mockImplementation(async (_sid: string, onProgress: (s: object) => void) => {
       onProgress({ state: 'building', phases_done: 2, phases_total: 5 })
     })
@@ -156,12 +150,31 @@ describe('the Floor restores the approved features from GET /product', () => {
     render(<Floor sessionId="sess_brief" goPlatforms={() => {}} />)
     await waitFor(() => expect(screen.getByTestId('brief-feature-count')).toHaveTextContent('3 features'))
     expect(screen.getByTestId('brief-status')).toHaveTextContent('locked')
-    expect(screen.getByTestId('brief-values')).toHaveTextContent('NOK')
+    expect(screen.getByTestId('brief-values')).toHaveTextContent(readableName(LEVEL))
     expect(screen.queryByTestId('intake-change')).toBeNull()
     expect(screen.getByTestId('brief-lock')).toBeInTheDocument()
     fireEvent.click(screen.getByTestId('brief-expand'))
     const list = screen.getByTestId('brief-features')
     expect(within(list).getByText('Berth plan')).toBeInTheDocument()
     expect(within(list).getByText('Audit')).toBeInTheDocument()
+  })
+})
+
+describe('levelIntake: the Floor keeps the build level and nothing else', () => {
+  it.each([
+    [
+      { declared: { build_level: 'a_level', vertical: 'x', country: 'NO', currency: 'NOK' }, proposal: null },
+      { declared: { build_level: 'a_level' }, proposal: null, reopened: false },
+    ],
+    [
+      { declared: { country: 'NO' }, proposal: { currency: 'NOK', build_level: 'b_level' }, reopened: true },
+      { declared: { build_level: null }, proposal: { build_level: 'b_level' }, reopened: true },
+    ],
+    [
+      { declared: { build_level: 'a_level' }, proposal: { vertical: 'x' } },
+      { declared: { build_level: 'a_level' }, proposal: null, reopened: false },
+    ],
+  ])('%o -> %o', (raw, want) => {
+    expect(levelIntake(raw as unknown as IntakeState)).toEqual(want)
   })
 })

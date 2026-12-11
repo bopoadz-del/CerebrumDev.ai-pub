@@ -28,6 +28,7 @@ from app.factory.floor_actions import (
     parse_action,
 )
 from app.core.session_store import get_session
+from app.factory.flow import runner as flow_runner
 from tests.factory.test_branch_is_platform import (
     ROOT,
     STORE,
@@ -196,7 +197,8 @@ def test_the_three_failure_choices_are_typed_and_in_the_shared_spec():
 
 @pytest.mark.parametrize("words", ["take a copy", "start over", "continue with new answers"])
 def test_chat_text_triggers_no_failure_choice(client, tmp_path, monkeypatch, words):
-    from app.factory import platform_chat_flow, platform_chat_llm
+    from app.factory import platform_chat_flow
+    from app.routers import chat as chat_router
 
     sid = "sess_f5_words_" + words.replace(" ", "_")
     _failed_platform(tmp_path, sid)
@@ -204,7 +206,7 @@ def test_chat_text_triggers_no_failure_choice(client, tmp_path, monkeypatch, wor
     for name in ("take_copy", "continue_with_intake", "start_over", "confirm_and_continue",
                  "start_fresh_generation", "resume_failed_platform"):
         monkeypatch.setattr(platform_chat_flow, name, lambda *a, _n=name, **k: called.append(_n) or {})
-    monkeypatch.setattr(platform_chat_llm, "should_orchestrate", lambda *a, **k: False)
+    monkeypatch.setattr(chat_router, "chat_provider_configured", lambda: False)
     resp = client.post(f"/v1/sessions/{sid}/chat", json={"message": words})
     assert resp.status_code == 200
     assert called == []
@@ -297,7 +299,6 @@ def test_continue_with_new_answers_is_refused_when_no_build_failed(tmp_path, dra
 
 def test_continue_with_changed_answers_rebases_the_same_branch(tmp_path, monkeypatch):
     from app.factory import platform_chat_flow
-    from app.factory.floor_actions import FloorAction as A
 
     out, state = _failed_platform(tmp_path, "sess_f5_changed")
     before = BuildLedger(out / "build_ledger.jsonl").inputs_hash()
@@ -307,8 +308,9 @@ def test_continue_with_changed_answers_rebases_the_same_branch(tmp_path, monkeyp
     fresh = _resume_hooks(monkeypatch, seen)
 
     platform_chat_flow.continue_with_intake(state)
-    changed = platform_chat_flow.apply_intake_action(state, A.SET_BUILD_LEVEL, "pilot")
-    assert changed["ok"] is True  # editable again while re-opened
+    frozen = platform_chat_flow.intake_frozen(state)
+    changed = flow_runner.propose_level(state.product_design, "pilot", frozen=frozen)
+    assert changed.ok is True  # editable again while re-opened
     platform_chat_flow.confirm_and_continue(state)
 
     ledger = BuildLedger(out / "build_ledger.jsonl")
@@ -339,8 +341,9 @@ def test_a_rebase_is_the_only_way_a_resume_takes_new_inputs(tmp_path):
 
 def test_intake_stays_frozen_after_approval_unless_reopened(tmp_path):
     from app.factory import platform_chat_flow
-    from app.factory.floor_actions import FloorAction as A
 
     _out, state = _failed_platform(tmp_path, "sess_f5_frozen")
-    refused = platform_chat_flow.apply_intake_action(state, A.SET_BUILD_LEVEL, "pilot")
-    assert refused["ok"] is False
+    frozen = platform_chat_flow.intake_frozen(state)
+    refused = flow_runner.propose_level(state.product_design, "pilot", frozen=frozen)
+    assert (refused.ok, refused.refused) == (False, flow_runner.LEVEL_FROZEN)
+    assert state.product_design.intake_proposal is None

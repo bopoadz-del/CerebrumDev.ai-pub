@@ -11,23 +11,13 @@ from ..core.auth import Principal, require_api_key
 from ..core.billing import assert_entitled
 from ..core.session_guard import require_owned_session
 from ..core.session_store import get_session, update_session
-from ..core.chain_generator import (
-    generate_chain_suggestion,
-    validate_chain,
-    fetch_block_registry,
-    check_chain_quality,
-)
-from ..core.grounding import (
-    VERDICT_OUT_OF_SCOPE,
-    check_scope_refusal,
-    evaluate_grounding,
-    persist_verdict,
-    strict_figures,
-)
-from ..core.rule_injector import inject_rules
 from ..core.llm_throttle import require_llm_rate
 from ..core.trial_limits import TrialLimitExceeded, require_remaining, require_within_limit
-from ..factory import platform_chat_flow, platform_chat_llm
+from ..factory import platform_chat_flow
+from ..factory.flow import chat as flow_chat
+from ..factory.flow import levels as flow_levels
+from ..factory.flow import runner as flow_runner
+from ..factory.flow.llm import chat_provider_configured
 from ..factory.floor_actions import (
     INTAKE_ACTIONS,
     REFINEMENT_ACTIONS,
@@ -45,94 +35,17 @@ router = APIRouter()
 
 class ChatMessage(BaseModel):
     message: str
-    #: The vertical the user picked or typed on the Floor -- a typed field,
-    #: never read out of ``message``. Sent once is enough: it persists on the
-    #: session (``product_design.vertical``) until the user changes it.
-    vertical: Optional[str] = None
-    #: Country (ISO 3166 alpha-2) and currency (ISO 4217) the user typed on
-    #: the Floor -- typed fields, persisted on the session like ``vertical``.
-    country: Optional[str] = None
-    currency: Optional[str] = None
-    #: The build level chosen in the Floor's edit sheet: a typed field beside
-    #: the three above, through the same one write path (the proposal; only
-    #: Confirm stores it). ``set_build_level`` remains the one-field action.
+    #: The build level picked in the Floor's edit sheet: a typed field that
+    #: goes on the proposal (only Save stores it), the same write path as the
+    #: one-field ``set_build_level`` action.
     build_level: Optional[str] = None
     #: What a Floor control asked the Factory to DO (app.factory.floor_actions:
     #: approve, continue, run_pilot, draft, add/remove_capability, rename,
-    #: set_vertical, set_build_level, confirm_intake, list_capabilities) and
-    #: its value. Typed -- the Factory never decides an action from the words
-    #: in ``message``.
+    #: set_build_level, confirm_intake, list_capabilities ...) and its value.
+    #: Typed -- the Factory never decides an action from the words in
+    #: ``message``.
     action: Optional[str] = None
     value: Optional[str] = None
-
-
-class ApproveRequest(BaseModel):
-    approve: bool = True
-
-
-def _docs_summary(state) -> str:
-    if not state.chunks:
-        return ""
-    preview = " ".join(state.chunks)[:1500]
-    return f"Document preview: {preview}"
-
-
-def _session_state_summary(state) -> str:
-    """Authoritative session facts used to ground the conversational fallback.
-
-    The LLM fallback answers strictly from this summary; it performs no
-    platform actions itself, so it must not invent them either.
-    """
-    pd = getattr(state, "product_design", None)
-    if not pd or not getattr(pd, "blueprint", None):
-        return "No platform blueprint has been drafted in this session."
-    bp = pd.blueprint or {}
-    caps = bp.get("capabilities") or []
-    lines = [
-        f"Drafted blueprint: {bp.get('product_name')} (vertical: {bp.get('vertical')}), "
-        f"{len(caps)} capabilities.",
-        f"Blueprint approved: {'yes' if pd.blueprint_approved else 'no'}.",
-    ]
-    gen = getattr(pd, "generation", None)
-    if gen:
-        lines.append(
-            f"Generated product: {gen.get('product_id')} — available under Your Platforms."
-        )
-        if gen.get("inputs_hash"):
-            lines.append(f"Blueprint hash: {str(gen.get('inputs_hash'))[:12]}.")
-        if gen.get("output_dir"):
-            lines.append(f"Output dir: {gen.get('output_dir')}.")
-        if platform_chat_flow.is_generation_complete(state):
-            lines.append("Last coding run finished successfully.")
-        elif platform_chat_flow.is_generation_terminal_failure(state):
-            lines.append(
-                "Last coding run FAILED (rework exhausted or gates still red). "
-                "A new brief starts a new product; Try again resumes the same "
-                "branch at the failing step; Start from scratch makes a fresh workspace."
-            )
-        elif platform_chat_flow.is_generation_resumable(state):
-            lines.append(
-                "Coding run is incomplete; Try again picks it up where it stopped."
-            )
-    else:
-        lines.append("No product has been generated yet.")
-    if getattr(pd, "last_error", None):
-        lines.append(f"Last error: {pd.last_error}")
-    return "\n".join(lines)
-
-
-def _is_configurator_turn(action: Optional[FloorAction]) -> bool:
-    """True when the legacy kit-chain configurator answers this turn.
-
-    The configurator is the chat surface where the Factory's own model writes
-    an answer to the user's question (from their documents and session). It
-    is reached by the typed ``chain`` action, or by free text while the
-    platform flow is switched off. Every other turn is platform intake: a
-    typed Floor action, or free text for the Floor chat model to decide on.
-    """
-    if action is FloorAction.CHAIN:
-        return True
-    return action is None and not platform_chat_flow.platform_chat_enabled()
 
 
 async def _stream_response(
@@ -154,167 +67,27 @@ async def _stream_response(
         yield _sse_event("done", "")
         return
 
-    configurator_turn = _is_configurator_turn(action)
-
-    # Scope refusal guards the one surface where the Factory itself answers:
-    # there a refused question never reaches the LLM, however grounded the
-    # corpus may be. It does not run on platform intake. A brief is a
-    # description of software to build, not a question put to the Factory, and
-    # the scope patterns pair words across the whole message, so they matched
-    # ordinary product briefs. The Floor never decides from the user's words:
-    # an intake message is declined only by the chat model's typed decision.
-    refusal = check_scope_refusal(user_message) if configurator_turn else None
-    if refusal is not None:
-        persist_verdict(
-            {
-                "surface": "chat",
-                "session_id": session_id,
-                "query": user_message,
-                "verdict": VERDICT_OUT_OF_SCOPE,
-                "refusal_id": refusal["id"],
-            }
-        )
-        notice = (
-            "I can't help with that: " + refusal["reason"] + " (out_of_scope)"
-        )
-        state.chat_history.append({"role": "user", "content": user_message})
-        state.chat_history.append({"role": "assistant", "content": notice})
-        state.updated_at = datetime.utcnow()
-        update_session(session_id, state)
-        for word in notice.split(" "):
-            yield _sse_event("delta", word + " ")
-        yield _sse_event("done", "")
-        return
-
     state.chat_history.append({"role": "user", "content": user_message})
     state.updated_at = datetime.utcnow()
 
-    # --- Platform-creation flow: chat bridges to the product state machine ---
     # Typed Floor actions are dispatched deterministically; free text goes to
-    # the Floor chat LLM (a typed decision) or, with no LLM, to an honest
-    # pointer at the controls. Nothing reads the user's words to pick an
-    # action. PLATFORM_CHAT_FLOW_ENABLED=0 keeps the legacy configurator.
-    if configurator_turn:
-        pass  # legacy kit-chain generator below
-    else:
-        try:
-            async for ev in _platform_turn(session_id, state, user_message, action, value):
-                yield ev
-            return
-        except Exception as exc:  # honest failure, stay in chat
-            logger.exception("Platform flow failed")
-            message = (
-                "Platform flow hit a blocker: "
-                f"{exc}. Nothing was generated; refine the brief or check the factory logs."
-            )
-            state.chat_history.append({"role": "assistant", "content": message})
-            state.updated_at = datetime.utcnow()
-            update_session(session_id, state)
-            yield _sse_event("error", message)
-            yield _sse_event("done", "")
-            return
-
-    update_session(session_id, state)
-
-    yield _sse_event("status", "thinking")
-
+    # the flow's chat (step 1), whose answer is a typed decision, or, with no
+    # chat provider, to an honest pointer at the controls. Nothing reads the
+    # user's words to pick an action.
     try:
-        suggestion = await generate_chain_suggestion(
-            domain=state.config.domain,
-            user_message=user_message,
-            chat_history=state.chat_history[:-1],
-            docs_summary=_docs_summary(state),
-            session_state=_session_state_summary(state),
+        async for ev in _platform_turn(session_id, state, user_message, action, value):
+            yield ev
+    except Exception as exc:  # honest failure, stay in chat
+        logger.exception("Platform flow failed")
+        message = (
+            "Platform flow hit a blocker: "
+            f"{exc}. Nothing was generated; refine the brief or check the factory logs."
         )
-    except Exception as exc:
-        logger.exception("Chain generation failed")
-        yield _sse_event("error", f"Failed to generate suggestion: {exc}")
-        return
-
-    assistant_message = suggestion.get("message", "")
-    chain = suggestion.get("chain")
-    rules = suggestion.get("rules", [])
-
-    # Mandatory grounding stage: the LLM answer never reaches the stream
-    # unverified. Blocked → answer null; flagged → estimate disclosure attached.
-    grounding_sources = [
-        _docs_summary(state),
-        _session_state_summary(state),
-        *[m.get("content", "") for m in state.chat_history],
-    ]
-    # This surface reports build state and artifact counts, so a figure the
-    # sources do not assert is refused rather than annotated: a confidently
-    # wrong count is worse here than a refusal.
-    verdict = evaluate_grounding(
-        assistant_message,
-        sources=grounding_sources,
-        query=user_message,
-        strict=strict_figures(),
-    )
-    persist_verdict(
-        {
-            "surface": "chat",
-            "session_id": session_id,
-            "query": user_message,
-            "verdict": verdict["verdict"],
-            "reasons": verdict["reasons"],
-            "unsupported_figures": verdict["unsupported_figures"],
-        }
-    )
-    yield _sse_event(
-        "grounding",
-        json.dumps(
-            {"verdict": verdict["verdict"], "answer": verdict["allowed_response"]}
-        ),
-    )
-    if verdict["verdict"] == "blocked":
-        # The refusal must not echo the invented content; full reasons live
-        # only in the persisted verdict record.
-        refusal = (
-            "I can't answer that from the grounded session context — the drafted "
-            "reply contained unverifiable claims (such as links or figures with "
-            "no grounded source) and was withheld."
-        )
-        state.chat_history.append({"role": "assistant", "content": refusal})
+        state.chat_history.append({"role": "assistant", "content": message})
         state.updated_at = datetime.utcnow()
         update_session(session_id, state)
-        for word in refusal.split(" "):
-            yield _sse_event("delta", word + " ")
+        yield _sse_event("error", message)
         yield _sse_event("done", "")
-        return
-
-    assistant_message = verdict["allowed_response"]
-
-    # Stream the assistant message word-by-word for UI effect
-    words = assistant_message.split(" ")
-    for word in words:
-        yield _sse_event("delta", word + " ")
-
-    state.chat_history.append({"role": "assistant", "content": assistant_message})
-
-    if chain:
-        registry = await fetch_block_registry()
-        if validate_chain(chain, list(registry.keys())):
-            state.proposed_chain = chain
-            state.validation_passed = True
-            state.chain_quality = check_chain_quality(state.config.domain, chain, True)
-            chain_payload = {"chain": chain}
-            if state.chain_quality:
-                chain_payload["quality"] = state.chain_quality
-            yield _sse_event("chain", json.dumps(chain_payload))
-        else:
-            state.validation_passed = False
-            state.chain_quality = None
-            yield _sse_event("error", "Generated chain failed validation")
-
-    if rules:
-        state.extracted_rules = list(set(state.extracted_rules + rules))
-        yield _sse_event("rules", json.dumps(rules))
-
-    state.updated_at = datetime.utcnow()
-    update_session(session_id, state)
-
-    yield _sse_event("done", "")
 
 
 def _sse_event(event: str, data: str) -> str:
@@ -352,6 +125,192 @@ async def _yield_platform_result(result: dict) -> AsyncGenerator[str, None]:
     yield _sse_event("done", "")
 
 
+def _architect_refusals() -> tuple:
+    """The Architect's typed refusals: the chat reports them, nothing is drafted."""
+    from app.core.model_ladder import ModelUnavailable
+    from app.factory.flow.architect_draft import (
+        ArchitectProviderFailure,
+        ArchitectUnavailable,
+        ChatBriefMalformed,
+        UnknownBuildLevel,
+    )
+    from app.factory.flow.architect_order import OrderError
+
+    return (
+        ArchitectUnavailable,
+        ArchitectProviderFailure,
+        ChatBriefMalformed,
+        UnknownBuildLevel,
+        OrderError,
+        ModelUnavailable,
+    )
+
+
+#: The typed reason a brief reached the Architect and no feature list came back.
+ARCHITECT_DID_NOT_DRAFT = "ARCHITECT_DID_NOT_DRAFT"
+
+
+def _park_order(state: SessionState, chat_brief: dict, order) -> dict:
+    """The Architect's order as the pending blueprint today's build reads
+    (``order_to_blueprint``), parked on the session the way every draft is:
+    nothing approved, nothing generated, the customer's own words as the
+    build's brief."""
+    from app.factory.build.customer_brief import emit_brief
+    from app.factory.product_architect import (
+        blueprint_to_yaml,
+        order_to_blueprint,
+        session_domain_from_blueprint,
+    )
+    from app.factory.store_kits import NO_VERTICAL
+
+    pd = state.product_design
+    bp = order_to_blueprint(order, vertical=pd.vertical or NO_VERTICAL)
+    words = "\n".join(turn["text"] for turn in chat_brief["user_turns"])
+    documents = list(state.source_files) if flow_levels.allows_uploads(order.level) else []
+    pd.brief = emit_brief(words, documents)
+    pd.blueprint = bp.model_dump(mode="json")
+    pd.intake_blueprint = None
+    pd.plan = None
+    pd.blueprint_approved = False
+    pd.generation = None
+    pd.last_error = None
+    pd.mode = "product"
+    state.config.domain = session_domain_from_blueprint(bp)
+    return {
+        "sse": "blueprint",
+        "ok": True,
+        "summary": (
+            f"Feature list drafted by the Architect: {bp.product_name}, "
+            f"{len(bp.capabilities)} capabilities at the {order.level} level. "
+            "Press Approve & build to build it, or change it in the feature-list editor."
+        ),
+        "blueprint": pd.blueprint,
+        "yaml": blueprint_to_yaml(bp),
+        "chat_brief": chat_brief,
+        "architect_order": order.model_dump(mode="json"),
+        "stream_delta": False,
+    }
+
+
+def _architect_door(state: SessionState):
+    """Step 2's entry for this session: the chat brief goes to the Architect
+    (``draft_architect_order``), and its order is parked as the pending
+    blueprint. A typed refusal of the Architect is reported, nothing drafted."""
+
+    def door(chat_brief: dict, level_id: str) -> dict:
+        from app.factory.product_architect import draft_architect_order
+
+        try:
+            order = draft_architect_order(chat_brief, level_id)
+        except _architect_refusals() as exc:
+            logger.warning("the Architect did not draft: %s", exc)
+            return {
+                "sse": "info",
+                "ok": False,
+                "refused": ARCHITECT_DID_NOT_DRAFT,
+                "summary": f"The Architect did not draft a feature list: {exc}",
+            }
+        return _park_order(state, chat_brief, order)
+
+    return door
+
+
+def _chat_call(messages: list) -> dict:
+    """The chat model's JSON call, on the chat provider config."""
+    from app.factory.product_architect import _llm_json_call
+
+    return _llm_json_call(messages, use_chat_config=True)
+
+
+def _session_facts(state: SessionState) -> flow_chat.SessionFacts:
+    """The build's own state, as the chat's short typed facts."""
+    if platform_chat_flow.has_running_build(state):
+        build = flow_chat.BuildState.RUNNING
+    elif platform_chat_flow.is_generation_terminal_failure(state):
+        build = flow_chat.BuildState.FAILED
+    elif platform_chat_flow.is_generation_complete(state):
+        build = flow_chat.BuildState.FINISHED
+    elif platform_chat_flow.is_generation_resumable(state):
+        build = flow_chat.BuildState.STOPPED
+    else:
+        build = flow_chat.BuildState.NONE
+    pending = platform_chat_flow.has_pending_blueprint(state)
+    caps = (state.product_design.blueprint or {}).get("capabilities") or [] if pending else []
+    return flow_chat.SessionFacts(
+        blueprint_pending=pending,
+        build=build,
+        draft_refused=platform_chat_flow.draft_refused(state),
+        level_frozen=platform_chat_flow.intake_frozen(state),
+        capabilities=tuple(str(c.get("id") or "") for c in caps if isinstance(c, dict)),
+    )
+
+
+def _level_line(state: SessionState) -> dict:
+    return flow_runner.level_view(
+        state.product_design, reopened=platform_chat_flow.intake_reopened(state)
+    )
+
+
+def _floor_controls(why: str) -> dict:
+    """No chat model answered: say why, and point at the controls. The
+    Factory never guesses an action from the words."""
+    return {
+        "sse": "info",
+        "ok": True,
+        "summary": (
+            "Use the Floor controls: Save sets the build level; Approve & build "
+            "starts the coding agent; Try again resumes a stopped build; the "
+            "feature-list editor and rename change a pending blueprint. "
+            f"Free-text conversation is unavailable right now: {why}."
+        ),
+        "stream_delta": True,
+    }
+
+
+def _no_model_reason(kind: str) -> str:
+    from app.core.model_ladder import floor_unavailable_reason
+
+    if kind == flow_chat.NO_USABLE_ANSWER:
+        return "the chat model did not return a usable answer this time"
+    return floor_unavailable_reason(kind)
+
+
+def _outcome_result(state: SessionState, outcome: flow_runner.TurnOutcome) -> dict:
+    """One chat turn's outcome as the Floor's result."""
+    kind = outcome.kind
+    if kind is flow_runner.OutcomeKind.NO_MODEL:
+        return _floor_controls(_no_model_reason(outcome.provider_kind))
+    if kind is flow_runner.OutcomeKind.REFUSED:
+        return {
+            "sse": "info",
+            "ok": False,
+            "refused": outcome.refused,
+            "summary": f"The chat could not give an answer the Factory accepts: {outcome.message}",
+            "stream_delta": True,
+        }
+    if kind is flow_runner.OutcomeKind.BRIEF:
+        result = dict(outcome.draft)
+        if outcome.message:
+            result["summary"] = f"{outcome.message} {result['summary']}"
+        return result
+    if kind is flow_runner.OutcomeKind.REFINE:
+        refine = outcome.refine or {}
+        refined = platform_chat_flow.apply_refinement(
+            state, FloorAction(refine["op"]), refine.get("value")
+        )
+        if refined is None:
+            return {
+                "sse": "info",
+                "ok": False,
+                "summary": "There is no pending blueprint to change.",
+                "stream_delta": True,
+            }
+        refined["sse"] = "blueprint" if refined.get("refined") else "info"
+        refined["stream_delta"] = not refined.get("refined")
+        return refined
+    return {"sse": "info", "ok": True, "summary": outcome.message, "stream_delta": True}
+
+
 async def _platform_turn(
     session_id: str,
     state: SessionState,
@@ -367,75 +326,69 @@ async def _platform_turn(
         state.updated_at = datetime.utcnow()
         update_session(session_id, state)
 
-    # R1: a pasted cerebrum-builds session link resumes THAT build, from
-    # where it stopped -- a URL is structure, not prose.
-    attached = platform_chat_flow.attach_from_link(state, user_message)
-    if attached is not None:
-        _record(attached)
-        async for ev in _yield_platform_result(attached):
-            yield ev
-        return
-
     if action is not None:
         async for ev in _typed_action(session_id, state, user_message, action, value, _record):
             yield ev
         return
 
-    # Free text. Once the feature list is approved the coding agent owns
-    # the floor: a running build answers with its status.
-    if platform_chat_flow.has_running_build(state):
-        result = platform_chat_flow.running_build_reply(state)
-        _record(result)
-        async for ev in _yield_platform_result(result):
-            yield ev
-        return
+    if not chat_provider_configured():
+        flow_runner.receive_user_turn(state.product_design, user_message)
+        from app.core.model_ladder import NOT_CONFIGURED
 
-    llm_result = None
-    orchestrated = platform_chat_llm.should_orchestrate(state, user_message)
-    refusal_kind = None
-    if orchestrated:
-        decision, refusal_kind = await asyncio.to_thread(
-            platform_chat_llm.try_decide_with_reason, state, user_message
-        )
-        if decision:
-            decision = platform_chat_llm.enforce_elicitation_cap(decision, state, user_message)
-            # Free text never starts a build (apply_decision answers a
-            # start_coder with a pointer at the typed Approve/Continue), so
-            # nothing on this path spends a generation. The decision-apply
-            # path can read the Store (kit notice), so like try_decide above
-            # it runs off the event loop.
-            llm_result = await asyncio.to_thread(
-                platform_chat_llm.apply_decision, state, user_message, decision
-            )
-    if llm_result is not None:
-        _record(llm_result)
-        async for ev in _yield_platform_result(llm_result):
-            yield ev
-        return
-
-    # No chat LLM answered. The Factory does not guess an action from the
-    # words: the Floor's controls perform them. Say WHY, by the typed kind:
-    # "not configured" only when no provider is configured at all -- a
-    # provider that refused (payment, rate limit, outage) is configured.
-    from app.core.model_ladder import NOT_CONFIGURED, floor_unavailable_reason
-
-    if not orchestrated or refusal_kind == NOT_CONFIGURED:
-        why = floor_unavailable_reason(None)
-    elif refusal_kind:
-        why = floor_unavailable_reason(refusal_kind)
+        result = _floor_controls(_no_model_reason(NOT_CONFIGURED))
     else:
-        why = "the Floor chat model did not return a usable answer this time"
-    guidance = (
-        "Use the Floor controls: Draft turns your brief into a feature list; "
-        "Approve & build starts the coding agent; Try again resumes a stopped "
-        "build; the feature-list editor and rename change a pending blueprint; "
-        "Edit brief sets the build level, industry, country and currency. "
-        f"Free-text conversation is unavailable right now: {why}."
-    )
-    result = {"sse": "info", "ok": True, "summary": guidance, "stream_delta": True}
+        # The step runs off the event loop: it calls the chat model and, on a
+        # brief, the Architect.
+        outcome = await asyncio.to_thread(
+            flow_runner.chat_turn,
+            state,
+            user_message,
+            call=_chat_call,
+            facts=_session_facts(state),
+            architect=_architect_door(state),
+        )
+        result = _outcome_result(state, outcome)
+    result = {**result, "intake": _level_line(state)}
     _record(result)
     async for ev in _yield_platform_result(result):
         yield ev
+
+
+def _level_action(state: SessionState, action: FloorAction, value: Optional[str]) -> dict:
+    """The user's typed level controls: Change puts a level on the proposal,
+    Save saves it. A pending blueprint takes the saved level with it."""
+    from ..factory.locale_choice import sync_blueprint_intake
+
+    pd = state.product_design
+    frozen = platform_chat_flow.intake_frozen(state)
+    if action is FloorAction.SET_BUILD_LEVEL:
+        done = flow_runner.propose_level(pd, value, frozen=frozen)
+    else:
+        done = flow_runner.save_level(pd, frozen=frozen)
+        if done.ok:
+            sync_blueprint_intake(pd)
+    result = {"sse": "info", "ok": done.ok, "summary": done.summary, "intake": _level_line(state)}
+    if done.refused:
+        result["refused"] = done.refused
+    if pd.blueprint:
+        result["blueprint"] = pd.blueprint
+    return result
+
+
+def _picked_level(state: SessionState, build_level: Optional[str]) -> Optional[dict]:
+    """The level the edit sheet sent beside the action. None when it sent
+    none, or the level the frozen blueprint already holds; otherwise the
+    result of putting it on the proposal (refused: the action does not run)."""
+    if not build_level:
+        return None
+    frozen = platform_chat_flow.intake_frozen(state)
+    if frozen and build_level == flow_runner.saved_level(state.product_design):
+        return None
+    done = flow_runner.propose_level(state.product_design, build_level, frozen=frozen)
+    result = {"sse": "info", "ok": done.ok, "summary": done.summary, "intake": _level_line(state)}
+    if done.refused:
+        result["refused"] = done.refused
+    return result
 
 
 async def _typed_action(session_id, state, user_message, action, value, _record):
@@ -472,7 +425,7 @@ async def _typed_action(session_id, state, user_message, action, value, _record)
         return
 
     if action in INTAKE_ACTIONS:
-        result = platform_chat_flow.apply_intake_action(state, action, value)
+        result = _level_action(state, action, value)
         _record(result)
         async for ev in _yield_platform_result(result):
             yield ev
@@ -502,31 +455,24 @@ async def _typed_action(session_id, state, user_message, action, value, _record)
         return
 
     if action is FloorAction.DRAFT:
-        if platform_chat_flow.has_running_build(state):
-            # A draft replaces the blueprint a running build was approved on.
-            result = platform_chat_flow.running_build_reply(state)
-            _record(result)
-            async for ev in _yield_platform_result(result):
-                yield ev
-            return
+        # The user's "build now": the brief from what they said at the saved
+        # level, handed to the Architect. A frozen blueprint or a running
+        # build is refused exactly as POST /product/draft refuses it; no
+        # saved level, or nothing said at it, is refused typed by the step.
         if platform_chat_flow.draft_refused(state):
-            # A draft replaces the approved blueprint: the same rule as
-            # POST /product/draft, so both doors refuse the same request.
             result = platform_chat_flow.frozen_draft_reply(state)
-            _record(result)
-            async for ev in _yield_platform_result(result):
-                yield ev
-            return
-        if not (user_message or "").strip():
-            result = {"sse": "info", "ok": False, "summary": "Draft needs a brief."}
-            _record(result)
-            async for ev in _yield_platform_result(result):
-                yield ev
-            return
-        result = platform_chat_flow.draft_from_chat(state, user_message)
+        else:
+            outcome = await asyncio.to_thread(
+                flow_runner.draft_now,
+                state,
+                user_message,
+                facts=_session_facts(state),
+                architect=_architect_door(state),
+            )
+            result = {**_outcome_result(state, outcome), "intake": _level_line(state)}
         _record(result)
-        yield _sse_event("blueprint", json.dumps(result))
-        yield _sse_event("done", "")
+        async for ev in _yield_platform_result(result):
+            yield ev
         return
 
     if action is FloorAction.APPROVE:
@@ -688,66 +634,21 @@ async def chat(
 
         _require_build_tenant(state, principal)
         assert_entitled(principal)
-    # The industry, country, currency and build level the user sent ride
-    # beside the action as typed fields. One write path: they change the
-    # pending proposal, persisted before the stream reloads the session, and
-    # only Confirm stores them. A changed answer on a frozen intake is
-    # refused, and then the action does not run either.
+    # The build level the user picked in the edit sheet rides beside the
+    # action as a typed field. One write path: it goes on the proposal,
+    # persisted before the stream reloads the session, and only Save stores
+    # it. A pick on a frozen level is refused, and then the action does not
+    # run either.
     from ..factory.locale_choice import sync_blueprint_intake
 
-    edit = platform_chat_flow.edit_intake(
-        state, body.vertical, body.country, body.currency, body.build_level
-    )
-    if edit is not None and not edit["ok"]:
-        return StreamingResponse(_yield_platform_result(edit), media_type="text/event-stream")
-    # The stored blueprint keeps carrying exactly the declared pair on EVERY
-    # request -- a blueprint drafted mid-chat picks it up before an approve.
-    if sync_blueprint_intake(state.product_design) or edit is not None:
+    picked = _picked_level(state, body.build_level)
+    if picked is not None and not picked["ok"]:
+        return StreamingResponse(_yield_platform_result(picked), media_type="text/event-stream")
+    # The stored blueprint keeps carrying exactly the declared answers on
+    # EVERY request -- a blueprint drafted mid-chat picks them up before an approve.
+    if sync_blueprint_intake(state.product_design) or picked is not None:
         update_session(state.session_id, state)
     return StreamingResponse(
         _stream_response(state.session_id, body.message, action, body.value),
         media_type="text/event-stream",
     )
-
-
-@router.get("/{session_id}/chain/preview")
-async def preview_chain(state: SessionState = Depends(require_owned_session)):
-    if not state.proposed_chain:
-        raise HTTPException(status_code=404, detail="No chain proposed yet")
-    response = {"chain": state.proposed_chain, "rules": state.extracted_rules}
-    if state.chain_quality:
-        response["quality"] = state.chain_quality
-    return response
-
-
-@router.post("/{session_id}/chain/approve")
-async def approve_chain(
-    body: ApproveRequest = ApproveRequest(),
-    state: SessionState = Depends(require_owned_session),
-):
-    session_id = state.session_id
-    if not state.proposed_chain:
-        raise HTTPException(status_code=400, detail="No chain to approve")
-
-    state.chain_approved = body.approve
-    if body.approve:
-        state.phase = 4
-        state.phase_status = "in_progress"
-        if state.extracted_rules:
-            try:
-                state.container_modified_path = inject_rules(
-                    session_id, state.config.domain, state.extracted_rules
-                )
-                state.rules_injected = True
-            except Exception as exc:
-                logger.exception("Rule injection failed")
-                raise HTTPException(status_code=500, detail=f"Rule injection failed: {exc}")
-
-    state.updated_at = datetime.utcnow()
-    update_session(session_id, state)
-    return {
-        "chain_approved": state.chain_approved,
-        "rules_injected": state.rules_injected,
-        "container_modified_path": state.container_modified_path,
-        "phase": state.phase,
-    }

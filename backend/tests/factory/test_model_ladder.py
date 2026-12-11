@@ -203,23 +203,29 @@ async def _summary(session_id: str, message: str) -> str:
 
 
 @pytest.mark.asyncio
-async def test_the_floor_says_the_provider_refused_payment(session, monkeypatch):
-    from app.factory import platform_chat_llm
+@pytest.mark.parametrize(
+    ("kind", "phrase"),
+    [(PAYMENT_REFUSED, "refused payment"), (RATE_LIMITED, "rate-limiting")],
+)
+async def test_the_floor_says_why_the_provider_refused(session, monkeypatch, kind, phrase):
+    from app.routers import chat as chat_router
 
     def _refused(*_a, **_k):
-        raise ModelUnavailable(PAYMENT_REFUSED, "model provider deepseek refused (payment_refused, HTTP 402)")
+        raise ModelUnavailable(kind, f"model provider deepseek refused ({kind})")
 
-    monkeypatch.setattr(platform_chat_llm, "should_orchestrate", lambda *a, **k: True)
-    monkeypatch.setattr(platform_chat_llm, "decide", _refused)
+    monkeypatch.setattr(chat_router, "chat_provider_configured", lambda: True)
+    monkeypatch.setattr(chat_router, "_chat_call", _refused)
     summary = await _summary(session.session_id, "build me a tool library")
-    assert "refused payment" in summary
+    assert phrase in summary
     assert "not configured" not in summary
 
 
 @pytest.mark.asyncio
-async def test_the_floor_says_not_configured_only_when_nothing_is(session, monkeypatch):
-    from app.factory import platform_chat_llm
+@pytest.mark.parametrize("message", ["build me a tool library", "a clinic booking app"])
+async def test_the_floor_says_not_configured_only_when_nothing_is(session, monkeypatch, message):
+    from app.routers import chat as chat_router
 
-    monkeypatch.setattr(platform_chat_llm, "should_orchestrate", lambda *a, **k: False)
-    summary = await _summary(session.session_id, "build me a tool library")
+    monkeypatch.setattr(chat_router, "chat_provider_configured", lambda: False)
+    summary = await _summary(session.session_id, message)
     assert "not configured" in summary
+    assert session.product_design.user_turns[-1] == message

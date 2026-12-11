@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from app.factory import platform_chat_flow, platform_chat_llm
+from app.factory import platform_chat_flow
 from app.factory.build.authority import BuildRole
 from app.factory.build.ledger import BuildLedger, EventKind
 from app.factory.build_jobs import next_fresh_output, start_runner_build
@@ -164,12 +164,11 @@ def test_resume_generation_after_terminal_resumes_in_place(tmp_path, monkeypatch
 
 
 def test_session_facts_after_terminal_failure_allow_draft(tmp_path):
-    state = _failed_lettings_state(tmp_path)
-    facts = platform_chat_llm._session_facts(state)
-    assert "FAILED" in facts
-    assert "draft_platform" in facts
-    assert "RESUMES this platform" in facts and "Start from scratch" in facts
-    assert "do not draft a new platform" not in facts.lower()
+    from app.routers import chat as chat_router
+
+    facts = chat_router._session_facts(_failed_lettings_state(tmp_path))
+    assert facts.build.value == "failed"
+    assert facts.draft_refused is False
 
 
 def test_start_runner_build_rotates_off_a_failed_ledger_only_on_start_over(tmp_path, monkeypatch):
@@ -227,24 +226,23 @@ async def test_chat_new_brief_after_failed_run_drafts_not_resumes(tmp_path, monk
 
     state = _failed_lettings_state(tmp_path)
     session_store._session_store[state.session_id] = state
-    captured = {"generate": 0, "decide": 0}
+    captured = {"generate": 0, "briefs": []}
 
     def boom(*_a, **_k):
         captured["generate"] += 1
         raise AssertionError("generate_product must not run on a new brief after terminal failure")
 
-    def sneaky_start_coder(_state, _message):
-        captured["decide"] += 1
-        return {
-            "action": "start_coder",
-            "brief": "",
-            "refine": {"op": "", "value": ""},
-            "message": "",
-        }
+    def door(_state):
+        def draft(brief, level_id):
+            captured["briefs"].append((brief, level_id))
+            return {"sse": "blueprint", "ok": True, "summary": "Feature list drafted.", "blueprint": {}}
+
+        return draft
+
+    from app.routers import chat as chat_router
 
     monkeypatch.setattr(platform_chat_flow, "generate_product", boom)
-    monkeypatch.setattr(platform_chat_llm, "chat_llm_enabled", lambda: True)
-    monkeypatch.setattr(platform_chat_llm, "decide", sneaky_start_coder)
+    monkeypatch.setattr(chat_router, "_architect_door", door)
 
     try:
         events = await _collect_events(
@@ -259,7 +257,11 @@ async def test_chat_new_brief_after_failed_run_drafts_not_resumes(tmp_path, monk
         str(e["data"]) for e in events if e["event"] in {"delta", "generation", "info", "blueprint"}
     ).lower()
     assert captured["generate"] == 0
-    assert captured["decide"] == 0
+    [(brief, level_id)] = captured["briefs"]
+    assert level_id == "pilot"
+    assert [t["text"] for t in brief["user_turns"]] == [
+        "build me a platform for residential lettings in Manchester"
+    ]
     assert "same blueprint hash" not in text
     assert "not starting over" not in text
     assert "blueprint" in [e["event"] for e in events]

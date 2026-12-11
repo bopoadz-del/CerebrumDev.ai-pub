@@ -15,7 +15,7 @@ import secrets
 
 import pytest
 
-from app.core import chain_generator, llm_config, rule_parser
+from app.core import llm_config, rule_parser
 from app.factory import product_architect
 
 _STEERING = re.compile(
@@ -214,48 +214,6 @@ def test_a_disabled_fallback_leg_is_none_even_with_its_key_set(env, off):
     assert llm_config.get_factory_fallback_leg() is None
 
 
-# -- chat path (chain_generator) ----------------------------------------------
-
-
-@pytest.mark.parametrize(("api_key", "want"), [("", False), ("k", True)])
-def test_usable_chat_cfg_needs_a_key(api_key, want):
-    cfg = {"provider": "deepseek", "api_key": api_key, "base_url": _OWN_HOST}
-    assert chain_generator._is_usable_openai_chat_cfg(cfg) is want
-
-
-class _AsyncRecorder:
-    def __init__(self, answer):
-        self.calls: list = []
-        self.answer = answer
-
-    async def __call__(self, *args, **kwargs):
-        self.calls.append(args)
-        return self.answer
-
-
-@pytest.mark.parametrize("provider", ["deepseek", "cursor"])
-def test_chat_in_mock_mode_raises_before_any_call(env, monkeypatch, provider):
-    env(LLM_PROVIDER=provider, CEREBRUM_CHAT_LLM_API_KEY=_key(), CEREBRUM_LLM_MOCK="1")
-    rec = _AsyncRecorder({"message": "called"})
-    monkeypatch.setattr(chain_generator, "_call_openai_compatible", rec)
-    monkeypatch.setattr(chain_generator, "_call_openrouter_fallback", _AsyncRecorder(None))
-    with pytest.raises(RuntimeError, match="mock"):
-        asyncio.run(chain_generator._call_llm([{"role": "user", "content": "u"}]))
-    assert rec.calls == []
-
-
-def test_chat_with_nothing_configured_raises_not_configured(env, monkeypatch):
-    monkeypatch.setattr(chain_generator, "_call_openrouter_fallback", _AsyncRecorder(None))
-    with pytest.raises(RuntimeError, match="No LLM provider configured"):
-        asyncio.run(chain_generator._call_llm([{"role": "user", "content": "u"}]))
-
-
-@pytest.mark.parametrize("exc", [RuntimeError("a"), ValueError("b")])
-def test_soft_failure_is_an_answer_not_a_raise(exc):
-    out = chain_generator._soft_failure_response(exc)
-    assert (out["chain"], out["rules"], bool(out["message"])) == (None, [], True)
-
-
 class _FakeResponse:
     def __init__(self, content: str) -> None:
         self._content = content
@@ -265,53 +223,6 @@ class _FakeResponse:
 
     def json(self) -> dict:
         return {"choices": [{"message": {"content": self._content}}]}
-
-
-class _FakeAsyncClient:
-    posts: list = []
-
-    def __init__(self, *a, **k) -> None:
-        pass
-
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, *exc):
-        return False
-
-    async def post(self, url, json=None, headers=None):
-        _FakeAsyncClient.posts.append({"url": url, "json": json, "headers": headers})
-        return _FakeResponse('{"answer": "' + json["model"] + '"}')
-
-
-@pytest.mark.parametrize(
-    ("base", "pinned"),
-    [(_OWN_HOST, True), (_OPENROUTER, False)],
-)
-def test_openai_compatible_call_pins_json_only_off_openrouter(monkeypatch, base, pinned):
-    _FakeAsyncClient.posts = []
-    monkeypatch.setattr(chain_generator.httpx, "AsyncClient", _FakeAsyncClient)
-    out = asyncio.run(
-        chain_generator._call_openai_compatible(
-            base, "k", "m-1", [{"role": "user", "content": "u"}]
-        )
-    )
-    assert out == {"answer": "m-1"}
-    assert ("response_format" in _FakeAsyncClient.posts[0]["json"]) is pinned
-    assert _FakeAsyncClient.posts[0]["url"] == f"{base}/chat/completions"
-
-
-@pytest.mark.parametrize("base", [_CURSOR, _CURSOR + "/"])
-def test_openai_compatible_call_refuses_the_cursor_host(monkeypatch, base):
-    _FakeAsyncClient.posts = []
-    monkeypatch.setattr(chain_generator.httpx, "AsyncClient", _FakeAsyncClient)
-    with pytest.raises(RuntimeError, match="Refusing"):
-        asyncio.run(
-            chain_generator._call_openai_compatible(
-                base, "k", "m-1", [{"role": "user", "content": "u"}]
-            )
-        )
-    assert _FakeAsyncClient.posts == []
 
 
 # -- rule parser ----------------------------------------------------------------

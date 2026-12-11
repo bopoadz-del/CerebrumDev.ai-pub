@@ -161,50 +161,6 @@ def build_store_catalog(blocks_root: Optional[Path] = None) -> Dict[str, Any]:
     }
 
 
-def offerable_connector_ids(catalog: Dict[str, Any]) -> List[str]:
-    """Ids the chat may attach: shelved third-party connectors and MCP parts."""
-    return sorted(
-        {e["id"] for e in catalog.get("connectors") or []}
-        | {e["id"] for e in catalog.get("mcp") or []}
-    )
-
-
-def _lines(entries: List[Dict[str, Any]]) -> str:
-    if not entries:
-        return "  (none today)"
-    return "\n".join(
-        f"  - {e['id']}" + (f": {e['description']}" if e["description"] else "")
-        for e in entries
-    )
-
-
-def render_for_chat(catalog: Dict[str, Any]) -> str:
-    """The catalog as the session-facts text the Floor chat model reads."""
-    return "\n".join(
-        [
-            "STORE INVENTORY (ready-made blocks): "
-            + (", ".join(catalog.get("blocks") or []) or "(empty)")
-            + ".",
-            "CONNECTORS to third-party systems, ready-made and attachable:",
-            _lines(catalog.get("connectors") or []),
-            "MCP parts, ready-made and attachable:",
-            _lines(catalog.get("mcp") or []),
-            "IN THE STORE BUT NOT CLEARED FOR FACTORY BUILDS (cannot be attached):",
-            _lines(catalog.get("not_cleared") or []),
-            # The one line here that is evidence rather than inventory. Prefer
-            # these when a capability can be served either way, and never call
-            # a layer certified on the strength of a block that is not listed.
-            "CERTIFIED (survived the Store's control-delete: gut the entry "
-            "method and the tests go red): "
-            + (", ".join(catalog.get("certified") or []) or "(none yet)")
-            + ". Every other block is unproven, not unusable.",
-            "KITS (deep, certified domain packs): "
-            + (", ".join(catalog.get("kits") or []) or "(none)")
-            + ".",
-        ]
-    )
-
-
 # --- The architect's catalogue: one entry per block, read from its manifest ---
 
 #: What a block may declare about when it is (not) the right part. The

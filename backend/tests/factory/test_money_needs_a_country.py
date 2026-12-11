@@ -3,15 +3,13 @@
 FinOps (sess_065fc3eac75c4f62) was a finance platform for a Dubai business.
 The brief never named a country, the Floor chat never asked, and the coding
 agent hardcoded UK VAT (``STANDARD_VAT_RATE = 0.2``) and GBP -- so every
-net/VAT split was wrong for the UAE (5%, AED). Two layers now: the chat asks
-where they operate and in what currency, and the writer never guesses when
-the brief still does not say.
+net/VAT split was wrong for the UAE (5%, AED). The writer takes money
+rules from the brief and never guesses when the brief does not say.
 """
 
 from __future__ import annotations
 
 from app.factory.build.writer_prompt import PROMPT_VERSION, render_writer_prompt
-from app.factory.platform_chat_llm import _SYSTEM
 
 
 class _Blueprint:
@@ -23,18 +21,6 @@ class _Blueprint:
 
 def _writer() -> str:
     return render_writer_prompt(_Blueprint(), brief="a finance platform")
-
-
-def test_the_chat_asks_where_they_operate_and_in_what_currency():
-    ask = _SYSTEM[_SYSTEM.index("- ask_user:"): _SYSTEM.index("- draft_platform:")]
-    assert "country" in ask and "currency" in ask
-    assert "never assume them" in ask
-
-
-def test_the_drafted_brief_carries_the_answer_or_says_it_is_unknown():
-    draft = _SYSTEM[_SYSTEM.index("- draft_platform:"): _SYSTEM.index("- start_coder:")]
-    assert "country and currency" in draft
-    assert "never a guess" in draft
 
 
 def test_the_writer_takes_money_rules_from_the_brief():

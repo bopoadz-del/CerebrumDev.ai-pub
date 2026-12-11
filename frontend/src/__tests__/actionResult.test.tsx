@@ -26,7 +26,7 @@ vi.mock('../api/factory', async (importOriginal) => {
     product: {
       ...actual.product,
       get: (...args: unknown[]) => getMock(...args),
-      verticals: () => Promise.resolve({ verticals: [], intake: { declared: {}, proposal: null } }),
+      intake: () => Promise.resolve({ intake: { declared: {}, proposal: null } }),
     },
     sessions: { ...actual.sessions, state: (...args: unknown[]) => sessionStateMock(...args) },
   }

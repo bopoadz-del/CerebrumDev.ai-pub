@@ -1,93 +1,15 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react'
-import type { DeclaredVertical, IntakeFields } from './api/factory'
+import { useEffect, useId, useRef, useState } from 'react'
+import type { IntakeFields } from './api/factory'
 import { BuildLevelCards } from './intakeLine'
-import {
-  CodePicker,
-  currencyOptions,
-  optionLabel,
-  regionOptions,
-  resolveCode,
-  type CodeOption,
-} from './localePicker'
-import { IndustryChips } from './verticalPicker'
 
-/** What one Save sends: all four answers, '' for one that is not set. */
+/** What one Save sends: the build level the sheet holds. */
 export interface BriefAnswers {
-  vertical: string
-  country: string
-  currency: string
   build_level: string
 }
 
-/** The sheet's fields as typed (country and currency as the box's text). */
-export interface BriefDraft {
-  vertical: string
-  verticalOther: boolean
-  countryText: string
-  currencyText: string
-  level: string
-}
-
-function textFor(code: string | null | undefined, options: CodeOption[]): string {
-  if (!code) return ''
-  const option = options.find((o) => o.code === code.toUpperCase())
-  return option ? optionLabel(option) : code.toUpperCase()
-}
-
-/** The sheet opens on the server's answers, with a pending suggestion on top. */
-export function draftFrom(
-  initial: IntakeFields,
-  regions: CodeOption[],
-  currencies: CodeOption[],
-): BriefDraft {
-  return {
-    vertical: initial.vertical ?? '',
-    verticalOther: false,
-    countryText: textFor(initial.country, regions),
-    currencyText: textFor(initial.currency, currencies),
-    level: initial.build_level ?? '',
-  }
-}
-
-/** The answers a draft stands for, and what stops it being saved. */
-export function checkDraft(
-  draft: BriefDraft,
-  initial: IntakeFields,
-  regions: CodeOption[],
-  currencies: CodeOption[],
-): {
-  answers: BriefAnswers
-  countryError: string | null
-  currencyError: string | null
-  pairError: string | null
-  changed: boolean
-} {
-  const country = resolveCode(draft.countryText, regions, 2)
-  const currency = resolveCode(draft.currencyText, currencies, 3)
-  const countryError =
-    draft.countryText.trim() && !country
-      ? 'Not a country this browser knows. Pick one from the list, or type its two-letter code.'
-      : null
-  const currencyError =
-    draft.currencyText.trim() && !currency
-      ? 'Not a currency this browser knows. Pick one from the list, or type its three-letter code.'
-      : null
-  const hasCountry = Boolean(draft.countryText.trim())
-  const hasCurrency = Boolean(draft.currencyText.trim())
-  const pairError =
-    hasCountry !== hasCurrency ? 'Set both a country and a currency, or neither.' : null
-  const answers: BriefAnswers = {
-    vertical: draft.vertical.trim(),
-    country: country ?? '',
-    currency: currency ?? '',
-    build_level: draft.level,
-  }
-  const changed =
-    answers.vertical !== (initial.vertical ?? '') ||
-    answers.country !== (initial.country ?? '').toUpperCase() ||
-    answers.currency !== (initial.currency ?? '').toUpperCase() ||
-    answers.build_level !== (initial.build_level ?? '')
-  return { answers, countryError, currencyError, pairError, changed }
+/** The answer a sheet holds, and whether it differs from the saved one. */
+export function checkDraft(level: string, initial: IntakeFields): { answers: BriefAnswers; changed: boolean } {
+  return { answers: { build_level: level }, changed: level !== (initial.build_level ?? '') }
 }
 
 const FOCUSABLE =
@@ -95,24 +17,20 @@ const FOCUSABLE =
 
 /**
  * The edit-brief sheet: a bottom sheet on phones, a centred dialog from
- * 768px. One field per row with its label above: build level as option
- * cards with the server's sentence, industry as chips from the Store's
- * kits, country and currency as searchable pickers with name and code.
- * One Save sends all four answers in one request; Cancel sends nothing.
- * After a stopped build (the intake reopened) Save also tries again.
+ * 768px. The brief holds the build level: one option card per level with the
+ * server's sentence. Save sends the level in one request; Cancel sends
+ * nothing. After a stopped build (the intake reopened) Save also tries again.
  */
 export function BriefSheet({
   initial,
-  verticals,
   resume,
   busy,
   error,
   onSave,
   onClose,
 }: {
-  /** The answers to start from: declared, with a pending suggestion on top. */
+  /** The level to start from: saved, with the one waiting for Save on top. */
   initial: IntakeFields
-  verticals: DeclaredVertical[]
   /** The intake was reopened after a stopped build: Save resumes it. */
   resume?: boolean
   busy?: boolean
@@ -123,24 +41,10 @@ export function BriefSheet({
 }) {
   const titleId = useId()
   const sheetRef = useRef<HTMLDivElement>(null)
-  const regions = useMemo(() => regionOptions(), [])
-  const currencies = useMemo(() => currencyOptions(), [])
-  const [draft, setDraft] = useState<BriefDraft>(() => draftFrom(initial, regions, currencies))
-  const { answers, countryError, currencyError, pairError, changed } = checkDraft(
-    draft,
-    initial,
-    regions,
-    currencies,
-  )
-  const blocked = countryError ?? currencyError ?? pairError
-  const reason = busy
-    ? null
-    : blocked
-      ? 'Fix the marked answer to save.'
-      : !changed
-        ? 'Nothing changed yet.'
-        : null
-  const canSave = !busy && !blocked && changed
+  const [level, setLevel] = useState<string>(() => initial.build_level ?? '')
+  const { answers, changed } = checkDraft(level, initial)
+  const reason = busy ? null : !changed ? 'Nothing changed yet.' : null
+  const canSave = !busy && changed
 
   // Focus moves into the sheet on open and back to the opener on close.
   useEffect(() => {
@@ -190,43 +94,7 @@ export function BriefSheet({
           </button>
         </div>
         <div className="sheet-body">
-          <BuildLevelCards
-            value={draft.level}
-            disabled={busy}
-            onChange={(level) => setDraft((d) => ({ ...d, level }))}
-          />
-          <IndustryChips
-            options={verticals}
-            value={draft.vertical}
-            other={draft.verticalOther}
-            disabled={busy}
-            onChange={({ value, other }) =>
-              setDraft((d) => ({ ...d, vertical: value, verticalOther: other }))
-            }
-          />
-          <CodePicker
-            label="Country"
-            text={draft.countryText}
-            options={regions}
-            hint="Type a name or a two-letter code"
-            error={countryError}
-            disabled={busy}
-            onText={(countryText) => setDraft((d) => ({ ...d, countryText }))}
-          />
-          <CodePicker
-            label="Currency"
-            text={draft.currencyText}
-            options={currencies}
-            hint="Type a name or a three-letter code"
-            error={currencyError}
-            disabled={busy}
-            onText={(currencyText) => setDraft((d) => ({ ...d, currencyText }))}
-          />
-          {pairError && (
-            <p className="field-error" role="alert" data-testid="pair-error">
-              {pairError}
-            </p>
-          )}
+          <BuildLevelCards value={level} disabled={busy} onChange={setLevel} />
           {error && (
             <p className="field-error" role="alert" data-testid="sheet-refused">
               {error}

@@ -149,7 +149,6 @@ def test_platform_chat_flow_exports():
         "approve_and_generate",
         "has_pending_blueprint",
         "apply_refinement",
-        "platform_chat_enabled",
     ):
         fn = getattr(platform_chat_flow, name, None)
         assert callable(fn), f"{name} is not callable"
