@@ -82,7 +82,7 @@ def test_no_take_over_carries_no_alert(tmp_path, fails):
 
 @pytest.mark.parametrize(
     "agent_name,work_item_id",
-    [("", "item-a"), ("agent-a", "  ")],
+    [("", "item-a"), ("   ", "item-b"), ("agent-a", "  ")],
 )
 def test_a_fact_without_a_name_or_item_is_refused(agent_name, work_item_id):
     bad = task_fails.TakeOver(work_item_id=work_item_id, agent_name=agent_name, plan_version="v1")
