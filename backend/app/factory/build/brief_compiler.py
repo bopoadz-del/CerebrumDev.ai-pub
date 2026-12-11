@@ -60,6 +60,7 @@ from app.factory.build.intake_blueprint import (
     validate_intake,
 )
 from app.factory.build.product_gate import GATE_SCOPES
+from app.factory.build.task_fails import TakeOver
 from app.factory.build.reuse_lookup import (
     ReuseRecord,
     is_store_exact_id_miss,
@@ -1133,3 +1134,36 @@ def brief_fingerprint(compiled: CompiledBrief) -> Dict[str, Any]:
         "missing_reuse": list(compiled.missing_reuse),
         "budget_s": compiled.budget_s,
     }
+
+
+#: The owner's line for the Writer's rule 2 (locked spec, "The Writer's own
+#: rules"), word for word. ``<name>`` is the dispatch label of the agent.
+TAKE_OVER_ALERT = (
+    "[SYSTEM ALERT: Sub-agent {agent_name} has failed twice. "
+    "Take over and write this code yourself. Do not delegate again.]"
+)
+
+
+def render_take_over_alerts(take_overs: Iterable[TakeOver]) -> str:
+    """Render each recorded take-over as the owner's alert for the Writer's prompt.
+
+    The facts come from the referee (``build/task_fails.py``): the count, the
+    two fails and the refusal of a third dispatch are decided there, never here.
+    This only renders: per take-over, the owner's line word for word, and the
+    work item it names, so the Writer knows which piece is now its own. No
+    take-over, no text.
+    """
+    blocks: List[str] = []
+    for take_over in take_overs:
+        agent_name = str(take_over.agent_name or "").strip()
+        work_item_id = str(take_over.work_item_id or "").strip()
+        if not agent_name or not work_item_id:
+            raise ValueError(
+                f"take-over fact without an agent name or work item: {take_over!r}"
+            )
+        blocks.append(
+            TAKE_OVER_ALERT.format(agent_name=agent_name)
+            + "\n"
+            + f"Work item: {work_item_id}."
+        )
+    return "\n\n".join(blocks)
