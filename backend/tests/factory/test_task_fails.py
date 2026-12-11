@@ -116,9 +116,54 @@ def test_record_fail_replayed_verdict_counts_once(tmp_path, check, other_check):
     _fail(ledger, "item-a", 1, check=check)
     _fail(ledger, "item-a", 1, check=check)
     assert task_fails.fail_count(ledger, **_key("item-a")) == 1
-    # Same round, a different check, is a second fact.
+    # Same round naming another check is the same round's fail, not a second one.
     _fail(ledger, "item-a", 1, check=other_check)
+    assert task_fails.fail_count(ledger, **_key("item-a")) == 1
+    assert not [e for e in ledger.events() if e.kind is EventKind.TASK_TAKEN_OVER]
+    # The next round is the second fail.
+    _fail(ledger, "item-a", 2, check=other_check)
     assert task_fails.fail_count(ledger, **_key("item-a")) == 2
+
+
+@pytest.mark.parametrize(
+    "full,subset", [(("boot", "probe-1", "probe-2"), ("probe-2",)), (("a", "b"), ("a",))]
+)
+def test_record_round_fails_replay_with_fewer_checks_is_not_a_second_fail(
+    tmp_path, full, subset
+):
+    # #376 grade note: a round replayed with only some of its checks once
+    # counted as a second fail, because the joined check string differed.
+    from types import SimpleNamespace
+
+    ledger = _ledger(tmp_path)
+
+    def _round(checks):
+        return task_fails.record_round_fails(
+            ledger,
+            build_id="b1",
+            plan_version="v1",
+            round_no=1,
+            findings=[SimpleNamespace(capability_id="item-a", check_id=c) for c in checks],
+            dispatched={"item-a": "agent-a"},
+        )
+
+    assert _round(full) == {"item-a": task_fails.STATE_FAILED_ONCE}
+    assert _round(subset) == {"item-a": task_fails.STATE_FAILED_ONCE}
+    assert task_fails.fail_count(ledger, **_key("item-a")) == 1
+
+
+@pytest.mark.parametrize("round_no", [2, 3])
+def test_take_over_unwritten_is_its_own_fact_in_a_round(tmp_path, round_no):
+    ledger = _ledger(tmp_path)
+    _fail(ledger, "item-a", 1)
+    _fail(ledger, "item-a", round_no)
+    assert task_fails.fail_count(ledger, **_key("item-a")) == 2
+    # The Writer's own fail in the same round is recorded, never swallowed.
+    _fail(ledger, "item-a", round_no, check=task_fails.TAKE_OVER_UNWRITTEN)
+    assert task_fails.fail_count(ledger, **_key("item-a")) == 3
+    assert task_fails.state_of(ledger, **_key("item-a")) == task_fails.STATE_FAILED
+    _fail(ledger, "item-a", round_no, check=task_fails.TAKE_OVER_UNWRITTEN)
+    assert task_fails.fail_count(ledger, **_key("item-a")) == 3
 
 
 @pytest.mark.parametrize("third_label", ["writer", "agent-a"])

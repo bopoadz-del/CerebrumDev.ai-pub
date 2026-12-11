@@ -187,9 +187,12 @@ def record_fail(
 ) -> str:
     """Record one fail of a work item and return the item's new state.
 
-    The same ``(item, round, check)`` recorded twice counts once, so a
-    replayed verdict does not move the count. The second fail also records
-    ``TASK_TAKEN_OVER`` carrying the two fails.
+    One gate round is one fail of an item: a second record of the same
+    ``(item, round)`` counts once whatever checks it names, so a replayed
+    round, whole or with only some of its checks, never moves the count. The
+    Writer's own ``TAKE_OVER_UNWRITTEN`` fail is its own fact beside the
+    round's gate fail. The second fail also records ``TASK_TAKEN_OVER``
+    carrying the two fails.
     """
     build_id = _required("build_id", build_id)
     plan_version = _required("plan_version", plan_version)
@@ -201,8 +204,11 @@ def record_fail(
     reason = str(reason or "").strip()
 
     events = _fail_events(ledger, build_id, plan_version, work_item_id)
+    unwritten = check == TAKE_OVER_UNWRITTEN
     for e in events:
-        if e.payload.get("round") == round_no and e.payload.get("check") == check:
+        if e.payload.get("round") == round_no and (
+            (e.payload.get("check") == TAKE_OVER_UNWRITTEN) == unwritten
+        ):
             return state_of(
                 ledger,
                 build_id=build_id,
@@ -233,7 +239,11 @@ def record_fail(
             plan_version=plan_version,
             work_item_id=work_item_id,
         )
-        assert take_over is not None
+        if take_over is None:
+            raise RuntimeError(
+                f"work item {work_item_id} reached fail {fail_no} but its"
+                " take-over could not be read back from the ledger"
+            )
         ledger.append(
             EventKind.TASK_TAKEN_OVER,
             detail=f"work item {work_item_id} taken over by the Writer after two fails",
