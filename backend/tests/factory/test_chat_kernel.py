@@ -314,7 +314,7 @@ def test_one_rule_decides_whether_a_level_is_chosen(value):
 
     chosen = value in LEVELS
     state = _State([], value)
-    assert (chat.saved_level(state) == value) is chosen
+    assert chat.saved_level(state) == (value if chosen else None)
     assert (ls.chosen_level(value) is None) is not chosen
     refused = require_build_level(state.product_design)
     assert (refused is None) is chosen

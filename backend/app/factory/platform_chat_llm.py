@@ -906,15 +906,19 @@ def _consolidated_brief(state: Any, message: str, model_brief: str) -> str:
     """
     pd = getattr(state, "product_design", None)
     said = [s for s in (getattr(pd, "elicitation_turns", None) or []) if s.strip()]
-    if not said:
+    current = (message or "").strip()
+    # Every line is stored as it arrives, so the line that just came in is
+    # the last one stored. It is this turn's message, not an earlier answer:
+    # a brief that is the only line said is not repeated under itself.
+    earlier = said[:-1] if (current and said and said[-1] == current) else said
+    if not earlier:
         return model_brief or message
-    if (message or "").strip() and message.strip() not in said:
-        said = [*said, message.strip()]
-    head = (model_brief or said[0]).strip()
+    turns = earlier if (not current or current in earlier) else [*earlier, current]
+    head = (model_brief or turns[0]).strip()
     return (
         head
         + "\n\nIn the user's own words:\n"
-        + "\n".join(f"- {s}" for s in said)
+        + "\n".join(f"- {s}" for s in turns)
     )
 
 

@@ -264,6 +264,41 @@ def test_a_specific_brief_still_drafts_immediately(monkeypatch):
     assert state.product_design.elicitation_turns == []
 
 
+@pytest.mark.parametrize("line", ["A very specific brief", "Track vet visits and bill each one"])
+def test_a_brief_that_is_the_only_line_said_is_not_repeated_under_itself(line):
+    """Every line is stored on arrival; the line that just arrived is this
+    turn's message, so a one-line brief goes to the architect once."""
+    state = _fresh_state()
+    platform_chat_llm.receive_user_turn(state, line)
+    restated = f"The customer wants: {line}"
+    assert platform_chat_llm._consolidated_brief(state, line, restated) == restated
+    assert platform_chat_llm._consolidated_brief(state, line, "") == line
+
+
+@pytest.mark.parametrize(
+    "earlier,line",
+    [("We are a vet clinic", "Bill each visit"), ("Two sites", "Track stock per site")],
+)
+def test_earlier_answers_and_the_new_line_each_ride_once(earlier, line):
+    state = _fresh_state()
+    platform_chat_llm.receive_user_turn(state, earlier)
+    platform_chat_llm.receive_user_turn(state, line)
+    out = platform_chat_llm._consolidated_brief(state, line, "A restatement")
+    assert out == f"A restatement\n\nIn the user's own words:\n- {earlier}\n- {line}"
+    # With no restatement the first line said leads, and nothing is listed twice.
+    bare = platform_chat_llm._consolidated_brief(state, line, "")
+    assert bare == f"{earlier}\n\nIn the user's own words:\n- {earlier}\n- {line}"
+
+
+@pytest.mark.parametrize("line", ["Bill each visit", "Track stock per site"])
+def test_a_line_said_before_and_said_again_is_listed_once(line):
+    state = _fresh_state()
+    platform_chat_llm.receive_user_turn(state, line)
+    platform_chat_llm.receive_user_turn(state, line)
+    out = platform_chat_llm._consolidated_brief(state, line, "A restatement")
+    assert out == f"A restatement\n\nIn the user's own words:\n- {line}"
+
+
 def test_the_store_inventory_is_in_the_models_context(monkeypatch):
     state = _fresh_state()
     _capture_draft(monkeypatch)
