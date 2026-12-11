@@ -264,3 +264,52 @@ def split_dispatchable(
 
 def take_overs_json(take_overs: Iterable[TakeOver]) -> List[Mapping[str, Any]]:
     return [t.to_json() for t in take_overs]
+
+
+def record_round_fails(
+    ledger: BuildLedger,
+    *,
+    build_id: str,
+    plan_version: str,
+    round_no: int,
+    findings: Iterable[Any],
+    dispatched: Mapping[str, str],
+) -> Dict[str, str]:
+    """Turn one gate round's typed findings into fails of the agents' items.
+
+    ``dispatched`` maps each work item an agent wrote in this round to the
+    agent's dispatch label. A finding counts against an item only when its
+    typed ``capability_id`` names a dispatched item; a finding with no
+    ``capability_id`` (infrastructure, a re-check line) is nobody's fail, and
+    an item the Writer kept or wrote itself is not an agent's fail.
+
+    One round is one fail of an item however many checks named it: the item's
+    checks are joined (sorted, so a replay of the same round is the same fact)
+    and recorded once. Returns ``{work_item_id: state}`` for each item failed.
+    """
+    checks: Dict[str, List[str]] = {}
+    reasons: Dict[str, List[str]] = {}
+    for f in findings or ():
+        wid = getattr(f, "capability_id", None)
+        if not wid or wid not in dispatched:
+            continue
+        check = str(getattr(f, "check_id", "") or "").strip()  # Finding fills it from the gate
+        if not check:
+            raise ValueError(f"finding on {wid} carries no check id")
+        checks.setdefault(wid, [])
+        if check not in checks[wid]:
+            checks[wid].append(check)
+        reasons.setdefault(wid, []).append(str(f))
+    states: Dict[str, str] = {}
+    for wid in sorted(checks):
+        states[wid] = record_fail(
+            ledger,
+            build_id=build_id,
+            plan_version=plan_version,
+            work_item_id=wid,
+            agent_name=dispatched[wid],
+            round_no=round_no,
+            check=",".join(sorted(checks[wid])),
+            reason="; ".join(reasons[wid]),
+        )
+    return states
