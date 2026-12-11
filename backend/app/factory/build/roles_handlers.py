@@ -64,7 +64,11 @@ from app.factory.build.workflow_accept import (
     handler_satisfies_event_bus_contract,
     needs_grounded_event_bus_handler,
 )
-from app.factory.build.task_fails import AGENT_DISPATCHED_KEY, REFUSED_DISPATCH_KEY
+from app.factory.build.task_fails import (
+    AGENT_DISPATCHED_KEY,
+    REFUSED_DISPATCH_KEY,
+    TakeOverUnwritten,
+)
 from app.factory.build.writer_fanout import (
     FanOut,
     coder_fanout,
@@ -5325,9 +5329,10 @@ def run_writer(
             # Taken over after two agent fails. On this path the Writer has no
             # session of its own, so the item is not templated: it fails here
             # and the build goes down the existing fail path (3a.3).
-            raise RoleError(
+            raise TakeOverUnwritten(
+                cid,
                 f"work item {cid} failed twice with its agent; a third dispatch"
-                " is refused and no Writer session is available to take it over"
+                " is refused and no Writer session is available to take it over",
             )
         else:
             body_shots.replay(ctx, cid)

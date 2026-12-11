@@ -2734,6 +2734,31 @@ class RoleRunner:
         self.state[task_fails.REFUSED_DISPATCH_KEY] = [t.work_item_id for t in take_overs]
         self.state[task_fails.TAKE_OVERS_KEY] = task_fails.take_overs_json(take_overs)
 
+    def _record_take_over_failed(self, exc: "task_fails.TakeOverUnwritten") -> None:
+        """3a.3: a taken-over item the Writer's pass did not write is recorded
+        as failed (a typed ``TASK_FAILED`` by the Writer, state ``failed``)
+        before the phase aborts; it is never left silent and never templated."""
+        overs = {
+            str(t.get("work_item_id")): t
+            for t in (self.state.get(task_fails.TAKE_OVERS_KEY) or ())
+        }
+        over = overs.get(exc.work_item_id)
+        if over is None:
+            raise RuntimeError(
+                f"work item {exc.work_item_id} aborted as a take-over but no"
+                " take-over was published for it"
+            )
+        task_fails.record_fail(
+            self.ledger,
+            build_id=self.build_id,
+            plan_version=str(over["plan_version"]),
+            work_item_id=exc.work_item_id,
+            agent_name=str(over["agent_name"]),
+            round_no=self._rework_rounds_this_build() + 1,
+            check=task_fails.TAKE_OVER_UNWRITTEN,
+            reason=exc.detail,
+        )
+
     def _record_agent_fails(self, parts: Sequence[Any], *, round_no: int) -> None:
         """The two-fails referee's count (task_fails): this round's typed
         findings are fails of the items an agent wrote in the last WRITER pass.
@@ -4145,6 +4170,8 @@ class RoleRunner:
                         # Re-run the WRITER on the kept checkout (index and
                         # work list unchanged): the next pass resumes it.
                         continue
+                    if isinstance(exc, task_fails.TakeOverUnwritten):
+                        self._record_take_over_failed(exc)
                     reason = getattr(exc, "reason", "") or ""
                     location = getattr(exc, "location", "") or role.value
                     self.ledger.append(

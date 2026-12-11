@@ -33,6 +33,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, List, Mapping, Sequence, Tuple
 
 from app.factory.build.ledger import BuildLedger, EventKind
+from app.factory.build.roles_models import RoleError
 
 STATE_OPEN = "open"
 STATE_FAILED_ONCE = "failed_once"
@@ -52,6 +53,22 @@ class TaskRefused(RuntimeError):
             f"work item {take_over.work_item_id} failed {len(take_over.fails)} "
             f"times with an agent; it is the Writer's now, not dispatched again"
         )
+
+
+#: The check a taken-over item fails when the Writer's pass ends without it
+#: written (3a.3: the item is recorded as failed, not left silent).
+TAKE_OVER_UNWRITTEN = "take_over_unwritten"
+
+
+class TakeOverUnwritten(RoleError):
+    """The Writer's pass ended with a taken-over item not written.
+
+    The role raises it; the runner records the item's failed row
+    (``TAKE_OVER_UNWRITTEN``) and the build goes down the existing fail path."""
+
+    def __init__(self, work_item_id: str, detail: str) -> None:
+        super().__init__(detail, reason=TAKE_OVER_UNWRITTEN, location=work_item_id)
+        self.work_item_id = work_item_id
 
 
 @dataclass(frozen=True)

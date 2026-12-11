@@ -237,3 +237,40 @@ def test_a_third_dispatch_of_a_taken_over_item_is_refused(tmp_path, stub_coder, 
     # WRITER phase fails with the item named (the existing fail path)
     assert runner.outcome.failed_phase is BuildRole.WRITER
     assert caps[ix] in runner.outcome.detail
+
+
+@pytest.mark.parametrize("ix, label", [(0, "coder LLM (model-a)"), (1, "coder LLM (model-b)")])
+def test_a_refused_item_left_unwritten_is_recorded_as_failed(tmp_path, stub_coder, monkeypatch, ix, label):
+    runner, caps = _run_real_writer(
+        tmp_path, monkeypatch, lambda c: [_verdict(c[ix], 3), _verdict(c[ix], 4)], [ix], label
+    )
+    rows = [e.payload for e in _events(runner, EventKind.TASK_FAILED)]
+    # the two agent fails, then one typed row by the Writer for the abort
+    assert [(r["work_item_id"], r["fail_no"], r["by"]) for r in rows] == [
+        (caps[ix], 1, "agent"),
+        (caps[ix], 2, "agent"),
+        (caps[ix], 3, "writer"),
+    ]
+    assert rows[2]["check"] == task_fails.TAKE_OVER_UNWRITTEN
+    assert caps[ix] in rows[2]["reason"]
+    assert task_fails.state_of(
+        runner.ledger,
+        build_id=runner.build_id,
+        plan_version=task_fails.plan_version_of(runner.plan),
+        work_item_id=caps[ix],
+    ) == task_fails.STATE_FAILED
+    # recorded before the abort, and the build still goes down the fail path
+    seq_failed = _events(runner, EventKind.TASK_FAILED)[2].seq
+    (aborted,) = _events(runner, EventKind.PHASE_ABORTED)
+    assert seq_failed < aborted.seq
+    assert aborted.payload["location"] == caps[ix]
+    assert runner.outcome.failed_phase is BuildRole.WRITER
+
+
+@pytest.mark.parametrize("ix", [0, 1])
+def test_an_abort_with_no_published_take_over_is_refused(tmp_path, stub_coder, monkeypatch, ix):
+    runner, caps = _run_real_writer(tmp_path, monkeypatch, lambda c: [], [], "coder LLM (model-a)")
+    wid = caps[ix]
+    with pytest.raises(RuntimeError, match=wid):
+        runner._record_take_over_failed(task_fails.TakeOverUnwritten(wid, f"{wid} unwritten"))
+    assert _events(runner, EventKind.TASK_FAILED) == []
