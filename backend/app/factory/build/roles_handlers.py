@@ -47,7 +47,6 @@ from app.factory.build.authorship import (
 )
 from app.factory.build.persist_accept import (
     FACTORY_GROUNDED_PERSIST_SOURCE,
-    WRITER_REUSE_HANDLER_HALT,
     persist_handler_rel,
     persist_workspace_root,
 )
@@ -73,7 +72,6 @@ from app.factory.build.writer_fanout import (
 from app.factory.build.block_obligations import (
     BlockObligationError,
     ENVELOPE_STATUS_VALUES,
-    assert_feedable,
     augment_model_spec,
     dependency_obligations,
     dependency_obligations_on_disk,
@@ -5102,7 +5100,6 @@ def run_writer(
             _kept = [b for b in cap.block_ids if b in vendored]
             specs[cid] = augment_model_spec(previous_specs[cid], _kept)
             specs[cid], _envelope = ensure_record_envelope(specs[cid])
-            assert_feedable(cid, _kept, specs[cid])
             sources[f"model:{cid}"] = previous_sources.get(
                 f"model:{cid}", "unchanged from previous round"
             )
@@ -5114,7 +5111,6 @@ def run_writer(
             _kept = [b for b in cap.block_ids if b in vendored]
             specs[cid] = augment_model_spec(specs[cid], _kept)
             specs[cid], _envelope = ensure_record_envelope(specs[cid])
-            assert_feedable(cid, _kept, specs[cid])
             sources[f"model:{cid}"] = dispatch.artifact_source(cid)
             continue
         if use_brief_dispatch:
@@ -5127,13 +5123,11 @@ def run_writer(
         # IF YOU ASSIGN IT, YOU FEED IT. A block whose precondition only the
         # caller can meet obligates this spec to carry a field for it; the
         # agent still owns the design, this only closes what it left open.
-        # Audited immediately after, so an unfeedable assignment fails HERE
-        # with the missing field named -- not at the F11 gate, after four
-        # handlers were written, with no zip.
+        # The listed blocks are suggestions: a spec that does not feed one is
+        # the Writer's choice not to use it, never a halt.
         _assigned = [b for b in cap.block_ids if b in vendored]
         spec = augment_model_spec(spec, _assigned)
         spec, _envelope = ensure_record_envelope(spec)
-        assert_feedable(cid, _assigned, spec)
         specs[cid] = spec
         sources[f"model:{cid}"] = (
             f"coder LLM ({spec['model']})" if spec.get("model") else fallback_source
@@ -5402,11 +5396,6 @@ def run_writer(
             + ", ".join(body_shots.unreplayed())
         )
 
-    reuse_miss: List[str] = []
-    inv_by_cid = {
-        item.capability_id: item
-        for item in getattr(compiled_brief, "inventory", ()) or ()
-    }
     persist_root = persist_workspace_root(ctx.workspace)
     for cap in ctx.plan.capabilities:
         cid = cap.capability_id
@@ -5416,11 +5405,6 @@ def run_writer(
             if handler_rel.as_posix() not in ctx.workspace.written:
                 _stage_handler_for_commit(ctx, handler_rel)
             continue
-        item = inv_by_cid.get(cid)
-        if item is not None and getattr(item, "is_reuse", False):
-            reuse_miss.append(cid)
-    if reuse_miss:
-        raise RoleError(WRITER_REUSE_HANDLER_HALT + ": " + ", ".join(reuse_miss))
     try:
         assert_reuse_schema_accept(persist_root, compiled_brief)
     except ReuseAcceptHalt as exc:

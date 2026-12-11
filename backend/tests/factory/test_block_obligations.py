@@ -19,7 +19,6 @@ from app.factory.build.block_obligations import (
     DISTRIBUTIONS,
     resource_obligations,
     schema_obligations,
-    assert_feedable,
     audit_capability,
     augment_model_spec,
     dependency_obligations,
@@ -38,24 +37,6 @@ def _spec(*names):
 
 
 # -- schema obligation ----------------------------------------------------
-
-
-def test_daily_log_without_a_file_field_is_refused_before_codegen():
-    """The live failure: 'document_engine: No input files provided'.
-
-    Mutation killed: dropping the audit and letting the WRITER proceed.
-    """
-    with pytest.raises(BlockObligationError) as exc:
-        assert_feedable(
-            "daily_log_management",
-            ["document_engine", "workflow"],
-            _spec("log_date", "weather", "crew_count", "notes"),
-        )
-    message = str(exc.value)
-    assert "daily_log_management" in message
-    assert "document_engine" in message
-    # The point of failing at plan time is that it NAMES the missing field.
-    assert "attachment_path" in message
 
 
 def test_a_spec_that_already_carries_any_accepted_field_passes():

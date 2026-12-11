@@ -94,6 +94,7 @@ _FORCED_REUSE = (
     "Do not re-implement a verified Store block",
     "unlisted blocks",
     "calls every block it declares",
+    "Every verified REUSE row must emit",
 )
 
 

@@ -230,24 +230,6 @@ def audit_capability(
     return findings
 
 
-def assert_feedable(
-    capability_id: str,
-    block_ids: Sequence[str],
-    spec: Optional[Dict[str, Any]] = None,
-) -> None:
-    """Fail before codegen, naming the missing field.
-
-    Deliberately raises rather than warning: a capability that cannot feed a
-    block it declares fails when the platform runs, and finding that out by
-    running the platform costs the whole build.
-    """
-    findings = audit_capability(capability_id, block_ids, spec)
-    if findings:
-        raise BlockObligationError(
-            "block obligation unmet before codegen: " + "; ".join(findings)
-        )
-
-
 def platform_obligations_for(block_ids: Sequence[str]) -> Dict[str, Dict[str, Any]]:
     """Only the preconditions that can honestly be met at startup."""
     return {

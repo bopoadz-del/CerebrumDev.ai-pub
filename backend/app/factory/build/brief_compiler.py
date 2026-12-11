@@ -654,11 +654,6 @@ def render_slot_bodies(
         "constructed block inputs, BLOCK_DEFAULT_ACTIONS, prepared "
         "event_bus steps). Do not leave deterministic templates. Do not "
         "skip the CLI because inventory_gaps is empty.",
-        "Every verified REUSE row must emit a loadable "
-        "app/actions/{capability_id}.py (factory persist / event_bus "
-        "envelope — the registry-verified handler source). A REUSE claim "
-        "without that source is a GAP or HALT — do not reach "
-        "writer_behaviour with ModuleNotFoundError.",
         "Invocation contracts: pass action= as a keyword, never inside the payload dict.",
         "Prefer action=BLOCK_DEFAULT_ACTIONS.get(block_id).",
         "REUSE keep-path emit MUST populate BLOCK_DEFAULT_ACTIONS — "
