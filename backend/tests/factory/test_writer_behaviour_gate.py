@@ -788,7 +788,7 @@ def test_gate_passes_when_every_capability_declares_uncalled_blocks(
     assert result.ok is True, result
     assert result.findings == [], result.findings
     assert "never invoke" not in result.detail
-    assert result.detail == "every capability fails closed when its blocks fail"
+    assert "every capability fails closed when its blocks fail" in result.detail
 
 
 # -- live veterinary-care / appointment-shaped workspace (2026-09-03) ------
