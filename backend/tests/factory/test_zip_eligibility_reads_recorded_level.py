@@ -120,12 +120,18 @@ def _download(monkeypatch, route, level: BuildLevel):
     return client.get(f"/v1/sessions/{sid}/product/package", headers=headers)
 
 
-def test_the_route_downloads_a_succeeded_prototype_with_no_ci_run(monkeypatch, route):
-    resp = _download(monkeypatch, route, BuildLevel.PROTOTYPE)
-    assert resp.status_code == 200, resp.text
-
-
-def test_the_route_refuses_a_pilot_with_no_ci_run_by_name(monkeypatch, route):
-    resp = _download(monkeypatch, route, BuildLevel.PILOT)
-    assert resp.status_code == 409
-    assert "no CI run id recorded" in resp.json()["detail"]
+@pytest.mark.parametrize(
+    ("level", "status_code", "refusal"),
+    [
+        (BuildLevel.PROTOTYPE, 200, None),
+        (BuildLevel.PILOT, 409, "no CI run id recorded"),
+        (BuildLevel.PRODUCTION, 409, "no CI run id recorded"),
+    ],
+)
+def test_the_route_answers_a_succeeded_build_with_no_ci_run_by_its_recorded_level(
+    monkeypatch, route, level, status_code, refusal
+):
+    resp = _download(monkeypatch, route, level)
+    assert resp.status_code == status_code, resp.text
+    if refusal is not None:
+        assert refusal in resp.json()["detail"]
