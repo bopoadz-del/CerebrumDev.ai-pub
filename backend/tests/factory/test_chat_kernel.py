@@ -322,3 +322,51 @@ def test_one_rule_decides_whether_a_level_is_chosen(value):
         assert refused["summary"].endswith(ls.level_question())
         for lid in LEVELS:
             assert lid in refused["summary"]
+
+
+# --- guards the mutation gate found untested ---------------------------------
+
+from types import SimpleNamespace  # noqa: E402
+
+
+@pytest.mark.parametrize(
+    "state",
+    [SimpleNamespace(product_design=None), SimpleNamespace(product_design=SimpleNamespace(blueprint=None))],
+)
+def test_no_blueprint_reads_no_store_for_kit_facts(monkeypatch, state):
+    """With no blueprint there is no vertical to match, so the Store is not read."""
+    import app.factory.blocks_source as blocks_source
+
+    calls = []
+    monkeypatch.setattr(blocks_source, "resolve_blocks_root", lambda *a, **k: calls.append(1))
+    text = chat._reasoning_kit_facts(state)
+    assert calls == []
+    assert text
+
+
+@pytest.mark.parametrize("raw", [5, "q1", {"question_id": "q1", "turn_index": 0}])
+def test_answered_that_is_not_a_list_is_refused_as_such(raw):
+    with pytest.raises(chat.ChatBriefError, match="answered must be a list"):
+        chat._answered_of(raw)
+
+
+@pytest.mark.parametrize("message", ["", "   ", None])
+def test_a_blank_line_is_not_stored(message):
+    pd = SimpleNamespace(elicitation_turns=[], level_turn_mark=None, build_level=None)
+    chat.receive_user_turn(SimpleNamespace(product_design=pd), message)
+    assert pd.elicitation_turns == []
+
+
+@pytest.mark.parametrize("message", ["hello there", "build me a clinic tool"])
+def test_a_line_with_no_session_design_is_dropped_without_error(message):
+    assert chat.receive_user_turn(SimpleNamespace(product_design=None), message) is None
+
+
+@pytest.mark.parametrize("message", ["hello", "what is the status?"])
+def test_a_turn_the_chat_does_not_orchestrate_asks_no_model(monkeypatch, message):
+    asked = []
+    monkeypatch.setattr(chat, "should_orchestrate", lambda state, msg: False)
+    monkeypatch.setattr(chat, "try_decide", lambda state, msg: asked.append(msg) or {"action": "reply"})
+    monkeypatch.setattr(chat, "apply_decision", lambda state, msg, decision: {"applied": True})
+    assert chat.try_handle(SimpleNamespace(product_design=None), message) is None
+    assert asked == []
