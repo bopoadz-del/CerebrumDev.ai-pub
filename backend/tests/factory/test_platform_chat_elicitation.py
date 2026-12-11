@@ -853,3 +853,17 @@ def test_another_level_starts_its_count_again(first, second, kept):
 
     assert state.product_design.build_level == LEVELS[second]
     assert platform_chat_llm.questions_asked(state) == kept
+
+
+@pytest.mark.parametrize("level_id", LEVELS)
+@pytest.mark.parametrize("asked", [0, 2])
+def test_no_level_given_leaves_the_saved_level_and_its_count(level_id, asked):
+    """``None`` means "not answered now": the saved level and the count of
+    its questions stay exactly as they were."""
+    state = _state_at(level_id)
+    state.product_design.level_questions_asked = asked
+
+    locale_choice.apply_build_level(state.product_design, None)
+
+    assert state.product_design.build_level == level_id
+    assert platform_chat_llm.questions_asked(state) == asked
