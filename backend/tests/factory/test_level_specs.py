@@ -1,5 +1,6 @@
 """build_levels.json and app.factory.build.level_specs: shape, stacking, no repeated figures."""
 import copy
+import itertools
 import json
 import re
 from pathlib import Path
@@ -151,12 +152,13 @@ def test_environment_items_are_id_and_text_from_the_file(level_id):
     assert ls.environment_for(level_id) == item["environment"]
 
 
-def test_one_environment_id_means_one_text_on_every_level():
-    seen: dict[str, str] = {}
-    for level_id in ls.level_ids():
-        for e in ls.environment_for(level_id):
-            assert seen.setdefault(e["id"], e["text"]) == e["text"]
-    assert len(seen) >= 2
+@pytest.mark.parametrize("pair", list(itertools.combinations(ls.level_ids(), 2)))
+def test_one_environment_id_means_one_text_on_every_level(pair):
+    """Two levels that hold the same item id hold the same text for it."""
+    low, high = ({e["id"]: e["text"] for e in ls.environment_for(x)} for x in pair)
+    shared = low.keys() & high.keys()
+    assert shared
+    assert {i: low[i] for i in shared} == {i: high[i] for i in shared}
 
 
 @pytest.mark.parametrize(
