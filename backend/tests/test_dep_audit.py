@@ -132,15 +132,33 @@ ADJUDICATED = {
 }
 
 
-def _rows_by_package() -> dict[str, list]:
-    rows = json.loads(REGISTRY.read_text(encoding="utf-8"))["adjudications"]
+def _registry_rows() -> list[dict]:
+    return json.loads(REGISTRY.read_text(encoding="utf-8"))["adjudications"]
+
+
+def _rows_by_package(rows: list[dict] | None = None) -> dict[str, list]:
+    if rows is None:
+        rows = _registry_rows()
     by_pkg: dict[str, list] = {}
     for r in rows:
         by_pkg.setdefault(r["package"], []).append(r)
     return by_pkg
 
 
-def test_registry_lists_exactly_the_adjudicated_packages():
+_ROGUE_PILLOW_ROW = {
+    "id": "PYSEC-0000-0",
+    "package": "pillow",
+    "date": "2026-12-11",
+    "decision": "accept_risk",
+}
+
+
+@pytest.mark.parametrize(
+    "extra_rows, rogue",
+    [([], []), ([_ROGUE_PILLOW_ROW], ["pillow"])],
+    ids=["registry", "registry_plus_rogue_pillow_row"],
+)
+def test_registry_lists_exactly_the_adjudicated_packages(extra_rows, rogue):
     # Exactly these packages remain adjudicated; any other row is a rogue
     # suppression and must fail here. chromadb = the four Linux-resolve ids
     # (no fixed version). orjson = the four 2026-12-11 ids (no fixed version,
@@ -151,9 +169,14 @@ def test_registry_lists_exactly_the_adjudicated_packages():
     # an adjudication. The picomatch row (2026-11-17) was removed on
     # 2026-12-02: its advisory was withdrawn at the source (note
     # 2026-12-02-picomatch-withdrawn.md).
-    by_pkg = _rows_by_package()
-    assert set(by_pkg) == set(ADJUDICATED), sorted(by_pkg)
-    assert "pillow" not in by_pkg, "pillow must be fixed on merit, not adjudicated"
+    # Two inputs: the registry file as it stands (no rogue package), and the
+    # same rows plus one rogue pillow row, which the check must name.
+    by_pkg = _rows_by_package(_registry_rows() + extra_rows)
+    assert sorted(set(by_pkg) - set(ADJUDICATED)) == rogue, sorted(by_pkg)
+    assert set(ADJUDICATED) <= set(by_pkg), sorted(by_pkg)
+    assert ("pillow" in by_pkg) == ("pillow" in rogue), (
+        "pillow must be fixed on merit, not adjudicated"
+    )
 
 
 @pytest.mark.parametrize("package", sorted(ADJUDICATED))
