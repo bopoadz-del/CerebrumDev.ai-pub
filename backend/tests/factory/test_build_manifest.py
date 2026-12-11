@@ -127,6 +127,22 @@ def test_compose_manifest_refuses_bad_order_naming_the_input(tmp_path, order, ne
         bm.compose_manifest(order, root)
 
 
+@pytest.mark.parametrize("bad", [5, ["alpha_blk"]])
+def test_compose_manifest_refuses_non_text_block_id(tmp_path, bad):
+    root = _store(tmp_path, {"alpha_blk": True})
+    order = _order({"id": "c", "blocks": [{"block_id": bad, "usage": "whole", "suggestion": ""}]})
+    with pytest.raises(bm.ManifestError, match="block_id is not text"):
+        bm.compose_manifest(order, root)
+
+
+@pytest.mark.parametrize("cap_id", ["cap_null_one", "cap_null_two"])
+def test_compose_manifest_null_blocks_is_no_block(tmp_path, cap_id):
+    root = _store(tmp_path, {"alpha_blk": True})
+    m = bm.compose_manifest(_order({"id": cap_id, "blocks": None}), root)
+    assert m.fetched == ()
+    assert m.build_from_scratch == (bm.ScratchItem(cap_id, "architect"),)
+
+
 def test_compose_manifest_refuses_root_without_registry(tmp_path):
     with pytest.raises(bm.ManifestError, match="no Store block_registry"):
         bm.compose_manifest(_order(_cap("c")), tmp_path / "nowhere")
