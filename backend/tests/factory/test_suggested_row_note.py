@@ -174,8 +174,14 @@ def test_writer_goes_on_and_notes_a_reuse_row_left_without_a_handler(
     )
     notes: list = []
     ctx = _ctx(tmp_path, notes, plan=plan, blueprint=blueprint)
+    # The row the removed halt caught: recorded as landed by an earlier
+    # round, its handler file gone, so the WRITER's walk writes none for it.
     ctx.state.update(
-        {"resolved_blocks": tuple(_STORE_IDS), "vendored_blocks": tuple(_STORE_IDS)}
+        {
+            "resolved_blocks": tuple(_STORE_IDS),
+            "vendored_blocks": tuple(_STORE_IDS),
+            "landed_capabilities": (dropped,),
+        }
     )
     stopped = ""
     try:
