@@ -128,10 +128,9 @@ def test_writers_own_fail_after_take_over_is_recorded_as_failed(tmp_path, third_
     _fail(ledger, "item-a", 1)
     _fail(ledger, "item-a", 2)
     assert _fail(ledger, "item-a", 3, agent=third_label) == task_fails.STATE_FAILED
-    last = [e for e in ledger.events() if e.kind is EventKind.TASK_FAILED][-1]
-    assert last.payload["by"] == "writer"
-    first = [e for e in ledger.events() if e.kind is EventKind.TASK_FAILED][0]
-    assert first.payload["by"] == "agent"
+    # The two fails up to the take-over are the agent's; only the third is the Writer's.
+    by = [e.payload["by"] for e in ledger.events() if e.kind is EventKind.TASK_FAILED]
+    assert by == ["agent", "agent", "writer"]
     # The take-over fact keeps the two agent fails only.
     t = task_fails.take_over_of(ledger, **_key("item-a"))
     assert [f.fail_no for f in t.fails] == [1, 2]
