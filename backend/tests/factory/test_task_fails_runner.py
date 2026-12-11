@@ -405,3 +405,137 @@ def test_record_agent_returned_nothing_records_one_fail_of_the_item(tmp_path, ix
     )
     assert row["plan_version"] == task_fails.plan_version_of(runner.plan)
     assert row["reason"] == f"{caps[ix]} came back empty"
+
+
+# -- the default path: one Writer session is handed the whole brief ----------
+
+ALERT_HEAD = "[SYSTEM ALERT:"
+
+
+def _run_default(tmp_path, monkeypatch, verdicts_of):
+    """Real roles, gates and brief dispatch (the default path, one session
+    given the whole brief), except the WRITER gate answers ``verdicts_of``
+    first. Returns the runner, the sorted capability ids and every brief the
+    session was handed, with the REWORK rounds recorded before it."""
+    import app.factory.coder as coder_mod
+
+    real_gate = runner_mod.gate_for
+    queue: list = []
+    briefs: list = []
+    holder: dict = {}
+
+    def gate_for(role):
+        gate = real_gate(role)
+        if BuildRole(role) is not BuildRole.WRITER:
+            return gate
+        return lambda ctx: queue.pop(0) if queue else gate(ctx)
+
+    session = coder_mod.generate_from_compiled_brief
+
+    def handed(**kwargs):
+        briefs.append((len(_events(holder["runner"], EventKind.REWORK)), str(kwargs.get("brief") or "")))
+        return session(**kwargs)
+
+    monkeypatch.setattr(runner_mod, "gate_for", gate_for)
+    monkeypatch.setattr(coder_mod, "generate_from_compiled_brief", handed)
+    monkeypatch.delenv("FACTORY_BRIEF_DISPATCH", raising=False)
+    runner = RoleRunner(load_blueprint(SMOKE), tmp_path / "build", brief=BRIEF)
+    holder["runner"] = runner
+    caps = sorted(c.capability_id for c in runner.plan.capabilities)
+    queue.extend(verdicts_of(caps))
+    runner.outcome = runner.run()
+    assert briefs, "the default path handed no brief to the session"
+    return runner, caps, briefs
+
+
+def _count(runner, wid):
+    return task_fails.fail_count(
+        runner.ledger,
+        build_id=runner.build_id,
+        plan_version=task_fails.plan_version_of(runner.plan),
+        work_item_id=wid,
+    )
+
+
+def _no_finding(line: int) -> GateResult:
+    finding = Finding(
+        "zorblat infrastructure broken", check_id=brief_gates.WRITER_CONTRACT_CHECK,
+        capability_id=None, file="app/zorblat.py", line=line,
+    )
+    return GateResult(
+        ok=False, gate=brief_gates.WRITER_CONTRACT_CHECK, reason="zorblat_reason",
+        detail=f"zorblat_reason: {finding}", findings=[finding],
+    )
+
+
+@pytest.mark.parametrize("ix", [0, 1])
+def test_one_fail_on_the_default_path_counts_one_and_alerts_nothing(tmp_path, stub_coder, monkeypatch, ix):
+    runner, caps, briefs = _run_default(tmp_path, monkeypatch, lambda c: [_verdict(c[ix], 3)])
+    wid = caps[ix]
+    # every item of the brief was handed to the one session, under its label
+    handed = runner.state[task_fails.AGENT_DISPATCHED_KEY]
+    assert set(caps) <= set(handed)
+    assert _count(runner, wid) == 1
+    (row,) = [e.payload for e in _events(runner, EventKind.TASK_FAILED)]
+    assert (row["work_item_id"], row["agent_name"]) == (wid, handed[wid])
+    assert _events(runner, EventKind.TASK_TAKEN_OVER) == []
+    assert all(ALERT_HEAD not in text for _, text in briefs)
+
+
+@pytest.mark.parametrize("ix", [0, 1])
+def test_a_second_fail_of_the_same_item_puts_the_owners_line_in_the_next_brief(tmp_path, stub_coder, monkeypatch, ix):
+    from app.factory.build.brief_compiler import TAKE_OVER_ALERT
+
+    runner, caps, briefs = _run_default(
+        tmp_path, monkeypatch, lambda c: [_verdict(c[ix], 3), _verdict(c[ix], 4)]
+    )
+    wid = caps[ix]
+    label = runner.state[task_fails.AGENT_DISPATCHED_KEY][wid]
+    (over,) = _events(runner, EventKind.TASK_TAKEN_OVER)
+    assert (over.payload["work_item_id"], over.payload["agent_name"]) == (wid, label)
+    block = TAKE_OVER_ALERT.format(agent_name=label) + "\n" + f"Work item: {wid}."
+    after = [text for rounds, text in briefs if rounds >= 2]
+    before = [text for rounds, text in briefs if rounds < 2]
+    assert after and all(block in text for text in after)
+    assert before and all(ALERT_HEAD not in text for text in before)
+
+
+@pytest.mark.parametrize("first, second", [(0, 1), (1, 0)])
+def test_two_items_failing_once_each_trigger_nothing(tmp_path, stub_coder, monkeypatch, first, second):
+    runner, caps, briefs = _run_default(
+        tmp_path, monkeypatch, lambda c: [_verdict(c[first], 3), _verdict(c[second], 4)]
+    )
+    assert (_count(runner, caps[first]), _count(runner, caps[second])) == (1, 1)
+    assert _events(runner, EventKind.TASK_TAKEN_OVER) == []
+    assert runner.state[task_fails.REFUSED_DISPATCH_KEY] == []
+    assert all(ALERT_HEAD not in text for _, text in briefs)
+
+
+@pytest.mark.parametrize("ix", [0, 1])
+def test_a_third_fail_of_a_taken_over_item_ends_the_build_with_no_more_rework(tmp_path, stub_coder, monkeypatch, ix):
+    runner, caps, _ = _run_default(
+        tmp_path, monkeypatch, lambda c: [_verdict(c[ix], 3), _verdict(c[ix], 4), _verdict(c[ix], 5)]
+    )
+    wid = caps[ix]
+    rows = [e.payload for e in _events(runner, EventKind.TASK_FAILED)]
+    assert [(r["work_item_id"], r["fail_no"], r["by"]) for r in rows] == [
+        (wid, 1, "agent"), (wid, 2, "agent"), (wid, 3, "writer"),
+    ]
+    assert task_fails.state_of(
+        runner.ledger,
+        build_id=runner.build_id,
+        plan_version=task_fails.plan_version_of(runner.plan),
+        work_item_id=wid,
+    ) == task_fails.STATE_FAILED
+    # the existing fail path, and no third rework round
+    assert runner.outcome.ok is False
+    assert task_fails.TAKEN_OVER_ITEM_FAILED in runner.outcome.detail
+    assert wid in runner.outcome.detail
+    assert len(_events(runner, EventKind.REWORK)) == 2
+
+
+@pytest.mark.parametrize("lines", [(3,), (3, 4)])
+def test_a_finding_with_no_item_id_is_not_counted(tmp_path, stub_coder, monkeypatch, lines):
+    runner, caps, _ = _run_default(tmp_path, monkeypatch, lambda c: [_no_finding(n) for n in lines])
+    assert len(_events(runner, EventKind.REWORK)) >= len(lines)
+    assert _events(runner, EventKind.TASK_FAILED) == []

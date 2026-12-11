@@ -3373,6 +3373,23 @@ def _note_model_call(ctx: RoleContext, what: str, **payload: Any) -> None:
     )
 
 
+def brief_session_label(dispatch: Any) -> str:
+    """The coder session a compiled brief was handed to, as the dispatch
+    note names it: ``coder CLI (<model>)`` or ``coder LLM (<model>)``."""
+    return f"coder {'CLI' if dispatch.via == 'cli' else 'LLM'} ({dispatch.model})"
+
+
+def _record_brief_handed(ctx: RoleContext, brief: Any, dispatch: Any) -> None:
+    """Every work item of a dispatched brief is handed to that one session
+    (task_fails, 3a.3): recorded at the dispatch, under the session's label,
+    so a gate round's typed finding on the item counts against it."""
+    handed = ctx.state.setdefault(AGENT_DISPATCHED_KEY, {})
+    label = brief_session_label(dispatch)
+    for cid in getattr(brief, "capabilities", None) or ():
+        if str(cid).strip():
+            handed[str(cid)] = label
+
+
 #: The agent a per-capability handler call is dispatched to, named in the
 #: two-fails count when that call returns nothing (no model answered, so the
 #: ``coder LLM (<model>)`` label of a returned body is not available).
@@ -4865,6 +4882,11 @@ def run_writer(
     from app.factory.build.store_acceptance import stamp_acceptance_harness
 
     stamp_acceptance_harness(ctx.workspace, blueprint=ctx.blueprint)
+    # Who was handed which work item THIS pass (task_fails, 3a.3): reset
+    # before any path runs, so a pass that dispatches nothing never inherits
+    # the previous pass's items and the runner counts a gate round against
+    # what this pass handed out only.
+    ctx.state[AGENT_DISPATCHED_KEY] = {}
     if writer_uses_codewhale(env):
         return _run_writer_via_codewhale_worker(ctx)
     writer_roster = _writer_block_roster(ctx.state)
@@ -4971,6 +4993,7 @@ def run_writer(
                 lint_or_raise(phase_brief)
                 write_brief_artifacts(ctx, phase_brief)
                 dispatch = dispatch_compiled_brief(ctx, phase_brief)
+                _record_brief_handed(ctx, phase_brief, dispatch)
                 record_unauthored_cli_work(ctx.state, phase_work, dispatch)
                 miss = phase_authorship_miss(
                     compiled_brief, dispatch, ctx.workspace, phase_work
@@ -5016,7 +5039,7 @@ def run_writer(
             ctx.note(
                 f"brief dispatch via {dispatch.via}: {dispatch.detail}",
                 stage="dispatch",
-                source=f"coder {'CLI' if dispatch.via == 'cli' else 'LLM'} ({dispatch.model})"
+                source=brief_session_label(dispatch)
                 if dispatch.ok
                 else "brief dispatch",
                 done=1 if dispatch.ok else 0,
@@ -5235,13 +5258,13 @@ def run_writer(
             workers=fanout,
         )
 
-    # Who wrote what this pass (task_fails, 3a.3): an item is an agent's only
-    # when a per-capability coder call was made for it (returning its body,
-    # or returning nothing, which fails the item below). A kept, ratcheted
-    # or Writer-session item is nobody's agent work, so the key is reset
-    # every pass and the runner counts a gate round against these items only.
-    agent_dispatched: Dict[str, str] = {}
-    ctx.state[AGENT_DISPATCHED_KEY] = agent_dispatched
+    # Who was handed what this pass (task_fails, 3a.3): the items of a brief
+    # handed to the coder session (recorded at its dispatch above), or, on
+    # the per-capability path, an item whose coder call was made (returning
+    # its body, or returning nothing, which fails the item below). A kept or
+    # ratcheted item is nobody's; the key is reset at the start of every pass
+    # (run_writer) and the runner counts a gate round against these only.
+    agent_dispatched: Dict[str, str] = ctx.state[AGENT_DISPATCHED_KEY]
     action_names: List[str] = []
     landed = {
         str(item)
@@ -5818,6 +5841,7 @@ def run_writer(
                 later_text if later_text.endswith("\n") else later_text + "\n",
             )
             later = dispatch_compiled_brief(ctx, later_brief)
+            _record_brief_handed(ctx, later_brief, later)
             record_unauthored_cli_work(ctx.state, later_work, later)
             miss = phase_authorship_miss(
                 compiled_brief,

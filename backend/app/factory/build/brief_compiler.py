@@ -60,7 +60,7 @@ from app.factory.build.intake_blueprint import (
     validate_intake,
 )
 from app.factory.build.product_gate import GATE_SCOPES
-from app.factory.build.task_fails import TakeOver
+from app.factory.build.task_fails import TAKE_OVERS_KEY, TakeOver, take_overs_from_json
 from app.factory.build.reuse_lookup import (
     ReuseRecord,
     is_store_exact_id_miss,
@@ -522,6 +522,7 @@ def render_slot_bodies(
     intake: Optional[Mapping[str, Any]] = None,
     reuse_records: Optional[Mapping[str, Any]] = None,
     budget_s: float = 0.0,
+    take_overs: Sequence[TakeOver] = (),
 ) -> Dict[str, str]:
     """Deterministic slot fill. No LLM. Returns template slot → body."""
     # The authorship floor's number is the build's own: the capabilities it
@@ -711,6 +712,11 @@ def render_slot_bodies(
                 continue
             seen_scope.add(bid)
             do_lines.append(scope_line_for(bid, packed_reuse.get(bid)))
+    # The referee's take-overs (task_fails), the owner's line word for word
+    # with the work item under it. No take-over, no text.
+    alerts = render_take_over_alerts(take_overs)
+    if alerts:
+        do_lines += ["", *alerts.splitlines()]
     findings = [str(item) for item in (work_list or []) if str(item).strip()]
     if findings:
         do_lines += [
@@ -1004,6 +1010,7 @@ def compile_brief(
     brief: str = "",
     budget_s: Optional[float] = None,
     reuse_http_get=None,
+    take_overs: Sequence[TakeOver] = (),
 ) -> CompiledBrief:
     """Compile one brief from the intake blueprint, domain pack, and Store registry."""
     known = set(store_ids) if store_ids is not None else store_registry_ids(
@@ -1051,6 +1058,7 @@ def compile_brief(
         intake=packed_intake,
         reuse_records=records,
         budget_s=wall,
+        take_overs=take_overs,
     )
     exit_condition = level_exit_condition(blueprint)
     text = (
@@ -1101,6 +1109,9 @@ def compile_brief_from_ctx(ctx: Any) -> CompiledBrief:
         except Exception:  # noqa: BLE001 — brief must still compile without contracts
             contracts = {}
     intake = (getattr(ctx, "state", {}) or {}).get("intake_blueprint")
+    take_overs = take_overs_from_json(
+        (getattr(ctx, "state", {}) or {}).get(TAKE_OVERS_KEY) or ()
+    )
     turns = (getattr(ctx, "state", {}) or {}).get("chat_turns")
     # The brief names the configured wall, not remaining seconds — leftover
     # time is non-deterministic and would make two compiles disagree.
@@ -1112,6 +1123,7 @@ def compile_brief_from_ctx(ctx: Any) -> CompiledBrief:
         work_list=list(getattr(ctx, "work_list", ()) or ()),
         intake=intake if isinstance(intake, dict) else None,
         chat_turns=turns if isinstance(turns, list) else None,
+        take_overs=take_overs,
     )
 
 

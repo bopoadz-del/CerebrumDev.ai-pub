@@ -2676,6 +2676,22 @@ class RoleRunner:
         if foreman.used:
             raw = set(verdict.findings)
             work = tuple(foreman.work) + tuple(i for i in work if i not in raw)
+        # The two-fails referee (task_fails, 3a.3): this round's typed
+        # findings are fails of the items handed out in the last WRITER pass.
+        # An item that fails again after its take-over is recorded failed, and
+        # the build ends on the existing fail path: no further rework for it.
+        states = self._record_agent_fails(parts, round_no=build_rounds + 1)
+        failed = sorted(w for w, st in states.items() if st == task_fails.STATE_FAILED)
+        if failed:
+            return self._stop(
+                Outcome.FAILED_GATE,
+                f"{task_fails.TAKEN_OVER_ITEM_FAILED}: work item(s) "
+                + ", ".join(failed)
+                + " failed again after the Writer took them over; no further"
+                f" rework: {verdict.detail}",
+                verdict,
+                role,
+            )
         rec = self._decision_record(
             DECISION_REWORK,
             role=role,
@@ -2709,7 +2725,6 @@ class RoleRunner:
         # the REWORK, and ledger.reopening_rework() reads it only while it is
         # the last event -- a NOTE after it would hide the reopen.
         self._grant_rework_wall(role, reopen=reopen, build_round=build_rounds + 1)
-        self._record_agent_fails(parts, round_no=build_rounds + 1)
         self.ledger.append(
             EventKind.REWORK,
             role=REWORK_TARGET,
@@ -2782,17 +2797,20 @@ class RoleRunner:
             reason=exc.detail,
         )
 
-    def _record_agent_fails(self, parts: Sequence[Any], *, round_no: int) -> None:
+    def _record_agent_fails(
+        self, parts: Sequence[Any], *, round_no: int
+    ) -> Dict[str, str]:
         """The two-fails referee's count (task_fails): this round's typed
         findings are fails of the items an agent wrote in the last WRITER pass.
 
         Only a fact is recorded: which item a typed finding names, which check
         it failed, in which round. What to do about a second fail is the
-        Writer's; the count is never asked of the LLM."""
+        Writer's; the count is never asked of the LLM. Returns
+        ``{work_item_id: state}`` for each item failed this round."""
         dispatched = self.state.get(task_fails.AGENT_DISPATCHED_KEY) or {}
         if not dispatched:
-            return
-        task_fails.record_round_fails(
+            return {}
+        return task_fails.record_round_fails(
             self.ledger,
             build_id=self.build_id,
             plan_version=task_fails.plan_version_of(self.plan),

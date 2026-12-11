@@ -55,6 +55,10 @@ class TaskRefused(RuntimeError):
         )
 
 
+#: The stop reason when a taken-over item fails again (state ``failed``): the
+#: build ends on the existing fail path; no further rework is issued for it.
+TAKEN_OVER_ITEM_FAILED = "taken_over_item_failed"
+
 #: The check a taken-over item fails when the Writer's pass ends without it
 #: written (3a.3: the item is recorded as failed, not left silent).
 TAKE_OVER_UNWRITTEN = "take_over_unwritten"
@@ -310,6 +314,27 @@ def split_dispatchable(
 
 def take_overs_json(take_overs: Iterable[TakeOver]) -> List[Mapping[str, Any]]:
     return [t.to_json() for t in take_overs]
+
+
+def take_overs_from_json(rows: Iterable[Mapping[str, Any]]) -> List[TakeOver]:
+    """The ``TakeOver`` facts back from the JSON ``take_overs_json`` wrote."""
+    return [
+        TakeOver(
+            work_item_id=str(row["work_item_id"]),
+            agent_name=str(row["agent_name"]),
+            plan_version=str(row["plan_version"]),
+            fails=tuple(
+                Fail(
+                    fail_no=int(f["fail_no"]),
+                    check=str(f["check"]),
+                    reason=str(f["reason"]),
+                    ledger_seq=int(f["ledger_seq"]),
+                )
+                for f in (row.get("fails") or ())
+            ),
+        )
+        for row in rows
+    ]
 
 
 def record_round_fails(

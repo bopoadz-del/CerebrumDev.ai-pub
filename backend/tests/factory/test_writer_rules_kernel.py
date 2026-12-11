@@ -116,3 +116,27 @@ def test_render_writer_prompt_teaches_the_block_folder_form(blueprint, extra):
         " Store's form: a block.json, a block.py with run(), and a"
         " Dockerfile." in text
     )
+
+
+@pytest.mark.parametrize("blueprint,extra", _CASES)
+def test_the_kernels_alert_line_is_the_brief_compilers_line(blueprint, extra):
+    """The kernel quotes the very line the brief compiler renders (one
+    source, ``brief_compiler.TAKE_OVER_ALERT``), never a retyped copy."""
+    import app.factory.build.brief_compiler as brief_compiler
+
+    assert writer_prompt.TAKE_OVER_ALERT is brief_compiler.TAKE_OVER_ALERT
+    line = brief_compiler.TAKE_OVER_ALERT.format(agent_name="<name>")
+    assert line == OWNER_ALERT
+    text = _flat(writer_prompt.render_writer_prompt(blueprint, brief="b", **extra))
+    assert line in text
+
+
+@pytest.mark.parametrize(
+    "alert", ["[ZORBLAT ALERT: {agent_name} twice.]", "[QUUX: agent {agent_name} out.]"]
+)
+def test_the_kernel_renders_the_alert_from_the_compilers_constant(monkeypatch, alert):
+    monkeypatch.setattr(writer_prompt, "TAKE_OVER_ALERT", alert)
+    blueprint, extra = _CASES[0]
+    text = _flat(writer_prompt.render_writer_prompt(blueprint, brief="b", **extra))
+    assert alert.format(agent_name="<name>") in text
+    assert OWNER_ALERT not in text
