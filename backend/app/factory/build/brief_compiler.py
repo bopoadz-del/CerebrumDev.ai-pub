@@ -60,6 +60,7 @@ from app.factory.build.intake_blueprint import (
     validate_intake,
 )
 from app.factory.build.product_gate import GATE_SCOPES
+from app.factory.build.task_fails import TakeOver
 from app.factory.build.reuse_lookup import (
     ReuseRecord,
     is_store_exact_id_miss,
@@ -788,13 +789,6 @@ def render_slot_bodies(
     from app.factory.build.money_contract import money_brief_lines
 
     do_lines += ["", *money_brief_lines(blueprint)]
-    # Placeholder connectors: which capabilities answer the typed unavailable
-    # refusal, and what their tests assert instead of a round trip.
-    from app.factory.build.placeholder_connectors import brief_lines as placeholder_brief_lines
-
-    placeholder = placeholder_brief_lines(blueprint)
-    if placeholder:
-        do_lines += ["", *placeholder]
 
     # The user's BUILD LEVEL decides which rungs this run owes: a prototype
     # stops at CODE, and the authorship floor ("thin SUCCESS is a failure")
@@ -825,8 +819,7 @@ def render_slot_bodies(
         "- one-record round-trip per capability (POST creates, GET returns it); the store entity "
         "read back is the one its route declares it saves to (ROUTE_ENTITIES in the Factory's "
         "app/routes.py) -- your migration's table and your handler's ENTITY use that same "
-        "name; a capability calling a declared placeholder connector answers HTTP 503 "
-        f"error_kind unavailable instead and is not judged  [check:{PRODUCT_ROUND_TRIP_CHECK}]",
+        f"name  [check:{PRODUCT_ROUND_TRIP_CHECK}]",
         persist_accept_acceptance_line(),
         schema_accept_acceptance_line(),
         *writer_gate_acceptance_lines(),
@@ -845,8 +838,7 @@ def render_slot_bodies(
             "Do not treat thin SUCCESS / templates-only / stubbed capabilities / "
             "authorship below the launching-ready full-pilot floor as done."
             if thin_binds
-            else "Stubbed capabilities are not done; Factory-template handlers "
-            "are accepted at this build level."
+            else "Stubbed or templated capabilities are not done."
         ),
         "",
         "Block-level acceptance (from block.json, report-only until flip):",
@@ -1142,3 +1134,36 @@ def brief_fingerprint(compiled: CompiledBrief) -> Dict[str, Any]:
         "missing_reuse": list(compiled.missing_reuse),
         "budget_s": compiled.budget_s,
     }
+
+
+#: The owner's line for the Writer's rule 2 (locked spec, "The Writer's own
+#: rules"), word for word. ``<name>`` is the dispatch label of the agent.
+TAKE_OVER_ALERT = (
+    "[SYSTEM ALERT: Sub-agent {agent_name} has failed twice. "
+    "Take over and write this code yourself. Do not delegate again.]"
+)
+
+
+def render_take_over_alerts(take_overs: Iterable[TakeOver]) -> str:
+    """Render each recorded take-over as the owner's alert for the Writer's prompt.
+
+    The facts come from the referee (``build/task_fails.py``): the count, the
+    two fails and the refusal of a third dispatch are decided there, never here.
+    This only renders: per take-over, the owner's line word for word, and the
+    work item it names, so the Writer knows which piece is now its own. No
+    take-over, no text.
+    """
+    blocks: List[str] = []
+    for take_over in take_overs:
+        agent_name = str(take_over.agent_name or "").strip()
+        work_item_id = str(take_over.work_item_id or "").strip()
+        if not agent_name or not work_item_id:
+            raise ValueError(
+                f"take-over fact without an agent name or work item: {take_over!r}"
+            )
+        blocks.append(
+            TAKE_OVER_ALERT.format(agent_name=agent_name)
+            + "\n"
+            + f"Work item: {work_item_id}."
+        )
+    return "\n\n".join(blocks)

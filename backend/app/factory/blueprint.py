@@ -10,6 +10,8 @@ from typing import Annotated, Any, Dict, FrozenSet, List, Optional, Type
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from app.factory.architect_order import Origin
+
 
 class BlueprintError(ValueError):
     """Invalid product blueprint."""
@@ -105,6 +107,10 @@ class CapabilitySpec(BaseModel):
     #: so a capability's requirements are never lost in a one-line
     #: description. Empty list: the brief named nothing specific for it.
     requirements: List[str] = Field(default_factory=list)
+    #: Who the capability is from, as the architect order says: ``user`` (the
+    #: user asked for it) or ``architect`` (the Architect's own, which the user
+    #: can remove). Unset: the blueprint came from a path that records neither.
+    origin: Optional[Origin] = None
 
     @field_validator("connectors")
     @classmethod
