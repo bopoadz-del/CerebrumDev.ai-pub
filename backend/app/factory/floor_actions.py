@@ -23,6 +23,7 @@ from app.factory.build.build_level import (
     LevelBar,
     parse_build_level,
 )
+from app.factory.build.level_specs import level_ids
 
 
 class FloorAction(str, Enum):
@@ -36,8 +37,9 @@ class FloorAction(str, Enum):
     REMOVE_CAPABILITY = "remove_capability"
     RENAME = "rename"
     SET_VERTICAL = "set_vertical"
-    #: Change on the intake line: puts the level the user picked (prototype |
-    #: light | pilot | production) on the proposal. Stores nothing by itself.
+    #: Change on the intake line: puts the level the user picked (one of the
+    #: ids in the level data, ``level_specs.level_ids()``) on the proposal.
+    #: Stores nothing by itself.
     SET_BUILD_LEVEL = "set_build_level"
     #: The user pressed Confirm on the intake the chat proposed (vertical,
     #: country, currency, build level). The ONLY way a proposal becomes the
@@ -133,8 +135,11 @@ def action_spec() -> dict:
     def value_shape(action: "FloorAction"):
         if action is FloorAction.SET_BUILD_LEVEL:
             return {
-                "one_of": [level.value for level in BuildLevel],
-                "sentences": {level.value: level_sentence(BARS[level]) for level in BuildLevel},
+                "one_of": level_ids(),
+                "sentences": {
+                    level_id: level_sentence(BARS[parse_build_level(level_id)])
+                    for level_id in level_ids()
+                },
             }
         if action in VALUE_REQUIRED:
             return "string"
@@ -190,9 +195,9 @@ def require_build_level(product_design: Any) -> Optional[dict]:
         "ok": False,
         "refused": BUILD_LEVEL_REQUIRED,
         "summary": (
-            "Choose the build level before the build starts: prototype (done "
-            "when the code passes), light, pilot, or production (the full "
-            "acceptance floor). Nothing is built until you choose."
+            "Choose the build level before the build starts: "
+            + ", ".join(level_ids())
+            + ". Nothing is built until you choose."
         ),
         "awaiting_action": FloorAction.SET_BUILD_LEVEL.value,
         "stream_delta": True,

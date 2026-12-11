@@ -24,6 +24,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from app.factory.build.level_specs import level_ids
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CYCLE_PATH = REPO_ROOT / "scripts" / "release_cycle.py"
 POOL_MOD_PATH = REPO_ROOT / "scripts" / "repro_pool.py"
@@ -67,7 +69,7 @@ def test_the_pool_holds_eight_floor_complete_blueprints_with_unique_ids(pool):
             assert str(bp.get(field) or "").strip(), (bp.get("id"), field)
         assert len(bp["country"]) == 2 and bp["country"].isupper()
         assert len(bp["currency"]) == 3 and bp["currency"].isupper()
-        assert bp["build_level"] in {"prototype", "light", "pilot", "production"}
+        assert bp["build_level"] in level_ids()
     # Across verticals: no two blueprints share one.
     verticals = [bp["vertical"] for bp in pool]
     assert len(verticals) == len(set(verticals))

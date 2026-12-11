@@ -107,7 +107,7 @@ def test_a_changed_answer_rides_onto_the_proposal_and_confirm_stores_it(client, 
     [
         # The sheet's Save: all four answers and Confirm in one request.
         ({"country": "ZQ", "currency": "ZQX", "build_level": "pilot"},
-         {"vertical": "kiln", "country": "zr", "currency": "zrx", "build_level": "light"}),
+         {"vertical": "kiln", "country": "zr", "currency": "zrx", "build_level": "prototype"}),
         ({}, {"vertical": "", "country": "zq", "currency": "zqx", "build_level": "production "}),
     ],
 )
@@ -148,7 +148,7 @@ def test_an_unknown_build_level_field_is_refused_and_keeps_nothing(client, level
     assert pd.intake_proposal == {"build_level": "pilot"}
 
 
-@pytest.mark.parametrize("level", ["light", "pilot"])
+@pytest.mark.parametrize("level", ["prototype", "pilot"])
 def test_a_changed_build_level_field_on_an_approved_session_is_refused(tmp_path, client, level):
     sid = "sess_pr05_frozen_level_" + level
     _frozen_session(tmp_path, sid)
@@ -168,12 +168,12 @@ def test_a_changed_build_level_field_on_an_approved_session_is_refused(tmp_path,
     "typed",
     [
         {"action": "list_capabilities"},
-        {"action": "set_build_level", "value": "light"},
+        {"action": "set_build_level", "value": "prototype"},
     ],
 )
 def test_a_typed_answer_without_confirm_is_only_a_proposal(client, typed):
     sid = "sess_pr05_no_ride_along_" + typed["action"]
-    _open_session(sid, {"build_level": "light"})
+    _open_session(sid, {"build_level": "prototype"})
 
     resp = client.post(
         f"/v1/sessions/{sid}/chat",
@@ -184,7 +184,7 @@ def test_a_typed_answer_without_confirm_is_only_a_proposal(client, typed):
     pd = get_session(sid).product_design
     assert (pd.vertical, pd.country, pd.currency, pd.build_level) == (None, None, None, None)
     assert pd.intake_proposal == {
-        "build_level": "light",
+        "build_level": "prototype",
         "vertical": "zorblat_yards",
         "country": "ZR",
         "currency": "ZRX",
@@ -334,7 +334,7 @@ def test_shaped_intake_edit_keeps_what_fits(vertical, country, currency, edit):
 
 @pytest.mark.parametrize(
     "level, edit",
-    [(None, {}), ("  ", {}), (" light", {"build_level": "light"}), ("pilot", {"build_level": "pilot"})],
+    [(None, {}), ("  ", {}), (" prototype", {"build_level": "prototype"}), ("pilot", {"build_level": "pilot"})],
 )
 def test_shaped_intake_edit_shapes_the_build_level(level, edit):
     assert shaped_intake_edit(None, None, None, level) == (edit, None)
@@ -425,12 +425,12 @@ def test_the_spec_carries_each_level_its_sentence_from_its_bar(level):
 @pytest.mark.parametrize(
     "variant",
     [
-        LevelBar(BuildLevel.LIGHT, "CODE", False, False),
-        LevelBar(BuildLevel.LIGHT, "STORE", True, False),
-        LevelBar(BuildLevel.LIGHT, "STORE", False, True),
+        LevelBar(BuildLevel.PROTOTYPE, "CODE", False, False),
+        LevelBar(BuildLevel.PROTOTYPE, "STORE", True, False),
+        LevelBar(BuildLevel.PROTOTYPE, "STORE", False, True),
     ],
 )
 def test_level_sentence_follows_each_flag_of_the_bar(variant):
-    base = LevelBar(BuildLevel.LIGHT, "STORE", False, False)
+    base = LevelBar(BuildLevel.PROTOTYPE, "STORE", False, False)
     assert level_sentence(variant) != level_sentence(base)
-    assert BuildLevel.LIGHT.value not in level_sentence(variant)  # from the bar, not the name
+    assert BuildLevel.PROTOTYPE.value not in level_sentence(variant)  # from the bar, not the name

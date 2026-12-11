@@ -63,7 +63,7 @@ describe('the intake in the brief card: the chat proposes, the user confirms', (
     const onChange = vi.fn()
     render(<BuildLevelCards value="" onChange={onChange} />)
     const radios = screen.getAllByRole('radio') as HTMLInputElement[]
-    expect(radios.map((r) => r.value)).toEqual(['prototype', 'light', 'pilot', 'production'])
+    expect(radios.map((r) => r.value)).toEqual(['prototype', 'pilot', 'production'])
     expect(radios.some((r) => r.checked)).toBe(false)
     fireEvent.click(radios[0])
     expect(onChange).toHaveBeenLastCalledWith('prototype')
@@ -71,11 +71,11 @@ describe('the intake in the brief card: the chat proposes, the user confirms', (
 
   it('a declared intake reads back as the user declared it', () => {
     renderBrief({
-      declared: { country: 'ZQ', currency: 'ZQX', build_level: 'light' },
+      declared: { country: 'ZQ', currency: 'ZQX', build_level: 'pilot' },
       proposal: null,
     })
     const line = screen.getByTestId('intake-declared')
-    expect(line).toHaveTextContent('ZQ · ZQX · Light')
+    expect(line).toHaveTextContent('ZQ · ZQX · Pilot')
     expect(line).not.toHaveTextContent('Not set')
   })
 })

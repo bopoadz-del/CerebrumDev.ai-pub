@@ -78,7 +78,7 @@ class ProductDesignState(BaseModel):
     #: guessed (app.factory.locale_choice / money_contract).
     country: Optional[str] = None
     currency: Optional[str] = None
-    #: The BUILD LEVEL the USER chose (prototype | light | pilot | production)
+    #: The BUILD LEVEL the USER chose (one of ``level_specs.level_ids()``)
     #: -- typed, copied onto the blueprint's ``build_level``. None means not
     #: chosen yet, and a build cannot start (no default, never inferred).
     build_level: Optional[str] = None

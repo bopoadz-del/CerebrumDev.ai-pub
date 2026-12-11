@@ -6,6 +6,11 @@ locale -- and the session and the blueprint both carry it. Nothing here reads
 the brief's wording, and there is no default: a Floor build cannot start until
 the user has chosen one (``floor_actions.require_build_level``).
 
+The level ids are the ones the level data holds
+(``standards/build_levels.json``, read through ``level_specs.level_ids()``);
+a level the data does not hold is refused. This module adds only what a run
+does at each level: where it stops and how strict its top rung is.
+
 The level is the single input that decides how far up the
 CODE -> PRODUCT -> STORE ladder a run goes and how strict its top rung is:
 
@@ -13,7 +18,6 @@ CODE -> PRODUCT -> STORE ladder a run goes and how strict its top rung is:
 level       stops at     thin SUCCESS is failure  acceptance floor
 =========== ============ ======================== ==================================
 prototype   CODE         no                       not run (STORE is not reached)
-light       STORE        no                       production-only checks advisory
 pilot       STORE        yes                      production-only checks advisory
 production  STORE        yes                      the full floor, every check enforced
 =========== ============ ======================== ==================================
@@ -21,11 +25,6 @@ production  STORE        yes                      the full floor, every check en
 * **prototype** is DONE at CODE_GREEN: the code-phase suite passes and the run
   ends there. No pilot cycle opens; PRODUCT and STORE are NOT RUN, and the
   ledger says so.
-* **light** climbs the whole ladder -- the pilot suite runs against the booted
-  product and the Store gate measures acceptance -- but a pass whose handlers
-  are mostly Factory templates still counts: a working demo, authorship not
-  required. Light differs from pilot in strictness, not in reach, so the
-  PRODUCT and STORE verdicts it reports are the same gates a pilot runs.
 * **pilot** adds "thin SUCCESS is a failure": the authorship floor applies.
 * **production** adds the acceptance floor in full: the production-only
   checks (the security scan) are enforced instead of advisory.
@@ -47,7 +46,6 @@ class BuildLevel(str, Enum):
     """The levels the Floor offers, lowest bar first."""
 
     PROTOTYPE = "prototype"
-    LIGHT = "light"
     PILOT = "pilot"
     PRODUCTION = "production"
 
@@ -84,20 +82,29 @@ class LevelBar:
 
 BARS: Mapping[BuildLevel, LevelBar] = {
     BuildLevel.PROTOTYPE: LevelBar(BuildLevel.PROTOTYPE, "CODE", False, False),
-    BuildLevel.LIGHT: LevelBar(BuildLevel.LIGHT, "STORE", False, False),
     BuildLevel.PILOT: LevelBar(BuildLevel.PILOT, "STORE", True, False),
     BuildLevel.PRODUCTION: LevelBar(BuildLevel.PRODUCTION, "STORE", True, True),
 }
 
 
 def parse_build_level(raw: Optional[str]) -> BuildLevel:
-    """The typed level, or BuildLevelError. Never a guess, never a default."""
+    """The typed level, or BuildLevelError. Never a guess, never a default.
+
+    The level data decides which ids exist: an id it does not hold is refused
+    even if this module once knew it."""
+    from app.factory.build.level_specs import level_ids
+
+    text = str(raw or "").strip()
+    known = level_ids()
+    if text not in known:
+        raise BuildLevelError(
+            f"unknown build level {raw!r}; expected one of " + ", ".join(known)
+        )
     try:
-        return BuildLevel(str(raw or "").strip())
+        return BuildLevel(text)
     except ValueError as exc:
         raise BuildLevelError(
-            f"unknown build level {raw!r}; expected one of "
-            + ", ".join(level.value for level in BuildLevel)
+            f"build level {text!r} is in the level data but has no bar here"
         ) from exc
 
 
