@@ -12,16 +12,28 @@ each a hash computed now from bytes on disk, never read from the product:
 
 A recorded override is NOT accepted here: a fetched block whose bytes
 changed is a new block and belongs on the build-from-scratch list.
+
+Check 2, build-from-scratch half (ruling 6.8 Q5): every build-from-scratch
+capability ships as ``blocks/<capability_id>/`` in the Store's block form.
+The form is the Store's own: its block-standards audit is loaded from the
+pinned Store root and run on the shipped folder; its errors are the reasons.
+No key list is copied into the Factory.
 """
 
 from __future__ import annotations
 
+import importlib.util
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, Mapping, Optional, Tuple
 
 from app.factory.blocks_lock import _block_dir_in_store, block_content_hash
 from app.factory.build.store_override import VENDOR_BLOCKS, tree_hash
+
+#: Where a build-from-scratch capability ships its block (ruling 6.8 Q5).
+BUILT_BLOCKS = "blocks"
+#: The Store's own block-form audit, relative to the pinned Store root.
+STORE_FORM_AUDIT = ("scripts", "audit_block_standards.py")
 
 
 @dataclass(frozen=True)
@@ -82,3 +94,59 @@ def _refusal(
     if tree_hash(shipped) != recorded:
         return "the shipped files differ from the copy cloned from the Store"
     return None
+
+
+@dataclass(frozen=True)
+class BuiltCertificate:
+    ok: bool
+    conforming: Tuple[str, ...]
+    reasons: Tuple[str, ...]
+
+
+def store_form_audit(blocks_root: Path) -> Optional[Callable[[Path], Dict[str, Any]]]:
+    """The pinned Store's ``audit_block``, loaded by path; None if it has none."""
+    path = Path(blocks_root).joinpath(*STORE_FORM_AUDIT)
+    if not path.is_file():
+        return None
+    spec = importlib.util.spec_from_file_location("store_block_form_audit", path)
+    if spec is None or spec.loader is None:
+        return None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    audit = getattr(module, "audit_block", None)
+    return audit if callable(audit) else None
+
+
+def certify_built(
+    product_root: Path,
+    blocks_root: Path,
+    capability_ids: Iterable[str],
+) -> BuiltCertificate:
+    """Run the Store's block-form audit on each ``blocks/<capability_id>/``.
+
+    The Store's errors fail the capability, each reason names it; the Store's
+    warnings are its own advisory notes and do not. No audit at the pinned
+    root fails every capability: an unchecked form is not a pass.
+    """
+    ids = tuple(capability_ids)
+    audit = store_form_audit(Path(blocks_root))
+    if audit is None:
+        where = "/".join(STORE_FORM_AUDIT)
+        return BuiltCertificate(
+            ok=not ids,
+            conforming=(),
+            reasons=tuple(f"{cid}: the pinned Store has no block-form audit ({where})" for cid in ids),
+        )
+    conforming = []
+    reasons = []
+    for cid in ids:
+        folder = Path(product_root) / BUILT_BLOCKS / cid
+        if not (folder / "block.json").is_file():
+            reasons.append(f"{cid}: ships no {BUILT_BLOCKS}/{cid}/block.json")
+            continue
+        errors = list(audit(folder).get("errors") or [])
+        if errors:
+            reasons.extend(f"{cid}: {err}" for err in errors)
+        else:
+            conforming.append(cid)
+    return BuiltCertificate(ok=not reasons, conforming=tuple(conforming), reasons=tuple(reasons))
