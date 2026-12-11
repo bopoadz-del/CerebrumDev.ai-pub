@@ -458,7 +458,7 @@ def writer_gate_acceptance_lines() -> Tuple[str, ...]:
         f"{money_acceptance_text()}  [check:{WRITER_CONTRACT_CHECK}]",
         "- every capability fails closed when a block it calls fails: it returns "
         "the block's refusal (ok=false) and persists nothing -- never ok=true over "
-        "a failed block (F1) -- and it calls every block it declares (F11); run "
+        "a failed block (F1); run "
         f"`{SELF_CHECK_COMMAND}` (the WRITER gate's own probe) and fix every "
         f"record it prints before declaring done  [check:{WRITER_BEHAVIOUR_CHECK}]",
         f"- the declared UI modules exist and are served  [check:{UI_SURFACE_CHECK}]",
@@ -653,8 +653,7 @@ def render_slot_bodies(
         "handlers for every capability — deepen REUSE/COMPOSE (persist, "
         "constructed block inputs, BLOCK_DEFAULT_ACTIONS, prepared "
         "event_bus steps). Do not leave deterministic templates. Do not "
-        "skip the CLI because inventory_gaps is empty. Do not re-implement "
-        "a verified Store block from scratch — bind the registry-verified ids.",
+        "skip the CLI because inventory_gaps is empty.",
         "Every verified REUSE row must emit a loadable "
         "app/actions/{capability_id}.py (factory persist / event_bus "
         "envelope — the registry-verified handler source). A REUSE claim "
@@ -664,7 +663,8 @@ def render_slot_bodies(
         "Prefer action=BLOCK_DEFAULT_ACTIONS.get(block_id).",
         "REUSE keep-path emit MUST populate BLOCK_DEFAULT_ACTIONS — "
         "execute() with action=None is Unknown action: None.",
-        "Call execute() for EVERY id in BLOCK_IDS.",
+        "The listed blocks are suggestions. Use a block where it truly does the job; "
+        "build new code everywhere else. You decide which blocks to call.",
         "Call execute() from app.dispatch only. Do not import app.actions, "
         "app.routes, or app.main from a handler. The factory owns "
         "app/actions/__init__.py — do not rewrite it with "
@@ -861,7 +861,6 @@ def render_slot_bodies(
         *([full_pilot_authorship_forbidden_lines(n_required)] if thin_binds else []),
         "- decorative tests",
         "- reserved-keyword fields (action inside the payload dict, id as a domain field)",
-        "- unlisted blocks (ids not in the Store registry / inventory)",
         "- assuming a REUSE id is present when STEP 0 flagged it missing",
         "- claiming REUSE without a loadable app/actions/{capability_id}.py "
         "handler source",

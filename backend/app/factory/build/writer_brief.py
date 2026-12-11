@@ -55,8 +55,8 @@ compiled brief below; the level is the user's typed choice, never inferred.
 Contracts you must honour on every capability you write:
 - Blocks are action-dispatched. Pass action= as a keyword, never inside the
   payload dict. Prefer action=BLOCK_DEFAULT_ACTIONS.get(block_id).
-- Call execute() for EVERY id in BLOCK_IDS. A declared block that is never
-  invoked fails the WRITER behaviour gate and halts the build.
+- The blocks are suggestions. Use one where it truly does the job; build
+  new code everywhere else. You decide which blocks to call.
 - Validate only the capability's own fields. Construct block inputs; do not
   demand block-specific keys (topic, sql/table, file paths, team_id,
   channel, steps) from the caller. The execute wrapper synthesizes those
