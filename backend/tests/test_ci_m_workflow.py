@@ -173,3 +173,26 @@ def test_every_weakening_is_caught(mutant):
 ])
 def test_swallow_pattern(run, swallowed):
     assert bool(SWALLOW.search(run)) is swallowed
+
+
+def _cache_steps(workflow_name: str, action: str) -> list:
+    """Every step of one workflow that uses the given actions/cache action."""
+    data = yaml.safe_load((CI.parent / workflow_name).read_text("utf-8"))
+    return [
+        step
+        for job in (data.get("jobs") or {}).values()
+        for step in job.get("steps") or []
+        if str(step.get("uses") or "").startswith(action + "@") and "cim-map-" in str((step.get("with") or {}).get("key"))
+    ]
+
+
+@pytest.mark.parametrize("saver", ["ci.yml", "cim-map-baseline.yml"])
+def test_the_map_is_restored_from_the_path_it_is_saved_to(saver):
+    """actions/cache matches a cache only when the path list is the same, so
+    a restore to another folder than the save never hits and every PR traces
+    the whole suite. The restore path must be the save path of each saver."""
+    restores = _cache_steps("ci.yml", "actions/cache/restore")
+    saves = _cache_steps(saver, "actions/cache/save")
+    assert len(restores) == 1 and saves
+    restore_path = restores[0]["with"]["path"]
+    assert {step["with"]["path"] for step in saves} == {restore_path}
