@@ -143,7 +143,7 @@ class ProductBlueprint(BaseModel):
     #: (``build_jobs.clone_canonical``).
     canonical_output: Annotated[Optional[str], SetBy.OPERATOR] = None
     #: The BUILD LEVEL the user chose on the Floor (a typed field, like the
-    #: vertical and the locale): prototype | light | pilot | production
+    #: vertical and the locale): one of ``level_specs.level_ids()``
     #: (app.factory.build.build_level). It decides where the run stops on the
     #: CODE -> PRODUCT -> STORE ladder and how strict its top rung is. None
     #: means undeclared -- the Floor refuses to start a build until the user

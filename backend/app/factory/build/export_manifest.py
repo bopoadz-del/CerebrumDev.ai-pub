@@ -101,7 +101,7 @@ def assert_zip_eligibility(
     """6.3: a zip is produced ONLY after the build's own gate is green AND the
     artifact gate (Phase 0.5) passed.
 
-    Level-aware CI requirement: light/pilot/production climb to the Store gate
+    Level-aware CI requirement: pilot and production climb to the Store gate
     in CI, so they must carry the recorded green CI run id -- that path is
     unchanged. A PROTOTYPE build stops at the CODE gate and never runs CI or
     the Store gate, so its bar is CODE_GREEN (state succeeded + an

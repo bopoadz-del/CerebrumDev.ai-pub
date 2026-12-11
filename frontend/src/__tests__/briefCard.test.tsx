@@ -32,7 +32,7 @@ vi.mock('../api/factory', async (importOriginal) => {
   }
 })
 
-const DECLARED = { vertical: 'shipyards', country: 'NO', currency: 'NOK', build_level: 'light' }
+const DECLARED = { vertical: 'shipyards', country: 'NO', currency: 'NOK', build_level: 'pilot' }
 
 function brief(intake: IntakeState, status: BriefStatus, features: string[] | null = null, approved = false) {
   return render(
@@ -78,7 +78,7 @@ describe('the brief card', () => {
       expect(screen.getByTestId('brief-status')).toHaveTextContent(status)
       expect(screen.getByTestId('brief-values')).toHaveTextContent('Shipyards')
       expect(screen.getByTestId('brief-values')).toHaveTextContent('NOK')
-      expect(screen.getByTestId('brief-values')).toHaveTextContent('Light')
+      expect(screen.getByTestId('brief-values')).toHaveTextContent('Pilot')
       expect(card.className).not.toMatch(/\bdim\b/)
       const editable = status === 'draft' || status === 'suggested by chat'
       expect(screen.queryByTestId('intake-change') !== null).toBe(editable)

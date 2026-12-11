@@ -64,7 +64,7 @@ interface ChatMsg {
   blueprint?: {
     product_name?: string
     vertical?: string
-    /** The build level the user chose: prototype | light | pilot | production. */
+    /** The build level the user chose: one of the level ids in floor_actions.json. */
     build_level?: string | null
     summary?: string
     capabilities?: Capability[]

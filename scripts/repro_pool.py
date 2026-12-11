@@ -35,8 +35,11 @@ POOL_INDEX_REL = "backend/tests/repro_pool/pool.json"
 POOL_INDEX = ROOT / POOL_INDEX_REL
 INDEX_SCHEMA = "repro_pool.v1"
 BLUEPRINT_SCHEMA = "repro_blueprint.v1"
-#: The build levels the Floor defines (app.factory.build.build_level).
-BUILD_LEVELS = ("prototype", "light", "pilot", "production")
+#: The build levels the Floor defines: the ids in the one level data file.
+LEVEL_DATA = ROOT / "backend" / "app" / "factory" / "standards" / "build_levels.json"
+BUILD_LEVELS = tuple(
+    item["id"] for item in json.loads(LEVEL_DATA.read_text(encoding="utf-8"))["levels"]
+)
 #: What every blueprint must carry to go straight through the Floor:
 #: draft -> set_build_level -> confirm_intake -> approve.
 REQUIRED = ("id", "name", "vertical", "country", "currency", "build_level", "brief")

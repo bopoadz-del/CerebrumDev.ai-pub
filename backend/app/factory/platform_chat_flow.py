@@ -152,6 +152,18 @@ _RESULT_ACTION = {
 }
 
 
+def _levels_above(level: str) -> List[str]:
+    """The level ids after ``level`` in the level data whose bar climbs to the
+    Store gate, in the data's order. Read from the data and the bars, never
+    from a list kept here."""
+    from app.factory.build.build_level import BARS, parse_build_level
+    from app.factory.build.level_specs import level_ids
+
+    ids = level_ids()
+    later = ids[ids.index(level) + 1:] if level in ids else []
+    return [i for i in later if BARS[parse_build_level(i)].reaches_pilot]
+
+
 def _level_bar_sentence(level: str) -> str:
     """What the chosen level asks of the build, read from its bar."""
     from app.factory.build.build_level import BARS, BuildLevel
@@ -2125,8 +2137,9 @@ def resume_pilot_cycle(
             "summary": (
                 f"This build's level is {bar.level.value}: it is done at "
                 "CODE_GREEN and no pilot cycle opens. The level is frozen with "
-                "the approved blueprint; draft a new platform at light, pilot "
-                "or production to climb to the Store gate."
+                "the approved blueprint; draft a new platform at "
+                + " or ".join(_levels_above(bar.level.value))
+                + " to climb to the Store gate."
             ),
             "stream_delta": True,
             "already_complete": True,

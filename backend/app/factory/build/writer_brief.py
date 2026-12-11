@@ -5,7 +5,7 @@ product stories. Each handle()/spec/route packet is a task. The *system*
 context is this single brief: gates, contracts, and what done means.
 
 The exit is the BUILD LEVEL the user chose (app.factory.build.build_level):
-prototype is DONE at CODE_GREEN; light, pilot and production climb to the
+prototype is DONE at CODE_GREEN; pilot and production climb to the
 STORE gate, and thin SUCCESS is a failure from pilot up.
 """
 

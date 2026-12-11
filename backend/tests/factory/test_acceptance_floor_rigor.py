@@ -98,7 +98,6 @@ def test_rag_check_is_enforced_when_a_bound_block_declares_the_vector_read(
 
 def test_audit_scan_is_advisory_for_a_declared_test_platform():
     assert "audit_clean" in advisory_ids(_bp(build_level="prototype"))
-    assert "audit_clean" in advisory_ids(_bp(build_level="light"))
     # Production adds the floor in full; pilot is still below it.
     assert "audit_clean" in advisory_ids(_bp(build_level="pilot"))
 

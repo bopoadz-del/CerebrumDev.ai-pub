@@ -44,7 +44,7 @@ function sheet(props: Partial<Parameters<typeof BriefSheet>[0]> = {}) {
   const onClose = vi.fn()
   render(
     <BriefSheet
-      initial={{ vertical: 'zorblat_yards', country: 'NO', currency: 'NOK', build_level: 'light' }}
+      initial={{ vertical: 'zorblat_yards', country: 'NO', currency: 'NOK', build_level: 'pilot' }}
       verticals={KITS}
       onSave={onSave}
       onClose={onClose}
@@ -58,8 +58,8 @@ describe('BriefSheet', () => {
   it('puts every label above its field: level cards, industry chips, country, currency', () => {
     sheet()
     const dialog = screen.getByRole('dialog', { name: 'Your brief' })
-    expect(within(dialog).getAllByRole('radio')).toHaveLength(4)
-    expect(within(dialog).getByRole('radio', { name: /Light/ })).toBeChecked()
+    expect(within(dialog).getAllByRole('radio')).toHaveLength(3)
+    expect(within(dialog).getByRole('radio', { name: /Pilot/ })).toBeChecked()
     expect(within(dialog).getByLabelText('Country')).toHaveValue('Norway (NO)')
     expect(within(dialog).getByLabelText('Currency')).toHaveValue('Norwegian Krone (NOK)')
     expect(within(dialog).getByRole('button', { name: 'Zorblat yards' })).toHaveAttribute('aria-pressed', 'true')
@@ -170,7 +170,7 @@ describe('the Floor: suggest, change, save', () => {
       verticals: KITS,
       chosen: null,
       default: '',
-      intake: { declared: {}, proposal: { country: 'NO', currency: 'NOK', build_level: 'light' } },
+      intake: { declared: {}, proposal: { country: 'NO', currency: 'NOK', build_level: 'pilot' } },
     })
   })
 
@@ -215,7 +215,7 @@ describe('the Floor: suggest, change, save', () => {
       vertical: '',
       country,
       currency,
-      build_level: 'light',
+      build_level: 'pilot',
     })
     expect(screen.getByTestId('brief-values')).toHaveTextContent(name)
     expect(screen.getByTestId('brief-values')).toHaveTextContent(currency)
