@@ -1,0 +1,111 @@
+{
+  "schema": "build_levels.v1",
+  "golden_rules": [
+    "The Store is a help, not a boundary. Use a ready block where it truly does the job. Build new everywhere else. Never invent a capability just to use a block.",
+    "You are the Architect. Bring your own engineering judgment. Mark items you add as \"yours\" so the user can remove them.",
+    "The user's words lead. The name, the features and the out-of-scope items are theirs.",
+    "Levels are absolute. Do not ask for, or draft, capabilities that belong to a higher level or payment tier."
+  ],
+  "level_question": "Which build level do you want?",
+  "levels": [
+    {
+      "id": "prototype",
+      "goal": "a fast, working slice of the core idea, zero enterprise bloat.",
+      "max_capabilities": 10,
+      "tier": "Free tier, no document uploads.",
+      "environment": ["Dockerized and boots cleanly."],
+      "specs": [
+        {"topic": "Features", "text": "the core ones the user named, on their main path."},
+        {"topic": "People", "text": "one organisation, simple sign-in. No roles or permissions."},
+        {"topic": "Data", "text": "the records those features need, saved and still there after a reload."},
+        {"topic": "Screens", "text": "one working screen per feature, from the real page."},
+        {"topic": "Figures", "text": "right on one simple case."},
+        {"topic": "Chat", "text": "general knowledge only. No uploads, no database connection."}
+      ],
+      "not_at_this_level": [
+        "outside systems",
+        "country",
+        "currency",
+        "money",
+        "size of operation",
+        "custom formulas or rules",
+        "automations",
+        "specialist assistants"
+      ],
+      "questions": [
+        {"id": "main_thing_and_name", "text": "What is the main thing this platform must do, and what should we call it?"},
+        {"id": "one_tester", "text": "Who is the one person testing this, and what is their job title?"},
+        {"id": "data_in_out", "text": "What data goes in, and what comes out?"}
+      ]
+    },
+    {
+      "id": "pilot",
+      "goal": "a real customer can run their daily work on it.",
+      "max_capabilities": 20,
+      "tier": "Standard tier.",
+      "environment": ["Dockerized and boots cleanly.", "Deployment scripts present and valid.", "Environment settings present and valid."],
+      "specs": [
+        {"topic": "Features", "text": "everything in Prototype, plus the full life of every record (create, change, close, remove)."},
+        {"topic": "People", "text": "roles and permissions; two customers kept apart."},
+        {"topic": "Money", "text": "correct across all edge cases, in the stated country and currency. Bad input refused."},
+        {"topic": "Comms", "text": "one outbound notification delivered (email, SMS or webhook) to prove the channel works. This is a built-in alert, NOT an external system connector (like Xero or Microsoft 365)."},
+        {"topic": "Rules", "text": "strict workflow rules (e.g. \"a defect cannot be closed without a photo\"). NOT custom mathematical formulas or proprietary industry rules of thumb (those are Production only)."},
+        {"topic": "Screens", "text": "phone and desktop."},
+        {"topic": "Chat", "text": "answers from the product's own data with the source cited, and from the domain's general formulas built in. No enterprise formulas, no uploaded documents."}
+      ],
+      "not_at_this_level": [
+        "outside systems",
+        "size of operation",
+        "custom formulas or rules of thumb",
+        "automations",
+        "specialist assistants"
+      ],
+      "questions": [
+        {"id": "main_thing_and_name", "text": "What is the main thing this platform must do, and what should we call it?"},
+        {"id": "data_in_out", "text": "What data goes in, and what comes out?"},
+        {"id": "users_and_roles", "text": "Who are the different users, and what are their roles?"},
+        {"id": "country_currency", "text": "What country are you operating in, and what currency do you invoice in?"},
+        {"id": "workflow_rules", "text": "What are the strict workflow rules for how records are created, changed or closed?"},
+        {"id": "export", "text": "Do you need to export your data (CSV/PDF)?"},
+        {"id": "audit_trail", "text": "Do you need an audit trail of who changed what?"}
+      ]
+    },
+    {
+      "id": "production",
+      "goal": "an enterprise can depend on it: scale, security, compliance.",
+      "max_capabilities": 40,
+      "tier": "Paid tier, which unlocks documents and formulas.",
+      "environment": ["Dockerized and boots cleanly.", "Deployment scripts present and valid.", "Environment settings present and valid."],
+      "specs": [
+        {"topic": "Features", "text": "everything in Pilot, plus enterprise operations."},
+        {"topic": "Outside systems", "text": "connectors wired for the exact systems they use today."},
+        {"topic": "Automations and assistants", "text": "specialist assistants and automatic triggers built."},
+        {"topic": "Documents", "text": "uploads of manuals, price lists and procedures, with grounded Q&A (paid)."},
+        {"topic": "Formulas", "text": "the user's own formulas and rules of thumb implemented (paid)."},
+        {"topic": "Scale", "text": "size of operation accounted for; load testing, performance."},
+        {"topic": "Security", "text": "dependency audit, encryption at rest, secrets management."},
+        {"topic": "Ops", "text": "backup and restore, monitoring, rollback, disaster recovery, uptime targets."},
+        {"topic": "Accessibility", "text": "WCAG."},
+        {"topic": "Admin", "text": "full administration and reporting."}
+      ],
+      "not_at_this_level": [],
+      "questions": [
+        {"id": "main_thing_and_name", "text": "What is the main thing this platform must do, and what should we call it?"},
+        {"id": "data_in_out", "text": "What data goes in, and what comes out?"},
+        {"id": "users_and_roles", "text": "Who are the different users, and what are their roles?"},
+        {"id": "country_currency", "text": "What country are you operating in, and what currency do you invoice in?"},
+        {"id": "workflow_rules", "text": "What are the strict workflow rules for how records are created, changed or closed?"},
+        {"id": "export", "text": "Do you need to export your data (CSV/PDF)?"},
+        {"id": "audit_trail", "text": "Do you need an audit trail of who changed what?"},
+        {"id": "size_of_operation", "text": "What is the size of your operation (sites, rooms, vehicles, staff)?"},
+        {"id": "outside_systems", "text": "What outside systems do you use today (accounting, booking, ERP, drives, email, messaging)?"},
+        {"id": "documents", "text": "Do you have documents, manuals, price lists or procedures the platform should answer from? (paid)"},
+        {"id": "formulas", "text": "Do you have your own formulas or rules of thumb? (paid)"},
+        {"id": "automations_assistants", "text": "What should happen automatically, or do you need a specialist assistant?"},
+        {"id": "security_compliance", "text": "What are your security and compliance requirements (e.g. SSO, data residency, audit retention)?"},
+        {"id": "uptime_backup", "text": "What is your required uptime and backup schedule?"},
+        {"id": "admin_access", "text": "Who needs administrative access?"}
+      ]
+    }
+  ]
+}

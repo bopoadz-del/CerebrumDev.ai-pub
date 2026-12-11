@@ -112,6 +112,13 @@ class EventKind(str, Enum):
     #: a run that succeeded.
     RUN_SUCCEEDED = "RUN_SUCCEEDED"
     RUN_FAILED = "RUN_FAILED"
+    #: The Writer's two-fails rule (``build/task_fails.py``). One event per
+    #: recorded fail of a work item; the count is derived from these, never
+    #: held in a variable, so a resume cannot lose it.
+    TASK_FAILED = "TASK_FAILED"
+    #: The second fail of a work item: its dispatch to an agent is refused
+    #: from here on and the Writer owns the item.
+    TASK_TAKEN_OVER = "TASK_TAKEN_OVER"
 
 
 #: Kinds that end a phase. The last terminal event for a role is its verdict.
