@@ -1,0 +1,266 @@
+"""The Writer's two-fails rule, as the referee: a recorded count per work item.
+
+The Writer leads its agents; this module only produces facts. It counts the
+fails of one work item, records each in the build ledger, and refuses a
+third dispatch of that item to an agent. What the Writer does about a
+taken-over item is the Writer's: the facts reach its prompt through the
+brief compiler (``render_take_over_alerts``, FBRIEF), never through here.
+
+The count is keyed on ``(build_id, plan_version, work_item_id)`` and never on
+the agent, so changing the agent does not reset it. It is derived from the
+ledger every time it is read, so a resume or a rework re-entry cannot lose it.
+
+States of a work item (named and recorded):
+
+* ``open``         -- no fail recorded; an agent may be dispatched.
+* ``failed_once``  -- one fail; the Writer may give one piece of feedback and
+  dispatch again.
+* ``taken_over``   -- two fails; a third dispatch to an agent is refused and the
+  Writer writes the item itself.
+* ``failed``       -- the Writer's own attempt after the take-over failed too;
+  the item is recorded as failed and the build goes down the existing fail
+  path.
+
+What counts as a fail is a fact handed in by the caller (the check the piece
+was given, and that check's own reason). This module never looks at code, a
+name, a file or a product.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any, Dict, Iterable, List, Mapping, Sequence, Tuple
+
+from app.factory.build.ledger import BuildLedger, EventKind
+
+STATE_OPEN = "open"
+STATE_FAILED_ONCE = "failed_once"
+STATE_TAKEN_OVER = "taken_over"
+STATE_FAILED = "failed"
+
+#: Fails of one work item after which no agent is dispatched for it again.
+TAKE_OVER_AT = 2
+
+
+class TaskRefused(RuntimeError):
+    """A dispatch of a work item that has already failed twice."""
+
+    def __init__(self, take_over: "TakeOver") -> None:
+        self.take_over = take_over
+        super().__init__(
+            f"work item {take_over.work_item_id} failed {len(take_over.fails)} "
+            f"times with an agent; it is the Writer's now, not dispatched again"
+        )
+
+
+@dataclass(frozen=True)
+class Fail:
+    fail_no: int
+    check: str
+    reason: str
+    ledger_seq: int
+
+    def to_json(self) -> Dict[str, Any]:
+        return {
+            "fail_no": self.fail_no,
+            "check": self.check,
+            "reason": self.reason,
+            "ledger_seq": self.ledger_seq,
+        }
+
+
+@dataclass(frozen=True)
+class TakeOver:
+    """What the brief compiler renders as the owner's alert, one per item."""
+
+    work_item_id: str
+    agent_name: str
+    plan_version: str
+    fails: Tuple[Fail, ...] = field(default_factory=tuple)
+
+    def to_json(self) -> Dict[str, Any]:
+        return {
+            "work_item_id": self.work_item_id,
+            "agent_name": self.agent_name,
+            "plan_version": self.plan_version,
+            "fails": [f.to_json() for f in self.fails],
+        }
+
+
+def _required(name: str, value: Any) -> str:
+    text = str(value if value is not None else "").strip()
+    if not text:
+        raise ValueError(f"{name} is required to record a work item's fail")
+    return text
+
+
+def _fail_events(
+    ledger: BuildLedger, build_id: str, plan_version: str, work_item_id: str
+) -> List[Any]:
+    out = []
+    for event in ledger.events():
+        if event.kind is not EventKind.TASK_FAILED:
+            continue
+        p = event.payload
+        if (
+            p.get("build_id") == build_id
+            and p.get("plan_version") == plan_version
+            and p.get("work_item_id") == work_item_id
+        ):
+            out.append(event)
+    return out
+
+
+def fail_count(
+    ledger: BuildLedger, *, build_id: str, plan_version: str, work_item_id: str
+) -> int:
+    return len(_fail_events(ledger, build_id, plan_version, work_item_id))
+
+
+def state_of(
+    ledger: BuildLedger, *, build_id: str, plan_version: str, work_item_id: str
+) -> str:
+    count = fail_count(
+        ledger, build_id=build_id, plan_version=plan_version, work_item_id=work_item_id
+    )
+    if count <= 0:
+        return STATE_OPEN
+    if count < TAKE_OVER_AT:
+        return STATE_FAILED_ONCE
+    if count == TAKE_OVER_AT:
+        return STATE_TAKEN_OVER
+    return STATE_FAILED
+
+
+def take_over_of(
+    ledger: BuildLedger, *, build_id: str, plan_version: str, work_item_id: str
+) -> TakeOver | None:
+    """The take-over fact of one item, or None while an agent may still try."""
+    events = _fail_events(ledger, build_id, plan_version, work_item_id)
+    if len(events) < TAKE_OVER_AT:
+        return None
+    agent_fails = events[:TAKE_OVER_AT]
+    return TakeOver(
+        work_item_id=work_item_id,
+        agent_name=str(agent_fails[-1].payload.get("agent_name") or ""),
+        plan_version=plan_version,
+        fails=tuple(
+            Fail(
+                fail_no=int(e.payload.get("fail_no") or i + 1),
+                check=str(e.payload.get("check") or ""),
+                reason=str(e.payload.get("reason") or ""),
+                ledger_seq=e.seq,
+            )
+            for i, e in enumerate(agent_fails)
+        ),
+    )
+
+
+def record_fail(
+    ledger: BuildLedger,
+    *,
+    build_id: str,
+    plan_version: str,
+    work_item_id: str,
+    agent_name: str,
+    round_no: int,
+    check: str,
+    reason: str,
+) -> str:
+    """Record one fail of a work item and return the item's new state.
+
+    The same ``(item, round, check)`` recorded twice counts once, so a
+    replayed verdict does not move the count. The second fail also records
+    ``TASK_TAKEN_OVER`` carrying the two fails.
+    """
+    build_id = _required("build_id", build_id)
+    plan_version = _required("plan_version", plan_version)
+    work_item_id = _required("work_item_id", work_item_id)
+    agent_name = _required("agent_name", agent_name)
+    check = _required("check", check)
+    if isinstance(round_no, bool) or not isinstance(round_no, int) or round_no < 1:
+        raise ValueError(f"round_no must be a positive whole number, got {round_no!r}")
+    reason = str(reason or "").strip()
+
+    events = _fail_events(ledger, build_id, plan_version, work_item_id)
+    for e in events:
+        if e.payload.get("round") == round_no and e.payload.get("check") == check:
+            return state_of(
+                ledger,
+                build_id=build_id,
+                plan_version=plan_version,
+                work_item_id=work_item_id,
+            )
+    fail_no = len(events) + 1
+    by = "agent" if fail_no <= TAKE_OVER_AT else "writer"
+    ledger.append(
+        EventKind.TASK_FAILED,
+        detail=f"work item {work_item_id} failed check {check} (fail {fail_no}, {by})",
+        payload={
+            "build_id": build_id,
+            "plan_version": plan_version,
+            "work_item_id": work_item_id,
+            "agent_name": agent_name,
+            "round": round_no,
+            "check": check,
+            "reason": reason,
+            "fail_no": fail_no,
+            "by": by,
+        },
+    )
+    if fail_no == TAKE_OVER_AT:
+        take_over = take_over_of(
+            ledger,
+            build_id=build_id,
+            plan_version=plan_version,
+            work_item_id=work_item_id,
+        )
+        assert take_over is not None
+        ledger.append(
+            EventKind.TASK_TAKEN_OVER,
+            detail=f"work item {work_item_id} taken over by the Writer after two fails",
+            payload={"build_id": build_id, **take_over.to_json()},
+        )
+    return state_of(
+        ledger, build_id=build_id, plan_version=plan_version, work_item_id=work_item_id
+    )
+
+
+def assert_dispatchable(
+    ledger: BuildLedger, *, build_id: str, plan_version: str, work_item_id: str
+) -> None:
+    """Raise :class:`TaskRefused` for an item that already failed twice."""
+    take_over = take_over_of(
+        ledger, build_id=build_id, plan_version=plan_version, work_item_id=work_item_id
+    )
+    if take_over is not None:
+        raise TaskRefused(take_over)
+
+
+def split_dispatchable(
+    ledger: BuildLedger,
+    *,
+    build_id: str,
+    plan_version: str,
+    work_item_ids: Sequence[str],
+) -> Tuple[List[str], List[TakeOver]]:
+    """Split ids into those an agent may take and the Writer's take-overs."""
+    dispatchable: List[str] = []
+    take_overs: List[TakeOver] = []
+    seen: set = set()
+    for wid in work_item_ids:
+        if wid in seen:
+            continue
+        seen.add(wid)
+        take_over = take_over_of(
+            ledger, build_id=build_id, plan_version=plan_version, work_item_id=wid
+        )
+        if take_over is None:
+            dispatchable.append(wid)
+        else:
+            take_overs.append(take_over)
+    return dispatchable, take_overs
+
+
+def take_overs_json(take_overs: Iterable[TakeOver]) -> List[Mapping[str, Any]]:
+    return [t.to_json() for t in take_overs]
