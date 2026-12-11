@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Mapping, Optional, Sequence
 
+from app.factory.build.brief_compiler import TAKE_OVER_ALERT
 from app.factory.build.formula_resolution import render_resolution_section
 from app.factory.build.money_contract import money_prompt_section
 from app.factory.build.acceptance_floor import (
@@ -196,9 +197,9 @@ RULE 2 -- TWO FAILS AND YOU STEP IN. You have agents. If you delegate a
 task and it fails, you may give that agent ONE piece of feedback. If the
 same task fails a second time, you stop delegating it and write the code
 yourself. There is no third round and no looping. When you see
-[SYSTEM ALERT: Sub-agent <name> has failed twice. Take over and write this
-code yourself. Do not delegate again.] in your instructions, that task is
-yours: write it yourself and do not delegate it again.
+{take_over_alert}
+in your instructions, that task is yours: write it yourself and do not
+delegate it again.
 
 You do not have access to the test cases. Build the feature as described.
 
@@ -764,6 +765,9 @@ def render_writer_prompt(
         vertical=vertical,
         summary=summary,
         brief=(brief or "").strip(),
+        # The owner's alert line, from the one place the brief compiler
+        # renders it from, with the agent's name shown as <name>.
+        take_over_alert=TAKE_OVER_ALERT.format(agent_name="<name>"),
         rework_findings=_rework_findings_section(findings),
         run_memory=str(run_memory or ""),
         ui_checks=str(ui_checks or ""),

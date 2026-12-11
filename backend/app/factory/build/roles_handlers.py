@@ -64,6 +64,12 @@ from app.factory.build.workflow_accept import (
     handler_satisfies_event_bus_contract,
     needs_grounded_event_bus_handler,
 )
+from app.factory.build.task_fails import (
+    AGENT_DISPATCHED_KEY,
+    REFUSED_DISPATCH_KEY,
+    AgentReturnedNothing,
+    TakeOverUnwritten,
+)
 from app.factory.build.writer_fanout import (
     FanOut,
     coder_fanout,
@@ -3367,6 +3373,29 @@ def _note_model_call(ctx: RoleContext, what: str, **payload: Any) -> None:
     )
 
 
+def brief_session_label(dispatch: Any) -> str:
+    """The coder session a compiled brief was handed to, as the dispatch
+    note names it: ``coder CLI (<model>)`` or ``coder LLM (<model>)``."""
+    return f"coder {'CLI' if dispatch.via == 'cli' else 'LLM'} ({dispatch.model})"
+
+
+def _record_brief_handed(ctx: RoleContext, brief: Any, dispatch: Any) -> None:
+    """Every work item of a dispatched brief is handed to that one session
+    (task_fails, 3a.3): recorded at the dispatch, under the session's label,
+    so a gate round's typed finding on the item counts against it."""
+    handed = ctx.state.setdefault(AGENT_DISPATCHED_KEY, {})
+    label = brief_session_label(dispatch)
+    for cid in getattr(brief, "capabilities", None) or ():
+        if str(cid).strip():
+            handed[str(cid)] = label
+
+
+#: The agent a per-capability handler call is dispatched to, named in the
+#: two-fails count when that call returns nothing (no model answered, so the
+#: ``coder LLM (<model>)`` label of a returned body is not available).
+PER_CAPABILITY_AGENT = "coder LLM"
+
+
 def _coder_body(
     ctx: RoleContext,
     cap: Any,
@@ -4853,6 +4882,11 @@ def run_writer(
     from app.factory.build.store_acceptance import stamp_acceptance_harness
 
     stamp_acceptance_harness(ctx.workspace, blueprint=ctx.blueprint)
+    # Who was handed which work item THIS pass (task_fails, 3a.3): reset
+    # before any path runs, so a pass that dispatches nothing never inherits
+    # the previous pass's items and the runner counts a gate round against
+    # what this pass handed out only.
+    ctx.state[AGENT_DISPATCHED_KEY] = {}
     if writer_uses_codewhale(env):
         return _run_writer_via_codewhale_worker(ctx)
     writer_roster = _writer_block_roster(ctx.state)
@@ -4959,6 +4993,7 @@ def run_writer(
                 lint_or_raise(phase_brief)
                 write_brief_artifacts(ctx, phase_brief)
                 dispatch = dispatch_compiled_brief(ctx, phase_brief)
+                _record_brief_handed(ctx, phase_brief, dispatch)
                 record_unauthored_cli_work(ctx.state, phase_work, dispatch)
                 miss = phase_authorship_miss(
                     compiled_brief, dispatch, ctx.workspace, phase_work
@@ -5004,7 +5039,7 @@ def run_writer(
             ctx.note(
                 f"brief dispatch via {dispatch.via}: {dispatch.detail}",
                 stage="dispatch",
-                source=f"coder {'CLI' if dispatch.via == 'cli' else 'LLM'} ({dispatch.model})"
+                source=brief_session_label(dispatch)
                 if dispatch.ok
                 else "brief dispatch",
                 done=1 if dispatch.ok else 0,
@@ -5184,10 +5219,14 @@ def run_writer(
     # regenerated, and the brief path already answered for all of them in one
     # dispatch.
     _persist_root = persist_workspace_root(ctx.workspace)
+    # An item that failed twice with an agent is never dispatched a third
+    # time (task_fails, 3a.3); the runner names those items before the pass.
+    refused = {str(i) for i in (ctx.state.get(REFUSED_DISPATCH_KEY) or ())}
     body_ids = [
         cap.capability_id
         for cap in ctx.plan.capabilities
-        if not use_brief_dispatch
+        if cap.capability_id not in refused
+        and not use_brief_dispatch
         and not (
             cap.capability_id not in failing
             and (_persist_root / persist_handler_rel(cap.capability_id)).is_file()
@@ -5219,6 +5258,13 @@ def run_writer(
             workers=fanout,
         )
 
+    # Who was handed what this pass (task_fails, 3a.3): the items of a brief
+    # handed to the coder session (recorded at its dispatch above), or, on
+    # the per-capability path, an item whose coder call was made (returning
+    # its body, or returning nothing, which fails the item below). A kept or
+    # ratcheted item is nobody's; the key is reset at the start of every pass
+    # (run_writer) and the runner counts a gate round against these only.
+    agent_dispatched: Dict[str, str] = ctx.state[AGENT_DISPATCHED_KEY]
     action_names: List[str] = []
     landed = {
         str(item)
@@ -5310,9 +5356,34 @@ def run_writer(
                 continue
         elif use_brief_dispatch:
             authored = None
+        elif cid in refused:
+            # Taken over after two agent fails. On this path the Writer has no
+            # session of its own, so the item is not templated: it fails here
+            # and the build goes down the existing fail path (3a.3).
+            raise TakeOverUnwritten(
+                cid,
+                f"work item {cid} failed twice with its agent; a third dispatch"
+                " is refused and no Writer session is available to take it over",
+            )
         else:
             body_shots.replay(ctx, cid)
             authored = body_shots.values.get(cid)
+            # _coder_body records a failure under the item's own id only once
+            # its call was made; None without one means no call (coder off,
+            # budget spent), which still ships the template below.
+            returned_nothing = (body_shots.failures.get(cid) or {}).get(cid)
+            if authored:
+                agent_dispatched[cid] = authored[1]
+            elif returned_nothing is not None:
+                # Dispatched and came back with nothing: a fail of the item,
+                # never a template standing in for the agent's work.
+                agent_dispatched[cid] = PER_CAPABILITY_AGENT
+                raise AgentReturnedNothing(
+                    cid,
+                    PER_CAPABILITY_AGENT,
+                    f"work item {cid}: the agent dispatched to write it returned"
+                    f" nothing ({returned_nothing}); it is not templated",
+                )
         written_ids = set(
             getattr(dispatch, "factory_llm_written_ids", None) or ()
             if dispatch is not None
@@ -5770,6 +5841,7 @@ def run_writer(
                 later_text if later_text.endswith("\n") else later_text + "\n",
             )
             later = dispatch_compiled_brief(ctx, later_brief)
+            _record_brief_handed(ctx, later_brief, later)
             record_unauthored_cli_work(ctx.state, later_work, later)
             miss = phase_authorship_miss(
                 compiled_brief,

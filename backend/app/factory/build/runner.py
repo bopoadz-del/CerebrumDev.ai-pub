@@ -107,6 +107,7 @@ TEST_DEFECT_REGENERATION_BUDGET = 2
 #: The four things the runner can do with a failed phase verdict. One rule
 #: (``RoleRunner.decide``) picks one, from data, and records it.
 from app.factory.build import findings as _findings  # noqa: E402
+from app.factory.build import task_fails  # noqa: E402
 from app.factory.build.factory_owned import WRITER_AUTHORED as WRITER_AUTHORED_FACTORY_FILE  # noqa: E402
 from app.factory.build.rule_decision import (  # noqa: E402
     ADVISORY as DECISION_ADVISORY,
@@ -2146,6 +2147,8 @@ class RoleRunner:
         self._deadline_box["at"] = deadline
         self._deadline_box["clock"] = self.clock
         self._deadline_box["inspect"] = self._maybe_stage_inspect
+        if role is BuildRole.WRITER:
+            self._publish_take_overs()
         ctx = RoleContext(
             role=role,
             workspace=ws,
@@ -2673,6 +2676,22 @@ class RoleRunner:
         if foreman.used:
             raw = set(verdict.findings)
             work = tuple(foreman.work) + tuple(i for i in work if i not in raw)
+        # The two-fails referee (task_fails, 3a.3): this round's typed
+        # findings are fails of the items handed out in the last WRITER pass.
+        # An item that fails again after its take-over is recorded failed, and
+        # the build ends on the existing fail path: no further rework for it.
+        states = self._record_agent_fails(parts, round_no=build_rounds + 1)
+        failed = sorted(w for w, st in states.items() if st == task_fails.STATE_FAILED)
+        if failed:
+            return self._stop(
+                Outcome.FAILED_GATE,
+                f"{task_fails.TAKEN_OVER_ITEM_FAILED}: work item(s) "
+                + ", ".join(failed)
+                + " failed again after the Writer took them over; no further"
+                f" rework: {verdict.detail}",
+                verdict,
+                role,
+            )
         rec = self._decision_record(
             DECISION_REWORK,
             role=role,
@@ -2717,6 +2736,88 @@ class RoleRunner:
             payload=payload,
         )
         return GateDecision(DECISION_REWORK, work_list=work, record=rec)
+
+    def _publish_take_overs(self) -> None:
+        """Before a WRITER pass: the items that failed twice with an agent.
+
+        A fact from the ledger, not a choice: ``split_dispatchable`` names the
+        items whose third dispatch is refused, and their ``TakeOver`` records
+        go into state for the brief compiler's alert (3a.3)."""
+        ids = [str(c.capability_id) for c in getattr(self.plan, "capabilities", ())]
+        if not ids:
+            return
+        _, take_overs = task_fails.split_dispatchable(
+            self.ledger,
+            build_id=self.build_id,
+            plan_version=task_fails.plan_version_of(self.plan),
+            work_item_ids=ids,
+        )
+        self.state[task_fails.REFUSED_DISPATCH_KEY] = [t.work_item_id for t in take_overs]
+        self.state[task_fails.TAKE_OVERS_KEY] = task_fails.take_overs_json(take_overs)
+
+    def _record_take_over_failed(self, exc: "task_fails.TakeOverUnwritten") -> None:
+        """3a.3: a taken-over item the Writer's pass did not write is recorded
+        as failed (a typed ``TASK_FAILED`` by the Writer, state ``failed``)
+        before the phase aborts; it is never left silent and never templated."""
+        overs = {
+            str(t.get("work_item_id")): t
+            for t in (self.state.get(task_fails.TAKE_OVERS_KEY) or ())
+        }
+        over = overs.get(exc.work_item_id)
+        if over is None:
+            raise RuntimeError(
+                f"work item {exc.work_item_id} aborted as a take-over but no"
+                " take-over was published for it"
+            )
+        task_fails.record_fail(
+            self.ledger,
+            build_id=self.build_id,
+            plan_version=str(over["plan_version"]),
+            work_item_id=exc.work_item_id,
+            agent_name=str(over["agent_name"]),
+            round_no=self._rework_rounds_this_build() + 1,
+            check=task_fails.TAKE_OVER_UNWRITTEN,
+            reason=exc.detail,
+        )
+
+    def _record_agent_returned_nothing(
+        self, exc: "task_fails.AgentReturnedNothing"
+    ) -> None:
+        """An agent dispatched for one work item returned nothing: one fail of
+        that item (task_fails), recorded before the phase aborts, so the count
+        sees it the same way it sees a gate round's finding."""
+        task_fails.record_fail(
+            self.ledger,
+            build_id=self.build_id,
+            plan_version=task_fails.plan_version_of(self.plan),
+            work_item_id=exc.work_item_id,
+            agent_name=exc.agent_name,
+            round_no=self._rework_rounds_this_build() + 1,
+            check=task_fails.AGENT_RETURNED_NOTHING,
+            reason=exc.detail,
+        )
+
+    def _record_agent_fails(
+        self, parts: Sequence[Any], *, round_no: int
+    ) -> Dict[str, str]:
+        """The two-fails referee's count (task_fails): this round's typed
+        findings are fails of the items an agent wrote in the last WRITER pass.
+
+        Only a fact is recorded: which item a typed finding names, which check
+        it failed, in which round. What to do about a second fail is the
+        Writer's; the count is never asked of the LLM. Returns
+        ``{work_item_id: state}`` for each item failed this round."""
+        dispatched = self.state.get(task_fails.AGENT_DISPATCHED_KEY) or {}
+        if not dispatched:
+            return {}
+        return task_fails.record_round_fails(
+            self.ledger,
+            build_id=self.build_id,
+            plan_version=task_fails.plan_version_of(self.plan),
+            round_no=round_no,
+            findings=[f for p in parts for f in (getattr(p, "findings", None) or ())],
+            dispatched=dispatched,
+        )
 
     def _reprompt_factory_files(
         self, role: BuildRole, verdict: Any, reprompts: int, handed: Sequence[str] = ()
@@ -4110,6 +4211,10 @@ class RoleRunner:
                         # Re-run the WRITER on the kept checkout (index and
                         # work list unchanged): the next pass resumes it.
                         continue
+                    if isinstance(exc, task_fails.TakeOverUnwritten):
+                        self._record_take_over_failed(exc)
+                    if isinstance(exc, task_fails.AgentReturnedNothing):
+                        self._record_agent_returned_nothing(exc)
                     reason = getattr(exc, "reason", "") or ""
                     location = getattr(exc, "location", "") or role.value
                     self.ledger.append(

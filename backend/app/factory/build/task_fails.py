@@ -28,10 +28,12 @@ name, a file or a product.
 
 from __future__ import annotations
 
+import hashlib
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, List, Mapping, Sequence, Tuple
 
 from app.factory.build.ledger import BuildLedger, EventKind
+from app.factory.build.roles_models import RoleError
 
 STATE_OPEN = "open"
 STATE_FAILED_ONCE = "failed_once"
@@ -51,6 +53,44 @@ class TaskRefused(RuntimeError):
             f"work item {take_over.work_item_id} failed {len(take_over.fails)} "
             f"times with an agent; it is the Writer's now, not dispatched again"
         )
+
+
+#: The stop reason when a taken-over item fails again (state ``failed``): the
+#: build ends on the existing fail path; no further rework is issued for it.
+TAKEN_OVER_ITEM_FAILED = "taken_over_item_failed"
+
+#: The check a taken-over item fails when the Writer's pass ends without it
+#: written (3a.3: the item is recorded as failed, not left silent).
+TAKE_OVER_UNWRITTEN = "take_over_unwritten"
+
+
+class TakeOverUnwritten(RoleError):
+    """The Writer's pass ended with a taken-over item not written.
+
+    The role raises it; the runner records the item's failed row
+    (``TAKE_OVER_UNWRITTEN``) and the build goes down the existing fail path."""
+
+    def __init__(self, work_item_id: str, detail: str) -> None:
+        super().__init__(detail, reason=TAKE_OVER_UNWRITTEN, location=work_item_id)
+        self.work_item_id = work_item_id
+
+
+#: The check a work item fails when the agent call made for it came back with
+#: nothing: the dispatch happened, no body was returned.
+AGENT_RETURNED_NOTHING = "agent_returned_nothing"
+
+
+class AgentReturnedNothing(RoleError):
+    """An agent dispatched for one work item returned nothing for it.
+
+    The role raises it instead of templating the item; the runner records the
+    item's fail (``AGENT_RETURNED_NOTHING``) and the build goes down the
+    existing fail path."""
+
+    def __init__(self, work_item_id: str, agent_name: str, detail: str) -> None:
+        super().__init__(detail, reason=AGENT_RETURNED_NOTHING, location=work_item_id)
+        self.work_item_id = work_item_id
+        self.agent_name = agent_name
 
 
 @dataclass(frozen=True)
@@ -169,9 +209,12 @@ def record_fail(
 ) -> str:
     """Record one fail of a work item and return the item's new state.
 
-    The same ``(item, round, check)`` recorded twice counts once, so a
-    replayed verdict does not move the count. The second fail also records
-    ``TASK_TAKEN_OVER`` carrying the two fails.
+    One gate round is one fail of an item: a second record of the same
+    ``(item, round)`` counts once whatever checks it names, so a replayed
+    round, whole or with only some of its checks, never moves the count. The
+    Writer's own ``TAKE_OVER_UNWRITTEN`` fail is its own fact beside the
+    round's gate fail. The second fail also records ``TASK_TAKEN_OVER``
+    carrying the two fails.
     """
     build_id = _required("build_id", build_id)
     plan_version = _required("plan_version", plan_version)
@@ -183,8 +226,11 @@ def record_fail(
     reason = str(reason or "").strip()
 
     events = _fail_events(ledger, build_id, plan_version, work_item_id)
+    unwritten = check == TAKE_OVER_UNWRITTEN
     for e in events:
-        if e.payload.get("round") == round_no and e.payload.get("check") == check:
+        if e.payload.get("round") == round_no and (
+            (e.payload.get("check") == TAKE_OVER_UNWRITTEN) == unwritten
+        ):
             return state_of(
                 ledger,
                 build_id=build_id,
@@ -215,7 +261,11 @@ def record_fail(
             plan_version=plan_version,
             work_item_id=work_item_id,
         )
-        assert take_over is not None
+        if take_over is None:
+            raise RuntimeError(
+                f"work item {work_item_id} reached fail {fail_no} but its"
+                " take-over could not be read back from the ledger"
+            )
         ledger.append(
             EventKind.TASK_TAKEN_OVER,
             detail=f"work item {work_item_id} taken over by the Writer after two fails",
@@ -266,6 +316,27 @@ def take_overs_json(take_overs: Iterable[TakeOver]) -> List[Mapping[str, Any]]:
     return [t.to_json() for t in take_overs]
 
 
+def take_overs_from_json(rows: Iterable[Mapping[str, Any]]) -> List[TakeOver]:
+    """The ``TakeOver`` facts back from the JSON ``take_overs_json`` wrote."""
+    return [
+        TakeOver(
+            work_item_id=str(row["work_item_id"]),
+            agent_name=str(row["agent_name"]),
+            plan_version=str(row["plan_version"]),
+            fails=tuple(
+                Fail(
+                    fail_no=int(f["fail_no"]),
+                    check=str(f["check"]),
+                    reason=str(f["reason"]),
+                    ledger_seq=int(f["ledger_seq"]),
+                )
+                for f in (row.get("fails") or ())
+            ),
+        )
+        for row in rows
+    ]
+
+
 def record_round_fails(
     ledger: BuildLedger,
     *,
@@ -313,3 +384,29 @@ def record_round_fails(
             reason="; ".join(reasons[wid]),
         )
     return states
+
+
+#: ``ctx.state`` key the WRITER role fills each pass: ``{work_item_id: label}``
+#: for exactly the items an agent (a per-capability coder call) wrote.
+AGENT_DISPATCHED_KEY = "agent_dispatched"
+
+#: ``ctx.state`` keys the runner fills before each WRITER pass: the items no
+#: agent may be dispatched again (the third dispatch is refused) and their
+#: ``TakeOver`` facts as JSON, which the brief compiler renders as the alert.
+REFUSED_DISPATCH_KEY = "refused_dispatch"
+TAKE_OVERS_KEY = "take_overs"
+
+
+def plan_version_of(plan: Any) -> str:
+    """The content hash of the capability plan the Writer is given (Q15).
+
+    Each capability id with its sorted block ids, sorted, sha256, first 12 hex.
+    The same plan in any order is the same version; another capability or
+    another block is another version, so the count starts again."""
+    rows = sorted(
+        str(cap.capability_id) + "\x00" + ",".join(sorted(str(b) for b in (cap.block_ids or ())))
+        for cap in getattr(plan, "capabilities", ())
+    )
+    if not rows:
+        raise ValueError("a plan with no capabilities has no version")
+    return hashlib.sha256("\n".join(rows).encode("utf-8")).hexdigest()[:12]
