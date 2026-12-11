@@ -77,14 +77,28 @@ class DraftRefused(OrderError):
         super().__init__(f"after {attempts} replies the draft still fails: {reason}")
 
 
-def user_lines(chat_brief: Dict[str, Any]) -> List[str]:
-    """The user's own lines from the chat brief (contract 0), in chat order.
+class ChatBriefMalformed(ValueError):
+    """The chat brief does not carry the user's turns (contract 0, ``user_turns``)."""
 
-    Each answer's ``text`` is the user's turn as the chat stored it; it is
-    taken verbatim. Blank answers carry no words and are not numbered.
+
+class ArchitectProviderFailure(RuntimeError):
+    """The provider's reply was not a JSON object: the provider failed, not the
+    draft. Surfaced to the caller as it is; no retry loop of the Architect's own
+    (ruling 6.9 Q5)."""
+
+
+def user_lines(chat_brief: Dict[str, Any]) -> List[str]:
+    """The user's own lines (ruling 6.9 Q1): every user turn after the level was
+    saved, from ``chat_brief.user_turns`` (contract 0), verbatim, in turn order.
+
+    Answers to the level's questions are among those turns; a turn that answers
+    no question counts the same. Blank turns carry no words and are not numbered.
     """
-    answers = sorted(chat_brief.get("answers") or [], key=lambda a: int(a["turn_index"]))
-    return [str(a["text"]) for a in answers if str(a.get("text") or "").strip()]
+    turns = chat_brief.get("user_turns")
+    if not isinstance(turns, list):
+        raise ChatBriefMalformed("the chat brief carries no user_turns list; nothing was drafted")
+    ordered = sorted(turns, key=lambda t: int(t["turn_index"]))
+    return [str(t["text"]) for t in ordered if str(t.get("text") or "").strip()]
 
 
 def draft_messages(

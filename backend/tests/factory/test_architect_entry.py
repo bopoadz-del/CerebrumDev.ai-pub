@@ -17,6 +17,7 @@ def _brief(lines):
     return {
         "level": "x",
         "answers": [{"question_id": f"q{i}", "turn_index": i, "text": t} for i, t in enumerate(lines)],
+        "user_turns": [{"turn_index": i, "text": t} for i, t in enumerate(lines)],
         "features": [],
         "out_of_scope": [],
         "text": " ".join(lines),
@@ -83,6 +84,43 @@ def test_entry_without_an_llm_drafts_and_stores_nothing(monkeypatch, tmp_path, l
     with pytest.raises(architect_draft.ArchitectUnavailable):
         product_architect.draft_architect_order(_brief(["x"]), level_id, root=tmp_path, use_llm=False)
     assert not (tmp_path / ORDER_RELPATH).exists()
+
+
+@pytest.mark.parametrize(
+    "reply_text",
+    ["User Safety: safe", "", '{"level": "pilot", "capabilities": [', "{}"],
+    ids=["prose", "empty", "unbalanced", "empty_object"],
+)
+def test_a_reply_that_is_not_json_is_a_typed_provider_failure(monkeypatch, tmp_path, reply_text):
+    # Ruling 6.9 Q5: the reply goes through the real parser; no retry loop of the Architect's own.
+    _store(monkeypatch, ["blk_a"])
+    calls = []
+
+    def _provider(messages):
+        calls.append(messages)
+        return product_architect._extract_json(reply_text)
+
+    monkeypatch.setattr(product_architect, "_llm_json_call", _provider)
+    with pytest.raises(architect_draft.ArchitectProviderFailure):
+        product_architect.draft_architect_order(_brief(["x"]), "pilot", root=tmp_path, use_llm=True)
+    assert len(calls) == 1
+    assert not (tmp_path / ORDER_RELPATH).exists()
+
+
+@pytest.mark.parametrize("kind", ["not_configured", "payment_refused"])
+def test_a_provider_refusal_stays_the_ladders_own_type(monkeypatch, tmp_path, kind):
+    from app.core.model_ladder import ModelUnavailable
+
+    _store(monkeypatch, ["blk_a"])
+
+    def _refused(messages):
+        raise ModelUnavailable(kind, f"refused: {kind}")
+
+    monkeypatch.setattr(product_architect, "_llm_json_call", _refused)
+    with pytest.raises(ModelUnavailable) as got:
+        product_architect.draft_architect_order(_brief(["x"]), "pilot", root=tmp_path, use_llm=True)
+    assert got.value.kind == kind
+    assert not isinstance(got.value, architect_draft.ArchitectProviderFailure)
 
 
 def _order(level_id, usages):

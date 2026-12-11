@@ -698,6 +698,18 @@ def store_block_lines() -> List[str]:
     return [index_line(catalogue_entry(b, manifests.get(b))) for b in sorted(dual_registered_ids())]
 
 
+def _architect_json_call(messages: List[Dict[str, str]]) -> Dict[str, Any]:
+    """The Architect's provider call. A reply that is not a JSON object (no
+    object, unbalanced, undecodable, empty) is a typed provider failure
+    (ruling 6.9 Q5); the provider ladder's own refusals stay as they are."""
+    from app.factory.architect_draft import ArchitectProviderFailure
+
+    try:
+        return _llm_json_call(messages)
+    except (ValueError, LlmSoftMiss) as err:
+        raise ArchitectProviderFailure(f"the Architect's provider sent no JSON object: {err}") from err
+
+
 def draft_architect_order(
     chat_brief: Dict[str, Any],
     level_id: str,
@@ -717,7 +729,7 @@ def draft_architect_order(
         chat_brief,
         level_id,
         store_block_lines(),
-        (lambda messages: _llm_json_call(messages)) if use_llm else None,
+        _architect_json_call if use_llm else None,
     )
     if root is not None:
         write_order(root, order)

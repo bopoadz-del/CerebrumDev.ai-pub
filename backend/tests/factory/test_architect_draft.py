@@ -14,6 +14,7 @@ def _brief(lines):
     return {
         "level": "x",
         "answers": [{"question_id": f"q{i}", "turn_index": 2 * i + 1, "text": t} for i, t in enumerate(lines)],
+        "user_turns": [{"turn_index": 2 * i + 1, "text": t} for i, t in enumerate(lines)],
         "features": [],
         "out_of_scope": [],
         "text": " / ".join(lines),
@@ -63,11 +64,38 @@ def test_prompt_carries_the_levels_specs_limit_and_outside_list(level_id):
 @pytest.mark.parametrize("lines", BRIEFS)
 def test_user_lines_are_numbered_in_turn_order(lines):
     brief = _brief(lines)
-    brief["answers"].reverse()
+    brief["user_turns"].reverse()
     user = architect_draft.draft_messages(brief, "pilot", [])[1]["content"]
     for n, line in enumerate(lines, 1):
         assert f"{n}. {line}" in user
     assert architect_draft.user_lines(brief) == lines
+
+
+@pytest.mark.parametrize(
+    "follow_up, at",
+    [("and every job needs a photo", 4), ("call it Yard Book", 100)],
+)
+def test_a_user_turn_that_answers_no_question_is_numbered(follow_up, at):
+    # Ruling 6.9 Q1: every user turn after the level counts, not the answers alone.
+    brief = _brief(BRIEFS[1])  # turns 1 and 3 answer questions
+    brief["user_turns"].append({"turn_index": at, "text": follow_up})
+    brief["user_turns"].append({"turn_index": at + 1, "text": "   "})
+    assert architect_draft.user_lines(brief) == BRIEFS[1] + [follow_up]
+    user = architect_draft.draft_messages(brief, "pilot", [])[1]["content"]
+    assert f"3. {follow_up}" in user
+
+
+@pytest.mark.parametrize("turns", [None, "not a list"])
+def test_a_brief_without_user_turns_is_refused_and_nothing_is_asked(turns):
+    brief = _brief(BRIEFS[0])
+    if turns is None:
+        del brief["user_turns"]
+    else:
+        brief["user_turns"] = turns
+    llm = _Llm([_draft("pilot", 1)])
+    with pytest.raises(architect_draft.ChatBriefMalformed):
+        architect_draft.draft_order(brief, "pilot", [], llm)
+    assert llm.seen == []
 
 
 @pytest.mark.parametrize("level_id", ["prototype", "pilot"])
