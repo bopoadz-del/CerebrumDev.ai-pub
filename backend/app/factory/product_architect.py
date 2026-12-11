@@ -31,6 +31,7 @@ from app.core.llm_config import (
     _is_cursor_chat_host,
     _is_openrouter_base,
 )
+from app.factory.architect_order import ArchitectOrder, Usage, write_order
 from app.factory.blueprint import (
     FactoryScenario,
     ProductBlueprint,
@@ -681,6 +682,77 @@ def _draft_with_llm(
             model_version=str(get_factory_llm_config().get("model") or ""),
             brief_sha=brief_sha,
         ),
+    )
+
+
+# --- The locked flow's Architect entry (step 2) --------------------------------
+
+
+def store_block_lines() -> List[str]:
+    """Every registered Store block as the one index line the Architect reads
+    (what it is for, when to use it and when not, its inputs and outputs)."""
+    from app.factory.store_catalog import catalogue_entry, index_line
+    from app.factory.store_kits import block_manifests
+
+    manifests = block_manifests()
+    return [index_line(catalogue_entry(b, manifests.get(b))) for b in sorted(dual_registered_ids())]
+
+
+def draft_architect_order(
+    chat_brief: Dict[str, Any],
+    level_id: str,
+    *,
+    root: Optional[Path] = None,
+    use_llm: Optional[bool] = None,
+) -> ArchitectOrder:
+    """Draft the architect order (contract 2) from the chat brief (contract 0)
+    at the chosen level, and store it at ``<root>/docs/ARCHITECT_ORDER.json``
+    when *root* is given. No LLM configured: ``ArchitectUnavailable``, nothing
+    is drafted (there is no fallback draft)."""
+    from app.factory.architect_draft import draft_order
+
+    if use_llm is None:
+        use_llm = llm_drafting_enabled()
+    order = draft_order(
+        chat_brief,
+        level_id,
+        store_block_lines(),
+        (lambda messages: _llm_json_call(messages)) if use_llm else None,
+    )
+    if root is not None:
+        write_order(root, order)
+    return order
+
+
+def order_to_blueprint(order: ArchitectOrder, *, vertical: str) -> ProductBlueprint:
+    """INTERIM (ruling 6.2): the order as the blueprint today's build reads,
+    until the brief compiler reads the order directly. Blocks the Architect
+    marked ``none`` are not bound; ``whole`` and ``partial`` are. The order's
+    level is the blueprint's level; nothing is added that the order lacks."""
+    caps = []
+    for cap in order.capabilities:
+        picks = list(dict.fromkeys(b.block_id for b in cap.blocks if b.usage is not Usage.none))
+        caps.append(
+            {
+                "id": cap.id,
+                "description": cap.description,
+                "block_ids": picks,
+                "strategy_hint": "REUSE" if picks else "GENERATE",
+                "requirements": list(cap.requirements),
+            }
+        )
+    return ProductBlueprint.model_validate(
+        {
+            "schema_version": "product_blueprint.v1",
+            "product_id": _slug(order.product_name),
+            "product_name": order.product_name,
+            "vertical": vertical,
+            "summary": order.summary,
+            "factory_scenario": FactoryScenario.CREATE_PRODUCT.value,
+            "capabilities": caps,
+            "build_level": order.level,
+            "drafting_mode": "architect_llm",
+        }
     )
 
 
