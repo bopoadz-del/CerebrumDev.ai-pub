@@ -366,63 +366,40 @@ def _catalog(monkeypatch, connectors=("notification",), mcp=(), not_cleared=("go
     return cat
 
 
-def test_an_attachable_connector_becomes_a_real_reuse_capability(monkeypatch):
+@pytest.mark.parametrize(
+    "leftover",
+    [
+        {"connectors": ["notification"]},
+        {"missing_connectors": ["An Outside Ledger", "A Booking System"]},
+        {"connectors": ["google_drive", "made_up_erp"], "missing_connectors": ["Other"]},
+    ],
+)
+def test_the_chat_binds_no_connector_and_promises_no_placeholder(monkeypatch, leftover):
+    """Connectors reach the build as blocks in the Architect's order, not
+    through the chat: connector fields in the model's answer change nothing
+    in the draft, and no placeholder is announced."""
     state = _real_draft_state(monkeypatch)
     _catalog(monkeypatch)
-    _script(monkeypatch, [{"action": "draft_platform", "brief": "b", "connectors": ["notification"]}])
+    _script(monkeypatch, [{"action": "draft_platform", "brief": "b", **leftover}])
 
-    result = _say(state, "a shop platform that emails me on low stock")
+    before = None
 
-    caps = state.product_design.blueprint["capabilities"]
-    bound = [c for c in caps if "notification" in (c.get("block_ids") or [])]
-    assert bound, "the chosen connector was not bound to the blueprint"
-    assert bound[0]["strategy_hint"] == "REUSE"
-    assert "Connectors from the store: notification." in result["summary"]
-    assert result["blueprint"] == state.product_design.blueprint
+    def snapshot(st, brief):
+        nonlocal before
+        out = real(st, brief)
+        before = [dict(c) for c in st.product_design.blueprint["capabilities"]]
+        return out
 
+    real = platform_chat_flow.draft_from_chat
+    monkeypatch.setattr(platform_chat_flow, "draft_from_chat", snapshot)
 
-def test_a_system_the_store_lacks_ships_as_a_marked_placeholder(monkeypatch):
-    state = _real_draft_state(monkeypatch)
-    _catalog(monkeypatch)
-    _script(
-        monkeypatch,
-        [{"action": "draft_platform", "brief": "b", "missing_connectors": ["Procore", "SAP S/4HANA"]}],
-    )
-
-    result = _say(state, "must sync with Procore and SAP")
-
-    assert state.product_design.blueprint["connectors"] == ["procore", "sap_s_4hana"]
-    assert "marked placeholders" in result["summary"]
-    assert "procore" in result["summary"]
-
-
-def test_the_models_connector_ids_are_not_trusted(monkeypatch):
-    """A part that is not attachable -- invented, or in the store but not
-    cleared -- must never be bound as if it were real."""
-    state = _real_draft_state(monkeypatch)
-    _catalog(monkeypatch)
-    _script(
-        monkeypatch,
-        [{"action": "draft_platform", "brief": "b", "connectors": ["google_drive", "made_up_erp"]}],
-    )
-
-    _say(state, "sync with google drive")
+    result = _say(state, "build it")
 
     bp = state.product_design.blueprint
-    bound = {b for c in bp["capabilities"] for b in (c.get("block_ids") or [])}
-    assert "google_drive" not in bound and "made_up_erp" not in bound
-    assert bp["connectors"] == ["google_drive", "made_up_erp"], "demoted to honest placeholders"
-
-
-def test_a_connector_the_architect_already_bound_is_not_duplicated(monkeypatch):
-    state = _real_draft_state(monkeypatch)
-    _catalog(monkeypatch)
-    _script(monkeypatch, [{"action": "draft_platform", "brief": "b", "connectors": ["notification"] * 2}])
-
-    _say(state, "x")
-
-    caps = state.product_design.blueprint["capabilities"]
-    assert sum(1 for c in caps if "notification" in (c.get("block_ids") or [])) == 1
+    assert bp["capabilities"] == before
+    assert not bp.get("connectors")
+    assert "placeholder" not in result["summary"]
+    assert "Connectors from the store" not in result["summary"]
 
 
 def test_the_models_words_survive_an_immediate_draft(monkeypatch):
@@ -492,7 +469,7 @@ def test_no_choice_means_the_no_kit_notice_whatever_the_message_names(monkeypatc
     assert platform_chat_llm.KIT_NOTICE in result["summary"]
 
 
-def test_the_system_prompt_teaches_kit_honesty_and_connector_choice():
+def test_the_system_prompt_teaches_kit_honesty_and_leaves_connectors_to_the_architect():
     prompt = " ".join(platform_chat_llm._SYSTEM.split())
     # The model no longer picks a kit: the user's vertical choice decides it.
     assert "kit_match" not in prompt
@@ -501,9 +478,11 @@ def test_the_system_prompt_teaches_kit_honesty_and_connector_choice():
     # The sentence itself is the factory's, so the model cannot skip it.
     for phrase in ("top-notch kit", "take longer", "cost more"):
         assert phrase in platform_chat_llm.KIT_NOTICE
-    assert "which outside systems they already use" in prompt
-    assert '"connectors"' in prompt and '"missing_connectors"' in prompt
-    assert "marked placeholder" in prompt
+    # Connectors are not the chat's to pick: no connector fields, no
+    # placeholder promise; the level's own questions ask about outside systems.
+    assert '"connectors"' not in prompt and '"missing_connectors"' not in prompt
+    assert "marked placeholder" not in prompt
+    assert "never promise it as a placeholder" in prompt
 
 
 def test_the_catalog_is_derived_from_manifests_not_names(tmp_path, monkeypatch):
@@ -693,3 +672,5 @@ def test_the_draft_carries_the_chat_brief_with_the_users_words(monkeypatch, leve
     assert brief["answers"] == [{"question_id": qid, "turn_index": answer_turn, "text": said[answer_turn]}]
     assert brief["features"] == ["records"] and brief["out_of_scope"] == ["billing"]
     assert brief["text"] == "restated"
+    # Stored on the session for the Architect's entry (contract 0).
+    assert state.product_design.chat_brief == brief

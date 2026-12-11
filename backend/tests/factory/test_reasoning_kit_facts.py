@@ -124,7 +124,8 @@ def test_the_model_is_told_never_to_invent_a_value_or_claim_one_is_held(store):
     facts = platform_chat_llm._reasoning_kit_facts(_state("fitout"))
     assert "NEVER invent a value" in facts
     assert "never tell the user a figure is in hand because the question was asked" in facts
-    assert "not a stub" in facts
+    assert "An unanswered question is not a blocker: the platform refuses" in facts
+    assert "stub" not in facts and "placeholder" not in facts
 
 
 def test_a_derived_question_is_labelled_derived(store):

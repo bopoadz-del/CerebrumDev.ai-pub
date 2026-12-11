@@ -158,13 +158,10 @@ all of it and never invent an id.
 the kit from that choice and tells the user itself whether a ready kit \
 exists. Do not pick a kit or a vertical for them, do not repeat the kit \
 notice, and never imply a kit exists when it does not.
-- Connectors and MCP: ask which outside systems they already use (accounting, \
-booking / PMS, ERP, drives, email, messaging) when the brief does not say. On \
-draft_platform, put the ids of attachable CONNECTORS / MCP parts the platform \
-needs in "connectors" — only ids from those two lists. Put every system the \
-user named that is NOT attachable (not in the store, or not cleared) in \
-"missing_connectors" by its plain name, and tell the user plainly that it \
-will ship as a marked placeholder until it is built — never as working.
+- Connectors and MCP: you do not pick parts. Outside systems are asked about \
+only when the chosen level's questions ask; the user's answer travels in the \
+brief, and the Architect suggests Store parts from it. A system the Store does \
+not have is built for real; never promise it as a placeholder.
 - On draft_platform, "answered" lists, for each of the level's questions \
 the user has answered, {"question_id": the question's id in INTAKE, \
 "turn_index": the number of the USER TURN that answers it}. Cite only; \
@@ -172,7 +169,7 @@ never retype the user's words: the Floor attaches them from the stored \
 turns. "features" lists the features the user named, "out_of_scope" what \
 they said is not wanted.
 
-Return ONLY JSON: {"action": "...", "brief": "", "refine": {"op": "", "value": ""}, "message": "", "connectors": [], "missing_connectors": [], "intake": {"vertical": "", "country": "", "currency": "", "build_level": ""}, "answered": [], "features": [], "out_of_scope": []}.
+Return ONLY JSON: {"action": "...", "brief": "", "refine": {"op": "", "value": ""}, "message": "", "intake": {"vertical": "", "country": "", "currency": "", "build_level": ""}, "answered": [], "features": [], "out_of_scope": []}.
 """
 
 
@@ -543,7 +540,7 @@ def _reasoning_kit_facts(state: Any) -> str:
                 f"change the DESIGN; the rest are operational and the platform "
                 f"collects them after the build at /v1/reasoning/interview. The first "
                 f"gating questions are: {listed}. An unanswered question is not a "
-                f"blocker and not a stub: the platform refuses anything needing it and "
+                f"blocker: the platform refuses anything needing it and "
                 f"names the question, so NEVER invent a value to fill one, and never "
                 f"tell the user a figure is in hand because the question was asked."
                 + register_note
@@ -642,8 +639,6 @@ def decide(state: Any, message: str) -> Dict[str, Any]:
         "brief": str(data.get("brief") or "").strip(),
         "refine": _refine_of(data.get("refine")),
         "message": str(data.get("message") or "").strip(),
-        "connectors": _str_list(data.get("connectors")),
-        "missing_connectors": _str_list(data.get("missing_connectors")),
         "intake": data.get("intake") if isinstance(data.get("intake"), dict) else {},
         "answered": _answered_of(data.get("answered")),
         "features": _str_list(data.get("features")),
@@ -819,8 +814,6 @@ def enforce_elicitation_cap(
         "brief": decision.get("brief") or "",
         "refine": {"op": "", "value": ""},
         "message": "",
-        "connectors": list(decision.get("connectors") or []),
-        "missing_connectors": list(decision.get("missing_connectors") or []),
         "intake": dict(decision.get("intake") or {}),
         "coerced": True,
     }
@@ -846,82 +839,6 @@ def _consolidated_brief(state: Any, message: str, model_brief: str) -> str:
         + "\n\nIn the user's own words:\n"
         + "\n".join(f"- {s}" for s in said)
     )
-
-
-def _attach_connectors(
-    state: Any, result: Dict[str, Any], chosen: List[str], missing: List[str]
-) -> None:
-    """Bind the connectors the conversation settled on to the drafted blueprint.
-
-    An attachable Store part becomes a REUSE capability, so CLONER really
-    clones it. A system the Store cannot supply goes to
-    ``blueprint.connectors``, which the generator emits as a marked
-    ``not_implemented`` placeholder -- present and honest, never working by
-    implication. The model's ids are not trusted: anything that is not an
-    attachable part in the catalog is treated as missing.
-    """
-    if not chosen and not missing:
-        return
-    from app.factory.blueprint import ProductBlueprint, connector_slug
-    from app.factory.store_catalog import offerable_connector_ids, store_catalog
-
-    pd = state.product_design
-    if not isinstance(pd.blueprint, dict):
-        return
-    try:
-        offerable = set(offerable_connector_ids(store_catalog()))
-    except Exception:  # noqa: BLE001
-        logger.warning("Floor chat: catalog unavailable; no connectors attached", exc_info=True)
-        return
-    attach = [c for c in dict.fromkeys(chosen) if c in offerable]
-    placeholders = [*missing, *[c for c in chosen if c not in offerable]]
-    bp = dict(pd.blueprint)
-    caps = [dict(c) for c in (bp.get("capabilities") or []) if isinstance(c, dict)]
-    # A connector a drafted capability declared it calls, that the Store
-    # cannot supply, is a placeholder too -- so the capability's declaration
-    # and the blueprint's placeholder list name the same systems.
-    declared = [c for cap in caps for c in (cap.get("connectors") or [])]
-    slugs = list(
-        dict.fromkeys(
-            s
-            for s in (connector_slug(m) for m in [*placeholders, *declared])
-            if s and s not in offerable
-        )
-    )
-
-    bound = {b for c in caps for b in (c.get("block_ids") or [])}
-    added: List[str] = []
-    for cid in attach:
-        if cid in bound:
-            continue
-        caps.append(platform_chat_flow._capability_for_id(cid, sorted(offerable)))
-        added.append(cid)
-    bp["capabilities"] = caps
-    bp["connectors"] = list(dict.fromkeys([*(bp.get("connectors") or []), *slugs]))
-    try:
-        validated = ProductBlueprint.model_validate(bp)
-    except Exception:  # noqa: BLE001 -- a bad attach must not cost the draft
-        logger.warning("Floor chat: connector attach rejected by the blueprint", exc_info=True)
-        return
-    pd.blueprint = validated.model_dump(mode="json")
-    result["blueprint"] = pd.blueprint
-    try:
-        from app.factory.blueprint import blueprint_to_yaml
-
-        result["yaml"] = blueprint_to_yaml(validated)
-    except Exception:  # noqa: BLE001
-        pass
-    notes: List[str] = []
-    if added:
-        notes.append("Connectors from the store: " + ", ".join(added) + ".")
-    if slugs:
-        notes.append(
-            "Not available ready-made, so shipped as marked placeholders until built: "
-            + ", ".join(slugs)
-            + "."
-        )
-    if notes and isinstance(result.get("summary"), str):
-        result["summary"] = result["summary"].rstrip() + " " + " ".join(notes)
 
 
 #: Said by the factory, not left to the model: a prose instruction to mention
@@ -1143,14 +1060,9 @@ def _apply_decision(state: Any, message: str, decision: Dict[str, Any]) -> Dict[
         )
         result = platform_chat_flow.draft_from_chat(state, brief)
         result["chat_brief"] = chat_brief
+        state.product_design.chat_brief = chat_brief
         state.product_design.elicitation_turns = []
         state.product_design.elicitation_rounds = 0
-        _attach_connectors(
-            state,
-            result,
-            list(decision.get("connectors") or []),
-            list(decision.get("missing_connectors") or []),
-        )
         # The model's own words ride along with the draft: that is where it
         # says "no top-notch kit for this, a simple one takes longer and may
         # cost more". Dropping them made a draft look like a silent switch.
