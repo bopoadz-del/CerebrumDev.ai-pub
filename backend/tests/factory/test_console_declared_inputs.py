@@ -22,7 +22,7 @@ from typing import Any, Dict, List
 
 import pytest
 
-from app.factory.build.store_acceptance import render_ui_index
+from app.factory.build.product_stamps import render_ui_index
 
 START = "// <<declared-inputs>>"
 END = "// <</declared-inputs>>"

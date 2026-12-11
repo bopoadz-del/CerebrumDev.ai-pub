@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-from app.factory.build.store_acceptance import render_ui_index
+from app.factory.build.product_stamps import render_ui_index
 from app.factory.build.ui_e2e import _render_probe
 from app.factory.build.writer_prompt import render_writer_prompt
 
@@ -367,11 +367,8 @@ class TestTheAcceptanceHarnessStampsTheConsoleByConstruction:
 
     def test_the_console_is_written_when_the_harness_is_stamped(self, tmp_path):
         from app.factory.build.stamp_registry import _Workspace
-        from app.factory.build.store_acceptance import (
-            UI_INDEX_REL,
-            stamp_acceptance_harness,
-            stamp_ui_index,
-        )
+        from app.factory.build.product_stamps import UI_INDEX_REL
+        from app.factory.build.store_acceptance import stamp_acceptance_harness, stamp_ui_index
 
         class _Bp:
             product_name = "Test Product"

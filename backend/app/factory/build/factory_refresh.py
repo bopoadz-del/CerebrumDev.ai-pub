@@ -157,7 +157,8 @@ def refresh_factory_files(
     brief it declared — re-rendering without it would raise every signal and
     silently re-strict a build whose brief asked for less."""
     from app.factory.build.roles_handlers import _render_release_gate
-    from app.factory.build.store_acceptance import render_acceptance_script, render_github_ci, render_ui_index
+    from app.factory.build.product_stamps import render_ui_index
+    from app.factory.build.store_acceptance import render_acceptance_script, render_github_ci
 
     root = Path(root)
     changed: List[str] = []

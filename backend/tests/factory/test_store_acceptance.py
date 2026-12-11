@@ -10,28 +10,8 @@ import pytest
 from app.factory.build.authority import BuildRole
 from app.factory.build.gates import GateContext
 from app.factory.build.product_gate import GATE_SCOPES
-from app.factory.build.store_acceptance import (
-    ACCEPTANCE_CHECK_NAMES,
-    ACCEPTANCE_REQUIRED,
-    ACCEPTANCE_SCRIPT_REL,
-    AcceptanceLine,
-    AcceptanceReport,
-    acceptance_export_blocker,
-    acceptance_is_kk,
-    acceptance_surface_incomplete,
-    gate_store_acceptance,
-    harness_record,
-    harness_total,
-    parse_acceptance_output,
-    read_acceptance_report,
-    render_acceptance_script,
-    render_auth_module,
-    render_github_ci,
-    render_openapi,
-    stamp_acceptance_into_path,
-    workspace_acceptance_is_kk,
-    write_acceptance_report,
-)
+from app.factory.build.product_stamps import render_auth_module, render_openapi
+from app.factory.build.store_acceptance import ACCEPTANCE_CHECK_NAMES, ACCEPTANCE_REQUIRED, ACCEPTANCE_SCRIPT_REL, AcceptanceLine, AcceptanceReport, acceptance_export_blocker, acceptance_is_kk, acceptance_surface_incomplete, gate_store_acceptance, harness_record, harness_total, parse_acceptance_output, read_acceptance_report, render_acceptance_script, render_github_ci, stamp_acceptance_into_path, workspace_acceptance_is_kk, write_acceptance_report
 
 
 class _Proc:

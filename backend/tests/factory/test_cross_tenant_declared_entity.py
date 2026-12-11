@@ -237,7 +237,7 @@ def test_the_route_and_the_check_share_one_create_contract():
 # above answers whatever header it is sent, so it cannot see which token the
 # check presents; this product can: an unbound token is refused with 401.
 
-from app.factory.build.store_acceptance import render_tenancy_module  # noqa: E402
+from app.factory.build.product_stamps import render_tenancy_module  # noqa: E402
 
 _SERVED_APP = textwrap.dedent(
     '''

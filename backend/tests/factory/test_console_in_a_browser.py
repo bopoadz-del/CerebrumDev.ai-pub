@@ -29,7 +29,7 @@ from typing import Any, Dict, Iterator, List, Tuple
 
 import pytest
 
-from app.factory.build.store_acceptance import render_ui_index
+from app.factory.build.product_stamps import render_ui_index
 
 REPO = Path(__file__).resolve().parents[3]
 

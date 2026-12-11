@@ -204,7 +204,8 @@ def stamps() -> Tuple[Stamp, ...]:
     from app.factory.build.placeholder_connectors import CONTRACT_TEST
     from app.factory.build.product_suites import PRODUCT_SUITES
     from app.factory.build.roles_constants import CONFTEST_REL
-    from app.factory.build.store_acceptance import ACCEPTANCE_SCRIPT_REL, GITHUB_CI_REL, UI_INDEX_REL
+    from app.factory.build.product_stamps import UI_INDEX_REL
+    from app.factory.build.store_acceptance import ACCEPTANCE_SCRIPT_REL, GITHUB_CI_REL
     from app.factory.build.writer_behaviour import SELF_CHECK_REL
 
     def rel(p: Any) -> str:

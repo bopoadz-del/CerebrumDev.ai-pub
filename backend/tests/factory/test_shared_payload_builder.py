@@ -39,7 +39,7 @@ from app.factory.build.placeholder_connectors import (
 )
 from app.factory.build.roles import RoleContext
 from app.factory.build.roles_handlers import run_tester as run_tester_impl
-from app.factory.build.store_acceptance import render_auth_module
+from app.factory.build.product_stamps import render_auth_module
 from app.factory.build.workspace import RoleWorkspace
 
 WORKING = ("kiln_rota", "loom_stock", "quarry_slots")

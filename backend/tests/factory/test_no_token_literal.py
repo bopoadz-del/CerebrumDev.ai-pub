@@ -40,7 +40,7 @@ FALLBACK_SHAPE = re.compile(
 
 
 def test_rendered_tenancy_has_no_token_literal():
-    from app.factory.build.store_acceptance import render_tenancy_module
+    from app.factory.build.product_stamps import render_tenancy_module
 
     body = render_tenancy_module()
     for lit in LITERALS:
@@ -49,7 +49,7 @@ def test_rendered_tenancy_has_no_token_literal():
 
 
 def test_rendered_auth_has_no_token_literal():
-    from app.factory.build.store_acceptance import render_auth_module
+    from app.factory.build.product_stamps import render_auth_module
 
     body = render_auth_module()
     for lit in LITERALS:
@@ -113,10 +113,7 @@ def test_network_posture_env_ships_the_placeholder_not_the_literal():
 def test_runtime_refuses_the_placeholder_as_a_credential():
     """An operator who deploys .env.example verbatim must get FAIL-CLOSED
     (no platform token), not a world-known bearer value."""
-    from app.factory.build.store_acceptance import (
-        render_auth_module,
-        render_tenancy_module,
-    )
+    from app.factory.build.product_stamps import render_auth_module, render_tenancy_module
 
     assert 'set-at-deploy' in render_tenancy_module()
     assert 'set-at-deploy' in render_auth_module()

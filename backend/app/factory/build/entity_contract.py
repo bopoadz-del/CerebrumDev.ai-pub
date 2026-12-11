@@ -27,7 +27,7 @@ Two things are read, never guessed:
 
 from __future__ import annotations
 
-from app.factory.build.store_acceptance import DEFAULT_TENANT_ID
+from app.factory.build.product_stamps import DEFAULT_TENANT_ID
 
 #: The line a probe source carries where the resolver is rendered in, so the
 #: probe stays one literal (tests lift functions out of it by AST).
