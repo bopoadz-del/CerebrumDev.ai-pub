@@ -74,9 +74,23 @@ def not_at_this_level(level_id: str) -> list[str]:
     return list(level(level_id)["not_at_this_level"])
 
 
-def environment_for(level_id: str) -> list[str]:
-    """The level's environment readiness items (the Store gate's check 4)."""
-    return list(level(level_id)["environment"])
+def environment_for(level_id: str) -> list[dict[str, str]]:
+    """The level's environment readiness items (the Store gate's check 4),
+    each ``{"id", "text"}`` as the file holds them. A malformed item is
+    refused, never skipped."""
+    items = level(level_id).get("environment")
+    if not isinstance(items, list) or not items:
+        raise LevelDataError(f"level {level_id!r} holds no environment items")
+    out: list[dict[str, str]] = []
+    for item in items:
+        if not isinstance(item, dict) or set(item) != {"id", "text"} or not all(
+            isinstance(item[k], str) and item[k].strip() for k in ("id", "text")
+        ):
+            raise LevelDataError(f"level {level_id!r} environment item is not {{id, text}}: {item!r}")
+        out.append({"id": item["id"], "text": item["text"]})
+    if len({item["id"] for item in out}) != len(out):
+        raise LevelDataError(f"level {level_id!r} environment ids repeat")
+    return out
 
 
 def max_capabilities(level_id: str) -> int:
