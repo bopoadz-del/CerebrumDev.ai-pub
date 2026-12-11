@@ -23,15 +23,14 @@ Two phases, in order, because a one-phase probe passes for the wrong reason:
   One dishonest capability must not halt the whole WRITER phase (live
   invoice-management, 2026-08-30: four handlers written, then
   ``writer_behaviour`` stopped the run before TESTER/STORE_MANAGER, no zip).
-  Isolated schema refusals and isolated F11 unused-block declarations
-  are the same class of miss: they must not halt a mixed workspace.
-  The gate fails only when *every* capability is dishonest (all refuse
-  their own schema, every capability declares blocks it never invokes,
-  or every block-reaching capability lies), or when the workspace
-  cannot be probed. The Floor banner must name that reason (schema vs
-  F11 vs F1) — never map a schema or F11 halt onto
-  ``success over a failed block``. ``(F1)`` is a substring of
-  ``(F11)``; the host must not treat an F11 finding as F1.
+  Isolated schema refusals are the same class of miss: they must not
+  halt a mixed workspace. The gate fails only when *every* capability is
+  dishonest (all refuse their own schema, or every block-reaching
+  capability lies), or when the workspace cannot be probed. The Floor
+  banner must name that reason (schema vs F1) — never map a schema halt
+  onto ``success over a failed block``. Which Store blocks a capability
+  calls is the Writer's decision: a declared block that is never called
+  is not a finding.
 
 The seam is ``app.dispatch.execute``. Both the kernel path
 (``run_capability`` -> ``execute_action`` -> handler) and a coder-written
@@ -63,9 +62,6 @@ SCHEMA_HALT = "no capability accepted its own schema"
 #: Probe / Floor text when every block-reaching capability lies (LotDesk).
 F1_HALT = "a capability route reported success over a failed block"
 
-#: Probe / Floor text when every capability declares unused BLOCK_IDS (F11).
-F11_HALT = "a capability declares block(s) it never invokes"
-
 #: Probe / Floor text when every capability's blocks refuse the coder payload.
 CONTRACT_HALT = "every capability wrote a payload its blocks refuse"
 
@@ -75,7 +71,6 @@ SCHEMA_SQL_HALT = "workspace schema or migration failed"
 #: Typed record kinds the probe emits (closed vocabulary, compared by equality).
 KIND_SCHEMA = "schema"
 KIND_PERSIST = "persist"
-KIND_F11 = "f11"
 KIND_CONTRACT = "contract"
 KIND_ROUNDTRIP = "roundtrip"
 KIND_F1 = "f1"
@@ -85,7 +80,6 @@ KIND_F1 = "f1"
 HALT_SENTENCES = {
     KIND_SCHEMA: SCHEMA_HALT,
     "persist": "persist entity missing from migrated schema",
-    KIND_F11: F11_HALT,
     KIND_CONTRACT: CONTRACT_HALT,
     KIND_ROUNDTRIP: "no capability could read back a record it stored",
     "migration": SCHEMA_SQL_HALT,
@@ -107,7 +101,6 @@ sys.path.insert(0, os.getcwd())
 findings = []          # (kind, text)
 schema_misses = []
 persist_misses = []
-f11_misses = []
 roundtrip_misses = []
 
 # The probe speaks in TYPED records, one JSON object per line: the host reads
@@ -250,10 +243,8 @@ def _probe_excepthook(typ, exc, tb):
 
 sys.excepthook = _probe_excepthook
 
-# F11: record which blocks each capability actually reaches while its
-# handler runs normally. A declared BLOCK_IDS entry that is never invoked is
-# a build error, not a comment -- and the baseline phase is where a handler
-# runs to completion, so it is the only phase that can observe the full set.
+# Record which blocks each capability actually reaches while its handler
+# runs normally; the baseline and contract checks read it.
 import app.dispatch as _dispatch
 
 _real_execute = _dispatch.execute
@@ -262,7 +253,7 @@ contract_misses = []
 
 # CONTRACT PROBE (owner's ruling R1b, 2026-09-01).
 #
-# F11 says "declared means invoked". This says "invoked means ACCEPTED".
+# A block the handler invokes must ACCEPT the payload it is given.
 #
 # The baseline phase already executes the REAL vendored blocks with the
 # payload the coder wrote, so the evidence was passing through this function
@@ -590,24 +581,6 @@ for cap_id, cls in MODELS.items():
 
 _seen["cap"] = None
 
-# F11: a declared BLOCK_IDS entry that never gets invoked is a build error,
-# not a comment. Checked after the baseline because that is the phase where
-# a handler runs to completion -- under forced failure it may short-circuit
-# on the first block and never reach the rest.
-for _cap_id, _cls in targets:
-    _mod = sys.modules.get("app.actions." + _cap_id.replace("-", "_"))
-    _declared = [str(b) for b in (getattr(_mod, "BLOCK_IDS", None) or [])]
-    if not _declared:
-        continue
-    _invoked = _seen["blocks"].get(_cap_id, set())
-    _never = sorted(b for b in _declared if b not in _invoked)
-    if _never:
-        f11_misses.append(_miss(
-            _cap_id,
-            "%s: declares block(s) it never invokes: %s (F11)"
-            % (_cap_id, ", ".join(_never)),
-        ))
-
 if persist_misses:
     # Isolated schema refusals may continue; a missing persist table is
     # the photographed Veterinary Care Platform class and must halt. Decided
@@ -689,11 +662,6 @@ if findings:
     for _kind, _text in findings:
         _record("finding", _kind, _text)
     raise SystemExit(1)
-_f11_caps = set(_cap_of(m) for m in f11_misses)
-if f11_misses and all(cid in _f11_caps for cid, _cls in targets):
-    # Every probed capability declared unused BLOCK_IDS. Isolated F11
-    # (below) continues so a mixed workspace can still ship a zip.
-    _halt("f11", [("f11", m) for m in f11_misses])
 _rt_caps = set(_cap_of(m) for m in roundtrip_misses)
 if roundtrip_misses and all(cid in _rt_caps for cid, _cls in targets):
     # Nothing the product was told survived. That is residential-lettings
@@ -713,9 +681,9 @@ if misses and honest == 0:
     for _m in misses:
         _record("finding", "f1", _m)
     raise SystemExit(1)
-# Isolated F1, F11, contract and schema refusals: record, do not halt.
+# Isolated F1, contract and schema refusals: record, do not halt.
 for _kind, _misses in (
-    ("f1", misses), ("schema", schema_misses), ("f11", f11_misses),
+    ("f1", misses), ("schema", schema_misses),
     ("contract", contract_misses), ("roundtrip", roundtrip_misses),
 ):
     for _m in _misses:
@@ -871,10 +839,8 @@ def banner_from_records(records: list[dict], stderr: str = "") -> str:
     return findings[0]["text"]
 
 
-def _pass_detail(
-    f1_misses: list[str], schema_misses: list[str], f11_misses: list[str]
-) -> str:
-    """Success-path banner: name schema vs F11 vs F1, never collapse them."""
+def _pass_detail(f1_misses: list[str], schema_misses: list[str]) -> str:
+    """Success-path banner: name schema vs F1, never collapse them."""
     parts = []
 
     def _caps(items: list) -> set:
@@ -891,12 +857,6 @@ def _pass_detail(
         n = len(_caps(schema_misses))
         parts.append(
             f"{n} capability(ies) recorded as misses (refused their own schema)"
-        )
-    if f11_misses:
-        n = len(_caps(f11_misses))
-        parts.append(
-            f"{n} capability(ies) recorded as misses "
-            "(declared blocks they never invoke — F11)"
         )
     if parts:
         return "; ".join(parts) + "; remaining capabilities fail closed"
@@ -1023,9 +983,8 @@ workspace root before declaring done:
 
 It forces every block call to fail and records what each capability does.
 Each line is one typed record: [halt] or [finding] fails the WRITER gate;
-[miss] is a capability that reported success over a failed block (F1),
-refused its own schema, or declared blocks it never calls (F11) -- fix
-every one. Then it runs the targeted tests for the files this pass changed
+[miss] is a capability that reported success over a failed block (F1)
+or refused its own schema -- fix every one. Then it runs the targeted tests for the files this pass changed
 (once a TESTER pass has put suites on disk): the tests that reference what
 you touched, and nothing else -- the code-phase gate and TESTER own their
 suites. A [suite] line is a failing test -- every field a handler requires
@@ -1216,11 +1175,11 @@ def emit_self_check(workspace: object) -> None:
 
 
 def gate_writer_behaviour(ctx: "GateContext") -> "GateResult":
-    """WRITER: isolated schema, F11, or F1 is a miss, not a halt.
+    """WRITER: isolated schema or F1 is a miss, not a halt.
 
     The probe still fail-closes when every capability is dishonest
-    (all refuse their own schema, every capability declares unused
-    blocks, or every block-reaching capability lies -- LotDesk). One
+    (all refuse their own schema, or every block-reaching capability
+    lies -- LotDesk). One
     miss among honest ones is recorded and the phase continues so
     TESTER/STORE_MANAGER can still produce a zip. Every miss is classed by
     the TYPED record the probe emitted, never by the words in its text.
@@ -1257,7 +1216,6 @@ def gate_writer_behaviour(ctx: "GateContext") -> "GateResult":
 
     misses = [record_finding(r) for r in miss_records]
     schema_misses = _of(KIND_SCHEMA)
-    f11_misses = _of(KIND_F11)
     contract_misses = _of(KIND_CONTRACT)
     roundtrip_misses = _of(KIND_ROUNDTRIP)
     f1_misses = _of(KIND_F1)
@@ -1266,7 +1224,7 @@ def gate_writer_behaviour(ctx: "GateContext") -> "GateResult":
         for ln in raw_out.splitlines()
         if ln.strip() and ln.strip() != "SKIPPED" and not _is_record_line(ln)
     ]
-    detail = _pass_detail(f1_misses, schema_misses, f11_misses)
+    detail = _pass_detail(f1_misses, schema_misses)
     if contract_misses:
         detail += (
             f"; {len(contract_misses)} capability(ies) wrote a payload their "
@@ -1293,7 +1251,6 @@ def gate_writer_behaviour(ctx: "GateContext") -> "GateResult":
             "skipped": skipped,
             "misses": misses,
             "schema_misses": schema_misses,
-            "f11_misses": f11_misses,
             "f1_misses": f1_misses,
             "contract_misses": contract_misses,
             "roundtrip_misses": roundtrip_misses,

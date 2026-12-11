@@ -1,21 +1,10 @@
-"""A declared block that is never invoked must be caught at coder time.
+"""A declared block the handler never calls is the Writer's choice.
 
-Live sess_6400b6c halted the whole P7 build at the WRITER behaviour gate:
-
-    WRITER gate 'writer_behaviour' failed: a capability declares block(s)
-    it never invokes
-
-findings: crew_dashboard (dashboard + database), daily_log_management
-(capture + document_engine), punch_list_tracking (workflow).
-
-Root cause was a contract mismatch, not a model failure. writer_behaviour
-requires EVERY id in BLOCK_IDS to be invoked, but the coder prompt said
-"every block in BLOCK_IDS whose output the capability needs" -- which
-licenses skipping one. Any capability declaring 2+ blocks was a coin flip.
-
-The prompt now states the real rule, and _validate_body enforces it
-statically so a non-covering body costs one bounded retry instead of the
-whole run (WRITER halts before TESTER and STORE_MANAGER ever start).
+The locked flow (section F) removes forced reuse: the listed Store blocks are
+suggestions, and the Writer decides which to call. `_validate_body` no longer
+refuses a body that leaves a declared block uncalled, and the coder prompt no
+longer orders "every id in BLOCK_IDS". The checks that a body returns and
+never puts the action inside the payload still stand.
 """
 
 import pytest
@@ -56,19 +45,18 @@ def test_naming_every_block_literally_is_accepted(cap, blocks):
 
 
 @pytest.mark.parametrize("cap,blocks", LIVE_PAIRS)
-def test_skipping_one_declared_block_is_rejected(cap, blocks):
-    """The exact live failure: only the first block gets invoked."""
+def test_skipping_one_declared_block_is_accepted(cap, blocks):
+    """Only the first block is called: the Writer chose not to use the rest."""
     body = _literal_body(blocks[:1])
-    with pytest.raises(CoderError) as exc:
-        _validate_body(body, cap, blocks)
-    assert "never invokes declared block" in str(exc.value)
-    assert blocks[1] in str(exc.value)
+    assert _validate_body(body, cap, blocks)
 
 
-def test_invoking_no_blocks_at_all_is_rejected():
+@pytest.mark.parametrize(
+    "cap,blocks", [("record_intake", ["workflow"]), ("item_review", ["team", "analytics"])]
+)
+def test_calling_no_declared_block_is_accepted(cap, blocks):
     body = 'return {"ok": True, "capability": CAPABILITY_ID}'
-    with pytest.raises(CoderError):
-        _validate_body(body, "punch_list_tracking", ["workflow"])
+    assert _validate_body(body, cap, blocks)
 
 
 def test_no_declared_blocks_means_no_coverage_requirement():
@@ -85,12 +73,16 @@ def test_coverage_runs_after_the_existing_gates():
     assert "never returns" in str(exc.value)
 
 
-def test_prompt_states_the_rule_the_gate_enforces():
-    """The prompt and the gate must not disagree again."""
+@pytest.mark.parametrize(
+    "forced",
+    ["EVERY id in BLOCK_IDS", "still invoke it", "for block_id in BLOCK_IDS:` is the simplest"],
+)
+def test_prompt_does_not_force_reuse(forced):
+    """The prompt and the code agree: the blocks are suggestions."""
     from app.factory.coder import _PLATFORM_SYSTEM
 
-    assert "EVERY id in BLOCK_IDS" in _PLATFORM_SYSTEM
-    assert "whose output the capability needs" not in _PLATFORM_SYSTEM
+    assert forced not in _PLATFORM_SYSTEM
+    assert "You decide which blocks to call." in _PLATFORM_SYSTEM
 
 
 def test_prompt_forbids_action_inside_the_payload():

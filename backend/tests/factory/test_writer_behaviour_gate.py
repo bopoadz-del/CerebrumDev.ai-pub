@@ -37,7 +37,6 @@ from app.factory.build.writer_behaviour import (
     BEHAVIOUR_PROBE,
     CONTRACT_HALT,
     F1_HALT,
-    F11_HALT,
     GATE_NAME,
     SCHEMA_HALT,
     SCHEMA_SQL_HALT,
@@ -407,7 +406,7 @@ def test_the_probe_and_the_host_share_one_set_of_halt_sentences():
     the probe emits ``_halt(kind)`` and never spells the sentence itself."""
     rendered = _render_probe()
     for kind, sentence in (
-        ("schema", SCHEMA_HALT), ("f11", F11_HALT),
+        ("schema", SCHEMA_HALT),
         ("contract", CONTRACT_HALT), ("migration", SCHEMA_SQL_HALT),
     ):
         assert HALT_SENTENCES[kind] == sentence
@@ -418,8 +417,8 @@ def test_the_probe_and_the_host_share_one_set_of_halt_sentences():
 def test_the_probe_writes_typed_records_and_no_marker_lines():
     assert "GATE-FINDING" not in BEHAVIOUR_PROBE
     assert "GATE-MISS" not in BEHAVIOUR_PROBE
-    line = '{"gate_record": "miss", "kind": "f11", "text": "x: declares block(s) (F11)"}'
-    assert probe_records("library noise\n" + line) == [_r("miss", "f11", "x: declares block(s) (F11)")]
+    line = '{"gate_record": "miss", "kind": "schema", "text": "x: refused a payload (y)"}'
+    assert probe_records("library noise\n" + line) == [_r("miss", "schema", "x: refused a payload (y)")]
 
 
 def test_banner_contract_does_not_masquerade_as_f1():
@@ -450,13 +449,12 @@ def test_banner_schema_does_not_masquerade_as_f1():
     ]) == HALT_SENTENCES["import"] + ": ModuleNotFoundError: x"
 
 
-def test_banner_f11_does_not_masquerade_as_f1():
-    """Live construction: API findings were F11, Floor banner said F1. The
-    kind decides -- the text may contain any substring it likes."""
-    f11_line = "daily_site_diary: declares block(s) it never invokes: workflow (F11)"
-    recs = [_r("halt", "f11", F11_HALT), _r("finding", "f11", f11_line)]
-    assert banner_from_records(recs) == F11_HALT
-    assert F1_HALT not in banner_from_records(recs)
+def test_no_halt_kind_exists_for_a_declared_block_that_is_never_called():
+    """The Writer decides which Store blocks it calls (locked spec F): the
+    probe has no halt, finding or miss for a declared, uncalled block."""
+    assert "f11" not in HALT_SENTENCES
+    assert '"f11"' not in BEHAVIOUR_PROBE
+    assert "never invokes" not in BEHAVIOUR_PROBE
 
 
 def test_a_records_kind_decides_never_its_words():
@@ -684,8 +682,8 @@ def _declare_blocks(root: Path, cap_id: str, block_ids: list[str]) -> None:
     )
 
 
-def _add_f11_unused(root: Path, cap_id: str, unused: list[str]) -> None:
-    """A fail-closed capability that declares unused BLOCK_IDS (F11).
+def _add_declared_uncalled(root: Path, cap_id: str, unused: list[str]) -> None:
+    """A fail-closed capability that declares BLOCK_IDS it never calls.
 
     Invokes ``database`` and refuses success when that block fails, so it
     is F1-honest. Extra declared ids are never passed to execute().
@@ -748,52 +746,49 @@ def {cap_id}_create(payload: Dict[str, Any]) -> Dict[str, Any]:
     (app / "routes.py").write_text(routes + extra, encoding="utf-8")
 
 
-def test_gate_records_isolated_f11_unused_blocks_as_a_miss(tmp_path):
-    """Regression: isolated F11 must not halt a mixed workspace or look like F1.
-
-    Live construction (sess_526eed111e41468a): WRITER wrote 5/5 routes,
-    then writer_behaviour SystemExit'd on
-    ``daily_site_diary: declares block(s) it never invokes: workflow (F11)``
-    before TESTER/STORE_MANAGER (no zip). Isolated F11 is a miss.
-    """
+@pytest.mark.parametrize(
+    "cap_id,unused",
+    [("record_intake", ["workflow"]), ("item_review", ["team", "analytics"])],
+)
+def test_gate_does_not_flag_one_capability_with_declared_uncalled_blocks(
+    tmp_path, cap_id, unused
+):
+    """A declared block the handler never calls is the Writer's choice, not
+    a miss: the gate passes and names nothing about it."""
     _write_workspace(tmp_path, _GUARDED)
     _declare_blocks(tmp_path, "widget_intake", ["database"])
-    _add_f11_unused(tmp_path, "daily_site_diary", unused=["workflow"])
+    _add_declared_uncalled(tmp_path, cap_id, unused=unused)
     result = _run_gate(tmp_path)
 
     assert result.ok is True, result
     joined = " ".join(result.findings) + " " + result.detail
-    assert "daily_site_diary" in joined, (result.detail, result.findings)
-    assert "(F11)" in joined or "never invoke" in joined, joined
-    assert result.detail != F1_HALT
-    assert result.detail != F11_HALT
-    assert result.detail != SCHEMA_HALT
-    assert F1_HALT not in result.detail
-    assert "success over a failed block" not in result.detail
-    payload = result.payload or {}
-    f11 = payload.get("f11_misses") or []
-    assert any("daily_site_diary" in m and "(F11)" in m for m in f11), payload
-    assert not any("widget_intake" in m for m in f11)
-    assert not (payload.get("f1_misses") or [])
+    assert cap_id not in joined, joined
+    assert "never invoke" not in joined, joined
+    assert result.findings == [], result.findings
+    assert "f11_misses" not in (result.payload or {})
 
 
-def test_gate_fails_all_f11_with_f11_detail_not_f1(tmp_path):
-    """Every capability declared unused blocks: fail, but say F11 not F1."""
+@pytest.mark.parametrize(
+    "widget_blocks,cap_id,unused",
+    [
+        (["database", "workflow"], "item_review", ["team", "workflow"]),
+        (["database", "analytics"], "record_intake", ["analytics"]),
+    ],
+)
+def test_gate_passes_when_every_capability_declares_uncalled_blocks(
+    tmp_path, widget_blocks, cap_id, unused
+):
+    """Every capability declares a block it never calls: the gate used to
+    halt the build here (F11). The Writer decides what to use, so it passes."""
     _write_workspace(tmp_path, _GUARDED)
-    _declare_blocks(tmp_path, "widget_intake", ["database", "workflow"])
-    _add_f11_unused(tmp_path, "punch_list_tracking", unused=["team", "workflow"])
+    _declare_blocks(tmp_path, "widget_intake", widget_blocks)
+    _add_declared_uncalled(tmp_path, cap_id, unused=unused)
     result = _run_gate(tmp_path)
 
-    assert result.ok is False, result
-    assert result.detail == F11_HALT, result.detail
-    assert F11_HALT in result.findings
-    assert result.detail != F1_HALT
-    assert F1_HALT not in result.detail
-    assert "success over a failed block" not in result.detail
-    joined = " ".join(result.findings)
-    assert "widget_intake" in joined
-    assert "punch_list_tracking" in joined
-    assert "(F11)" in joined
+    assert result.ok is True, result
+    assert result.findings == [], result.findings
+    assert "never invoke" not in result.detail
+    assert "every capability fails closed when its blocks fail" in result.detail
 
 
 # -- live veterinary-care / appointment-shaped workspace (2026-09-03) ------

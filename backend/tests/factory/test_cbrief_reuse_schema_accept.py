@@ -22,16 +22,11 @@ import json
 from pathlib import Path
 from typing import Sequence
 
-import pytest
-
 from app.factory.build.brief_compiler import compile_brief, verify_inventory
 from app.factory.build.reuse_accept import (
     PRODUCT_UNKNOWN_ACTION_NONE_HALT,
     REUSE_ACCEPT_MISS,
-    WRITER_REUSE_ACCEPT_HALT,
-    ReuseAcceptHalt,
     apply_default_actions_to_handler,
-    assert_reuse_schema_accept,
     harvest_block_default_actions,
     parse_handler_default_actions,
     reuse_accept_acceptance_line,
@@ -213,7 +208,8 @@ def test_vetcare_compiled_brief_grounds_reuse_accept():
     text = compiled.text
     assert reuse_accept_acceptance_line() in text
     assert PRODUCT_UNKNOWN_ACTION_NONE_HALT in text
-    assert REUSE_ACCEPT_MISS in text
+    # The halt is cut (forced reuse): the brief promises none.
+    assert "HALT before TESTER" not in text
     assert "patient_records_management" in text
     assert "formula_executor" in text
     assert "vector_search" in text
@@ -249,32 +245,3 @@ def test_empty_block_default_actions_is_reuse_accept_miss():
     )
     assert any(REUSE_ACCEPT_MISS in e for e in errors)
     assert any("not_a_real_block" in e for e in errors)
-
-
-def test_empty_defaults_halt_before_tester(tmp_path):
-    compiled = compile_brief(
-        _VetCare(), _vetcare_reuse_plan(), store_ids=STORE_IDS
-    )
-    actions = tmp_path / "app" / "actions"
-    actions.mkdir(parents=True)
-    (actions / "patient_records_management.py").write_text(
-        "CAPABILITY_ID = 'patient_records_management'\n"
-        "BLOCK_IDS = ['not_a_real_block']\n"
-        "BLOCK_DEFAULT_ACTIONS = {}\n"
-        "def handle(payload):\n"
-        "    return {'ok': True}\n",
-        encoding="utf-8",
-    )
-    compiled.inventory = [
-        item
-        for item in compiled.inventory
-        if item.capability_id == "patient_records_management"
-    ]
-    compiled.inventory[0].verified_present = ["not_a_real_block"]
-    compiled.inventory[0].block_ids = ["not_a_real_block"]
-    with pytest.raises(ReuseAcceptHalt, match=r"reuse_accept") as halted:
-        assert_reuse_schema_accept(tmp_path, compiled)
-    assert WRITER_REUSE_ACCEPT_HALT in str(halted.value)
-    assert "not_a_real_block" in str(halted.value)
-
-

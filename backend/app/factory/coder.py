@@ -736,35 +736,6 @@ def _validate_body(
             "would receive None"
         )
 
-    # F11 coverage, checked HERE rather than at the runtime WRITER gate.
-    # writer_behaviour fails the build when a declared BLOCK_IDS entry is
-    # never invoked, but the coder prompt used to say "every block whose
-    # output the capability needs", which licenses skipping one. Live
-    # sess_6400b6c halted on exactly that: crew_dashboard (dashboard +
-    # database), daily_log_management (capture + document_engine). Catching
-    # it here costs one bounded retry; catching it at the gate costs the
-    # whole run, after WRITER, with TESTER and STORE_MANAGER never started.
-    declared = [str(b) for b in (block_ids or []) if str(b).strip()]
-    if declared:
-        iterates_all = any(
-            isinstance(node, ast.Name) and node.id == "BLOCK_IDS"
-            for node in ast.walk(tree)
-        )
-        if not iterates_all:
-            literals = {
-                node.value
-                for node in ast.walk(tree)
-                if isinstance(node, ast.Constant) and isinstance(node.value, str)
-            }
-            missing = [b for b in declared if b not in literals]
-            if missing:
-                raise CoderError(
-                    f"coder output for {capability_id} never invokes declared "
-                    f"block(s): {', '.join(sorted(missing))}. Every id in "
-                    "BLOCK_IDS must be passed to execute() (iterating "
-                    "BLOCK_IDS also satisfies this)."
-                )
-
     # Live makerspace-management (sess_39b5fec2abd346a5): the coder buried
     # the operation inside the payload dict. Dispatch reads action= only;
     # every capability then failed writer_behaviour. Reject here so the
@@ -912,13 +883,8 @@ Contract:
   Treat result.get("status") == "error" (or an "error" key in the result)
   as a failure: surface it in your return value as {"ok": False,
   "error": ...} rather than pretending success.
-- Call execute() for EVERY id in BLOCK_IDS. Not "the ones you need" --
-  every one. A declared block that is never invoked fails the WRITER
-  behaviour gate (F11) and halts the whole build, because declaring a
-  block the capability never calls is a false claim about what the
-  capability does. If a block seems unnecessary, still invoke it and
-  fold its result into the response; do not silently drop it.
-  Iterating `for block_id in BLOCK_IDS:` is the simplest way to be sure.
+- The blocks are suggestions. Use one where it truly does the job; build
+  new code everywhere else. You decide which blocks to call.
 - Return a JSON-serialisable dict. Include "capability": CAPABILITY_ID.
 - Standard library only, and no import statements at all. No network, no
   filesystem, no subprocess, no eval/exec.

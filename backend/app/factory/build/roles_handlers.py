@@ -47,14 +47,11 @@ from app.factory.build.authorship import (
 )
 from app.factory.build.persist_accept import (
     FACTORY_GROUNDED_PERSIST_SOURCE,
-    WRITER_REUSE_HANDLER_HALT,
     persist_handler_rel,
     persist_workspace_root,
 )
 from app.factory.build.reuse_accept import (
-    ReuseAcceptHalt,
     apply_default_actions_to_handler,
-    assert_reuse_schema_accept,
     harvest_block_default_actions,
     parse_handler_block_ids,
 )
@@ -73,7 +70,6 @@ from app.factory.build.writer_fanout import (
 from app.factory.build.block_obligations import (
     BlockObligationError,
     ENVELOPE_STATUS_VALUES,
-    assert_feedable,
     augment_model_spec,
     dependency_obligations,
     dependency_obligations_on_disk,
@@ -2016,6 +2012,34 @@ def _checkpoint_writer_capability(ctx: RoleContext, capability_id: str) -> None:
     from app.factory.build.runner import checkpoint_landed_capability
 
     checkpoint_landed_capability(ctx, capability_id)
+
+
+#: The ledger NOTE for a suggested-block row the Writer left without a
+#: handler. The blocks are suggestions (locked spec, step 3): the row is
+#: recorded as a fact, never a halt.
+SUGGESTED_ROW_WITHOUT_HANDLER_NOTE = (
+    "suggested block row without a handler: {cid} (recorded, not a halt)"
+)
+
+
+def note_suggested_rows_without_handler(
+    ctx: RoleContext, compiled_brief: Any, without_handler: Sequence[str]
+) -> List[str]:
+    """Record, as a ledger NOTE, each REUSE row of the compiled brief whose
+    capability has no handler on disk. Returns the ids noted, in order."""
+    reuse_ids = {
+        item.capability_id
+        for item in getattr(compiled_brief, "inventory", ()) or ()
+        if getattr(item, "is_reuse", False)
+    }
+    noted = [cid for cid in without_handler if cid in reuse_ids]
+    for cid in noted:
+        ctx.note(
+            SUGGESTED_ROW_WITHOUT_HANDLER_NOTE.format(cid=cid),
+            stage="handlers",
+            capability=cid,
+        )
+    return noted
 
 
 def _stage_handler_for_commit(ctx: RoleContext, handler_rel: Path) -> None:
@@ -4845,7 +4869,7 @@ def run_writer(
 
     emit_money_artifacts(ctx.workspace, ctx.blueprint)
     # The WRITER gate's own probe, so the writer can run what the gate runs
-    # (F1/F11/schema) before it declares done -- its own suite cannot.
+    # (F1/schema) before it declares done -- its own suite cannot.
     emit_self_check(ctx.workspace)
     # The Store gate's own harness, stamped before ANY writer path: the writer
     # measures itself with the N checks the gate scores (``--self-check``),
@@ -5102,7 +5126,6 @@ def run_writer(
             _kept = [b for b in cap.block_ids if b in vendored]
             specs[cid] = augment_model_spec(previous_specs[cid], _kept)
             specs[cid], _envelope = ensure_record_envelope(specs[cid])
-            assert_feedable(cid, _kept, specs[cid])
             sources[f"model:{cid}"] = previous_sources.get(
                 f"model:{cid}", "unchanged from previous round"
             )
@@ -5114,7 +5137,6 @@ def run_writer(
             _kept = [b for b in cap.block_ids if b in vendored]
             specs[cid] = augment_model_spec(specs[cid], _kept)
             specs[cid], _envelope = ensure_record_envelope(specs[cid])
-            assert_feedable(cid, _kept, specs[cid])
             sources[f"model:{cid}"] = dispatch.artifact_source(cid)
             continue
         if use_brief_dispatch:
@@ -5127,13 +5149,11 @@ def run_writer(
         # IF YOU ASSIGN IT, YOU FEED IT. A block whose precondition only the
         # caller can meet obligates this spec to carry a field for it; the
         # agent still owns the design, this only closes what it left open.
-        # Audited immediately after, so an unfeedable assignment fails HERE
-        # with the missing field named -- not at the F11 gate, after four
-        # handlers were written, with no zip.
+        # The listed blocks are suggestions: a spec that does not feed one is
+        # the Writer's choice not to use it, never a halt.
         _assigned = [b for b in cap.block_ids if b in vendored]
         spec = augment_model_spec(spec, _assigned)
         spec, _envelope = ensure_record_envelope(spec)
-        assert_feedable(cid, _assigned, spec)
         specs[cid] = spec
         sources[f"model:{cid}"] = (
             f"coder LLM ({spec['model']})" if spec.get("model") else fallback_source
@@ -5402,12 +5422,8 @@ def run_writer(
             + ", ".join(body_shots.unreplayed())
         )
 
-    reuse_miss: List[str] = []
-    inv_by_cid = {
-        item.capability_id: item
-        for item in getattr(compiled_brief, "inventory", ()) or ()
-    }
     persist_root = persist_workspace_root(ctx.workspace)
+    without_handler: List[str] = []
     for cap in ctx.plan.capabilities:
         cid = cap.capability_id
         handler_rel = persist_handler_rel(cid)
@@ -5416,15 +5432,8 @@ def run_writer(
             if handler_rel.as_posix() not in ctx.workspace.written:
                 _stage_handler_for_commit(ctx, handler_rel)
             continue
-        item = inv_by_cid.get(cid)
-        if item is not None and getattr(item, "is_reuse", False):
-            reuse_miss.append(cid)
-    if reuse_miss:
-        raise RoleError(WRITER_REUSE_HANDLER_HALT + ": " + ", ".join(reuse_miss))
-    try:
-        assert_reuse_schema_accept(persist_root, compiled_brief)
-    except ReuseAcceptHalt as exc:
-        raise RoleError(str(exc)) from exc
+        without_handler.append(cid)
+    note_suggested_rows_without_handler(ctx, compiled_brief, without_handler)
 
     ctx.workspace.write_text(
         Path("app") / "actions" / "__init__.py",

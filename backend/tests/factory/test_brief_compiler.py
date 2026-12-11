@@ -89,6 +89,28 @@ def test_compiled_brief_has_the_gated_shape():
     assert full_pilot_authorship_forbidden_lines(n_required) in text
 
 
+_FORCED_REUSE = (
+    "Call execute() for EVERY id in BLOCK_IDS",
+    "Do not re-implement a verified Store block",
+    "unlisted blocks",
+    "calls every block it declares",
+    "Every verified REUSE row must emit",
+)
+
+
+@pytest.mark.parametrize("blueprint_path", [SMOKE, LETTINGS])
+def test_compiled_brief_does_not_force_reuse(blueprint_path):
+    """Locked spec F: the brief suggests blocks; the Writer decides which to call."""
+    bp = load_blueprint(blueprint_path)
+    text = compile_brief(bp, plan_blueprint(bp)).text
+    for forced in _FORCED_REUSE:
+        assert forced not in text, forced
+    assert (
+        "The listed blocks are suggestions. Use a block where it truly does the job; "
+        "build new code everywhere else. You decide which blocks to call."
+    ) in text
+
+
 def test_compiled_brief_forbids_sealed_vendor():
     """BA reads the sealed-vendor HARD RULE in C-BRIEF as well as LAUNCH_PROMPT."""
     compiled = compile_brief(

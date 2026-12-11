@@ -392,7 +392,7 @@ UI (a pilot is deployed and tested, so what it serves must work):
 
 {formula_sources}DEPTH (the gates are the bar, and you can reach them yourself):
 - Run the self-check before you yield: ``python scripts/factory_checks.py``
-  from this checkout root. It runs the WRITER gate's own probe (F1/F11/schema)
+  from this checkout root. It runs the WRITER gate's own probe (F1/schema)
   and the targeted tests for the files YOU changed -- nothing else. Do NOT run
   the code-phase suite (``python -m pytest -m "not pilot" -q``) or TESTER's
   product suites: those are the gates' own checks and they run after your

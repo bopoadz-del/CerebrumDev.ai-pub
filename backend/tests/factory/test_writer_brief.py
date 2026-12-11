@@ -38,7 +38,8 @@ def test_one_brief_names_the_build_level_and_the_pilot_exit_forbids_thin_success
     assert "channel=mcp" in brief
     assert "'input': payload" in brief
     assert "workflow: step_2 (event_bus): error" in brief
-    assert "EVERY id in BLOCK_IDS" in brief
+    assert "EVERY id in BLOCK_IDS" not in brief
+    assert "You decide which blocks to call." in brief
     assert "one factory_code_cli writer" in lowered
     assert "three gated phases" in lowered
 
