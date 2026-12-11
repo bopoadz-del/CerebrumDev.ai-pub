@@ -4845,7 +4845,7 @@ def run_writer(
 
     emit_money_artifacts(ctx.workspace, ctx.blueprint)
     # The WRITER gate's own probe, so the writer can run what the gate runs
-    # (F1/F11/schema) before it declares done -- its own suite cannot.
+    # (F1/schema) before it declares done -- its own suite cannot.
     emit_self_check(ctx.workspace)
     # The Store gate's own harness, stamped before ANY writer path: the writer
     # measures itself with the N checks the gate scores (``--self-check``),
