@@ -35,12 +35,42 @@ class QABriefError(ValueError):
     """The QA brief is not a valid ``qa_brief.v1``; the message names why."""
 
 
+class BlindRuleBreach(QABriefError):
+    """The QA root is a place the Writer's confinement may be granted."""
+
+
+def _writer_can_reach(root: Path, workspace: Path) -> Optional[Path]:
+    """The first root the coding agent may be granted (for any role, in the
+    build of ``workspace``) that equals, contains or sits inside ``root``;
+    ``None`` when the Writer cannot reach ``root`` at all. The list of roots
+    is the runner's own (``runner.agent_rw_roots_for``), the one list the
+    spawn's confinement is built from."""
+    from app.factory.build.runner import agent_rw_roots_for
+
+    target = Path(os.path.realpath(root))
+    for granted in agent_rw_roots_for(workspace):
+        g = Path(os.path.realpath(granted))
+        if g == target or g in target.parents or target in g.parents:
+            return Path(granted)
+    return None
+
+
 def qa_root(workspace: Any) -> Path:
     """Where the QA files live: the grader's scratch root, a sibling of the
     Writer's workspace and never inside it (the grader vault is proven
-    writer-blind by ``vault.write_vault``)."""
+    writer-blind by ``vault.write_vault``).
+
+    The Blind Rule is access control: the path is refused with
+    :class:`BlindRuleBreach` when any root the Writer's confinement may be
+    granted equals, contains or sits inside it."""
     ws = Path(workspace)
-    return ws.parent / (ws.name + ".grader")
+    root = ws.parent / (ws.name + ".grader")
+    reached = _writer_can_reach(root, ws)
+    if reached is not None:
+        raise BlindRuleBreach(
+            f"QA root {root} is reachable by the Writer through {reached}"
+        )
+    return root
 
 
 def _norm(value: Any) -> str:
