@@ -65,12 +65,16 @@ def test_compose_manifest_missing_block_moves_to_scratch_no_halt(tmp_path, missi
     assert "Build from scratch: cap_a. Reason: missing_in_store." in m.lines()
 
 
-def test_compose_manifest_architect_reason_for_no_block_and_all_none(tmp_path):
-    root = _store(tmp_path, {"alpha_blk": True})
+@pytest.mark.parametrize(
+    "block_id,used_usage",
+    [("alpha_blk", "partial"), ("beta_blk", "whole")],
+)
+def test_compose_manifest_architect_reason_for_no_block_and_all_none(tmp_path, block_id, used_usage):
+    root = _store(tmp_path, {block_id: True})
     order = _order(
         _cap("cap_empty"),
-        _cap("cap_none", ("alpha_blk", "none", "not needed")),
-        _cap("cap_used", ("alpha_blk", "partial", "wrap")),
+        _cap("cap_none", (block_id, "none", "not needed")),
+        _cap("cap_used", (block_id, used_usage, "wrap")),
     )
     m = bm.compose_manifest(order, root)
     assert m.build_from_scratch == (
@@ -78,7 +82,10 @@ def test_compose_manifest_architect_reason_for_no_block_and_all_none(tmp_path):
         bm.ScratchItem("cap_none", "architect"),
     )
     # usage none is listed, not dropped
-    assert [(r.capability_id, r.usage) for r in m.fetched] == [("cap_none", "none"), ("cap_used", "partial")]
+    assert [(r.capability_id, r.block_id, r.usage) for r in m.fetched] == [
+        ("cap_none", block_id, "none"),
+        ("cap_used", block_id, used_usage),
+    ]
 
 
 @pytest.mark.parametrize("block_id", ["no_py_one", "no_py_two"])
@@ -91,22 +98,32 @@ def test_compose_manifest_block_without_handler_stays_fetched_with_note(tmp_path
     assert m.lines() == [f"Block: {block_id}. Usage: whole. Suggestion: s. Note: no handler source"]
 
 
-def test_compose_manifest_hash_changes_when_store_block_changes(tmp_path):
-    root = _store(tmp_path, {"alpha_blk": True})
-    order = _order(_cap("c", ("alpha_blk", "whole", "s")))
+@pytest.mark.parametrize(
+    "block_id,edited_file,edited_text",
+    [("alpha_blk", "block.py", "NAME = 'edited'\n"), ("beta_blk", "block.json", '{"id": "beta_blk", "v": 2}')],
+)
+def test_compose_manifest_hash_changes_when_store_block_changes(tmp_path, block_id, edited_file, edited_text):
+    root = _store(tmp_path, {block_id: True})
+    order = _order(_cap("c", (block_id, "whole", "s")))
     first = bm.compose_manifest(order, root).fetched[0].content_hash
-    (root / "block_registry" / "alpha_blk" / "block.py").write_text("NAME = 'edited'\n", encoding="utf-8")
+    assert bm.compose_manifest(order, root).fetched[0].content_hash == first
+    (root / "block_registry" / block_id / edited_file).write_text(edited_text, encoding="utf-8")
     assert bm.compose_manifest(order, root).fetched[0].content_hash != first
 
 
-def test_compose_manifest_accepts_pydantic_like_order(tmp_path):
-    root = _store(tmp_path, {"alpha_blk": True})
+@pytest.mark.parametrize(
+    "block_id,usage",
+    [("alpha_blk", "whole"), ("beta_blk", "partial")],
+)
+def test_compose_manifest_accepts_pydantic_like_order(tmp_path, block_id, usage):
+    root = _store(tmp_path, {block_id: True})
 
     class Model:
         def model_dump(self, mode: str = "python") -> dict:
-            return _order(_cap("c", ("alpha_blk", "whole", "s")))
+            return _order(_cap("c", (block_id, usage, "s")))
 
-    assert [r.block_id for r in bm.compose_manifest(Model(), root).fetched] == ["alpha_blk"]
+    rows = bm.compose_manifest(Model(), root).fetched
+    assert [(r.block_id, r.usage) for r in rows] == [(block_id, usage)]
 
 
 @pytest.mark.parametrize(
@@ -148,12 +165,16 @@ def test_compose_manifest_refuses_root_without_registry(tmp_path):
         bm.compose_manifest(_order(_cap("c")), tmp_path / "nowhere")
 
 
-def test_write_then_load_manifest_round_trips(tmp_path):
+@pytest.mark.parametrize(
+    "caps",
+    [
+        (("a", ("alpha_blk", "whole", "s1")), ("b", ("beta_blk", "partial", "s2"), ("gone", "whole", "s3"))),
+        (("x", ("beta_blk", "none", "skip")), ("y",), ("z", ("alpha_blk", "partial", "wrap"))),
+    ],
+)
+def test_write_then_load_manifest_round_trips(tmp_path, caps):
     root = _store(tmp_path, {"alpha_blk": True, "beta_blk": False})
-    order = _order(
-        _cap("a", ("alpha_blk", "whole", "s1")),
-        _cap("b", ("beta_blk", "partial", "s2"), ("gone", "whole", "s3")),
-    )
+    order = _order(*(_cap(cap_id, *blocks) for cap_id, *blocks in caps))
     m = bm.compose_manifest(order, root)
     ws = tmp_path / "ws"
     path = bm.write_manifest(ws, m)
