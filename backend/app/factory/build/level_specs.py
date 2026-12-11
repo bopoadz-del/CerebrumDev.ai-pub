@@ -1,7 +1,7 @@
 """Loader for the build-level data (``standards/build_levels.json``).
 
 The file is the one copy of the golden rules, the level question and the three
-levels (goal, capability limit, tier, specs, the not-at-this-level list and
+levels (goal, capability limit, tier, environment readiness, specs, the not-at-this-level list and
 the questions). Every figure and every sentence is read from it; nothing here
 repeats them. Callers ask by level id, which is one of the ids the file holds.
 """
@@ -72,6 +72,11 @@ def specs_text(level_id: str) -> str:
 
 def not_at_this_level(level_id: str) -> list[str]:
     return list(level(level_id)["not_at_this_level"])
+
+
+def environment_for(level_id: str) -> list[str]:
+    """The level's environment readiness items (the Store gate's check 4)."""
+    return list(level(level_id)["environment"])
 
 
 def max_capabilities(level_id: str) -> int:

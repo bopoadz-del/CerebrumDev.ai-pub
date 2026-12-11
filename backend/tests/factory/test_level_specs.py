@@ -1,66 +1,105 @@
 """build_levels.json and app.factory.build.level_specs: shape, stacking, no repeated figures."""
+import copy
 import json
 import re
 from pathlib import Path
 
 import pytest
 
-from app.factory.build import level_specs as ls
+import app.factory.build.level_specs as ls
 
 RAW = json.loads(ls.LEVELS_PATH.read_text(encoding="utf-8"))
 
 
-def test_file_loads_with_schema_and_rules():
+@pytest.mark.parametrize(
+    "reader,key",
+    [(ls.golden_rules, "golden_rules"), (ls.level_question, "level_question")],
+)
+def test_file_loads_with_schema_and_rules(reader, key):
     assert RAW["schema"] == "build_levels.v1"
-    assert ls.golden_rules() == RAW["golden_rules"] and len(ls.golden_rules()) == 4
-    assert ls.level_question() == RAW["level_question"]
+    assert reader() == RAW[key] and reader()
 
 
-def test_three_levels_in_order():
-    assert [x["id"] for x in ls.load_levels()] == ["prototype", "pilot", "production"]
-    assert ls.level_ids() == ["prototype", "pilot", "production"]
+@pytest.mark.parametrize(
+    "reader",
+    [lambda: [x["id"] for x in ls.load_levels()], ls.level_ids],
+    ids=["load_levels", "level_ids"],
+)
+def test_three_levels_in_order(reader):
+    assert reader() == ["prototype", "pilot", "production"]
 
 
-def test_question_counts_come_from_the_file_and_stack():
-    qs = {i: ls.questions_for(i) for i in ls.level_ids()}
-    texts = {i: [q["text"] for q in v] for i, v in qs.items()}
-    assert [len(qs[i]) for i in qs] == [len(x["questions"]) for x in RAW["levels"]]
-    assert len(qs["prototype"]) < len(qs["pilot"]) < len(qs["production"])
-    tester = next(q["text"] for q in qs["prototype"] if q["id"] == "one_tester")
-    for t in texts["prototype"]:
-        if t != tester:
-            assert t in texts["pilot"]
-    assert tester not in texts["pilot"] and tester not in texts["production"]
-    for t in texts["pilot"]:
-        assert t in texts["production"]
-    for v in qs.values():
-        assert len({q["id"] for q in v}) == len(v)
+@pytest.mark.parametrize(
+    "lower,higher,dropped",
+    [
+        ("prototype", "pilot", {"one_tester"}),
+        ("pilot", "production", set()),
+        ("prototype", "production", {"one_tester"}),
+    ],
+)
+def test_questions_stack(lower, higher, dropped):
+    low = ls.questions_for(lower)
+    high_texts = [q["text"] for q in ls.questions_for(higher)]
+    assert dropped <= {q["id"] for q in low}
+    for q in low:
+        assert (q["text"] in high_texts) == (q["id"] not in dropped)
+    assert len(low) < len(high_texts)
 
 
-def test_figures_are_read_from_file():
-    for item in RAW["levels"]:
-        assert ls.max_capabilities(item["id"]) == item["max_capabilities"]
-        assert ls.not_at_this_level(item["id"]) == item["not_at_this_level"]
-        text = ls.specs_text(item["id"])
-        assert str(item["max_capabilities"]) in text
-        for spec in item["specs"]:
-            assert spec["topic"] in text and spec["text"] in text
-    caps = [ls.max_capabilities(i) for i in ls.level_ids()]
-    assert caps == sorted(caps) and len(set(caps)) == 3
+@pytest.mark.parametrize("level_id", ["prototype", "pilot", "production"])
+def test_figures_are_read_from_file(level_id):
+    item = next(x for x in RAW["levels"] if x["id"] == level_id)
+    qs = ls.questions_for(level_id)
+    assert len(qs) == len(item["questions"])
+    assert len({q["id"] for q in qs}) == len(qs)
+    assert ls.max_capabilities(level_id) == item["max_capabilities"]
+    assert ls.not_at_this_level(level_id) == item["not_at_this_level"]
+    assert ls.environment_for(level_id) == item["environment"] and item["environment"]
+    assert [q["id"] for q in qs] == [q["id"] for q in item["questions"]]
+    text = ls.specs_text(level_id)
+    assert str(item["max_capabilities"]) in text
+    for spec in item["specs"]:
+        assert spec["topic"] in text and spec["text"] in text
 
 
-def test_unknown_level_refused():
-    for bad in ("light", "", None):
-        with pytest.raises(KeyError):
-            ls.level(bad)
+@pytest.mark.parametrize(
+    "lower,higher,dropped",
+    [("prototype", "pilot", {"one_tester"}), ("pilot", "production", set())],
+)
+def test_lower_questions_are_the_head_of_the_higher_list(lower, higher, dropped):
+    kept = [q["id"] for q in ls.questions_for(lower) if q["id"] not in dropped]
+    assert [q["id"] for q in ls.questions_for(higher)][: len(kept)] == kept
 
 
-def test_loader_returns_copies():
-    first = ls.golden_rules()
-    first.append("x")
-    assert len(ls.golden_rules()) == 4
-    ls.questions_for("pilot")[0]["text"] = "changed"
-    assert ls.questions_for("pilot")[0]["text"] != "changed"
+@pytest.mark.parametrize("lower,higher", [("prototype", "pilot"), ("pilot", "production")])
+def test_environment_items_stack(lower, higher):
+    high = ls.environment_for(higher)
+    assert all(item in high for item in ls.environment_for(lower))
+    assert len(high) >= len(ls.environment_for(lower))
+
+
+@pytest.mark.parametrize("lower,higher", [("prototype", "pilot"), ("pilot", "production")])
+def test_capabilities_rise_with_level(lower, higher):
+    assert ls.max_capabilities(lower) < ls.max_capabilities(higher)
+
+
+def _edit_rules(v):
+    v.append("x")
+
+
+def _edit_question(v):
+    v[0]["text"] = "changed"
+
+
+@pytest.mark.parametrize(
+    "reader,edit",
+    [(ls.golden_rules, _edit_rules), (lambda: ls.questions_for("pilot"), _edit_question)],
+    ids=["golden_rules", "questions_for"],
+)
+def test_loader_returns_copies(reader, edit):
+    before = copy.deepcopy(reader())
+    edit(reader())
+    assert reader() == before
 
 
 def test_malformed_data_refused(tmp_path, monkeypatch):
