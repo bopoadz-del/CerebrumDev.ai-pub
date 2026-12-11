@@ -16,7 +16,7 @@ from __future__ import annotations
 import json
 from typing import Any, Callable, Dict, List, Sequence
 
-from app.factory.architect_order import ArchitectOrder, OrderError, order_from_draft
+from app.factory.architect_order import ArchitectOrder, OrderError, Origin, order_from_draft
 from app.factory.build import level_specs
 
 # A reply that fails a check is returned to the LLM at most this many times
@@ -134,17 +134,43 @@ def draft_order(
     lines = user_lines(chat_brief)
     messages = draft_messages(chat_brief, level_id, store_blocks)
     last: OrderError | None = None
-    for _attempt in range(MAX_RETRIES + 1):
+    failed = 0
+    unbacked_returned = False
+    while failed <= MAX_RETRIES:
         raw = llm(messages)
         try:
             _check_level(raw, level_id)
-            return order_from_draft(raw, lines, limit)
+            order = order_from_draft(raw, lines, limit)
         except OrderError as err:
             last = err
-            reply = raw if isinstance(raw, str) else json.dumps(raw)
-            messages = messages + [
-                {"role": "assistant", "content": reply},
-                {"role": "user", "content": f"Your draft was returned: {err}. Send the whole draft again, corrected."},
-            ]
+            failed += 1
+            messages = _returned(messages, raw, f"Your draft was returned: {err}.")
+            continue
+        unbacked = unbacked_user_capabilities(order)
+        if not unbacked or unbacked_returned:
+            return order
+        # Returned once, outside the retry allowance; the next valid reply is
+        # recorded as it stands (ruling 6.2).
+        unbacked_returned = True
+        messages = _returned(
+            messages,
+            raw,
+            "Your draft was returned once: these capabilities say origin \"user\" "
+            f"but cite no USER LINE: {', '.join(unbacked)}. Cite the lines they serve, "
+            "or mark them \"architect\" if they are your own.",
+        )
     assert last is not None
     raise DraftRefused(MAX_RETRIES + 1, last)
+
+
+def unbacked_user_capabilities(order: ArchitectOrder) -> List[str]:
+    """Ids of capabilities marked as the user's that carry none of the user's lines."""
+    return [c.id for c in order.capabilities if c.origin is Origin.user and not c.requirements]
+
+
+def _returned(messages: Messages, raw: Any, reason: str) -> Messages:
+    reply = raw if isinstance(raw, str) else json.dumps(raw)
+    return messages + [
+        {"role": "assistant", "content": reply},
+        {"role": "user", "content": f"{reason} Send the whole draft again, corrected."},
+    ]

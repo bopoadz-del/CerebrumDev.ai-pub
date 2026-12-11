@@ -133,3 +133,43 @@ def test_an_unknown_block_pick_stays_in_the_order(blocks):
     reply["capabilities"][0]["blocks"] = [{"block_id": "not_in_store", "usage": "partial", "suggestion": "wrap"}]
     order = architect_draft.draft_order(_brief(BRIEFS[0]), "pilot", blocks, _Llm([reply]))
     assert [b.block_id for b in order.capabilities[0].blocks] == ["not_in_store"]
+
+
+@pytest.mark.parametrize("lines", BRIEFS)
+def test_a_user_capability_citing_no_line_goes_back_once(lines):
+    unbacked = _draft("pilot", 2, refs=())
+    backed = _draft("pilot", 2, refs=(len(lines),))
+    llm = _Llm([unbacked, backed])
+    order = architect_draft.draft_order(_brief(lines), "pilot", [], llm)
+    assert len(llm.seen) == 2
+    assert "cite no USER LINE: c0, c1" in llm.seen[1][-1]["content"]
+    assert [c.requirements for c in order.capabilities] == [[lines[-1]], [lines[-1]]]
+
+
+@pytest.mark.parametrize("count", [1, 3])
+def test_a_second_unbacked_reply_is_recorded_as_it_stands(count):
+    reply = _draft("prototype", count, refs=())
+    llm = _Llm([reply, reply, reply])
+    order = architect_draft.draft_order(_brief(BRIEFS[0]), "prototype", [], llm)
+    assert len(llm.seen) == 2
+    assert architect_draft.unbacked_user_capabilities(order) == [f"c{i}" for i in range(count)]
+
+
+@pytest.mark.parametrize("origin, expected_calls", [("architect", 1), ("user", 2)])
+def test_only_user_origin_is_returned_for_citing_no_line(origin, expected_calls):
+    reply = _draft("pilot", 1, refs=())
+    reply["capabilities"][0]["origin"] = origin
+    llm = _Llm([reply, reply])
+    architect_draft.draft_order(_brief(BRIEFS[1]), "pilot", [], llm)
+    assert len(llm.seen) == expected_calls
+
+
+@pytest.mark.parametrize("level_id", ["prototype", "pilot"])
+def test_the_one_return_does_not_spend_the_retry_allowance(level_id):
+    limit = level_specs.max_capabilities(level_id)
+    over = _draft(level_id, limit + 1)
+    replies = [_draft(level_id, 1, refs=())] + [over] * MAX_RETRIES + [_draft(level_id, 1)]
+    llm = _Llm(replies)
+    order = architect_draft.draft_order(_brief(BRIEFS[0]), level_id, [], llm)
+    assert len(llm.seen) == MAX_RETRIES + 2
+    assert order.capabilities[0].requirements == [BRIEFS[0][0]]
