@@ -43,7 +43,9 @@ def repo_root() -> Path:
 
 def changed_files(repo: Path, base: str) -> list[str]:
     # The caller fetches the base (same pattern as the mutation gate steps).
-    out = git("diff", "--name-only", f"{base}...HEAD", cwd=repo)
+    # A path deleted by the change has nothing left to run: pytest given a
+    # missing path exits 4 before it runs the rest, so deletions are left out.
+    out = git("diff", "--name-only", "--diff-filter=d", f"{base}...HEAD", cwd=repo)
     return [ln.strip() for ln in out.splitlines() if ln.strip()]
 
 
