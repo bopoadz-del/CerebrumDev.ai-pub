@@ -89,6 +89,19 @@ def test_load_refuses_a_broken_file(tmp_path):
         qa.load(tmp_path)
 
 
+@pytest.mark.parametrize(
+    "broken, wrong_schema",
+    [("{not json", {"schema": "qa_receipts.v0"}), ("", ["tester", "grader"])],
+)
+def test_read_receipts_refuses_a_broken_file(tmp_path, broken, wrong_schema):
+    (tmp_path / qa.RECEIPTS_FILE).write_text(broken, encoding="utf-8")
+    with pytest.raises(qa.QABriefError, match="unreadable"):
+        qa.read_receipts(tmp_path)
+    (tmp_path / qa.RECEIPTS_FILE).write_text(json.dumps(wrong_schema), encoding="utf-8")
+    with pytest.raises(qa.QABriefError, match="schema must be"):
+        qa.read_receipts(tmp_path)
+
+
 @pytest.mark.parametrize("parts", [("builds", "ws1"), ("a", "b", "deep ws")])
 def test_qa_root_is_outside_the_workspace(tmp_path, parts):
     ws = tmp_path.joinpath(*parts)
