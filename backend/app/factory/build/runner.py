@@ -68,6 +68,7 @@ from app.factory.build.gates import (
     gate_for,
 )
 from app.factory.build.ledger import BuildLedger, EventKind, TERMINAL_KINDS
+from app.factory.build.qa.brief import QABriefError
 from app.factory.build.roles import (
     ROLE_IMPLEMENTATIONS,
     RoleContext,
@@ -1888,9 +1889,17 @@ class RoleRunner:
         """The checks THIS build's brief turns on (brief_gates): the WRITER's
         compiled brief when this process compiled one, else the same brief
         compiled here from the blueprint. ``None`` -- recorded -- when no
-        brief can be compiled; the round's failures then route as reported."""
-        from app.factory.build import brief_gates
+        brief can be compiled; the round's failures then route as reported.
 
+        The QA brief is read OUTSIDE that handler: a stored ``QA_BRIEF.json``
+        that is not a valid brief, or a QA root the Writer could reach
+        (:class:`~app.factory.build.qa.brief.BlindRuleBreach`), raises its
+        typed :class:`~app.factory.build.qa.brief.QABriefError` out of here
+        and the run ends as a Factory fault (``_qa_brief_fault``)."""
+        from app.factory.build import brief_gates
+        from app.factory.build.qa import brief as qa_brief_mod
+
+        qa_brief = qa_brief_mod.load(qa_brief_mod.qa_root(self.workspace))
         recorded = (self.state.get("compiled_brief") or {}).get("acceptance_checks")
         try:
             accept = (
@@ -1900,13 +1909,7 @@ class RoleRunner:
                     self.blueprint, self.plan, blocks_root=self.blocks_root
                 )
             )
-            from app.factory.build.qa import brief as qa_brief_mod
-
-            return brief_gates.brief_defined_checks(
-                self.blueprint,
-                accept,
-                qa_brief_mod.load(qa_brief_mod.qa_root(self.workspace)),
-            )
+            return brief_gates.brief_defined_checks(self.blueprint, accept, qa_brief)
         except Exception as exc:  # noqa: BLE001 -- named in the ledger
             self.ledger.append(
                 EventKind.NOTE,
@@ -1930,6 +1933,33 @@ class RoleRunner:
         split = None if defined is None else brief_gates.split_failures(verdict, defined)
         self._split_memo = (verdict, split)
         return split
+
+    def _qa_brief_fault(self, role: BuildRole, exc: Exception, rework_used: int) -> BuildOutcome:
+        """End the run on a QA brief the Factory cannot use (a broken
+        ``QA_BRIEF.json``, or a QA root the Writer could reach): the same
+        shape a RoleError ends a run with (PHASE_ABORTED, then the run's
+        FAILED_ROLE_ERROR verdict), owned by the Factory and carrying the
+        typed reason. Never a NOTE: the build does not carry on."""
+        from app.factory.build import failure_owner
+
+        reason = type(exc).__name__
+        self.ledger.append(
+            EventKind.PHASE_ABORTED,
+            role=role,
+            detail=f"FACTORY_FAULT: QA brief unusable ({reason}: {exc})",
+            payload={
+                "reason": reason,
+                "location": "qa_brief",
+                "owner": failure_owner.FACTORY,
+                "failure_kind": failure_kind(exc),
+            },
+        )
+        return self._finish(
+            Outcome.FAILED_ROLE_ERROR,
+            f"FACTORY_FAULT: QA brief unusable ({reason}: {exc})",
+            phase=role,
+            rework=rework_used,
+        )
 
     def _record_advisory(self, role: BuildRole, verdict: GateResult, split: Any) -> None:
         """One ledger event per round: which checks went advisory, and why."""
@@ -4163,7 +4193,12 @@ class RoleRunner:
                 # the run with the quoted items. A WRITER verdict whose every
                 # failure is one the brief never defined (decide() makes it
                 # advisory, no writer round) is graded the same way first.
-                split = None if verdict.ok else self._split_by_brief(verdict)
+                # A QA brief the Factory cannot use ends the run here, before
+                # any writer round; decide() reads this same split (memo).
+                try:
+                    split = None if verdict.ok else self._split_by_brief(verdict)
+                except QABriefError as exc:
+                    return self._qa_brief_fault(role, exc, rework_used)
                 advisory_only = split is not None and not split.defined
                 if (verdict.ok or advisory_only) and role is BuildRole.WRITER:
                     grade_verdict = self._writer_grader()

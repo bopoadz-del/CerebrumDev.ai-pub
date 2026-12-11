@@ -1051,6 +1051,15 @@ def _fn_evidence(functions: Any, name: str) -> str:
     return str(evidence(name) or "") if callable(evidence) else ""
 
 
+def default_grader_root(workspace: Path | str) -> Path:
+    """The grader's own root for the product at ``workspace`` when no root is
+    passed: a sibling of the Writer's workspace (``<workspace>.grader``),
+    never inside it. The one derivation the grader vault and the QA brief
+    (``qa.brief.qa_root``) share."""
+    ws = Path(workspace)
+    return ws.parent / (ws.name + ".grader")
+
+
 def run_grader(
     *,
     blueprint: Mapping[str, Any],
@@ -1081,7 +1090,7 @@ def run_grader(
     ``level`` is recorded in the round exchange; it changes nothing here."""
     root = Path(workspace)
     blueprint = _as_mapping(blueprint)
-    gradroot = Path(grader_root) if grader_root else root.parent / (root.name + ".grader")
+    gradroot = Path(grader_root) if grader_root else default_grader_root(root)
     # Layer 2 is shown the customer brief verbatim. A blueprint or a Factory
     # contract is not substituted when that brief is missing.
     shown_brief = shown_customer_brief(supplied_text)

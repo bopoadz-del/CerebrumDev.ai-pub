@@ -2801,6 +2801,15 @@ def agent_rw_extras(workspace: Any) -> List[Path]:
     return extras
 
 
+def agent_cli_executable() -> str:
+    """The program the coding agent's CLI spawn runs (its ``cmd[0]``): the
+    one value the spawn's read-execute grant (``system_rx_paths``) and the
+    Blind Rule's reach check (``qa.brief``) are computed from."""
+    from app.factory.coder import code_cli_command
+
+    return resolve_code_cli() or code_cli_command()
+
+
 def _workspace_root(ctx: Any) -> Path:
     ws = getattr(ctx, "workspace", None)
     if ws is None:
@@ -3001,7 +3010,6 @@ def _run_cli_session(
         kimi_prompt_log_argv,
     )
     from app.factory.coder import (
-        code_cli_command,
         deepseek_cli_environ,
         deepseek_code_model,
         deepseek_coder_selected,
@@ -3010,7 +3018,7 @@ def _run_cli_session(
 
     root = _workspace_root(ctx)
     log_path = root / LOG_REL
-    cli = resolve_code_cli() or code_cli_command()
+    cli = agent_cli_executable()
     stdin_payload: Optional[str] = None
     brief_text = _brief_text(root, compiled)
     # Leftover Anthropic-native Claude (no DeepSeek) keeps --print.

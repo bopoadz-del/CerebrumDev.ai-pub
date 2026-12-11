@@ -445,6 +445,20 @@ def make_preexec(
     return _preexec
 
 
+def confinement_grants(
+    cwd: Path | str,
+    executable: str,
+    extras: Iterable[Path | str] = (),
+    *,
+    scratch: Optional[Path | str] = None,
+) -> tuple[list[str], list[str]]:
+    """``(rw, rx)``: every path the coding agent's spawn is granted, read-write
+    (its cwd, the same-parent extras, the pass's scratch) and read-execute
+    (the system paths and the executable's own prefix). The one list
+    :func:`confinement_popen_kwargs` installs."""
+    return narrow_rw_roots(cwd, extras, scratch=scratch), system_rx_paths(executable)
+
+
 def confinement_popen_kwargs(
     cwd: Path | str,
     executable: str,
@@ -458,8 +472,7 @@ def confinement_popen_kwargs(
     Raises :class:`ConfinementUnavailable` instead of returning an unconfined spawn.
     """
     require_landlock()
-    rw = narrow_rw_roots(cwd, extras, scratch=scratch)
-    rx = system_rx_paths(executable)
+    rw, rx = confinement_grants(cwd, executable, extras, scratch=scratch)
     return {
         "close_fds": True,
         "preexec_fn": make_preexec(rw, rx, handled=handled),

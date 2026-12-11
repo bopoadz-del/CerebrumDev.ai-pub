@@ -221,6 +221,64 @@ def test_a_failing_check_the_compiled_brief_defines_reaches_the_writer(
     ]
 
 
+@pytest.mark.parametrize(
+    "fault, reason",
+    [
+        ("unreadable", "QABriefError"),
+        ("wrong_schema", "QABriefError"),
+        ("reach_parent", "BlindRuleBreach"),
+        ("reach_root", "BlindRuleBreach"),
+    ],
+)
+def test_a_broken_or_reachable_qa_brief_ends_the_run_as_a_factory_fault(
+    blueprint, tmp_path, stub_coder, monkeypatch, fault, reason
+):
+    """A stored QA brief the Factory cannot use, or a QA root the Writer
+    could reach, ends the run (PHASE_ABORTED owned by the Factory, then
+    FAILED_ROLE_ERROR) the moment a failed verdict is split: no NOTE, no
+    writer round."""
+    from app.factory.build import failure_owner
+    from app.factory.build.qa import brief as qa
+
+    ws = tmp_path / "build"
+    grader_root = ws.parent / (ws.name + ".grader")
+    if fault.startswith("reach"):
+        leaked = ws.parent if fault == "reach_parent" else grader_root
+        monkeypatch.setattr(qa, "_writer_can_reach", lambda root, workspace: leaked)
+    else:
+        grader_root.mkdir(parents=True)
+        text = "{not json" if fault == "unreadable" else json.dumps({"schema": "qa_brief.v0"})
+        (grader_root / qa.BRIEF_FILE).write_text(text, encoding="utf-8")
+    _tester_gate_failing_once(
+        monkeypatch,
+        GateResult(
+            ok=False,
+            gate="suite_green",
+            reason="suite_red",
+            detail="suite is red",
+            findings=["FAILED tests/test_models.py::test_round_trip - boom"],
+            payload={"check": brief_gates.SUITE_CHECK},
+        ),
+    )
+    captured: list = []
+    runner = RoleRunner(blueprint, ws, roles=_recording_writer(captured), brief='{"ask": "Count the items on hand.", "documents": {"file_types": [], "uploads": false}}')
+    outcome = runner.run()
+
+    assert outcome.outcome is runner_mod.Outcome.FAILED_ROLE_ERROR, outcome.detail
+    assert outcome.failed_phase is BuildRole.TESTER
+    assert reason in outcome.detail
+    aborted = _events(runner, EventKind.PHASE_ABORTED)[-1]
+    assert aborted.role is BuildRole.TESTER
+    assert aborted.payload["reason"] == reason
+    assert aborted.payload["owner"] == failure_owner.FACTORY
+    assert _events(runner, EventKind.RUN_FAILED)
+    assert not _events(runner, EventKind.REWORK)
+    assert not [
+        e for e in _events(runner, EventKind.NOTE)
+        if (e.payload or {}).get("brief_checks_unavailable")
+    ]
+
+
 def test_mixed_round_hands_the_writer_only_the_brief_defined_failure(
     blueprint, tmp_path, stub_coder, monkeypatch
 ):
