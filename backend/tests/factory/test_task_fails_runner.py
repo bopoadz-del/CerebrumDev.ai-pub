@@ -327,3 +327,81 @@ def test_record_agent_fails_counts_a_dispatched_items_finding(tmp_path, ix):
     runner._record_agent_fails([GateResult(ok=False, gate="g", reason="r", detail="d", findings=[finding])], round_no=1)
     failed = [e for e in runner.ledger.events() if e.kind is EventKind.TASK_FAILED]
     assert [e.payload.get("work_item_id") for e in failed] == [caps[ix]]
+
+
+def _run_writer_returning(tmp_path, monkeypatch, empty_ix, label, *, call_made):
+    """The REAL WRITER role on the per-capability agent loop: the coder call
+    for the capability at ``empty_ix`` returns nothing, every other one a
+    body. ``call_made`` mirrors ``_coder_body``: a call that was made and came
+    back empty records its failure under the item; no call records none."""
+    import app.factory.build.roles_handlers as rh
+
+    empty: set = set()
+
+    def coder_body(ctx, cap, usable, spec, previous):
+        cid = cap.capability_id
+        if cid not in empty:
+            return rh._capability_handler_body(cid, usable), label
+        if call_made:
+            ctx.state.setdefault("coder_failures", {})[cid] = "zorblat completion was empty"
+        return None
+
+    monkeypatch.setattr(rh, "_coder_body", coder_body)
+    monkeypatch.setenv("FACTORY_BRIEF_DISPATCH", "0")
+    runner = RoleRunner(load_blueprint(SMOKE), tmp_path / "build", brief=BRIEF)
+    caps = sorted(c.capability_id for c in runner.plan.capabilities)
+    empty.add(caps[empty_ix])
+    runner.outcome = runner.run()
+    return runner, caps, rh
+
+
+@pytest.mark.parametrize("ix, label", [(0, "coder LLM (model-a)"), (1, "coder LLM (model-b)")])
+def test_a_dispatch_that_returns_nothing_is_a_fail_not_a_template(tmp_path, stub_coder, monkeypatch, ix, label):
+    runner, caps, rh = _run_writer_returning(tmp_path, monkeypatch, ix, label, call_made=True)
+    wid = caps[ix]
+    # the dispatch is named when it is made, not only when a body came back
+    dispatched = runner.state[task_fails.AGENT_DISPATCHED_KEY]
+    assert dispatched[wid] == rh.PER_CAPABILITY_AGENT
+    assert {v for k, v in dispatched.items() if k != wid} <= {label}
+    rows = [e.payload for e in _events(runner, EventKind.TASK_FAILED)]
+    assert [(r["work_item_id"], r["fail_no"], r["check"], r["agent_name"]) for r in rows] == [
+        (wid, 1, task_fails.AGENT_RETURNED_NOTHING, rh.PER_CAPABILITY_AGENT)
+    ]
+    assert "zorblat completion was empty" in rows[0]["reason"]
+    # not templated: the WRITER phase fails with the item named, after the row
+    (aborted,) = _events(runner, EventKind.PHASE_ABORTED)
+    assert aborted.payload["location"] == wid
+    assert aborted.payload["reason"] == task_fails.AGENT_RETURNED_NOTHING
+    assert _events(runner, EventKind.TASK_FAILED)[0].seq < aborted.seq
+    assert runner.outcome.failed_phase is BuildRole.WRITER
+
+
+@pytest.mark.parametrize("ix, label", [(0, "coder LLM (model-a)"), (1, "coder LLM (model-b)")])
+def test_an_item_whose_call_was_never_made_is_no_agents_fail(tmp_path, stub_coder, monkeypatch, ix, label):
+    runner, caps, _ = _run_writer_returning(tmp_path, monkeypatch, ix, label, call_made=False)
+    assert caps[ix] not in runner.state[task_fails.AGENT_DISPATCHED_KEY]
+    assert [
+        e for e in _events(runner, EventKind.TASK_FAILED)
+        if e.payload["work_item_id"] == caps[ix]
+    ] == []
+    assert [
+        e for e in _events(runner, EventKind.PHASE_ABORTED)
+        if e.payload.get("reason") == task_fails.AGENT_RETURNED_NOTHING
+    ] == []
+
+
+@pytest.mark.parametrize("ix, agent", [(0, "agent-q"), (1, "agent-r")])
+def test_record_agent_returned_nothing_records_one_fail_of_the_item(tmp_path, ix, agent):
+    """``RoleRunner._record_agent_returned_nothing``: one typed fail of the
+    named item, by its agent, in the build's current round."""
+    runner = _bare_runner(tmp_path)
+    caps = sorted(c.capability_id for c in runner.plan.capabilities)
+    runner._record_agent_returned_nothing(
+        task_fails.AgentReturnedNothing(caps[ix], agent, f"{caps[ix]} came back empty")
+    )
+    (row,) = [e.payload for e in _events(runner, EventKind.TASK_FAILED)]
+    assert (row["work_item_id"], row["agent_name"], row["check"], row["round"]) == (
+        caps[ix], agent, task_fails.AGENT_RETURNED_NOTHING, 1,
+    )
+    assert row["plan_version"] == task_fails.plan_version_of(runner.plan)
+    assert row["reason"] == f"{caps[ix]} came back empty"

@@ -2765,6 +2765,23 @@ class RoleRunner:
             reason=exc.detail,
         )
 
+    def _record_agent_returned_nothing(
+        self, exc: "task_fails.AgentReturnedNothing"
+    ) -> None:
+        """An agent dispatched for one work item returned nothing: one fail of
+        that item (task_fails), recorded before the phase aborts, so the count
+        sees it the same way it sees a gate round's finding."""
+        task_fails.record_fail(
+            self.ledger,
+            build_id=self.build_id,
+            plan_version=task_fails.plan_version_of(self.plan),
+            work_item_id=exc.work_item_id,
+            agent_name=exc.agent_name,
+            round_no=self._rework_rounds_this_build() + 1,
+            check=task_fails.AGENT_RETURNED_NOTHING,
+            reason=exc.detail,
+        )
+
     def _record_agent_fails(self, parts: Sequence[Any], *, round_no: int) -> None:
         """The two-fails referee's count (task_fails): this round's typed
         findings are fails of the items an agent wrote in the last WRITER pass.
@@ -4178,6 +4195,8 @@ class RoleRunner:
                         continue
                     if isinstance(exc, task_fails.TakeOverUnwritten):
                         self._record_take_over_failed(exc)
+                    if isinstance(exc, task_fails.AgentReturnedNothing):
+                        self._record_agent_returned_nothing(exc)
                     reason = getattr(exc, "reason", "") or ""
                     location = getattr(exc, "location", "") or role.value
                     self.ledger.append(

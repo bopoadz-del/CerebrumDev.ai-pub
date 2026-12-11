@@ -67,6 +67,7 @@ from app.factory.build.workflow_accept import (
 from app.factory.build.task_fails import (
     AGENT_DISPATCHED_KEY,
     REFUSED_DISPATCH_KEY,
+    AgentReturnedNothing,
     TakeOverUnwritten,
 )
 from app.factory.build.writer_fanout import (
@@ -3372,6 +3373,12 @@ def _note_model_call(ctx: RoleContext, what: str, **payload: Any) -> None:
     )
 
 
+#: The agent a per-capability handler call is dispatched to, named in the
+#: two-fails count when that call returns nothing (no model answered, so the
+#: ``coder LLM (<model>)`` label of a returned body is not available).
+PER_CAPABILITY_AGENT = "coder LLM"
+
+
 def _coder_body(
     ctx: RoleContext,
     cap: Any,
@@ -5229,7 +5236,8 @@ def run_writer(
         )
 
     # Who wrote what this pass (task_fails, 3a.3): an item is an agent's only
-    # when a per-capability coder call returned its body. A kept, ratcheted
+    # when a per-capability coder call was made for it (returning its body,
+    # or returning nothing, which fails the item below). A kept, ratcheted
     # or Writer-session item is nobody's agent work, so the key is reset
     # every pass and the runner counts a gate round against these items only.
     agent_dispatched: Dict[str, str] = {}
@@ -5337,8 +5345,22 @@ def run_writer(
         else:
             body_shots.replay(ctx, cid)
             authored = body_shots.values.get(cid)
+            # _coder_body records a failure under the item's own id only once
+            # its call was made; None without one means no call (coder off,
+            # budget spent), which still ships the template below.
+            returned_nothing = (body_shots.failures.get(cid) or {}).get(cid)
             if authored:
                 agent_dispatched[cid] = authored[1]
+            elif returned_nothing is not None:
+                # Dispatched and came back with nothing: a fail of the item,
+                # never a template standing in for the agent's work.
+                agent_dispatched[cid] = PER_CAPABILITY_AGENT
+                raise AgentReturnedNothing(
+                    cid,
+                    PER_CAPABILITY_AGENT,
+                    f"work item {cid}: the agent dispatched to write it returned"
+                    f" nothing ({returned_nothing}); it is not templated",
+                )
         written_ids = set(
             getattr(dispatch, "factory_llm_written_ids", None) or ()
             if dispatch is not None

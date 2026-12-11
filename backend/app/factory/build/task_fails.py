@@ -71,6 +71,24 @@ class TakeOverUnwritten(RoleError):
         self.work_item_id = work_item_id
 
 
+#: The check a work item fails when the agent call made for it came back with
+#: nothing: the dispatch happened, no body was returned.
+AGENT_RETURNED_NOTHING = "agent_returned_nothing"
+
+
+class AgentReturnedNothing(RoleError):
+    """An agent dispatched for one work item returned nothing for it.
+
+    The role raises it instead of templating the item; the runner records the
+    item's fail (``AGENT_RETURNED_NOTHING``) and the build goes down the
+    existing fail path."""
+
+    def __init__(self, work_item_id: str, agent_name: str, detail: str) -> None:
+        super().__init__(detail, reason=AGENT_RETURNED_NOTHING, location=work_item_id)
+        self.work_item_id = work_item_id
+        self.agent_name = agent_name
+
+
 @dataclass(frozen=True)
 class Fail:
     fail_no: int
