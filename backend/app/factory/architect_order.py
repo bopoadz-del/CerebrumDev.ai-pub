@@ -11,6 +11,12 @@ Two shapes live here:
   LLM). It carries no requirement text.
 * ``ArchitectOrder``: the order. ``requirements`` are the user's lines copied
   verbatim by ``order_from_draft``; the LLM cannot type them.
+  ``unassigned_requirements`` are the user's lines no capability cites, also
+  verbatim, so the plan review sees what the draft left out.
+
+The order is stored in the product root at ``ORDER_RELPATH``
+(``docs/ARCHITECT_ORDER.json``): ``write_order`` writes it, ``load_order``
+reads and validates it for the later stages.
 
 Failures are typed so the caller can return the draft to the LLM with the
 reason; nothing here cuts or repairs a list.
@@ -20,11 +26,13 @@ from __future__ import annotations
 
 import json
 from enum import Enum
+from pathlib import Path
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, ValidationError
 
 ORDER_SCHEMA = "architect_order.v1"
+ORDER_RELPATH = "docs/ARCHITECT_ORDER.json"
 
 
 class Usage(str, Enum):
@@ -84,6 +92,7 @@ class ArchitectOrder(BaseModel):
     product_name: str = Field(min_length=1)
     summary: str = ""
     capabilities: list[OrderCapability]
+    unassigned_requirements: list[str] = Field(default_factory=list)
 
 
 class OrderError(ValueError):
@@ -98,6 +107,12 @@ class DraftOverLimit(OrderError):
             f"you drafted {count} capabilities and the limit is {limit}: "
             "merge capabilities or drop the ones outside this level"
         )
+
+
+class OrderNotFound(OrderError):
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        super().__init__(f"no architect order at {path}")
 
 
 class InvalidRequirementRef(OrderError):
@@ -170,8 +185,10 @@ def attach_requirements(draft: ArchitectDraft, user_lines: list[str]) -> Archite
     ``requirement_refs`` are 1-based positions in ``user_lines``. The text is
     copied from ``user_lines``; nothing the LLM typed reaches ``requirements``.
     A reference outside the list raises ``InvalidRequirementRef``.
+    Lines no capability cites go to ``unassigned_requirements``, in order.
     """
     caps: list[OrderCapability] = []
+    cited: set[int] = set()
     for cap in draft.capabilities:
         picked: list[str] = []
         seen: set[int] = set()
@@ -181,6 +198,7 @@ def attach_requirements(draft: ArchitectDraft, user_lines: list[str]) -> Archite
             if ref in seen:
                 continue
             seen.add(ref)
+            cited.add(ref)
             picked.append(user_lines[ref - 1])
         caps.append(
             OrderCapability(
@@ -196,6 +214,9 @@ def attach_requirements(draft: ArchitectDraft, user_lines: list[str]) -> Archite
         product_name=draft.product_name,
         summary=draft.summary,
         capabilities=caps,
+        unassigned_requirements=[
+            line for n, line in enumerate(user_lines, start=1) if n not in cited
+        ],
     )
 
 
@@ -206,6 +227,26 @@ def order_from_draft(
     draft = validate_draft(raw)
     check_count(draft, max_capabilities)
     return attach_requirements(draft, user_lines)
+
+
+def write_order(root: str | Path, order: ArchitectOrder) -> Path:
+    """Store the order at ``<root>/ORDER_RELPATH``; returns the path written."""
+    path = Path(root) / ORDER_RELPATH
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(order.model_dump_json(indent=2) + "\n", encoding="utf-8")
+    return path
+
+
+def load_order(root: str | Path) -> ArchitectOrder:
+    """Read and validate the order stored under the product root.
+
+    Raises ``OrderNotFound`` when there is none, ``OrderError`` when the file
+    does not match ``architect_order.v1``.
+    """
+    path = Path(root) / ORDER_RELPATH
+    if not path.is_file():
+        raise OrderNotFound(path)
+    return validate_order(path.read_text(encoding="utf-8"))
 
 
 def order_json_schema() -> dict[str, Any]:

@@ -1,8 +1,8 @@
 """architect_order.v1: parse, count against the limit, attach the user's words.
 
 Functions covered: validate_draft, validate_order, check_count,
-attach_requirements, order_from_draft, order_json_schema (module
-app.factory.architect_order). Ids and texts are synthetic; no model is called.
+attach_requirements, order_from_draft, order_json_schema, write_order,
+load_order (module app.factory.architect_order). Ids and texts are synthetic; no model is called.
 """
 
 from __future__ import annotations
@@ -15,13 +15,17 @@ import pytest
 from app.factory.architect_order import (
     DraftOverLimit,
     InvalidRequirementRef,
+    ORDER_RELPATH,
     OrderError,
+    OrderNotFound,
     attach_requirements,
     check_count,
+    load_order,
     order_from_draft,
     order_json_schema,
     validate_draft,
     validate_order,
+    write_order,
 )
 
 LINES = ["first user line", "second user line", "third user line"]
@@ -134,6 +138,72 @@ def test_a_ref_outside_the_users_lines_is_returned_to_the_llm(ref):
 def test_no_user_lines_means_every_ref_is_invalid():
     with pytest.raises(InvalidRequirementRef):
         attach_requirements(validate_draft(_draft(_cap("a", refs=(1,)))), [])
+
+
+# ---- unassigned_requirements -------------------------------------------
+
+def test_lines_no_capability_cites_are_listed_verbatim_in_order():
+    o = attach_requirements(validate_draft(_draft(_cap("a", refs=(2,)))), LINES)
+    assert o.unassigned_requirements == [LINES[0], LINES[2]]
+
+
+def test_every_line_cited_leaves_nothing_unassigned():
+    d = validate_draft(_draft(_cap("a", refs=(1, 3)), _cap("b", refs=(2,), origin="architect")))
+    assert attach_requirements(d, LINES).unassigned_requirements == []
+
+
+def test_unassigned_is_by_position_so_two_equal_lines_count_apart():
+    lines = ["same words", "same words"]
+    o = attach_requirements(validate_draft(_draft(_cap("a", refs=(1,)))), lines)
+    assert o.unassigned_requirements == ["same words"]
+    o2 = attach_requirements(validate_draft(_draft(_cap("a", refs=()))), lines)
+    assert o2.unassigned_requirements == lines
+
+
+def test_the_llm_cannot_set_unassigned_requirements():
+    raw = {**_draft(_cap("a", refs=(1, 2, 3))), "unassigned_requirements": ["typed by model"]}
+    assert order_from_draft(raw, LINES, 5).unassigned_requirements == []
+
+
+# ---- write_order / load_order ------------------------------------------
+
+def test_write_then_load_returns_the_same_order(tmp_path):
+    order = order_from_draft(_draft(_cap("a", refs=(1,)), _cap("b", refs=())), LINES, 5)
+    path = write_order(tmp_path, order)
+    assert path == tmp_path / ORDER_RELPATH
+    loaded = load_order(tmp_path)
+    assert loaded == order
+    assert loaded.unassigned_requirements == [LINES[1], LINES[2]]
+
+
+def test_load_order_reads_a_second_root_independently(tmp_path):
+    one, two = tmp_path / "one", tmp_path / "two"
+    write_order(one, order_from_draft(_draft(_cap("x")), LINES, 5))
+    write_order(two, order_from_draft(_draft(_cap("y"), _cap("z")), LINES, 5))
+    assert [c.id for c in load_order(one).capabilities] == ["x"]
+    assert [c.id for c in load_order(two).capabilities] == ["y", "z"]
+
+
+def test_a_second_write_replaces_the_first(tmp_path):
+    write_order(tmp_path, order_from_draft(_draft(_cap("old")), LINES, 5))
+    write_order(tmp_path, order_from_draft(_draft(_cap("new")), LINES, 5))
+    assert [c.id for c in load_order(tmp_path).capabilities] == ["new"]
+
+
+def test_load_order_with_no_file_says_where_it_looked(tmp_path):
+    with pytest.raises(OrderNotFound) as err:
+        load_order(tmp_path)
+    assert err.value.path == tmp_path / ORDER_RELPATH
+    assert isinstance(err.value, OrderError)
+
+
+@pytest.mark.parametrize("text", ["{broken", "", "[]", json.dumps({"level": "l"})])
+def test_load_order_refuses_a_file_that_is_not_an_order(tmp_path, text):
+    path = tmp_path / ORDER_RELPATH
+    path.parent.mkdir(parents=True)
+    path.write_text(text, encoding="utf-8")
+    with pytest.raises(OrderError):
+        load_order(tmp_path)
 
 
 # ---- order_from_draft / validate_order ---------------------------------

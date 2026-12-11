@@ -105,6 +105,13 @@
       "default": "",
       "title": "Summary",
       "type": "string"
+    },
+    "unassigned_requirements": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Unassigned Requirements",
+      "type": "array"
     }
   },
   "required": [
