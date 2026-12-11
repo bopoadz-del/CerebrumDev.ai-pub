@@ -1900,7 +1900,13 @@ class RoleRunner:
                     self.blueprint, self.plan, blocks_root=self.blocks_root
                 )
             )
-            return brief_gates.brief_defined_checks(self.blueprint, accept)
+            from app.factory.build.qa import brief as qa_brief_mod
+
+            return brief_gates.brief_defined_checks(
+                self.blueprint,
+                accept,
+                qa_brief_mod.load(qa_brief_mod.qa_root(self.workspace)),
+            )
         except Exception as exc:  # noqa: BLE001 -- named in the ledger
             self.ledger.append(
                 EventKind.NOTE,
