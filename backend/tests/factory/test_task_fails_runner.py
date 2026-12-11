@@ -274,3 +274,56 @@ def test_an_abort_with_no_published_take_over_is_refused(tmp_path, stub_coder, m
     with pytest.raises(RuntimeError, match=wid):
         runner._record_take_over_failed(task_fails.TakeOverUnwritten(wid, f"{wid} unwritten"))
     assert _events(runner, EventKind.TASK_FAILED) == []
+
+
+def _bare_runner(tmp_path):
+    return RoleRunner(
+        load_blueprint(SMOKE), tmp_path / "build", roles=dict(ROLE_IMPLEMENTATIONS), brief=BRIEF
+    )
+
+
+@pytest.mark.parametrize("taken_ix", [0, 1])
+def test_publish_take_overs_names_only_the_item_failed_twice(tmp_path, taken_ix):
+    """``RoleRunner._publish_take_overs`` reads the ledger: the item with two
+    recorded fails is refused a third dispatch and published as a take-over;
+    the item with one fail is not."""
+    runner = _bare_runner(tmp_path)
+    caps = sorted(c.capability_id for c in runner.plan.capabilities)
+    taken, kept = caps[taken_ix], caps[1 - taken_ix]
+    version = task_fails.plan_version_of(runner.plan)
+    for item, rounds in ((taken, (1, 2)), (kept, (1,))):
+        for r in rounds:
+            task_fails.record_fail(
+                runner.ledger, build_id=runner.build_id, plan_version=version,
+                work_item_id=item, agent_name="agent-q", round_no=r,
+                check="zorblat-check", reason="red",
+            )
+    runner._publish_take_overs()
+    assert runner.state[task_fails.REFUSED_DISPATCH_KEY] == [taken]
+    published = runner.state[task_fails.TAKE_OVERS_KEY]
+    assert [t["work_item_id"] for t in published] == [taken]
+    assert [f["fail_no"] for f in published[0]["fails"]] == [1, 2]
+
+
+@pytest.mark.parametrize("dispatched", [None, {}])
+def test_record_agent_fails_with_nothing_dispatched_records_nothing(tmp_path, dispatched):
+    """``RoleRunner._record_agent_fails``: no agent wrote anything, so no fail
+    is recorded, even on a plan with no capabilities (which has no version)."""
+    runner = _bare_runner(tmp_path)
+    runner.plan = _Plan()
+    if dispatched is not None:
+        runner.state[task_fails.AGENT_DISPATCHED_KEY] = dispatched
+    finding = Finding("red", check_id="zorblat-check", capability_id="x", file="a.py", line=1)
+    runner._record_agent_fails([GateResult(ok=False, gate="g", reason="r", detail="d", findings=[finding])], round_no=1)
+    assert [e for e in runner.ledger.events() if e.kind is EventKind.TASK_FAILED] == []
+
+
+@pytest.mark.parametrize("ix", [0, 1])
+def test_record_agent_fails_counts_a_dispatched_items_finding(tmp_path, ix):
+    runner = _bare_runner(tmp_path)
+    caps = sorted(c.capability_id for c in runner.plan.capabilities)
+    runner.state[task_fails.AGENT_DISPATCHED_KEY] = {caps[ix]: "agent-q"}
+    finding = Finding("red", check_id="zorblat-check", capability_id=caps[ix], file="a.py", line=1)
+    runner._record_agent_fails([GateResult(ok=False, gate="g", reason="r", detail="d", findings=[finding])], round_no=1)
+    failed = [e for e in runner.ledger.events() if e.kind is EventKind.TASK_FAILED]
+    assert [e.payload.get("work_item_id") for e in failed] == [caps[ix]]
