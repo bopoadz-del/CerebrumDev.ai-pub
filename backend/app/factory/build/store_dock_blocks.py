@@ -1,17 +1,17 @@
 """Store dock, check 2 (fetched half): every fetched block ships unmodified.
 
-Locked spec D.2 and constraint 3a.5: a fetched block, ``usage: partial``
-included, stays byte-identical to the Store version. The proof is two links,
-each a hash computed now from bytes on disk, never read from the product:
+Locked spec D.2, constraint 3a.5 and the owner's ruling 6.11: a fetched
+block, ``usage: partial`` included, is STRICTLY byte-identical to the Store
+version. One strict comparison: the product's copy ``vendor/blocks/<block_id>/``,
+every file on disk counted (an added file included), must hash to the
+manifest row's ``content_hash`` (contract 3). That ``content_hash`` is itself
+checked against ``block_content_hash`` of the block at the pinned Store root,
+so the hash compared is the Store's, not a number the product carries.
 
-(a) Store to clone: the manifest row's ``content_hash`` (contract 3) must
-    still be ``block_content_hash`` of the block at the pinned Store root.
-(b) clone to ship: the product's copy ``vendor/blocks/<block_id>/`` must
-    hash (every file on disk, added files included) to the hash CLONER
-    recorded in the Factory-held proofs when it vendored the block.
-
-A recorded override is NOT accepted here: a fetched block whose bytes
-changed is a new block and belongs on the build-from-scratch list.
+Nobody's change to a fetched block's folder is accepted, the Factory's
+included: the Factory's own changes live outside it, in an adapter layer.
+A fetched block whose bytes changed is a new block and belongs on the
+build-from-scratch list.
 
 Check 2, build-from-scratch half (ruling 6.8 Q5): every build-from-scratch
 capability ships as ``blocks/<capability_id>/`` in the Store's block form.
@@ -25,7 +25,7 @@ from __future__ import annotations
 import importlib.util
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, Optional, Tuple
 
 from app.factory.blocks_lock import _block_dir_in_store, block_content_hash
 from app.factory.build.store_override import VENDOR_BLOCKS, tree_hash
@@ -49,50 +49,48 @@ class FetchedCertificate:
     ok: bool
     unmodified: Tuple[str, ...]
     reasons: Tuple[str, ...]
+    #: ``(block_id, pristine content_hash)`` for every block shipped unmodified.
+    pristine: Tuple[Tuple[str, str], ...]
 
 
 def certify_fetched(
     product_root: Path,
     blocks_root: Path,
     rows: Iterable[FetchedRow],
-    cloned: Optional[Mapping[str, str]],
 ) -> FetchedCertificate:
-    """Check every fetched row through both links; each failure names its block.
+    """Compare every fetched block's shipped folder with the Store's hash.
 
-    ``cloned`` is the Factory-held record of the vendored hashes
-    (``store_override.vendored_record``); ``None`` means CLONER left no proof,
-    which fails every row.
+    Each failure names its block and its reason; any difference fails.
     """
     unmodified = []
+    pristine = []
     reasons = []
     for row in rows:
-        why = _refusal(Path(product_root), Path(blocks_root), row, cloned)
+        why = _refusal(Path(product_root), Path(blocks_root), row)
         if why is None:
             unmodified.append(row.block_id)
+            pristine.append((row.block_id, row.content_hash))
         else:
             reasons.append(f"{row.block_id}: {why}")
-    return FetchedCertificate(ok=not reasons, unmodified=tuple(unmodified), reasons=tuple(reasons))
+    return FetchedCertificate(
+        ok=not reasons,
+        unmodified=tuple(unmodified),
+        reasons=tuple(reasons),
+        pristine=tuple(pristine),
+    )
 
 
-def _refusal(
-    product_root: Path,
-    blocks_root: Path,
-    row: FetchedRow,
-    cloned: Optional[Mapping[str, str]],
-) -> Optional[str]:
+def _refusal(product_root: Path, blocks_root: Path, row: FetchedRow) -> Optional[str]:
     store_dir = _block_dir_in_store(blocks_root, row.block_id)
     if store_dir is None:
         return "the pinned Store has no such block"
     if block_content_hash(store_dir) != row.content_hash:
         return "the manifest's content_hash is not the pinned Store copy"
-    recorded = (cloned or {}).get(row.block_id)
-    if not recorded:
-        return "the Factory holds no record of vendoring it"
     shipped = product_root.joinpath(*VENDOR_BLOCKS, row.block_id)
     if not shipped.is_dir():
         return f"the shipped copy {'/'.join(VENDOR_BLOCKS + (row.block_id,))} is missing"
-    if tree_hash(shipped) != recorded:
-        return "the shipped files differ from the copy cloned from the Store"
+    if tree_hash(shipped) != row.content_hash:
+        return "the shipped files are not byte-identical to the Store's content_hash"
     return None
 
 
