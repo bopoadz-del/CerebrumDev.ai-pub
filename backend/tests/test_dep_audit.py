@@ -120,29 +120,75 @@ def test_chromadb_note_covers_the_four_linux_ids():
     assert "fix_versions" in text
 
 
-def test_registry_lists_exactly_chromadb_adjudications():
-    # Exactly one adjudicated package remains; any other row is a rogue
-    # suppression and must fail here. chromadb = the four Linux-resolve ids
-    # (no fixed version). The pillow accept_risk from ORDERS_0400Z is GONE:
-    # fastembed 0.9.1 relaxes the transitive constraint to pillow<14, so
-    # pillow==13.0.0 ships and clears the 37 image-codec CVEs on merit. Its
-    # fix-on-merit is guarded by the probe-determinism test, not an adjudication.
-    # The picomatch row (2026-11-17) was removed on 2026-12-02: its advisory was
-    # withdrawn at the source (note 2026-12-02-picomatch-withdrawn.md).
-    rows = json.loads(REGISTRY.read_text(encoding="utf-8"))["adjudications"]
+ADJUDICATED = {
+    "chromadb": (
+        "2026-09-11",
+        ["PYSEC-2026-311", "PYSEC-2026-3813", "PYSEC-2026-3814", "PYSEC-2026-3815"],
+    ),
+    "orjson": (
+        "2026-12-11",
+        ["PYSEC-2026-4403", "PYSEC-2026-4404", "PYSEC-2026-4405", "PYSEC-2026-4406"],
+    ),
+}
+
+
+def _registry_rows() -> list[dict]:
+    return json.loads(REGISTRY.read_text(encoding="utf-8"))["adjudications"]
+
+
+def _rows_by_package(rows: list[dict] | None = None) -> dict[str, list]:
+    if rows is None:
+        rows = _registry_rows()
     by_pkg: dict[str, list] = {}
     for r in rows:
         by_pkg.setdefault(r["package"], []).append(r)
-    assert set(by_pkg) == {"chromadb"}, sorted(by_pkg)
-    assert "pillow" not in by_pkg, "pillow must be fixed on merit, not adjudicated"
+    return by_pkg
 
-    assert sorted(r["id"] for r in by_pkg["chromadb"]) == [
-        "PYSEC-2026-311",
-        "PYSEC-2026-3813",
-        "PYSEC-2026-3814",
-        "PYSEC-2026-3815",
-    ]
-    assert all(r["date"] == "2026-09-11" for r in by_pkg["chromadb"])
+
+_ROGUE_PILLOW_ROW = {
+    "id": "PYSEC-0000-0",
+    "package": "pillow",
+    "date": "2026-12-11",
+    "decision": "accept_risk",
+}
+
+
+@pytest.mark.parametrize(
+    "extra_rows, rogue",
+    [([], []), ([_ROGUE_PILLOW_ROW], ["pillow"])],
+    ids=["registry", "registry_plus_rogue_pillow_row"],
+)
+def test_registry_lists_exactly_the_adjudicated_packages(extra_rows, rogue):
+    # Exactly these packages remain adjudicated; any other row is a rogue
+    # suppression and must fail here. chromadb = the four Linux-resolve ids
+    # (no fixed version). orjson = the four 2026-12-11 ids (no fixed version,
+    # no unaffected release chromadb accepts). The pillow accept_risk from
+    # ORDERS_0400Z is GONE: fastembed 0.9.1 relaxes the transitive constraint
+    # to pillow<14, so pillow==13.0.0 ships and clears the 37 image-codec CVEs
+    # on merit. Its fix-on-merit is guarded by the probe-determinism test, not
+    # an adjudication. The picomatch row (2026-11-17) was removed on
+    # 2026-12-02: its advisory was withdrawn at the source (note
+    # 2026-12-02-picomatch-withdrawn.md).
+    # Two inputs: the registry file as it stands (no rogue package), and the
+    # same rows plus one rogue pillow row, which the check must name.
+    by_pkg = _rows_by_package(_registry_rows() + extra_rows)
+    assert sorted(set(by_pkg) - set(ADJUDICATED)) == rogue, sorted(by_pkg)
+    assert set(ADJUDICATED) <= set(by_pkg), sorted(by_pkg)
+    assert ("pillow" in by_pkg) == ("pillow" in rogue), (
+        "pillow must be fixed on merit, not adjudicated"
+    )
+
+
+@pytest.mark.parametrize("package", sorted(ADJUDICATED))
+def test_registry_rows_of_each_package_are_its_ids_on_its_date(package):
+    dated, ids = ADJUDICATED[package]
+    rows = _rows_by_package()[package]
+    assert sorted(r["id"] for r in rows) == sorted(ids)
+    assert all(r["date"] == dated for r in rows)
+    assert all(r["decision"] == "accept_until_fix" for r in rows)
+    assert {r["note"] for r in rows} == {
+        f"docs/security/dependency-adjudications/{dated}-{package}.md"
+    }
 
 
 # -- adjudicate against declared metadata, not a scanner summary -----------
@@ -209,6 +255,113 @@ def test_chromadb_pin_is_the_published_latest_and_embedded_only():
     assert "PersistentClient" in joined
     assert "HttpClient" not in joined
     assert "trust_remote_code" not in joined
+
+
+# -- orjson 3.13.0: no fixed release, no unaffected release installable ------
+
+ORJSON_NOTE = REGISTRY.parent / "2026-12-11-orjson.md"
+CHROMA_HTTP_MODULES = {
+    "api/fastapi.py",
+    "api/async_fastapi.py",
+    "api/base_http_client.py",
+    "server/fastapi/__init__.py",
+}
+
+
+@pytest.mark.parametrize("vid", ADJUDICATED["orjson"][1])
+def test_orjson_note_has_a_section_per_id_with_aliases_and_decision(vid):
+    text = ORJSON_NOTE.read_text(encoding="utf-8")
+    row = next(r for r in _rows_by_package()["orjson"] if r["id"] == vid)
+    section = text.split(f"## {vid}", 1)[1].split("\n## ", 1)[0]
+    for alias in row["aliases"]:
+        assert alias in section, (vid, alias)
+    assert "accept until a fixed orjson exists" in section
+
+
+@pytest.mark.parametrize("pin_file", [REQ, LOCK], ids=["requirements", "lock"])
+def test_orjson_pin_is_the_one_the_note_adjudicates(pin_file):
+    assert _pin("orjson", pin_file.read_text(encoding="utf-8")) == "3.13.0"
+    assert all(
+        r["evidence"]["installed_pin"] == "3.13.0" for r in _rows_by_package()["orjson"]
+    )
+
+
+@pytest.mark.parametrize(
+    "dist, runtime_orjson",
+    [("chromadb", ["orjson>=3.9.12"]), ("mypy", [])],
+)
+def test_orjson_runtime_declarers_are_the_ones_the_note_names(dist, runtime_orjson):
+    """chromadb is the one runtime declarer; mypy declares it only as an extra."""
+    reqs = [
+        r.replace(" ", "")
+        for r in (metadata.requires(dist) or [])
+        if r.lower().startswith("orjson") and "extra" not in r
+    ]
+    assert reqs == runtime_orjson, reqs
+
+
+def test_no_unaffected_orjson_release_satisfies_chromadb():
+    """4403 affects 2.0.10..3.13.0; chromadb's floor sits inside that range."""
+    floor = Version("3.9.12")
+    assert Version("2.0.10") <= floor <= Version("3.13.0")
+    assert f"orjson>={floor}" in [r.replace(" ", "") for r in metadata.requires("chromadb") or []]
+
+
+@pytest.mark.parametrize("token", ["import orjson", "from orjson", "ORJSONResponse"])
+def test_factory_backend_never_uses_orjson(token):
+    app_dir = REPO_ROOT / "backend" / "app"
+    hits = [
+        str(p.relative_to(app_dir))
+        for p in app_dir.rglob("*.py")
+        if token in p.read_text(encoding="utf-8", errors="replace")
+    ]
+    assert hits == [], hits
+
+
+def test_chromadb_imports_orjson_only_in_its_http_modules():
+    chroma = importlib.util.find_spec("chromadb")
+    assert chroma and chroma.origin
+    root = Path(chroma.origin).parent
+    importers = {
+        p.relative_to(root).as_posix()
+        for p in root.rglob("*.py")
+        if not p.relative_to(root).as_posix().startswith("test")
+        and any(
+            line.strip().startswith(("import orjson", "from orjson"))
+            for line in p.read_text(encoding="utf-8", errors="replace").splitlines()
+        )
+    }
+    assert importers and importers <= CHROMA_HTTP_MODULES, sorted(importers)
+
+
+@pytest.mark.parametrize(
+    "docs, metas",
+    [
+        (["alpha", "beta"], [{"k": "v"}, {"k": "w"}]),
+        (["gamma", "delta"], [{"n": 1}, {"n": 2}]),
+    ],
+)
+def test_embedded_chroma_path_makes_no_orjson_call(tmp_path, monkeypatch, docs, metas):
+    """The adjudication's exposure claim, run: PersistentClient never calls orjson."""
+    import orjson
+
+    calls: list[str] = []
+    real_loads, real_dumps = orjson.loads, orjson.dumps
+    monkeypatch.setattr(orjson, "loads", lambda *a, **k: calls.append("loads") or real_loads(*a, **k))
+    monkeypatch.setattr(orjson, "dumps", lambda *a, **k: calls.append("dumps") or real_dumps(*a, **k))
+    monkeypatch.setenv("ANONYMIZED_TELEMETRY", "False")
+    chromadb = pytest.importorskip("chromadb")
+
+    client = chromadb.PersistentClient(path=str(tmp_path / "chroma"))
+    col = client.get_or_create_collection("probe")
+    col.add(ids=["a", "b"], embeddings=[[0.1, 0.2, 0.3], [0.3, 0.2, 0.1]], documents=docs, metadatas=metas)
+    hit = col.query(query_embeddings=[[0.1, 0.2, 0.3]], n_results=1)
+    col.update(ids=["a"], embeddings=[[0.2, 0.2, 0.2]], documents=[docs[1]])
+    col.delete(ids=["b"])
+
+    assert hit["documents"] == [[docs[0]]]
+    assert col.count() == 1
+    assert calls == []
 
 
 # -- script mutations (synthetic scanner JSON, no live feed) ---------------
