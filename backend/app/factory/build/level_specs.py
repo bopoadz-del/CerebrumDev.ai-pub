@@ -74,9 +74,9 @@ def not_at_this_level(level_id: str) -> list[str]:
     return list(level(level_id)["not_at_this_level"])
 
 
-def environment_for(level_id: str) -> list[str]:
-    """The level's environment readiness items (the Store gate's check 4)."""
-    return list(level(level_id)["environment"])
+def environment_for(level_id: str) -> list[dict[str, str]]:
+    """The level's environment readiness items ``{id, text}`` (the Store gate's check 4)."""
+    return [dict(item) for item in level(level_id)["environment"]]
 
 
 def max_capabilities(level_id: str) -> int:

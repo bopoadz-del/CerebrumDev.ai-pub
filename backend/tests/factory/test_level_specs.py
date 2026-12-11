@@ -78,6 +78,26 @@ def test_environment_items_stack(lower, higher):
     assert len(high) >= len(ls.environment_for(lower))
 
 
+@pytest.mark.parametrize(
+    "level_id,ids",
+    [
+        ("prototype", ["docker_boot"]),
+        ("pilot", ["docker_boot", "deploy_scripts", "env_settings"]),
+        ("production", ["docker_boot", "deploy_scripts", "env_settings"]),
+    ],
+)
+def test_environment_items_carry_id_and_text(level_id, ids):
+    items = ls.environment_for(level_id)
+    assert [item["id"] for item in items] == ids
+    assert all(set(item) == {"id", "text"} and item["text"].strip() for item in items)
+
+
+@pytest.mark.parametrize("level_id", ["prototype", "production"])
+def test_environment_for_hands_out_copies(level_id):
+    ls.environment_for(level_id)[0]["text"] = "changed"
+    assert ls.environment_for(level_id)[0]["text"] != "changed"
+
+
 @pytest.mark.parametrize("lower,higher", [("prototype", "pilot"), ("pilot", "production")])
 def test_capabilities_rise_with_level(lower, higher):
     assert ls.max_capabilities(lower) < ls.max_capabilities(higher)
