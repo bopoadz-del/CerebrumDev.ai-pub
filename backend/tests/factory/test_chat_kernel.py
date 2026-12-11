@@ -58,3 +58,138 @@ def test_level_carries_its_specs_and_exclusions(level_id):
 def test_unknown_level_is_refused(level_id):
     with pytest.raises(KeyError):
         chat.render_intake_kernel(level_id)
+
+
+# --- chat_brief.v1: the model cites, code attaches the user's words ---------
+
+TURNS_A = ["A tool to book rooms, call it Roomer.", "Dana, front desk lead.", "Guests in, invoices out."]
+TURNS_B = ["Track repairs.", "Sam the technician."]
+
+
+@pytest.mark.parametrize("level_id", LEVELS)
+@pytest.mark.parametrize("turns", [TURNS_A, TURNS_B])
+def test_answers_are_the_cited_turns_word_for_word(level_id, turns):
+    qids = [q["id"] for q in ls.questions_for(level_id)]
+    answered = [{"question_id": qids[i], "turn_index": i} for i in range(len(turns))]
+    brief = chat.build_chat_brief(level_id, turns, answered, ["booking"], ["payments"], "restated")
+    assert brief["schema"] == "chat_brief.v1"
+    assert brief["level"] == level_id
+    assert [a["text"] for a in brief["answers"]] == turns
+    assert [a["question_id"] for a in brief["answers"]] == qids[: len(turns)]
+    assert brief["features"] == ["booking"] and brief["out_of_scope"] == ["payments"]
+    assert brief["text"] == "restated"
+
+
+def _higher_only_question_ids(level_id):
+    own = {q["id"] for q in ls.questions_for(level_id)}
+    return sorted({q["id"] for lid in LEVELS for q in ls.questions_for(lid)} - own)
+
+
+@pytest.mark.parametrize("level_id", [lid for lid in LEVELS if _higher_only_question_ids(lid)])
+def test_a_question_of_another_level_is_refused(level_id):
+    for qid in _higher_only_question_ids(level_id):
+        with pytest.raises(chat.ChatBriefError):
+            chat.build_chat_brief(
+                level_id, TURNS_A, [{"question_id": qid, "turn_index": 0}], [], [], ""
+            )
+
+
+@pytest.mark.parametrize("bad_index", [-1, len(TURNS_A), 99])
+@pytest.mark.parametrize("level_id", LEVELS)
+def test_a_turn_that_does_not_exist_is_refused(level_id, bad_index):
+    qid = ls.questions_for(level_id)[0]["id"]
+    with pytest.raises(chat.ChatBriefError):
+        chat.build_chat_brief(
+            level_id, TURNS_A, [{"question_id": qid, "turn_index": bad_index}], [], [], ""
+        )
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "not a list",
+        [["q", 0]],
+        [{"question_id": "x"}],
+        [{"question_id": "x", "turn_index": "0"}],
+        [{"question_id": "x", "turn_index": True}],
+        [{"question_id": 3, "turn_index": 0}],
+    ],
+)
+def test_a_citation_of_the_wrong_shape_is_refused(raw):
+    with pytest.raises(chat.ChatBriefError):
+        chat._answered_of(raw)
+
+
+@pytest.mark.parametrize(
+    "raw,rows",
+    [
+        (None, []),
+        ([], []),
+        ([{"question_id": "a", "turn_index": 2}], [{"question_id": "a", "turn_index": 2}]),
+    ],
+)
+def test_a_well_formed_citation_is_kept(raw, rows):
+    assert chat._answered_of(raw) == rows
+
+
+class _PD:
+    def __init__(self, turns, level):
+        self.elicitation_turns = list(turns)
+        self.build_level = level
+
+
+class _State:
+    def __init__(self, turns, level=None):
+        self.product_design = _PD(turns, level)
+
+
+@pytest.mark.parametrize(
+    "stored,message,expected",
+    [
+        (TURNS_A, "build now", [*TURNS_A, "build now"]),
+        (TURNS_A, TURNS_A[-1], TURNS_A),
+        ([], "first words", ["first words"]),
+        (["  ", *TURNS_B], "", TURNS_B),
+    ],
+)
+def test_user_turns_are_the_stored_lines_plus_the_current_one(stored, message, expected):
+    assert chat.user_turns(_State(stored), message) == expected
+
+
+@pytest.mark.parametrize("turns", [TURNS_A, TURNS_B])
+def test_the_model_is_shown_the_turns_numbered(turns):
+    text = chat._numbered_user_turns(turns, turns[-1])
+    for n, t in enumerate(turns[:-1]):
+        assert f"[{n}] {t}" in text
+    assert turns[-1] not in text
+    assert f"[{len(turns) - 1}] (the User message below)" in text
+    assert chat._numbered_user_turns([], "x") == ""
+
+
+@pytest.mark.parametrize("level_id", LEVELS)
+@pytest.mark.parametrize("turn_index,ok", [(0, True), (2, True), (7, False)])
+def test_decide_attaches_or_refuses_the_brief(monkeypatch, level_id, turn_index, ok):
+    qid = ls.questions_for(level_id)[0]["id"]
+    reply = {
+        "action": "draft_platform",
+        "brief": "restated",
+        "answered": [{"question_id": qid, "turn_index": turn_index}],
+        "features": ["f1"],
+        "out_of_scope": ["o1"],
+    }
+    monkeypatch.setattr(chat, "_llm_json_call", lambda messages: reply)
+    monkeypatch.setattr(chat, "_session_facts", lambda state: "")
+    monkeypatch.setattr(chat, "_elicitation_facts", lambda state: "")
+    monkeypatch.setattr(chat, "_store_inventory", lambda: "")
+    monkeypatch.setattr(chat.platform_chat_flow, "uploaded_docs_digest", lambda state: "")
+    monkeypatch.setattr(chat, "_conversation", lambda state, message: "")
+    state = _State(TURNS_A[:2], level_id)
+    if not ok:
+        with pytest.raises(chat.ChatBriefError):
+            chat.decide(state, TURNS_A[2])
+        return
+    decision = chat.decide(state, TURNS_A[2])
+    assert decision["chat_brief"]["answers"] == [
+        {"question_id": qid, "turn_index": turn_index, "text": TURNS_A[turn_index]}
+    ]
+    assert decision["chat_brief"]["level"] == level_id

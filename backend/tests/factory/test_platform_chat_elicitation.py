@@ -32,6 +32,14 @@ def _fresh_state() -> SessionState:
     return s
 
 
+def _levelled_state() -> SessionState:
+    """A session whose build level is saved (the first level in the data):
+    spec B drafts nothing before the level is answered."""
+    s = _fresh_state()
+    s.product_design.build_level = level_specs.level_ids()[0]
+    return s
+
+
 @pytest.fixture(autouse=True)
 def _llm_on(monkeypatch):
     monkeypatch.setenv(platform_chat_llm.CHAT_LLM_ENV, "1")
@@ -129,7 +137,7 @@ def test_the_model_is_shown_the_conversation_not_just_the_last_message(monkeypat
 
 def test_answers_reach_the_architect_verbatim(monkeypatch):
     """A restatement is a summary; a summary can drop the answer that mattered."""
-    state = _fresh_state()
+    state = _levelled_state()
     briefs = _capture_draft(monkeypatch)
     _script(
         monkeypatch,
@@ -193,7 +201,7 @@ def test_the_model_is_told_how_many_rounds_remain(monkeypatch, level_id):
 
 
 def test_drafting_resets_the_elicitation(monkeypatch):
-    state = _fresh_state()
+    state = _levelled_state()
     _capture_draft(monkeypatch)
     _script(
         monkeypatch,
@@ -209,7 +217,7 @@ def test_drafting_resets_the_elicitation(monkeypatch):
 
 def test_no_questions_once_a_blueprint_is_pending(monkeypatch):
     """Questions belong before the first draft. After it: refine or approve."""
-    state = _fresh_state()
+    state = _levelled_state()
     state.product_design.blueprint = {"product_name": "X", "capabilities": []}
     briefs = _capture_draft(monkeypatch)
     _script(monkeypatch, [{"action": "ask_user", "message": "another question?"}])
@@ -221,7 +229,7 @@ def test_no_questions_once_a_blueprint_is_pending(monkeypatch):
 
 
 def test_an_empty_question_is_not_a_turn(monkeypatch):
-    state = _fresh_state()
+    state = _levelled_state()
     briefs = _capture_draft(monkeypatch)
     _script(monkeypatch, [{"action": "ask_user", "message": ""}])
 
@@ -232,7 +240,7 @@ def test_an_empty_question_is_not_a_turn(monkeypatch):
 
 def test_a_specific_brief_still_drafts_immediately(monkeypatch):
     """Elicitation is the model's choice, never a mandatory form."""
-    state = _fresh_state()
+    state = _levelled_state()
     briefs = _capture_draft(monkeypatch)
     _script(monkeypatch, [{"action": "draft_platform", "brief": "A very specific brief"}])
 
@@ -333,7 +341,7 @@ def _real_draft_state(monkeypatch) -> SessionState:
     """A session whose draft is a real, validating blueprint."""
     from app.factory.product_architect import draft_blueprint_from_brief
 
-    state = _fresh_state()
+    state = _levelled_state()
 
     def real_draft(st, brief):
         bp = draft_blueprint_from_brief("build a platform for retail")
@@ -596,7 +604,7 @@ def test_a_chosen_vertical_with_a_ready_kit_suppresses_the_notice(monkeypatch):
 def test_the_model_cannot_talk_the_notice_away_by_naming_a_kit(monkeypatch):
     """A model that still emits a kit id (even a real one) decides nothing:
     with no vertical chosen, the factory says the no-kit notice."""
-    state = _fresh_state()
+    state = _levelled_state()
     _capture_draft(monkeypatch)
     _kits(monkeypatch, ["zorblat_yards"])
     _script(monkeypatch, [{"action": "draft_platform", "brief": "b", "kit_match": "zorblat_yards"}])
@@ -635,3 +643,53 @@ def test_an_unreadable_shelf_neither_claims_nor_denies_a_kit(monkeypatch):
     result = _say(state, "falconry school")
 
     assert result["summary"] == "q"
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        {"action": "draft_platform", "brief": "a platform"},
+        # An ask with nothing to ask is coerced to a draft: still no level, still no draft.
+        {"action": "ask_user", "message": ""},
+    ],
+)
+def test_nothing_is_drafted_before_the_level_is_chosen(monkeypatch, reply):
+    state = _fresh_state()
+    briefs = _capture_draft(monkeypatch)
+    _script(monkeypatch, [reply])
+    result = _say(state, BRIEF)
+    assert briefs == []
+    assert state.product_design.blueprint is None
+    assert result["summary"].endswith(level_specs.level_question())
+
+
+@pytest.mark.parametrize("level_id", LEVELS)
+@pytest.mark.parametrize("answer_turn", [0, 1])
+def test_the_draft_carries_the_chat_brief_with_the_users_words(monkeypatch, level_id, answer_turn):
+    """Through the public path: the model cites, the draft result carries
+    chat_brief.v1 with the cited user turn word for word."""
+    state = _fresh_state()
+    state.product_design.build_level = level_id
+    _capture_draft(monkeypatch)
+    qid = level_specs.questions_for(level_id)[0]["id"]
+    _script(
+        monkeypatch,
+        [
+            {"action": "ask_user", "message": "What should we call it?"},
+            {
+                "action": "draft_platform",
+                "brief": "restated",
+                "answered": [{"question_id": qid, "turn_index": answer_turn}],
+                "features": ["records"],
+                "out_of_scope": ["billing"],
+            },
+        ],
+    )
+    said = [BRIEF, "Call it Ledgerly, it keeps the records"]
+    _say(state, said[0])
+    result = _say(state, said[1])
+    brief = result["chat_brief"]
+    assert brief["level"] == level_id
+    assert brief["answers"] == [{"question_id": qid, "turn_index": answer_turn, "text": said[answer_turn]}]
+    assert brief["features"] == ["records"] and brief["out_of_scope"] == ["billing"]
+    assert brief["text"] == "restated"

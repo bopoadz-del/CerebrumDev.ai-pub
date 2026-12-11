@@ -165,8 +165,14 @@ needs in "connectors" — only ids from those two lists. Put every system the \
 user named that is NOT attachable (not in the store, or not cleared) in \
 "missing_connectors" by its plain name, and tell the user plainly that it \
 will ship as a marked placeholder until it is built — never as working.
+- On draft_platform, "answered" lists, for each of the level's questions \
+the user has answered, {"question_id": the question's id in INTAKE, \
+"turn_index": the number of the USER TURN that answers it}. Cite only; \
+never retype the user's words: the Floor attaches them from the stored \
+turns. "features" lists the features the user named, "out_of_scope" what \
+they said is not wanted.
 
-Return ONLY JSON: {"action": "...", "brief": "", "refine": {"op": "", "value": ""}, "message": "", "connectors": [], "missing_connectors": [], "intake": {"vertical": "", "country": "", "currency": "", "build_level": ""}}.
+Return ONLY JSON: {"action": "...", "brief": "", "refine": {"op": "", "value": ""}, "message": "", "connectors": [], "missing_connectors": [], "intake": {"vertical": "", "country": "", "currency": "", "build_level": ""}, "answered": [], "features": [], "out_of_scope": []}.
 """
 
 
@@ -617,6 +623,7 @@ def decide(state: Any, message: str) -> Dict[str, Any]:
                 + (digest if digest else "")
                 + "\n\nConversation so far:\n"
                 + _conversation(state, message)
+                + _numbered_user_turns(user_turns(state, message), message)
                 + "\n\nUser message:\n"
                 + (message or "")
             ),
@@ -630,7 +637,7 @@ def decide(state: Any, message: str) -> Dict[str, Any]:
         raise LlmSoftMiss("Floor chat LLM returned empty action")
     if action not in _ACTIONS:
         raise ValueError(f"Floor chat LLM returned unknown action {action!r}")
-    return {
+    decision: Dict[str, Any] = {
         "action": action,
         "brief": str(data.get("brief") or "").strip(),
         "refine": _refine_of(data.get("refine")),
@@ -638,6 +645,105 @@ def decide(state: Any, message: str) -> Dict[str, Any]:
         "connectors": _str_list(data.get("connectors")),
         "missing_connectors": _str_list(data.get("missing_connectors")),
         "intake": data.get("intake") if isinstance(data.get("intake"), dict) else {},
+        "answered": _answered_of(data.get("answered")),
+        "features": _str_list(data.get("features")),
+        "out_of_scope": _str_list(data.get("out_of_scope")),
+    }
+    level_id = saved_level(state)
+    if action == "draft_platform" and level_id is not None:
+        # A citation of a question or a turn that does not exist refuses the
+        # whole answer here, like an unknown action does.
+        decision["chat_brief"] = build_chat_brief(
+            level_id,
+            user_turns(state, message),
+            decision["answered"],
+            decision["features"],
+            decision["out_of_scope"],
+            decision["brief"],
+        )
+    return decision
+
+
+class ChatBriefError(ValueError):
+    """The model cited a question or a user turn that does not exist."""
+
+
+def _answered_of(raw: Any) -> List[Dict[str, Any]]:
+    """The model's citations as typed rows; a row of the wrong shape is
+    refused here, before any user line is attached to it."""
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise ChatBriefError(f"answered must be a list, got {type(raw).__name__}")
+    rows: List[Dict[str, Any]] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            raise ChatBriefError(f"answered row is not an object: {item!r}")
+        qid = item.get("question_id")
+        idx = item.get("turn_index")
+        if not isinstance(qid, str) or isinstance(idx, bool) or not isinstance(idx, int):
+            raise ChatBriefError(f"answered row has the wrong shape: {item!r}")
+        rows.append({"question_id": qid, "turn_index": idx})
+    return rows
+
+
+def user_turns(state: Any, message: str) -> List[str]:
+    """The user's own lines since intake began, verbatim and in order: the
+    stored elicitation turns plus the message being decided."""
+    pd = getattr(state, "product_design", None)
+    said = [s for s in (getattr(pd, "elicitation_turns", None) or []) if s.strip()]
+    current = (message or "").strip()
+    if current and (not said or said[-1] != current):
+        said = [*said, current]
+    return said
+
+
+def _numbered_user_turns(turns: List[str], message: str = "") -> str:
+    """The user's turns numbered for citation. The message being decided is
+    printed once, under "User message", so here it is named by its number."""
+    if not turns:
+        return ""
+    current = (message or "").strip()
+    last = len(turns) - 1
+    lines = "\n".join(
+        f"[{n}] (the User message below)" if n == last and t == current else f"[{n}] {t}"
+        for n, t in enumerate(turns)
+    )
+    return "\n\nUSER TURNS (cite these numbers in answered):\n" + lines
+
+
+def build_chat_brief(
+    level_id: str,
+    turns: List[str],
+    answered: List[Dict[str, Any]],
+    features: List[str],
+    out_of_scope: List[str],
+    text: str,
+) -> Dict[str, Any]:
+    """``chat_brief.v1``: the level, the user's answers word for word, the
+    features named, what is out of scope, and the model's restatement.
+
+    The model only cites ``{question_id, turn_index}``; the user's words are
+    attached here from ``turns``. A question id outside the level's own list
+    or a turn index that does not exist is refused (ChatBriefError). An
+    unknown level id raises KeyError from the level data.
+    """
+    allowed = {q["id"] for q in level_specs.questions_for(level_id)}
+    answers: List[Dict[str, Any]] = []
+    for row in answered:
+        qid, idx = row["question_id"], row["turn_index"]
+        if qid not in allowed:
+            raise ChatBriefError(f"question {qid!r} is not a {level_id} question")
+        if not 0 <= idx < len(turns):
+            raise ChatBriefError(f"turn {idx} does not exist ({len(turns)} user turns)")
+        answers.append({"question_id": qid, "turn_index": idx, "text": turns[idx]})
+    return {
+        "schema": "chat_brief.v1",
+        "level": level_id,
+        "answers": answers,
+        "features": list(features),
+        "out_of_scope": list(out_of_scope),
+        "text": text,
     }
 
 
@@ -1016,8 +1122,27 @@ def _apply_decision(state: Any, message: str, decision: Dict[str, Any]) -> Dict[
             # The model's Draft replaces the blueprint like the typed Draft
             # and POST /product/draft, so it obeys their one frozen rule.
             return platform_chat_flow.frozen_draft_reply(state)
+        level_id = saved_level(state)
+        if level_id is None:
+            # Spec B: nothing is drafted before the level is answered.
+            return {
+                "sse": "info",
+                "ok": True,
+                "summary": level_specs.level_question(),
+                "stream_delta": True,
+                "elicitation": True,
+            }
         brief = _consolidated_brief(state, message, decision.get("brief") or "")
+        chat_brief = decision.get("chat_brief") or build_chat_brief(
+            level_id,
+            user_turns(state, message),
+            list(decision.get("answered") or []),
+            list(decision.get("features") or []),
+            list(decision.get("out_of_scope") or []),
+            str(decision.get("brief") or "").strip(),
+        )
         result = platform_chat_flow.draft_from_chat(state, brief)
+        result["chat_brief"] = chat_brief
         state.product_design.elicitation_turns = []
         state.product_design.elicitation_rounds = 0
         _attach_connectors(
