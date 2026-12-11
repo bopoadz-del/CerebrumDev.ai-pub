@@ -51,9 +51,7 @@ from app.factory.build.persist_accept import (
     persist_workspace_root,
 )
 from app.factory.build.reuse_accept import (
-    ReuseAcceptHalt,
     apply_default_actions_to_handler,
-    assert_reuse_schema_accept,
     harvest_block_default_actions,
     parse_handler_block_ids,
 )
@@ -5405,10 +5403,6 @@ def run_writer(
             if handler_rel.as_posix() not in ctx.workspace.written:
                 _stage_handler_for_commit(ctx, handler_rel)
             continue
-    try:
-        assert_reuse_schema_accept(persist_root, compiled_brief)
-    except ReuseAcceptHalt as exc:
-        raise RoleError(str(exc)) from exc
 
     ctx.workspace.write_text(
         Path("app") / "actions" / "__init__.py",

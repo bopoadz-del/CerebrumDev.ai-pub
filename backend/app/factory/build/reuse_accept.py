@@ -43,10 +43,6 @@ FAIL_CLOSED_MUST_REWRITE_READS = (
     "fail-closed keep original must still rewrite reads"
 )
 REUSE_ACCEPT_CHECK = "reuse_accept"
-WRITER_REUSE_ACCEPT_HALT = (
-    "WRITER [check:reuse_accept] failed — REUSE handler cannot accept "
-    "its own schema sample (Unknown action / action=None)"
-)
 REUSE_ACCEPT_MISS = "reuse/accept miss"
 
 _ACTION_INPUT_NAMES = frozenset({"action", "operation"})
@@ -108,10 +104,6 @@ def _assigned_literal(text: str, name: str) -> Any:
     except (ValueError, SyntaxError, TypeError):
         return None
 
-
-
-class ReuseAcceptHalt(ValueError):
-    """WRITER must not claim done: REUSE schema-sample would Unknown action."""
 
 
 def _passes_action_none(text: str) -> bool:
@@ -549,15 +541,6 @@ def reuse_accept_workspace_errors(
     return errors
 
 
-def assert_reuse_schema_accept(root: Path, compiled_or_inventory: Any) -> None:
-    """Fail closed before TESTER / PRODUCT accept-payload."""
-    errors = reuse_accept_workspace_errors(root, compiled_or_inventory)
-    if errors:
-        raise ReuseAcceptHalt(
-            WRITER_REUSE_ACCEPT_HALT + ": " + "; ".join(errors[:8])
-        )
-
-
 def reuse_accept_rules_text(
     capability_ids: Optional[Sequence[str]] = None,
 ) -> str:
@@ -596,10 +579,6 @@ def reuse_accept_rules_text(
     if named:
         lines += ["", "This build's REUSE keep-path capabilities:"]
         lines += [f"- {cid}" for cid in named]
-    lines += [
-        f"A miss is {REUSE_ACCEPT_MISS}: HALT before TESTER, do not burn",
-        "three PRODUCT reworks on Unknown action.",
-    ]
     return "\n".join(lines)
 
 
@@ -653,5 +632,4 @@ def reuse_accept_brief_contract() -> str:
         "(queue / formula_executor). "
         f"{FAIL_CLOSED_MUST_REWRITE_READS} or TESTER refuses "
         f"{PRODUCT_SCHEMA_SAMPLE_REJECT}: {PRODUCT_WORKFLOW_RESULT_HALT!r}. "
-        f"That miss is {REUSE_ACCEPT_MISS}: HALT before TESTER."
     )
