@@ -359,10 +359,13 @@ jobs:
       # traces nothing, because the gate looks nothing up. A changed test
       # module also traces every test module that names it, so each function
       # the gate looks up gets the same tests a full map would list.
+      # The restore path MUST be the path the save steps use (here and in
+      # cim-map-baseline.yml): actions/cache matches a cache only when the
+      # path list is the same, so restoring to another folder never hits.
       - name: Restore the last full coverage map
         uses: actions/cache/restore@v4
         with:
-          path: ${{ runner.temp }}/cim-baseline
+          path: ${{ runner.temp }}/cim-save
           key: cim-map-v1-${{ github.event.pull_request.base.sha }}
           restore-keys: cim-map-v1-
 
@@ -373,6 +376,12 @@ jobs:
           set -euo pipefail
           BASE="${{ github.event.pull_request.base.sha }}"
           git fetch --no-tags origin "$BASE"
+          # Move the restored map aside: it is the baseline to read, and
+          # cim-save must hold only what this run writes.
+          rm -rf "$RUNNER_TEMP/cim-baseline"
+          if [ -d "$RUNNER_TEMP/cim-save" ]; then
+            mv "$RUNNER_TEMP/cim-save" "$RUNNER_TEMP/cim-baseline"
+          fi
           python3 scripts/coverage_test_map.py \
             --src backend/app --tests backend/tests/factory \
             --out "$RUNNER_TEMP/mutation_test_map.json" --workdir backend \
