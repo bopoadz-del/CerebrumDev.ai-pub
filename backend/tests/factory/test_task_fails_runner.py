@@ -162,3 +162,58 @@ def test_plan_version_changes_with_the_plan(a, b):
 def test_a_plan_with_no_capabilities_has_no_version(plan):
     with pytest.raises(ValueError):
         task_fails.plan_version_of(plan)
+
+
+def _run_real_writer(tmp_path, monkeypatch, verdicts_of, agent_ixs, label):
+    """The REAL WRITER role names the agent's items itself: the coder call
+    answers a body for the capabilities at ``agent_ixs`` and nothing for the
+    rest, which the role writes without an agent."""
+    import app.factory.build.roles_handlers as rh
+
+    real_gate = runner_mod.gate_for
+    queue: list = []
+    agent_ids: set = set()
+
+    def gate_for(role):
+        gate = real_gate(role)
+        if BuildRole(role) is not BuildRole.WRITER:
+            return gate
+        return lambda ctx: queue.pop(0) if queue else gate(ctx)
+
+    def coder_body(ctx, cap, usable, spec, previous):
+        if cap.capability_id not in agent_ids:
+            return None
+        return rh._capability_handler_body(cap.capability_id, usable), label
+
+    monkeypatch.setattr(runner_mod, "gate_for", gate_for)
+    monkeypatch.setattr(rh, "_coder_body", coder_body)
+    # the per-capability agent loop; the default brief dispatch is one Writer session
+    monkeypatch.setenv("FACTORY_BRIEF_DISPATCH", "0")
+    runner = RoleRunner(load_blueprint(SMOKE), tmp_path / "build", brief=BRIEF)
+    caps = sorted(c.capability_id for c in runner.plan.capabilities)
+    agent_ids.update(caps[i] for i in agent_ixs)
+    queue.extend(verdicts_of(caps))
+    runner.run()
+    return runner, caps
+
+
+@pytest.mark.parametrize("ix, label", [(0, "coder LLM (model-a)"), (1, "coder LLM (model-b)")])
+def test_the_writer_role_names_the_agent_and_its_item_is_taken_over(tmp_path, stub_coder, monkeypatch, ix, label):
+    runner, caps = _run_real_writer(
+        tmp_path, monkeypatch, lambda c: [_verdict(c[ix], 3), _verdict(c[ix], 4)], [ix], label
+    )
+    overs = _events(runner, EventKind.TASK_TAKEN_OVER)
+    assert [e.payload["work_item_id"] for e in overs] == [caps[ix]]
+    assert overs[0].payload["agent_name"] == label
+    # the other capability was written without an agent: none of its fails
+    assert {e.payload["work_item_id"] for e in _events(runner, EventKind.TASK_FAILED)} == {caps[ix]}
+
+
+@pytest.mark.parametrize("red_ix", [0, 1])
+def test_an_item_the_writer_role_wrote_without_an_agent_is_nobodys_fail(tmp_path, stub_coder, monkeypatch, red_ix):
+    runner, caps = _run_real_writer(
+        tmp_path, monkeypatch, lambda c: [_verdict(c[red_ix], 3), _verdict(c[red_ix], 4)], [], "coder LLM (model-a)"
+    )
+    assert _events(runner, EventKind.TASK_FAILED) == []
+    assert runner.state[task_fails.AGENT_DISPATCHED_KEY] == {}
+    assert len(_events(runner, EventKind.REWORK)) >= 2

@@ -64,6 +64,7 @@ from app.factory.build.workflow_accept import (
     handler_satisfies_event_bus_contract,
     needs_grounded_event_bus_handler,
 )
+from app.factory.build.task_fails import AGENT_DISPATCHED_KEY
 from app.factory.build.writer_fanout import (
     FanOut,
     coder_fanout,
@@ -5219,6 +5220,12 @@ def run_writer(
             workers=fanout,
         )
 
+    # Who wrote what this pass (task_fails, 3a.3): an item is an agent's only
+    # when a per-capability coder call returned its body. A kept, ratcheted
+    # or Writer-session item is nobody's agent work, so the key is reset
+    # every pass and the runner counts a gate round against these items only.
+    agent_dispatched: Dict[str, str] = {}
+    ctx.state[AGENT_DISPATCHED_KEY] = agent_dispatched
     action_names: List[str] = []
     landed = {
         str(item)
@@ -5313,6 +5320,8 @@ def run_writer(
         else:
             body_shots.replay(ctx, cid)
             authored = body_shots.values.get(cid)
+            if authored:
+                agent_dispatched[cid] = authored[1]
         written_ids = set(
             getattr(dispatch, "factory_llm_written_ids", None) or ()
             if dispatch is not None
