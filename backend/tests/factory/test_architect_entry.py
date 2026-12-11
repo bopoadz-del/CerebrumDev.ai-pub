@@ -7,10 +7,10 @@ from __future__ import annotations
 
 import pytest
 
-import app.factory.architect_draft as architect_draft
+import app.factory.flow.architect_draft as architect_draft
 import app.factory.product_architect as product_architect
 import app.factory.store_kits as store_kits
-from app.factory.architect_order import ORDER_RELPATH, load_order, validate_order
+from app.factory.flow.architect_order import ORDER_RELPATH, load_order, validate_order
 
 
 def _brief(lines):

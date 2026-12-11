@@ -16,8 +16,8 @@ from __future__ import annotations
 import json
 from typing import Any, Callable, Dict, List, Sequence
 
-from app.factory.architect_order import ArchitectOrder, OrderError, Origin, order_from_draft
-from app.factory.build import level_specs
+from app.factory.flow import levels
+from app.factory.flow.architect_order import ArchitectOrder, OrderError, Origin, order_from_draft
 
 # A reply that fails a check is returned to the LLM at most this many times
 # (the Architect's existing draft retry allowance, requirement_provenance).
@@ -125,20 +125,20 @@ def draft_messages(
 
     A level that is not in the build level data is ``UnknownBuildLevel``.
     """
-    if level_id not in level_specs.level_ids():
+    if level_id not in levels.level_ids():
         raise UnknownBuildLevel(
             f"build level {level_id!r} is not in the build level data "
-            f"({', '.join(level_specs.level_ids())}); nothing was drafted"
+            f"({', '.join(levels.level_ids())}); nothing was drafted"
         )
-    rules = "\n".join(f"{n}. {r}" for n, r in enumerate(level_specs.golden_rules(), 1))
-    outside = "\n".join(f"- {item}" for item in level_specs.not_at_this_level(level_id))
+    rules = "\n".join(f"{n}. {r}" for n, r in enumerate(levels.golden_rules(), 1))
+    outside = "\n".join(f"- {item}" for item in levels.not_at_this_level(level_id))
     blocks = "\n".join(store_blocks) or "- (the Store list is empty: every capability is built new)"
     system = (
         _TEACHING
         + f"\nGOLDEN RULES:\n{rules}\n"
-        + f"\nBUILD LEVEL: {level_id}\n{level_specs.specs_text(level_id)}\n"
+        + f"\nBUILD LEVEL: {level_id}\n{levels.specs_text(level_id)}\n"
         + f"Not at this level:\n{outside}\n"
-        + f"At most {level_specs.max_capabilities(level_id)} capabilities; there is no minimum.\n"
+        + f"At most {levels.max_capabilities(level_id)} capabilities; there is no minimum.\n"
         + f"\nSTORE BLOCKS:\n{blocks}\n"
     )
     lines = user_lines(chat_brief)
@@ -194,7 +194,7 @@ def draft_order(
     if llm is None:
         raise ArchitectUnavailable("no Architect LLM is configured; nothing was drafted")
     messages = draft_messages(chat_brief, level_id, store_blocks)
-    limit = level_specs.max_capabilities(level_id)
+    limit = levels.max_capabilities(level_id)
     lines = user_lines(chat_brief)
     failed = 0
     while True:

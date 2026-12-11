@@ -2,7 +2,7 @@
 
 Functions covered: validate_draft, validate_order, check_count,
 attach_requirements, order_from_draft, order_json_schema, write_order,
-load_order (module app.factory.architect_order). Ids and texts are synthetic; no model is called.
+load_order (module app.factory.flow.architect_order). Ids and texts are synthetic; no model is called.
 Every value test runs on two or more distinct inputs (CI-M-b).
 """
 
@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from app.factory.architect_order import (
+from app.factory.flow.architect_order import (
     DraftOverLimit,
     InvalidRequirementRef,
     ORDER_RELPATH,
@@ -298,7 +298,7 @@ def test_validate_order_refuses_extra_and_missing_fields():
 
 # ---- schema twin -------------------------------------------------------
 
-_SCHEMA_FILE = Path(__file__).resolve().parents[2] / "app/factory/standards/architect_order.v1.schema.json"
+_SCHEMA_FILE = Path(__file__).resolve().parents[3] / "app/factory/standards/architect_order.v1.schema.json"
 
 
 @pytest.mark.parametrize("section", [None, "$defs", "properties", "required"])
