@@ -11,7 +11,13 @@ and agrees with itself, and enforces the order of the gate (ruling 6.2):
   the Architect's reason and suggests a restart.
 
 A plan still not approved after its one revision is ``PLAN_BLOCKED`` too
-(3a.2): there is no guaranteed pass and no third round. With no review at all
+(3a.2): there is no guaranteed pass and no third round.
+
+A plan the reader (``work_plan``) refuses is not whole and never reaches the
+Architect (ruling 6.32 Q32). It goes back to the Writer ONCE with the
+reader's exact fault text; that repair of form is counted apart from the
+Architect's one revision of content, so neither spends the other. A plan still
+not whole after its repair is ``PLAN_BLOCKED``. With no review at all
 the gate fails closed; nothing here ever approves on the LLM's behalf.
 
 Each of the three checks (level adherence, block usage, solves what the user
@@ -41,13 +47,20 @@ CHECKS = ("level_adherence", "block_usage", "solves_request")
 #: Ruling 6.2: the Writer revises the plan once; the second review is final.
 MAX_REVISIONS = 1
 
+#: Ruling 6.32 Q32: a plan that is not whole goes back to the Writer once.
+MAX_FORM_REPAIRS = 1
+
 #: What the gate tells the runner after a review round.
 OUTCOME_APPROVED = "APPROVED"
+OUTCOME_REPAIR_FORM = "REPAIR_FORM"
 OUTCOME_REVISE = "REVISE"
 OUTCOME_PLAN_BLOCKED = "PLAN_BLOCKED"
 
 #: The header under which the Architect's feedback reaches the Writer verbatim.
 FEEDBACK_HEADER = "ARCHITECT'S REVIEW OF YOUR WORK PLAN (revise the plan; no code yet):"
+
+#: The header under which the reader's fault reaches the Writer verbatim.
+FORM_FAULT_HEADER = "YOUR WORK PLAN CANNOT BE REVIEWED YET (fix its form; no code yet):"
 
 
 class PlanReviewError(ValueError):
@@ -145,6 +158,30 @@ def decide(reviews: Sequence[PlanReview]) -> str:
     if revisions_used < MAX_REVISIONS:
         return OUTCOME_REVISE
     return OUTCOME_PLAN_BLOCKED
+
+
+def decide_form(form_faults: Sequence[str]) -> str:
+    """The gate after the reader refused a plan: REPAIR_FORM, then PLAN_BLOCKED.
+
+    ``form_faults`` is the reader's fault text for every refused plan of this
+    build, oldest first. The first refusal sends the plan back for its one
+    repair; a refusal after that is ``PLAN_BLOCKED``. Reviews are not counted
+    here: the Architect's revision is ``decide``'s and stays unspent.
+    """
+    if not form_faults:
+        raise PlanReviewError("no reader fault recorded: a whole plan goes to the Architect's review")
+    for fault in form_faults:
+        _text(fault, "reader fault")
+    repairs_used = len(form_faults) - 1
+    if repairs_used < MAX_FORM_REPAIRS:
+        return OUTCOME_REPAIR_FORM
+    return OUTCOME_PLAN_BLOCKED
+
+
+def form_fault_for_writer(fault: str) -> str:
+    """The reader's exact fault text, under its header, for the Writer's one repair."""
+    checked = _text(fault, "reader fault")
+    return FORM_FAULT_HEADER + "\n" + checked
 
 
 def feedback_for_writer(review: PlanReview) -> str:

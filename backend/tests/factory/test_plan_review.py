@@ -141,3 +141,63 @@ def test_plan_hash_differs_when_one_byte_differs(a, b):
 def test_plan_hash_refuses_an_empty_plan(text):
     with pytest.raises(plan_review.PlanReviewError, match="empty"):
         plan_review.plan_hash(text)
+
+
+# Ruling 6.32 Q32: a plan that is not whole goes back to the Writer once with
+# the reader's exact fault, apart from the Architect's one revision.
+
+
+@pytest.mark.parametrize(
+    "faults, outcome",
+    [
+        (["File manifest: missing section"], plan_review.OUTCOME_REPAIR_FORM),
+        (["line 4: no capability id"], plan_review.OUTCOME_REPAIR_FORM),
+        (["File manifest: missing section", "line 4: no capability id"], plan_review.OUTCOME_PLAN_BLOCKED),
+        (["a", "b", "c"], plan_review.OUTCOME_PLAN_BLOCKED),
+    ],
+)
+def test_decide_form_gives_one_repair_then_plan_blocked(faults, outcome):
+    assert plan_review.decide_form(faults) == outcome
+
+
+@pytest.mark.parametrize("empty", [[], ()])
+def test_decide_form_refuses_with_no_reader_fault(empty):
+    with pytest.raises(plan_review.PlanReviewError, match="no reader fault"):
+        plan_review.decide_form(empty)
+
+
+@pytest.mark.parametrize("faults", [[""], ["first fault", "  "], [None]])
+def test_decide_form_refuses_a_blank_fault(faults):
+    with pytest.raises(plan_review.PlanReviewError, match="reader fault"):
+        plan_review.decide_form(faults)
+
+
+@pytest.mark.parametrize("review_verdicts", [["revise"], ["revise", "approved"]])
+def test_a_form_repair_does_not_spend_the_architects_revision(review_verdicts):
+    # The build used its one form repair; the Architect's revision is still whole.
+    assert plan_review.decide_form(["Route map: missing section"]) == plan_review.OUTCOME_REPAIR_FORM
+    reviews = [_review(v, ok=(v == "approved",) * 3, feedback="" if v == "approved" else "f") for v in review_verdicts]
+    expected = plan_review.OUTCOME_REVISE if review_verdicts == ["revise"] else plan_review.OUTCOME_APPROVED
+    assert plan_review.decide(reviews) == expected
+
+
+@pytest.mark.parametrize(
+    "plan_text",
+    [
+        "# Plan\n## File manifest\n- app/main.py: entry\n",
+        "# Plan\n## Route map\n- GET /: intake\n",
+    ],
+)
+def test_form_fault_for_writer_hands_the_readers_exact_fault(plan_text):
+    import app.factory.build.work_plan as work_plan
+
+    with pytest.raises(work_plan.WorkPlanError) as refused:
+        work_plan.parse_work_plan(plan_text)
+    fault = str(refused.value)
+    assert plan_review.form_fault_for_writer(fault) == f"{plan_review.FORM_FAULT_HEADER}\n{fault}"
+
+
+@pytest.mark.parametrize("fault", ["", "   "])
+def test_form_fault_for_writer_refuses_an_empty_fault(fault):
+    with pytest.raises(plan_review.PlanReviewError, match="reader fault"):
+        plan_review.form_fault_for_writer(fault)
