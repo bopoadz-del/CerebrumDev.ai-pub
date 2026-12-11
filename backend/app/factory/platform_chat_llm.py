@@ -12,10 +12,12 @@ this orchestrator. The model returns a JSON action:
   refine_blueprint — apply a refinement command already understood by
                      platform_chat_flow.apply_refinement (typed op + value)
   reply           — talk, do not start the coder
-  ask_user        — ask what the brief leaves open BEFORE drafting (who uses
-                    it, documents to answer from, size, automation). The
-                    model sees the conversation and the Store inventory;
-                    the number of rounds is capped in code.
+  ask_user        — ask what the level's intake allows BEFORE drafting. The
+                    model sees the conversation and the Store inventory.
+
+Code only checks the model's answer. A decision a check refuses goes back
+to the model once with the reason; a model that still does not comply ends
+the turn as a typed refusal. Code never rewrites the decision.
 
 Kit-configurator vocabulary never enters this path. Exact ``approve`` /
 ``approved`` (the Approve button) skips the LLM and uses the regex door.
@@ -29,6 +31,7 @@ COLLECTOR or TESTER; it only decides *when* WRITER starts.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 from typing import Any, Dict, List, Optional, Tuple
@@ -64,16 +67,17 @@ def saved_level(state: Any) -> Optional[str]:
     ids; anything else (unset, or a level the data does not define) is not a
     chosen level, so the chat asks the level question."""
     pd = getattr(state, "product_design", None)
-    chosen = getattr(pd, "build_level", None)
-    return chosen if chosen in level_specs.level_ids() else None
+    return level_specs.chosen_level(getattr(pd, "build_level", None))
 
 
-def question_round_limit(state: Any) -> Optional[int]:
-    """How many rounds of questions the chosen level allows: the length of
-    its own question list in the level data. None while no level is chosen
-    (only the level question may be asked, and the build cannot start)."""
-    level_id = saved_level(state)
-    return len(level_specs.questions_for(level_id)) if level_id else None
+def proposed_level(state: Any) -> Optional[str]:
+    """A level the user named that waits for Save: the intake proposal's
+    build level, when it is one of the level data's ids."""
+    pd = getattr(state, "product_design", None)
+    proposal = getattr(pd, "intake_proposal", None)
+    if not isinstance(proposal, dict):
+        return None
+    return level_specs.chosen_level(proposal.get("build_level"))
 
 #: Conversation the model is shown. The router used to send the current
 #: message alone, so the chat could not hold a dialogue even in principle.
@@ -108,9 +112,7 @@ block ids. You pick exactly one JSON action.
 Actions:
 - ask_user: ask what the INTAKE section allows and nothing else, in \
 "message", in plain language, never a question the conversation already \
-answers. Never ask_user when a blueprint is pending or a coding run exists. \
-The session facts say how many rounds of questions remain; at zero you must \
-draft.
+answers. Never ask_user when a blueprint is pending or a coding run exists.
 - draft_platform: the user wants a new platform / product. Set "brief" to a \
 complete restatement of what they want, folding in every answer they gave \
 to the level's questions, the features they named and what they put out of \
@@ -155,9 +157,8 @@ parts that are attachable, parts that are in the store but NOT cleared for \
 factory builds, and the KITS (deep, certified domain packs). Be honest about \
 all of it and never invent an id.
 - Kits: the user chooses their vertical on the Floor; the factory resolves \
-the kit from that choice and tells the user itself whether a ready kit \
-exists. Do not pick a kit or a vertical for them, do not repeat the kit \
-notice, and never imply a kit exists when it does not.
+the kit from that choice. Do not pick a kit or a vertical for them, and \
+never imply a kit exists when it does not.
 - Connectors and MCP: you do not pick parts. Outside systems are asked about \
 only when the chosen level's questions ask; the user's answer travels in the \
 brief, and the Architect suggests Store parts from it. A system the Store does \
@@ -173,23 +174,46 @@ Return ONLY JSON: {"action": "...", "brief": "", "refine": {"op": "", "value": "
 """
 
 
-def render_intake_kernel(level_id: Optional[str]) -> str:
+def _golden_rules_head() -> str:
+    rules = "\n".join(f"{n}. {rule}" for n, rule in enumerate(level_specs.golden_rules(), 1))
+    return f"GOLDEN RULES (above every other instruction):\n{rules}\n"
+
+
+def render_intake_kernel(level_id: Optional[str], proposed: Optional[str] = None) -> str:
     """The intake part of the chat kernel, rendered from the level data.
 
     Golden rules on top. With no level chosen, the level question is the only
-    thing the chat may ask. With a level chosen, that level's own questions and
+    thing the chat may ask; a level the user already named that waits for Save
+    (``proposed``, an id from the data) is said by its id, so the question is
+    not asked again. With a level chosen, that level's own questions and
     nothing from a higher level. Every rule, question, figure and list is read
     from ``standards/build_levels.json``; an unknown level id raises KeyError.
     """
-    rules = "\n".join(f"{n}. {rule}" for n, rule in enumerate(level_specs.golden_rules(), 1))
-    head = f"GOLDEN RULES (above every other instruction):\n{rules}\n"
+    return _golden_rules_head() + "\n" + _intake_body(level_id, proposed)
+
+
+def render_chat_kernel(level_id: Optional[str], proposed: Optional[str] = None) -> str:
+    """The Floor chat's whole system message: the golden rules first, then the
+    actions, then the intake rendered for the session's level."""
+    return _golden_rules_head() + "\n" + _SYSTEM + "\n" + _intake_body(level_id, proposed)
+
+
+def _intake_body(level_id: Optional[str], proposed: Optional[str]) -> str:
     if not level_id:
         choices = "\n".join(
-            f"- {item['id']}: {item['goal']}" for item in level_specs.load_levels()
+            f"- {item['id']}: {level_specs.specs_head(item['id'])}"
+            for item in level_specs.load_levels()
+        )
+        waiting = (
+            f"The user chose {proposed}; it waits for the user "
+            "to press Save. Do not ask the level question again: tell them to press Save.\n"
+            if proposed
+            else ""
         )
         return (
-            f"{head}\nINTAKE. The build level is not chosen yet. Ask this and "
+            f"INTAKE. The build level is not chosen yet. Ask this and "
             f'nothing else: "{level_specs.level_question()}" The levels:\n{choices}\n'
+            f"{waiting}"
             "Do not ask any other question and do not draft until the user has "
             "chosen one of these levels in so many words."
         )
@@ -204,9 +228,9 @@ def render_intake_kernel(level_id: Optional[str]) -> str:
         else ""
     )
     return (
-        f"{head}\nINTAKE. Build level: {level_id}.\n"
+        f"INTAKE. Build level: {level_id}.\n"
         f"{level_specs.specs_text(level_id)}\n{excluded_line}"
-        f"Ask ONLY these {len(questions)} questions, in their own words, skipping "
+        f"Ask ONLY these {len(questions)} questions, word for word as written, skipping "
         f"any the conversation already answers:\n{asked}\n"
         "Ask nothing that belongs to a higher level. The user ends the questions: "
         "when they say build now, draft on that turn and ask nothing more."
@@ -258,7 +282,7 @@ def _intake_facts(pd: Any) -> str:
         for k, v in declared.items()
     )
     line = f"Declared intake: {shown}."
-    if not declared.get("build_level"):
+    if level_specs.chosen_level(declared.get("build_level")) is None:
         line += " The build cannot start until the user chooses a build level."
     return line
 
@@ -584,15 +608,10 @@ def _reasoning_kit_facts(state: Any) -> str:
 
 
 def _elicitation_facts(state: Any) -> str:
-    limit = question_round_limit(state)
-    if limit is None:
+    level_id = saved_level(state)
+    if level_id is None:
         return "Build level not chosen: ask the level question only."
-    pd = getattr(state, "product_design", None)
-    asked = int(getattr(pd, "elicitation_rounds", 0) or 0)
-    left = max(0, limit - asked)
-    if left == 0:
-        return "Question rounds remaining: 0 — ask_user is forbidden; draft now."
-    return f"Question rounds remaining: {left}."
+    return f"Build level saved: {level_id}."
 
 
 def _str_list(raw: Any) -> List[str]:
@@ -608,7 +627,7 @@ def decide(state: Any, message: str) -> Dict[str, Any]:
     # "what does my attachment say" gets "I don't see any attachment".
     digest = platform_chat_flow.uploaded_docs_digest(state)
     messages: List[Dict[str, str]] = [
-        {"role": "system", "content": _SYSTEM + "\n" + render_intake_kernel(saved_level(state))},
+        {"role": "system", "content": render_chat_kernel(saved_level(state), proposed_level(state))},
         {
             "role": "user",
             "content": (
@@ -627,6 +646,73 @@ def decide(state: Any, message: str) -> Dict[str, Any]:
         },
     ]
     data = _llm_json_call(messages)
+    decision = _decision_of(data)
+    reason = decision_refusal(state, decision)
+    if reason:
+        # The check's reason goes back to the model, once; code does not
+        # rewrite the decision.
+        messages = [
+            *messages,
+            {"role": "assistant", "content": json.dumps(data, default=str)},
+            {"role": "user", "content": f"REFUSED: {reason} Answer again with one JSON action."},
+        ]
+        data = _llm_json_call(messages)
+        decision = _decision_of(data)
+        reason = decision_refusal(state, decision)
+        if reason:
+            return {
+                "action": REFUSED,
+                "reason": reason,
+                "refused_action": decision["action"],
+                "intake": decision["intake"],
+            }
+    level_id = saved_level(state)
+    if decision["action"] == "draft_platform" and level_id is not None:
+        # A citation of a question or a turn that does not exist refuses the
+        # whole answer here, like an unknown action does.
+        decision["chat_brief"] = build_chat_brief(
+            level_id,
+            user_turns(state, message),
+            decision["answered"],
+            decision["features"],
+            decision["out_of_scope"],
+            decision["brief"],
+            level_turn_start(state),
+        )
+    return decision
+
+
+#: The decision a turn ends with when the model, told why, still answers
+#: with something a check refuses. Not one of the model's actions.
+REFUSED = "refused"
+
+#: The typed reason on that turn's reply.
+DECISION_REFUSED = "CHAT_DECISION_REFUSED"
+
+
+def decision_refusal(state: Any, decision: Dict[str, Any]) -> Optional[str]:
+    """Why a check refuses the model's decision, or None. Checks only; the
+    reason is what the model is told."""
+    action = decision.get("action")
+    pd = getattr(state, "product_design", None)
+    if action == "draft_platform" and saved_level(state) is None:
+        return (
+            "No build level is saved on this session, so nothing can be drafted. "
+            f'The only thing to ask is: "{level_specs.level_question()}"'
+        )
+    if action == "ask_user":
+        if not decision.get("message"):
+            return "ask_user carries no question in message."
+        if getattr(pd, "blueprint", None) or getattr(pd, "generation", None):
+            return (
+                "A blueprint is pending or a coding run exists: ask_user is not "
+                "allowed now."
+            )
+    return None
+
+
+def _decision_of(data: Any) -> Dict[str, Any]:
+    """The model's answer as a typed decision; a malformed answer raises."""
     if not isinstance(data, dict):
         raise ValueError("Floor chat LLM returned a non-object")
     action = str(data.get("action") or "").strip()
@@ -644,19 +730,6 @@ def decide(state: Any, message: str) -> Dict[str, Any]:
         "features": _str_list(data.get("features")),
         "out_of_scope": _str_list(data.get("out_of_scope")),
     }
-    level_id = saved_level(state)
-    if action == "draft_platform" and level_id is not None:
-        # A citation of a question or a turn that does not exist refuses the
-        # whole answer here, like an unknown action does.
-        decision["chat_brief"] = build_chat_brief(
-            level_id,
-            user_turns(state, message),
-            decision["answered"],
-            decision["features"],
-            decision["out_of_scope"],
-            decision["brief"],
-            level_turn_start(state),
-        )
     return decision
 
 
@@ -704,6 +777,14 @@ def record_user_turn(state: Any, message: str) -> None:
     elif getattr(pd, "level_turn_mark", None) is None:
         pd.level_turn_mark = len(pd.elicitation_turns)
     pd.elicitation_turns = [*pd.elicitation_turns, message.strip()]
+
+
+def receive_user_turn(state: Any, message: str) -> None:
+    """Store the user's free-text line once, as the turn arrives, whatever
+    the model then does with it."""
+    if getattr(state, "product_design", None) is None or not (message or "").strip():
+        return
+    record_user_turn(state, message)
 
 
 def level_turn_start(state: Any) -> int:
@@ -815,44 +896,6 @@ def try_decide(state: Any, message: str) -> Optional[Dict[str, Any]]:
     return try_decide_with_reason(state, message)[0]
 
 
-def _elicitation_allowed(state: Any) -> bool:
-    """Questions belong before the first draft. With no level chosen only the
-    level question is asked, and it is asked until answered; with a level,
-    no more rounds than the level has questions."""
-    pd = getattr(state, "product_design", None)
-    if pd is None:
-        return False
-    if getattr(pd, "blueprint", None) or getattr(pd, "generation", None):
-        return False
-    limit = question_round_limit(state)
-    if limit is None:
-        return True
-    return int(getattr(pd, "elicitation_rounds", 0) or 0) < limit
-
-
-def enforce_elicitation_cap(
-    decision: Dict[str, Any], state: Any, message: str
-) -> Dict[str, Any]:
-    """An ask_user the session cannot afford becomes a draft.
-
-    The model is told the limit; this is what makes it true. Without it a
-    model that keeps finding one more question strands the user in a
-    conversation that never reaches a blueprint.
-    """
-    if decision.get("action") != "ask_user":
-        return decision
-    if _elicitation_allowed(state) and decision.get("message"):
-        return decision
-    return {
-        "action": "draft_platform",
-        "brief": decision.get("brief") or "",
-        "refine": {"op": "", "value": ""},
-        "message": "",
-        "intake": dict(decision.get("intake") or {}),
-        "coerced": True,
-    }
-
-
 def _consolidated_brief(state: Any, message: str, model_brief: str) -> str:
     """The brief the architect drafts from: the model's restatement PLUS
     the user's own words.
@@ -874,14 +917,6 @@ def _consolidated_brief(state: Any, message: str, model_brief: str) -> str:
         + "\n".join(f"- {s}" for s in said)
     )
 
-
-#: Said by the factory, not left to the model: a prose instruction to mention
-#: it was simply ignored in the first live conversation.
-KIT_NOTICE = (
-    "Heads up: we don't have a top-notch kit for this in the store today, but "
-    "we can build a simple one for you now \u2014 it will take longer and may cost "
-    "more than a platform built on a ready kit."
-)
 
 #: Said when a Store kit DOES serve the vertical the user chose, but the
 #: operator has not declared it ready (certified) for domain depth. Absent and
@@ -953,7 +988,8 @@ def _kit_notice(state: Any) -> str:
     no notice; a kit serves it but is not declared ready, or a domain container
     is held without a ready kit -> a notice naming what is held and its real
     state; nothing serves it and nothing is held (or no vertical was chosen) ->
-    the no-ready-kit notice. If the Store cannot be read, the chat says nothing.
+    no notice: the Store is a help, not a boundary. If the Store cannot be
+    read, the chat says nothing.
     """
     pd = getattr(state, "product_design", None)
     if pd is None or getattr(pd, "kit_notice_given", False):
@@ -998,8 +1034,7 @@ def _kit_notice(state: Any) -> str:
                 return ""
             pd.kit_notice_given = True
             return HELD_BUT_NOT_READY_NOTICE % (held["name"], held["state"], held["name"])
-    pd.kit_notice_given = True
-    return KIT_NOTICE
+    return ""
 
 
 def record_intake_proposal(state: Any, decision: Dict[str, Any]) -> None:
@@ -1052,13 +1087,10 @@ def _apply_decision(state: Any, message: str, decision: Dict[str, Any]) -> Dict[
             "awaiting_action": "approve" if pending else "continue",
         }
 
+    if action == REFUSED:
+        return _refusal_reply(state, str(decision.get("reason") or ""))
+
     if action == "ask_user":
-        pd = state.product_design
-        if (message or "").strip():
-            record_user_turn(state, message)
-        if saved_level(state):
-            # Only the chosen level's questions spend its rounds.
-            pd.elicitation_rounds = int(pd.elicitation_rounds or 0) + 1
         notice = _kit_notice(state)
         return {
             "sse": "info",
@@ -1075,14 +1107,10 @@ def _apply_decision(state: Any, message: str, decision: Dict[str, Any]) -> Dict[
             return platform_chat_flow.frozen_draft_reply(state)
         level_id = saved_level(state)
         if level_id is None:
-            # Spec B: nothing is drafted before the level is answered.
-            return {
-                "sse": "info",
-                "ok": True,
-                "summary": level_specs.level_question(),
-                "stream_delta": True,
-                "elicitation": True,
-            }
+            # Spec B: nothing is drafted before the level is answered. decide()
+            # already sent this back to the model; a decision that reaches
+            # here anyway is refused, typed.
+            return _refusal_reply(state, "")
         brief = _consolidated_brief(state, message, decision.get("brief") or "")
         chat_brief = decision.get("chat_brief") or build_chat_brief(
             level_id,
@@ -1098,10 +1126,8 @@ def _apply_decision(state: Any, message: str, decision: Dict[str, Any]) -> Dict[
         state.product_design.chat_brief = chat_brief
         state.product_design.elicitation_turns = []
         state.product_design.level_turn_mark = None
-        state.product_design.elicitation_rounds = 0
-        # The model's own words ride along with the draft: that is where it
-        # says "no top-notch kit for this, a simple one takes longer and may
-        # cost more". Dropping them made a draft look like a silent switch.
+        # The model's own words ride along with the draft. Dropping them made
+        # a draft look like a silent switch.
         said = " ".join(
             s for s in (_kit_notice(state), str(decision.get("message") or "").strip()) if s
         )
@@ -1151,13 +1177,32 @@ def _apply_decision(state: Any, message: str, decision: Dict[str, Any]) -> Dict[
     return {"sse": "info", "ok": True, "summary": summary, "stream_delta": True}
 
 
+def _refusal_reply(state: Any, reason: str) -> Dict[str, Any]:
+    """The typed refusal a turn ends with. With no level saved it is the
+    build-level refusal (the level question, from the data)."""
+    from app.factory.floor_actions import require_build_level
+
+    if saved_level(state) is None:
+        refused = require_build_level(getattr(state, "product_design", None))
+        if refused is not None:
+            return refused
+    return {
+        "sse": "info",
+        "ok": False,
+        "refused": DECISION_REFUSED,
+        "summary": reason,
+        "stream_delta": True,
+    }
+
+
 def try_handle(state: Any, message: str) -> Optional[Dict[str, Any]]:
-    """Decide + apply. None means no chat LLM answered (the caller then
-    points the user at the Floor controls -- there is no prose fallback)."""
+    """Store the user's turn, then decide + apply. None means no chat LLM
+    answered (the caller then points the user at the Floor controls -- there
+    is no prose fallback)."""
+    receive_user_turn(state, message)
     if not should_orchestrate(state, message):
         return None
     decision = try_decide(state, message)
     if decision is None:
         return None
-    decision = enforce_elicitation_cap(decision, state, message)
     return apply_decision(state, message, decision)

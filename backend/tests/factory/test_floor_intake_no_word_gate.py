@@ -152,7 +152,9 @@ def _info(events) -> Dict[str, Any]:
 
 
 def _refused_by_the_word_gate(events) -> bool:
-    return grounding.VERDICT_OUT_OF_SCOPE in json.dumps(events)
+    # What the gate streams: its notice ends "(out_of_scope)". Read from the
+    # streamed text only; "out_of_scope" is also a chat_brief.v1 field name.
+    return f"({grounding.VERDICT_OUT_OF_SCOPE})" in _streamed_text(events)
 
 
 def _scope_verdicts() -> List[Dict[str, Any]]:
@@ -186,7 +188,7 @@ async def test_a_brief_the_scope_patterns_match_reaches_the_floor_decision(
     assert not _refused_by_the_word_gate(events)
     assert _info(events)["summary"].endswith(question)
     assert _streamed_text(events).endswith(question)
-    assert session.product_design.elicitation_rounds == 1
+    assert session.product_design.elicitation_turns == [brief]
     assert _scope_verdicts() == []
     assert session.chat_history[0] == {"role": "user", "content": brief}
     assert _kinds(events)[-1] == "done"
@@ -231,8 +233,12 @@ async def test_a_matched_brief_with_no_saved_level_gets_the_level_question_not_a
 
     events = await _collect_events(session.session_id, brief)
 
-    assert len(sent) == 1
+    # The draft goes back to the model once with the reason; it drafts again,
+    # so the turn ends as the typed build-level refusal.
+    assert len(sent) == 2
     assert brief in sent[0]
+    assert sent[1].startswith("REFUSED: ") and level_specs.level_question() in sent[1]
+    assert _info(events)["refused"] == "BUILD_LEVEL_REQUIRED"
     assert briefs == [], "nothing is drafted before a level is saved"
     assert session.product_design.blueprint is None
     assert "blueprint" not in _kinds(events)
@@ -334,6 +340,7 @@ async def test_the_configurator_still_refuses_a_matched_question(
     events = await _collect_events(session.session_id, question, action=action)
 
     notice = "I can't help with that: " + rule["reason"] + " (out_of_scope)"
+    assert _refused_by_the_word_gate(events), "the helper sees a real word-gate refusal"
     assert llm.await_count == 0, "a refused question must never reach the LLM"
     assert sent == [], "the configurator is not the Floor chat model's turn"
     assert _streamed_text(events) == notice

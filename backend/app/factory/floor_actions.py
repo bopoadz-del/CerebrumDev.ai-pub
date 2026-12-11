@@ -180,19 +180,23 @@ BUILD_LEVEL_REQUIRED = "BUILD_LEVEL_REQUIRED"
 
 
 def require_build_level(product_design: Any) -> Optional[dict]:
-    """None when the session carries a chosen build level; otherwise the
-    typed refusal a run action returns. There is no default level: the build
-    waits for the user's choice."""
-    if str(getattr(product_design, "build_level", None) or "").strip():
+    """None when the session carries a chosen build level (one of the level
+    data's ids, ``level_specs.chosen_level``); otherwise the typed refusal a
+    run action returns. There is no default level: the build waits for the
+    user's choice. The levels and the question are the level data's."""
+    from app.factory.build import level_specs
+
+    if level_specs.chosen_level(getattr(product_design, "build_level", None)):
         return None
     return {
         "sse": "info",
         "ok": False,
         "refused": BUILD_LEVEL_REQUIRED,
         "summary": (
-            "Choose the build level before the build starts: prototype (done "
-            "when the code passes), light, pilot, or production (the full "
-            "acceptance floor). Nothing is built until you choose."
+            "Nothing is built until you choose a level ("
+            + " | ".join(level_specs.level_ids())
+            + "). "
+            + level_specs.level_question()
         ),
         "awaiting_action": FloorAction.SET_BUILD_LEVEL.value,
         "stream_delta": True,

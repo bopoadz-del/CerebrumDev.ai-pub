@@ -390,6 +390,8 @@ async def _platform_turn(
             yield ev
         return
 
+    # The user's line is stored once, as it arrives, whatever the model does.
+    platform_chat_llm.receive_user_turn(state, user_message)
     llm_result = None
     orchestrated = platform_chat_llm.should_orchestrate(state, user_message)
     refusal_kind = None
@@ -398,7 +400,6 @@ async def _platform_turn(
             platform_chat_llm.try_decide_with_reason, state, user_message
         )
         if decision:
-            decision = platform_chat_llm.enforce_elicitation_cap(decision, state, user_message)
             # Free text never starts a build (apply_decision answers a
             # start_coder with a pointer at the typed Approve/Continue), so
             # nothing on this path spends a generation. The decision-apply

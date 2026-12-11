@@ -43,6 +43,12 @@ def level_ids() -> list[str]:
     return [item["id"] for item in _load()["levels"]]
 
 
+def chosen_level(value: Any) -> str | None:
+    """``value`` when it is one of the data's level ids, else None: the one
+    rule for whether a build level is chosen."""
+    return value if isinstance(value, str) and value in level_ids() else None
+
+
 def level(level_id: str) -> dict[str, Any]:
     for item in _load()["levels"]:
         if item["id"] == level_id:
@@ -68,6 +74,11 @@ def specs_text(level_id: str) -> str:
     lines = [f"Goal: {item['goal']} Max {item['max_capabilities']} capabilities. {item['tier']}"]
     lines += [f"- {spec['topic']}: {spec['text']}" for spec in item["specs"]]
     return "\n".join(lines)
+
+
+def specs_head(level_id: str) -> str:
+    """The first line of :func:`specs_text`: goal, capability cap and tier."""
+    return specs_text(level_id).split("\n", 1)[0]
 
 
 def not_at_this_level(level_id: str) -> list[str]:

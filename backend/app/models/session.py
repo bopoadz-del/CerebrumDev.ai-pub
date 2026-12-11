@@ -63,9 +63,6 @@ class ProductDesignState(BaseModel):
     #: about the platform -- first brief included, verbatim. Folded into the
     #: brief the architect drafts from, then cleared.
     elicitation_turns: List[str] = Field(default_factory=list)
-    #: How many times the Floor chat has asked. Capped in code, not by the
-    #: model: a chat that can ask forever is a chat that never builds.
-    elicitation_rounds: int = 0
     #: The chat's hand-off to the Architect (contract 0, ``chat_brief.v1``):
     #: the level, the user's answers word for word, features, out of scope.
     #: Set when the chat drafts; read by the Architect's entry.

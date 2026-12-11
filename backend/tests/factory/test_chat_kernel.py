@@ -255,3 +255,70 @@ def test_a_turn_stored_with_no_level_clears_the_mark(level_id, first):
     assert chat.level_turn_start(state) == 2
     chat.record_user_turn(state, "level saved again")
     assert chat.level_turn_start(state) == 2
+
+
+# --- the kernel's shape: golden rules first, questions word for word ---------
+
+
+@pytest.mark.parametrize("level_id", LEVELS)
+def test_the_level_questions_are_asked_word_for_word(level_id):
+    text = chat.render_intake_kernel(level_id)
+    assert "word for word as written" in text
+    assert "in their own words" not in text
+
+
+@pytest.mark.parametrize("level_id", [None, *LEVELS])
+def test_the_chat_kernel_opens_with_the_golden_rules(level_id):
+    text = chat.render_chat_kernel(level_id)
+    assert text.startswith("GOLDEN RULES")
+    assert text.index(ls.golden_rules()[-1]) < text.index("Actions:") < text.index("INTAKE.")
+
+
+@pytest.mark.parametrize("level_id", [None, ""])
+def test_each_level_choice_carries_its_goal_cap_and_tier(level_id):
+    text = chat.render_intake_kernel(level_id)
+    for lid in LEVELS:
+        assert f"- {lid}: {ls.specs_head(lid)}" in text
+        assert ls.specs_head(lid) == ls.specs_text(lid).split("\n")[0]
+
+
+class _ProposalPD:
+    def __init__(self, proposal):
+        self.intake_proposal = proposal
+        self.build_level = None
+
+
+class _ProposalState:
+    def __init__(self, proposal):
+        self.product_design = _ProposalPD(proposal)
+
+
+@pytest.mark.parametrize("proposed", LEVELS)
+def test_a_level_awaiting_save_is_said_by_its_id_not_asked_again(proposed):
+    state = _ProposalState({"build_level": proposed})
+    assert chat.proposed_level(state) == proposed
+    text = chat.render_intake_kernel(chat.saved_level(state), chat.proposed_level(state))
+    assert f"The user chose {proposed}; it waits for the user to press Save." in text
+    assert f"The user chose {proposed}" not in chat.render_intake_kernel(None)
+
+
+@pytest.mark.parametrize("proposal", [None, {}, {"build_level": "light"}, {"country": "ZQ"}])
+def test_no_proposed_level_without_one_from_the_data(proposal):
+    assert chat.proposed_level(_ProposalState(proposal)) is None
+
+
+@pytest.mark.parametrize("value", [*LEVELS, "light", "", None, " pilot", "PILOT"])
+def test_one_rule_decides_whether_a_level_is_chosen(value):
+    """The chat and the run actions read the same rule: an id from the data."""
+    from app.factory.floor_actions import require_build_level
+
+    chosen = value in LEVELS
+    state = _State([], value)
+    assert (chat.saved_level(state) == value) is chosen
+    assert (ls.chosen_level(value) is None) is not chosen
+    refused = require_build_level(state.product_design)
+    assert (refused is None) is chosen
+    if refused is not None:
+        assert refused["summary"].endswith(ls.level_question())
+        for lid in LEVELS:
+            assert lid in refused["summary"]

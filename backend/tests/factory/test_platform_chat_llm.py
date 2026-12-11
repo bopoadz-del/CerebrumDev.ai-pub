@@ -439,16 +439,16 @@ def test_ready_kit_overrides_held_container(monkeypatch, vertical):
 
 @pytest.mark.parametrize("vertical", ["industry_gamma", "industry_delta"])
 def test_nothing_held_gets_no_kit_notice(monkeypatch, vertical):
-    """When neither kits nor containers hold the vertical, the honest no-kit
-    notice is shown -- and only then."""
+    """When neither kits nor containers hold the vertical, nothing is said:
+    the Store is a help, not a boundary (golden rule 1)."""
     from app.factory import store_kits
 
     state = _notice_state(vertical, pending_blueprint=True)
     monkeypatch.setattr(store_kits, "domain_kits", lambda *a, **k: {})
     monkeypatch.setattr(platform_chat_llm, "_store_containers", lambda: [])
     notice = platform_chat_llm._kit_notice(state)
-    assert notice == platform_chat_llm.KIT_NOTICE
-    assert state.product_design.kit_notice_given is True
+    assert notice == ""
+    assert state.product_design.kit_notice_given is False
 
 
 @pytest.mark.parametrize("pending", [False, True])
@@ -486,11 +486,11 @@ def test_store_unreadable_says_nothing_and_does_not_latch(monkeypatch, pending):
     monkeypatch.setattr(platform_chat_llm, "_store_containers", lambda: None)
     assert platform_chat_llm._kit_notice(state) == ""
     assert state.product_design.kit_notice_given is False
-    # A later turn where the Store answers with nothing held still gets the
-    # honest no-kit notice.
+    # A later turn where the Store answers with nothing held says nothing
+    # either: an empty Store is not a boundary.
     monkeypatch.setattr(platform_chat_llm, "_store_containers", lambda: [])
-    assert platform_chat_llm._kit_notice(state) == platform_chat_llm.KIT_NOTICE
-    assert state.product_design.kit_notice_given is True
+    assert platform_chat_llm._kit_notice(state) == ""
+    assert state.product_design.kit_notice_given is False
 
 
 @pytest.mark.parametrize("vertical", ["industry_gamma", "industry_delta"])
@@ -597,7 +597,7 @@ def test_match_container_skips_junk_and_defaults_missing_state(monkeypatch, vert
 def test_kit_notice_end_to_end_through_the_real_store_read(monkeypatch, vertical):
     """Public path: only the HTTP layer is faked; _store_containers and
     _match_container run for real. A held container yields the held notice;
-    a successful empty read yields the no-kit notice."""
+    a successful empty read yields no notice."""
     from app.factory import store_kits
 
     state = _notice_state(vertical, pending_blueprint=True)
@@ -613,8 +613,8 @@ def test_kit_notice_end_to_end_through_the_real_store_read(monkeypatch, vertical
 
     state2 = _notice_state(vertical, pending_blueprint=True)
     _fake_store_http(monkeypatch, payload={"containers": []})
-    assert platform_chat_llm._kit_notice(state2) == platform_chat_llm.KIT_NOTICE
-    assert state2.product_design.kit_notice_given is True
+    assert platform_chat_llm._kit_notice(state2) == ""
+    assert state2.product_design.kit_notice_given is False
 
 
 @pytest.mark.parametrize("vertical", ["industry_mu", "industry_nu"])
