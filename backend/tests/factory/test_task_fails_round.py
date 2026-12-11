@@ -97,10 +97,13 @@ def test_item_the_writer_kept_is_not_an_agent_fail(tmp_path, dispatched):
 
 @pytest.mark.parametrize("check,gate", [("", ""), ("  ", "")])
 def test_finding_with_no_check_is_refused_and_nothing_written(tmp_path, check, gate):
+    # A round with one malformed finding is refused whole: the valid sibling
+    # finding (on an item sorted first) is not recorded either.
     led = _ledger(tmp_path)
-    bad = Finding("red", gate=gate, check_id=check, capability_id="item-a")
+    good = _f("item-a", "c1")
+    bad = Finding("red", gate=gate, check_id=check, capability_id="item-b")
     with pytest.raises(ValueError):
-        _round(led, 1, [bad], {"item-a": "coder:item-a"})
+        _round(led, 1, [good, bad], {"item-a": "coder:item-a", "item-b": "coder:item-b"})
     assert _fails(led) == []
 
 
