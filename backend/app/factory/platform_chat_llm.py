@@ -59,16 +59,21 @@ _ACTIONS = frozenset(
     {"draft_platform", "start_coder", "refine_blueprint", "reply", "ask_user"}
 )
 
-#: How many times the Floor may ask before it must draft. Enforced in
-#: ``enforce_elicitation_cap`` -- the model is told the number but is not
-#: trusted with it: a chat that can ask forever never builds.
-#: How many rounds of questions the chat may ask before it must draft.
-#: Two was a cap on curiosity: the chat drafted while the customer was still
-#: willing to talk, and the writer then invented what nobody had said (FinOps
-#: got no country, no approval limits, and guessed both). What the customer
-#: tells us here is free; what the agent assumes costs a rework round or a
-#: wrong platform. The customer ends it by saying build now -- not the clock.
-MAX_ELICITATION_ROUNDS = 6
+def saved_level(state: Any) -> Optional[str]:
+    """The build level the session holds, when it is one of the level data's
+    ids; anything else (unset, or a level the data does not define) is not a
+    chosen level, so the chat asks the level question."""
+    pd = getattr(state, "product_design", None)
+    chosen = getattr(pd, "build_level", None)
+    return chosen if chosen in level_specs.level_ids() else None
+
+
+def question_round_limit(state: Any) -> Optional[int]:
+    """How many rounds of questions the chosen level allows: the length of
+    its own question list in the level data. None while no level is chosen
+    (only the level question may be asked, and the build cannot start)."""
+    level_id = saved_level(state)
+    return len(level_specs.questions_for(level_id)) if level_id else None
 
 #: Conversation the model is shown. The router used to send the current
 #: message alone, so the chat could not hold a dialogue even in principle.
@@ -101,30 +106,16 @@ platforms in this conversation. You do not configure kit chains or invent \
 block ids. You pick exactly one JSON action.
 
 Actions:
-- ask_user: the user described a platform but the brief leaves open things \
-that change what gets built. Ask BEFORE drafting. Put at most 3 short \
-questions in "message", in plain language, specific to THEIR business — \
-never a generic form, never a question the conversation already answers. \
-Worth knowing when unsaid: who will use it and roughly how many people / \
-which roles; whether they have documents, manuals, price lists or procedures \
-the platform should answer from (they can upload them); the size of the \
-operation (sites, rooms, vehicles, staff); anything that should happen \
-automatically, or a specialist assistant they want; where they operate \
-(the country) and the currency they work in -- these decide tax, VAT, \
-payroll and regulatory rules, so never assume them for anything that \
-touches money; the BUILD LEVEL they want -- prototype (done when the code \
-passes), light, pilot, or production (the full acceptance floor) -- which the \
-build cannot start without, so ask it whenever the session facts say it is \
-not chosen; their own formulas or \
-rules of thumb. Keep drawing the brief out while they are still answering: each round goes deeper than the last, never repeats what they have told you, and stops guessing on their behalf. Do NOT stop because the brief reads well -- a platform built on your assumptions is their rework. The customer ends the questions, not you: the moment they say build now / just build it / go / start / skip / you decide / enough, call draft_platform on that turn and ask nothing more. Never \
-ask_user when a blueprint is pending or a coding run exists. The session \
-facts say how many rounds of questions remain; at zero you must draft.
+- ask_user: ask what the INTAKE section allows and nothing else, in \
+"message", in plain language, never a question the conversation already \
+answers. Never ask_user when a blueprint is pending or a coding run exists. \
+The session facts say how many rounds of questions remain; at zero you must \
+draft.
 - draft_platform: the user wants a new platform / product. Set "brief" to a \
-complete restatement of what they want, folding in EVERY answer they gave \
-in the conversation (users, documents, size, automation, their own rules, \
-country and currency). If the platform handles money and the country or \
-currency is still unknown, write that in the brief -- never a guess. \
-This drafts a blueprint; it does NOT start the coding agent yet. Never draft_platform on continue/resume \
+complete restatement of what they want, folding in every answer they gave \
+to the level's questions, the features they named and what they put out of \
+scope. What they did not say stays unsaid -- never a guess. This drafts a blueprint; it does NOT start \
+the coding agent yet. Never draft_platform on continue/resume \
 — that would wipe an in-flight run.
 - start_coder: launch or resume the coding agent (WRITER). Call it when \
 (1) a blueprint is pending AND the user confirms (approve, go ahead, looks \
@@ -148,9 +139,9 @@ for list_capabilities}. The vertical, country, currency and build level are \
 NOT refinements: propose them in "intake".
 - On EVERY action, "intake" carries what the user SAID in this conversation \
 about their vertical (only if they named one), country (2-letter code), \
-currency (3-letter code) and build level (only one of prototype | light | \
-pilot | production, and only if they chose it in so many words -- never \
-from how their business sounds). Leave a field "" when they have not said \
+currency (3-letter code) and build level (only one of the level ids shown \
+in INTAKE, and only if they chose it in so many words -- never from how \
+their business sounds). Leave a field "" when they have not said \
 it. The Floor shows your proposal in the brief; it stores nothing until \
 the user presses Save.
 - reply: questions, chit-chat, or a pending blueprint with no confirmation. \
@@ -590,9 +581,12 @@ def _reasoning_kit_facts(state: Any) -> str:
 
 
 def _elicitation_facts(state: Any) -> str:
+    limit = question_round_limit(state)
+    if limit is None:
+        return "Build level not chosen: ask the level question only."
     pd = getattr(state, "product_design", None)
     asked = int(getattr(pd, "elicitation_rounds", 0) or 0)
-    left = max(0, MAX_ELICITATION_ROUNDS - asked)
+    left = max(0, limit - asked)
     if left == 0:
         return "Question rounds remaining: 0 — ask_user is forbidden; draft now."
     return f"Question rounds remaining: {left}."
@@ -611,7 +605,7 @@ def decide(state: Any, message: str) -> Dict[str, Any]:
     # "what does my attachment say" gets "I don't see any attachment".
     digest = platform_chat_flow.uploaded_docs_digest(state)
     messages: List[Dict[str, str]] = [
-        {"role": "system", "content": _SYSTEM},
+        {"role": "system", "content": _SYSTEM + "\n" + render_intake_kernel(saved_level(state))},
         {
             "role": "user",
             "content": (
@@ -687,13 +681,18 @@ def try_decide(state: Any, message: str) -> Optional[Dict[str, Any]]:
 
 
 def _elicitation_allowed(state: Any) -> bool:
-    """Questions belong before the first draft, and only a bounded number."""
+    """Questions belong before the first draft. With no level chosen only the
+    level question is asked, and it is asked until answered; with a level,
+    no more rounds than the level has questions."""
     pd = getattr(state, "product_design", None)
     if pd is None:
         return False
     if getattr(pd, "blueprint", None) or getattr(pd, "generation", None):
         return False
-    return int(getattr(pd, "elicitation_rounds", 0) or 0) < MAX_ELICITATION_ROUNDS
+    limit = question_round_limit(state)
+    if limit is None:
+        return True
+    return int(getattr(pd, "elicitation_rounds", 0) or 0) < limit
 
 
 def enforce_elicitation_cap(
@@ -1000,7 +999,9 @@ def _apply_decision(state: Any, message: str, decision: Dict[str, Any]) -> Dict[
         pd = state.product_design
         if (message or "").strip():
             pd.elicitation_turns = [*pd.elicitation_turns, message.strip()]
-        pd.elicitation_rounds = int(pd.elicitation_rounds or 0) + 1
+        if saved_level(state):
+            # Only the chosen level's questions spend its rounds.
+            pd.elicitation_rounds = int(pd.elicitation_rounds or 0) + 1
         notice = _kit_notice(state)
         return {
             "sse": "info",

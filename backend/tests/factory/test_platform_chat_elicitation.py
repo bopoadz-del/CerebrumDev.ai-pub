@@ -13,11 +13,14 @@ rather than left to the model.
 
 from __future__ import annotations
 
+import re
+
 from typing import Any, Dict, List
 
 import pytest
 
 from app.factory import platform_chat_flow, platform_chat_llm
+import app.factory.build.level_specs as level_specs
 from app.models.session import ProductDesignState, SessionState
 
 BRIEF = "I run a small vet clinic and need a platform for it"
@@ -77,8 +80,14 @@ def _say(state: SessionState, message: str) -> Dict[str, Any]:
     return result
 
 
-def test_a_first_brief_can_be_answered_with_questions_not_a_blueprint(monkeypatch):
+LEVELS = level_specs.level_ids()
+
+
+@pytest.mark.parametrize("level_id, rounds_spent", [(None, 0), *[(lv, 1) for lv in LEVELS]])
+def test_a_first_brief_can_be_answered_with_questions_not_a_blueprint(monkeypatch, level_id, rounds_spent):
+    """Only the chosen level's questions spend its rounds; the level question does not."""
     state = _fresh_state()
+    state.product_design.build_level = level_id
     briefs = _capture_draft(monkeypatch)
     _script(
         monkeypatch,
@@ -92,7 +101,7 @@ def test_a_first_brief_can_be_answered_with_questions_not_a_blueprint(monkeypatc
     assert result["sse"] == "info" and result.get("elicitation") is True
     assert briefs == [], "asking must not draft"
     assert state.product_design.blueprint is None
-    assert state.product_design.elicitation_rounds == 1
+    assert state.product_design.elicitation_rounds == rounds_spent
     assert state.product_design.elicitation_turns == [BRIEF]
 
 
@@ -140,13 +149,17 @@ def test_answers_reach_the_architect_verbatim(monkeypatch):
     assert "drug dosage handbook" in briefs[0], "the user's answer was lost to paraphrase"
 
 
-def test_the_question_cap_is_enforced_in_code_not_by_the_model(monkeypatch):
+@pytest.mark.parametrize("level_id", LEVELS)
+def test_the_question_cap_is_enforced_in_code_not_by_the_model(monkeypatch, level_id):
+    """The cap is the chosen level's own question count, read from the level data."""
     state = _fresh_state()
+    state.product_design.build_level = level_id
+    limit = len(level_specs.questions_for(level_id))
     briefs = _capture_draft(monkeypatch)
     ask = {"action": "ask_user", "message": "One more question?"}
-    _script(monkeypatch, [dict(ask) for _ in range(platform_chat_llm.MAX_ELICITATION_ROUNDS + 1)])
+    _script(monkeypatch, [dict(ask) for _ in range(limit + 1)])
 
-    for i in range(platform_chat_llm.MAX_ELICITATION_ROUNDS):
+    for i in range(limit):
         result = _say(state, f"answer {i}")
         assert result.get("elicitation") is True
     assert briefs == []
@@ -155,14 +168,16 @@ def test_the_question_cap_is_enforced_in_code_not_by_the_model(monkeypatch):
     _say(state, "final answer")
 
     assert len(briefs) == 1, "a model that keeps asking must not strand the user"
-    for said in ("answer 0", "answer 1", "final answer"):
+    for said in ("answer 0", f"answer {limit - 1}", "final answer"):
         assert said in briefs[0]
 
 
-def test_the_model_is_told_how_many_rounds_remain(monkeypatch):
+@pytest.mark.parametrize("level_id", LEVELS)
+def test_the_model_is_told_how_many_rounds_remain(monkeypatch, level_id):
     state = _fresh_state()
+    state.product_design.build_level = level_id
     _capture_draft(monkeypatch)
-    rounds = platform_chat_llm.MAX_ELICITATION_ROUNDS
+    rounds = len(level_specs.questions_for(level_id))
     sent = _script(
         monkeypatch,
         [{"action": "ask_user", "message": f"q{n}"} for n in range(rounds)]
@@ -260,10 +275,55 @@ def test_an_unreadable_inventory_never_blocks_the_chat(monkeypatch):
 def test_the_system_prompt_teaches_asking_and_inventory_honesty():
     prompt = " ".join(platform_chat_llm._SYSTEM.split())
     assert "ask_user" in prompt
-    for topic in ("how many people", "documents", "size of the operation", "automatically"):
-        assert topic in prompt, topic
-    assert "just build it" in prompt, "the user must be able to skip the questions"
     assert "never invent an id" in prompt
+    # The old intake text is gone: no fixed topic list, no fourth level.
+    assert "Worth knowing when unsaid" not in prompt
+    assert not re.search(r"\blight\b", prompt), "the fourth level is gone"
+    assert "at most 3 short" not in prompt
+
+
+@pytest.mark.parametrize("level_id", [None, *LEVELS])
+def test_the_model_is_sent_the_kernel_of_the_saved_level(monkeypatch, level_id):
+    """The system message carries the intake kernel rendered for the session's
+    own level: the level question alone before one is chosen, then only that
+    level's questions."""
+    state = _fresh_state()
+    state.product_design.build_level = level_id
+    systems: List[str] = []
+
+    def fake(messages):
+        systems.append(messages[0]["content"])
+        return {"action": "reply", "message": "ok"}
+
+    monkeypatch.setattr(platform_chat_llm, "_llm_json_call", fake)
+    _say(state, BRIEF)
+
+    assert systems[0].endswith(platform_chat_llm.render_intake_kernel(level_id))
+    # The user ends the level's questions by saying build now; before a level
+    # is chosen nothing else goes ahead (spec B), so no such exit is offered.
+    assert ("build now" in systems[0]) is bool(level_id)
+    higher = LEVELS[LEVELS.index(level_id) + 1:] if level_id else LEVELS
+    own = {q["id"] for q in level_specs.questions_for(level_id)} if level_id else set()
+    for other in higher:
+        for q in level_specs.questions_for(other):
+            if q["id"] not in own:
+                assert f"[{q['id']}]" not in systems[0], (other, q["id"])
+
+
+@pytest.mark.parametrize("stored", ["not-a-level", "", None, " prototype"])
+def test_a_level_the_data_does_not_define_is_not_a_chosen_level(stored):
+    state = _fresh_state()
+    state.product_design.build_level = stored
+    assert platform_chat_llm.saved_level(state) is None
+    assert platform_chat_llm.question_round_limit(state) is None
+
+
+@pytest.mark.parametrize("level_id", LEVELS)
+def test_a_saved_level_gives_its_own_question_count(level_id):
+    state = _fresh_state()
+    state.product_design.build_level = level_id
+    assert platform_chat_llm.saved_level(state) == level_id
+    assert platform_chat_llm.question_round_limit(state) == len(level_specs.questions_for(level_id))
 
 
 # -- the Store: kits, connectors, MCP ------------------------------------------
