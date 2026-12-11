@@ -672,5 +672,34 @@ def test_the_draft_carries_the_chat_brief_with_the_users_words(monkeypatch, leve
     assert brief["answers"] == [{"question_id": qid, "turn_index": answer_turn, "text": said[answer_turn]}]
     assert brief["features"] == ["records"] and brief["out_of_scope"] == ["billing"]
     assert brief["text"] == "restated"
+    # The level was saved before both turns: both are the user's lines.
+    assert brief["user_turns"] == [{"turn_index": i, "text": t} for i, t in enumerate(said)]
     # Stored on the session for the Architect's entry (contract 0).
     assert state.product_design.chat_brief == brief
+
+
+@pytest.mark.parametrize("level_id", LEVELS)
+@pytest.mark.parametrize("first", [BRIEF, "a booking tool for a small clinic"])
+def test_user_turns_start_after_the_level_was_saved(monkeypatch, level_id, first):
+    """Through the public path: a line said before the level was saved is
+    not one of the user's lines in chat_brief.user_turns."""
+    state = _fresh_state()
+    _capture_draft(monkeypatch)
+    _script(
+        monkeypatch,
+        [
+            {"action": "ask_user", "message": level_specs.level_question()},
+            {"action": "ask_user", "message": "What should we call it?"},
+            {"action": "draft_platform", "brief": "restated"},
+        ],
+    )
+    _say(state, first)
+    state.product_design.build_level = level_id
+    _say(state, "Call it Ledgerly")
+    result = _say(state, "It keeps the records")
+    assert result["chat_brief"]["user_turns"] == [
+        {"turn_index": 1, "text": "Call it Ledgerly"},
+        {"turn_index": 2, "text": "It keeps the records"},
+    ]
+    # The draft clears the stored turns and the mark together.
+    assert state.product_design.level_turn_mark is None

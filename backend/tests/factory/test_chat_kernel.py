@@ -71,7 +71,7 @@ TURNS_B = ["Track repairs.", "Sam the technician."]
 def test_answers_are_the_cited_turns_word_for_word(level_id, turns):
     qids = [q["id"] for q in ls.questions_for(level_id)]
     answered = [{"question_id": qids[i], "turn_index": i} for i in range(len(turns))]
-    brief = chat.build_chat_brief(level_id, turns, answered, ["booking"], ["payments"], "restated")
+    brief = chat.build_chat_brief(level_id, turns, answered, ["booking"], ["payments"], "restated", 0)
     assert brief["schema"] == "chat_brief.v1"
     assert brief["level"] == level_id
     assert [a["text"] for a in brief["answers"]] == turns
@@ -90,7 +90,7 @@ def test_a_question_of_another_level_is_refused(level_id):
     for qid in _higher_only_question_ids(level_id):
         with pytest.raises(chat.ChatBriefError):
             chat.build_chat_brief(
-                level_id, TURNS_A, [{"question_id": qid, "turn_index": 0}], [], [], ""
+                level_id, TURNS_A, [{"question_id": qid, "turn_index": 0}], [], [], "", 0
             )
 
 
@@ -100,7 +100,7 @@ def test_a_turn_that_does_not_exist_is_refused(level_id, bad_index):
     qid = ls.questions_for(level_id)[0]["id"]
     with pytest.raises(chat.ChatBriefError):
         chat.build_chat_brief(
-            level_id, TURNS_A, [{"question_id": qid, "turn_index": bad_index}], [], [], ""
+            level_id, TURNS_A, [{"question_id": qid, "turn_index": bad_index}], [], [], "", 0
         )
 
 
@@ -193,3 +193,65 @@ def test_decide_attaches_or_refuses_the_brief(monkeypatch, level_id, turn_index,
         {"question_id": qid, "turn_index": turn_index, "text": TURNS_A[turn_index]}
     ]
     assert decision["chat_brief"]["level"] == level_id
+    # No mark stored: only the message being decided is said after the level.
+    assert decision["chat_brief"]["user_turns"] == [{"turn_index": 2, "text": TURNS_A[2]}]
+
+
+# --- chat_brief.v1 user_turns: every user turn after the level was saved ----
+
+
+@pytest.mark.parametrize("level_id", LEVELS)
+@pytest.mark.parametrize("turns,start", [(TURNS_A, 0), (TURNS_A, 1), (TURNS_B, 1), (TURNS_B, 2)])
+def test_user_turns_are_every_turn_from_the_level_start_verbatim(level_id, turns, start):
+    brief = chat.build_chat_brief(level_id, turns, [], [], [], "", start)
+    assert brief["user_turns"] == [
+        {"turn_index": i, "text": turns[i]} for i in range(start, len(turns))
+    ]
+
+
+@pytest.mark.parametrize("bad_start", [-1, len(TURNS_A) + 1, True])
+@pytest.mark.parametrize("level_id", LEVELS)
+def test_a_level_start_outside_the_turns_is_refused(level_id, bad_start):
+    with pytest.raises(chat.ChatBriefError):
+        chat.build_chat_brief(level_id, TURNS_A, [], [], [], "", bad_start)
+
+
+class _MarkPD:
+    def __init__(self, level):
+        self.elicitation_turns = []
+        self.build_level = level
+        self.level_turn_mark = None
+
+
+class _MarkState:
+    def __init__(self, level=None):
+        self.product_design = _MarkPD(level)
+
+
+@pytest.mark.parametrize("level_id", LEVELS)
+@pytest.mark.parametrize("before", [TURNS_B[:1], TURNS_A])
+def test_the_mark_is_the_first_turn_stored_while_a_level_is_saved(level_id, before):
+    state = _MarkState()
+    for line in before:
+        chat.record_user_turn(state, line)
+    assert state.product_design.level_turn_mark is None
+    assert chat.level_turn_start(state) == len(before)
+    state.product_design.build_level = level_id
+    chat.record_user_turn(state, "after one")
+    chat.record_user_turn(state, "after two")
+    assert chat.level_turn_start(state) == len(before)
+    assert state.product_design.elicitation_turns == [*before, "after one", "after two"]
+
+
+@pytest.mark.parametrize("level_id", LEVELS)
+@pytest.mark.parametrize("first", ["one", "a first line"])
+def test_a_turn_stored_with_no_level_clears_the_mark(level_id, first):
+    state = _MarkState(level_id)
+    chat.record_user_turn(state, first)
+    assert chat.level_turn_start(state) == 0
+    state.product_design.build_level = None
+    chat.record_user_turn(state, "level cleared")
+    state.product_design.build_level = level_id
+    assert chat.level_turn_start(state) == 2
+    chat.record_user_turn(state, "level saved again")
+    assert chat.level_turn_start(state) == 2

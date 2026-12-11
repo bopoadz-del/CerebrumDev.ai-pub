@@ -70,6 +70,9 @@ class ProductDesignState(BaseModel):
     #: the level, the user's answers word for word, features, out of scope.
     #: Set when the chat drafts; read by the Architect's entry.
     chat_brief: Optional[Dict[str, Any]] = None
+    #: Index in ``elicitation_turns`` of the first line the user said while a
+    #: build level was saved (``chat_brief.v1`` ``user_turns`` start there).
+    level_turn_mark: Optional[int] = None
     #: The "no ready kit for this" notice is said once per session.
     kit_notice_given: bool = False
     #: The vertical the USER chose on the Floor (picked or typed). The only

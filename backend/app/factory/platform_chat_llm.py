@@ -655,6 +655,7 @@ def decide(state: Any, message: str) -> Dict[str, Any]:
             decision["features"],
             decision["out_of_scope"],
             decision["brief"],
+            level_turn_start(state),
         )
     return decision
 
@@ -693,6 +694,29 @@ def user_turns(state: Any, message: str) -> List[str]:
     return said
 
 
+def record_user_turn(state: Any, message: str) -> None:
+    """Store one user line. The first line stored while a level is saved
+    marks where the level's own conversation starts; a line stored with no
+    level saved clears the mark, so a level saved later starts after it."""
+    pd = state.product_design
+    if saved_level(state) is None:
+        pd.level_turn_mark = None
+    elif getattr(pd, "level_turn_mark", None) is None:
+        pd.level_turn_mark = len(pd.elicitation_turns)
+    pd.elicitation_turns = [*pd.elicitation_turns, message.strip()]
+
+
+def level_turn_start(state: Any) -> int:
+    """The index, in ``user_turns``, of the first user turn said after the
+    level was saved: the stored mark, or (no line stored since the level was
+    saved) the message being decided."""
+    pd = getattr(state, "product_design", None)
+    mark = getattr(pd, "level_turn_mark", None)
+    if isinstance(mark, int) and not isinstance(mark, bool):
+        return mark
+    return len([s for s in (getattr(pd, "elicitation_turns", None) or []) if s.strip()])
+
+
 def _numbered_user_turns(turns: List[str], message: str = "") -> str:
     """The user's turns numbered for citation. The message being decided is
     printed once, under "User message", so here it is named by its number."""
@@ -714,6 +738,7 @@ def build_chat_brief(
     features: List[str],
     out_of_scope: List[str],
     text: str,
+    level_start: int,
 ) -> Dict[str, Any]:
     """``chat_brief.v1``: the level, the user's answers word for word, the
     features named, what is out of scope, and the model's restatement.
@@ -722,7 +747,13 @@ def build_chat_brief(
     attached here from ``turns``. A question id outside the level's own list
     or a turn index that does not exist is refused (ChatBriefError). An
     unknown level id raises KeyError from the level data.
+
+    ``user_turns`` is every user turn from ``level_start`` on (the turns said
+    after the level was saved), verbatim, in order, each under its own
+    ``turn_index``; a start outside the turns is refused.
     """
+    if isinstance(level_start, bool) or not 0 <= level_start <= len(turns):
+        raise ChatBriefError(f"level start {level_start} is outside the {len(turns)} user turns")
     allowed = {q["id"] for q in level_specs.questions_for(level_id)}
     answers: List[Dict[str, Any]] = []
     for row in answered:
@@ -736,6 +767,9 @@ def build_chat_brief(
         "schema": "chat_brief.v1",
         "level": level_id,
         "answers": answers,
+        "user_turns": [
+            {"turn_index": i, "text": turns[i]} for i in range(level_start, len(turns))
+        ],
         "features": list(features),
         "out_of_scope": list(out_of_scope),
         "text": text,
@@ -1021,7 +1055,7 @@ def _apply_decision(state: Any, message: str, decision: Dict[str, Any]) -> Dict[
     if action == "ask_user":
         pd = state.product_design
         if (message or "").strip():
-            pd.elicitation_turns = [*pd.elicitation_turns, message.strip()]
+            record_user_turn(state, message)
         if saved_level(state):
             # Only the chosen level's questions spend its rounds.
             pd.elicitation_rounds = int(pd.elicitation_rounds or 0) + 1
@@ -1057,11 +1091,13 @@ def _apply_decision(state: Any, message: str, decision: Dict[str, Any]) -> Dict[
             list(decision.get("features") or []),
             list(decision.get("out_of_scope") or []),
             str(decision.get("brief") or "").strip(),
+            level_turn_start(state),
         )
         result = platform_chat_flow.draft_from_chat(state, brief)
         result["chat_brief"] = chat_brief
         state.product_design.chat_brief = chat_brief
         state.product_design.elicitation_turns = []
+        state.product_design.level_turn_mark = None
         state.product_design.elicitation_rounds = 0
         # The model's own words ride along with the draft: that is where it
         # says "no top-notch kit for this, a simple one takes longer and may
