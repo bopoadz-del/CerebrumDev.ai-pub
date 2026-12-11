@@ -68,13 +68,15 @@ def test_validate_probe_kinds_and_capabilities():
         qa.validate(b, capability_ids=["cap_z"])
 
 
-def test_store_load_roundtrip_and_missing(tmp_path):
+@pytest.mark.parametrize("probes, criteria", [(("p1", "p2"), ("g1",)), (("only",), ())])
+def test_store_load_roundtrip_and_missing(tmp_path, probes, criteria):
     assert qa.load(tmp_path / "none") is None
-    path = qa.store(_brief(), tmp_path / "root")
+    brief = _brief(probes=probes, criteria=criteria)
+    path = qa.store(brief, tmp_path / "root")
     assert path.name == qa.BRIEF_FILE
-    assert qa.load(tmp_path / "root") == _brief()
+    assert qa.load(tmp_path / "root") == brief
     with pytest.raises(qa.QABriefError):
-        qa.store(_brief(probes=()), tmp_path / "root2")
+        qa.store(_brief(probes=(), criteria=criteria), tmp_path / "root2")
     assert qa.load(tmp_path / "root2") is None
 
 
@@ -87,28 +89,37 @@ def test_load_refuses_a_broken_file(tmp_path):
         qa.load(tmp_path)
 
 
-def test_qa_root_is_outside_the_workspace(tmp_path):
-    ws = tmp_path / "builds" / "ws1"
+@pytest.mark.parametrize("parts", [("builds", "ws1"), ("a", "b", "deep ws")])
+def test_qa_root_is_outside_the_workspace(tmp_path, parts):
+    ws = tmp_path.joinpath(*parts)
     root = qa.qa_root(ws)
-    assert root == tmp_path / "builds" / "ws1.grader"
+    assert root == ws.parent / (ws.name + ".grader")
     assert ws not in root.parents and root != ws
 
 
-def test_defined_ids_normalised():
-    assert qa.defined_ids(_brief(probes=("P1",), criteria=("G1",))) == frozenset({"p1", "g1"})
-    assert qa.defined_ids(None) == frozenset()
-    assert qa.defined_ids({}) == frozenset()
+@pytest.mark.parametrize(
+    "brief, expected",
+    [
+        (_brief(probes=("P1",), criteria=("G1",)), {"p1", "g1"}),
+        (_brief(probes=(" Probe-2 ", "x"), criteria=()), {"probe-2", "x"}),
+        (None, set()),
+        ({}, set()),
+    ],
+)
+def test_defined_ids_normalised(brief, expected):
+    assert qa.defined_ids(brief) == frozenset(expected)
 
 
-def test_receipts_roundtrip_and_verdict_refused(tmp_path):
+@pytest.mark.parametrize("tester, grader", [("PASS", "FAIL"), ("ERROR", "PASS")])
+def test_receipts_roundtrip_and_verdict_refused(tmp_path, tester, grader):
     assert qa.read_receipts(tmp_path) is None
-    qa.write_receipts(tmp_path, {"verdict": "PASS"}, {"verdict": "FAIL"})
+    qa.write_receipts(tmp_path, {"verdict": tester}, {"verdict": grader})
     got = qa.read_receipts(tmp_path)
-    assert got["tester"]["verdict"] == "PASS" and got["grader"]["verdict"] == "FAIL"
+    assert got["tester"]["verdict"] == tester and got["grader"]["verdict"] == grader
     assert got["schema"] == qa.RECEIPTS_SCHEMA
     with pytest.raises(qa.QABriefError):
         qa.write_receipts(tmp_path, {"verdict": "MAYBE"})
-    qa.write_receipts(tmp_path, {"verdict": "ERROR"})
+    qa.write_receipts(tmp_path, {"verdict": tester})
     assert qa.read_receipts(tmp_path)["grader"] == {}
 
 
@@ -122,5 +133,13 @@ def test_brief_defined_checks_includes_qa_ids():
     assert brief_gates.split_failures(verdict, without).invented
 
 
-def test_reason_names_the_qa_brief():
+@pytest.mark.parametrize("check_id", ["probe_on_qa", "crit_qa_7"])
+def test_reason_names_the_qa_brief(check_id):
     assert brief_gates.REASON_NOT_DEFINED == "not defined by the QA brief"
+    verdict = SimpleNamespace(gate="g", payload={"check": check_id}, findings=["f"], detail="")
+    split = brief_gates.split_failures(verdict, brief_gates.brief_defined_checks({}, [], None))
+    assert split.invented_checks == [check_id]
+    # a ledger entry with no reason of its own is read back with this reason
+    event = SimpleNamespace(payload={"gate_advisory": [{"check": check_id, "findings": ["f"]}]})
+    row = brief_gates.advisory_checks([event])[0]
+    assert row["check"] == check_id and row["reason"] == "not defined by the QA brief"
