@@ -28,6 +28,7 @@ name, a file or a product.
 
 from __future__ import annotations
 
+import hashlib
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, List, Mapping, Sequence, Tuple
 
@@ -313,3 +314,23 @@ def record_round_fails(
             reason="; ".join(reasons[wid]),
         )
     return states
+
+
+#: ``ctx.state`` key the WRITER role fills each pass: ``{work_item_id: label}``
+#: for exactly the items an agent (a per-capability coder call) wrote.
+AGENT_DISPATCHED_KEY = "agent_dispatched"
+
+
+def plan_version_of(plan: Any) -> str:
+    """The content hash of the capability plan the Writer is given (Q15).
+
+    Each capability id with its sorted block ids, sorted, sha256, first 12 hex.
+    The same plan in any order is the same version; another capability or
+    another block is another version, so the count starts again."""
+    rows = sorted(
+        str(cap.capability_id) + "\x00" + ",".join(sorted(str(b) for b in (cap.block_ids or ())))
+        for cap in getattr(plan, "capabilities", ())
+    )
+    if not rows:
+        raise ValueError("a plan with no capabilities has no version")
+    return hashlib.sha256("\n".join(rows).encode("utf-8")).hexdigest()[:12]

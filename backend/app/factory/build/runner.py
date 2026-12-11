@@ -107,6 +107,7 @@ TEST_DEFECT_REGENERATION_BUDGET = 2
 #: The four things the runner can do with a failed phase verdict. One rule
 #: (``RoleRunner.decide``) picks one, from data, and records it.
 from app.factory.build import findings as _findings  # noqa: E402
+from app.factory.build import task_fails  # noqa: E402
 from app.factory.build.factory_owned import WRITER_AUTHORED as WRITER_AUTHORED_FACTORY_FILE  # noqa: E402
 from app.factory.build.rule_decision import (  # noqa: E402
     ADVISORY as DECISION_ADVISORY,
@@ -2700,6 +2701,7 @@ class RoleRunner:
         # the REWORK, and ledger.reopening_rework() reads it only while it is
         # the last event -- a NOTE after it would hide the reopen.
         self._grant_rework_wall(role, reopen=reopen, build_round=build_rounds + 1)
+        self._record_agent_fails(parts, round_no=build_rounds + 1)
         self.ledger.append(
             EventKind.REWORK,
             role=REWORK_TARGET,
@@ -2711,6 +2713,25 @@ class RoleRunner:
             payload=payload,
         )
         return GateDecision(DECISION_REWORK, work_list=work, record=rec)
+
+    def _record_agent_fails(self, parts: Sequence[Any], *, round_no: int) -> None:
+        """The two-fails referee's count (task_fails): this round's typed
+        findings are fails of the items an agent wrote in the last WRITER pass.
+
+        Only a fact is recorded: which item a typed finding names, which check
+        it failed, in which round. What to do about a second fail is the
+        Writer's; the count is never asked of the LLM."""
+        dispatched = self.state.get(task_fails.AGENT_DISPATCHED_KEY) or {}
+        if not dispatched:
+            return
+        task_fails.record_round_fails(
+            self.ledger,
+            build_id=self.build_id,
+            plan_version=task_fails.plan_version_of(self.plan),
+            round_no=round_no,
+            findings=[f for p in parts for f in (getattr(p, "findings", None) or ())],
+            dispatched=dispatched,
+        )
 
     def _reprompt_factory_files(
         self, role: BuildRole, verdict: Any, reprompts: int, handed: Sequence[str] = ()

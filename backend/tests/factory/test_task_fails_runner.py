@@ -1,0 +1,164 @@
+"""The two-fails count runs inside the build runner (task_fails, 3a.3).
+
+Each WRITER pass the role names the items an agent wrote
+(``state[AGENT_DISPATCHED_KEY]``); each gate rework round the runner records
+the round's typed findings as fails of those items, in the build's ledger. A
+second fail of one item is a take-over, a fact in the ledger; an item failed
+once stays with its agent. The check ids and reasons below are made up.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+import app.factory.build.task_fails as task_fails
+from app.factory.blueprint import load_blueprint
+from app.factory.build import brief_gates
+from app.factory.build import runner as runner_mod
+from app.factory.build.authority import BuildRole
+from app.factory.build.findings import Finding
+from app.factory.build.gates import GateResult
+from app.factory.build.ledger import EventKind
+from app.factory.build.roles import ROLE_IMPLEMENTATIONS
+from app.factory.build.runner import RoleRunner
+
+ROOT = Path(__file__).resolve().parents[3]
+SMOKE = ROOT / "blueprints/examples/runner_smoke.yaml"
+BRIEF = '{"ask": "Count the items on hand.", "documents": {"file_types": [], "uploads": false}}'
+
+
+@pytest.fixture(autouse=True)
+def _no_paid_calls(monkeypatch):
+    monkeypatch.setenv("FACTORY_CODER_ENABLED", "0")
+
+
+def _verdict(cap: str, line: int) -> GateResult:
+    """One typed finding on ``cap``; another line is another failure, so the
+    runner's SAME_FAILURE_TWICE stop does not end the build first."""
+    finding = Finding(
+        "zorblat rule broken",
+        check_id=brief_gates.WRITER_CONTRACT_CHECK,
+        capability_id=cap,
+        file="app/zorblat.py",
+        line=line,
+    )
+    return GateResult(
+        ok=False,
+        gate=brief_gates.WRITER_CONTRACT_CHECK,
+        reason="zorblat_reason",
+        detail=f"zorblat_reason: {finding}",
+        findings=[finding],
+    )
+
+
+def _run(tmp_path, monkeypatch, verdicts_of, dispatch_of):
+    """Real roles and gates, except: the WRITER gate answers ``verdicts_of(caps)``
+    first, and the WRITER pass names ``dispatch_of(caps)`` as agent-written."""
+    real_gate = runner_mod.gate_for
+    queue: list = []
+
+    def gate_for(role):
+        gate = real_gate(role)
+        if BuildRole(role) is not BuildRole.WRITER:
+            return gate
+        return lambda ctx: queue.pop(0) if queue else gate(ctx)
+
+    monkeypatch.setattr(runner_mod, "gate_for", gate_for)
+    real_writer = ROLE_IMPLEMENTATIONS[BuildRole.WRITER]
+    roles = dict(ROLE_IMPLEMENTATIONS)
+
+    def writer(ctx):
+        out = real_writer(ctx)
+        ctx.state[task_fails.AGENT_DISPATCHED_KEY] = dispatch_of(caps)
+        return out
+
+    roles[BuildRole.WRITER] = writer
+    runner = RoleRunner(load_blueprint(SMOKE), tmp_path / "build", roles=roles, brief=BRIEF)
+    caps = sorted(c.capability_id for c in runner.plan.capabilities)
+    assert len(caps) >= 2, caps
+    queue.extend(verdicts_of(caps))
+    runner.run()
+    return runner, caps
+
+
+def _events(runner, kind):
+    return [e for e in runner.ledger.events() if e.kind is kind]
+
+
+@pytest.mark.parametrize("taken_ix, kept_ix", [(0, 1), (1, 0)])
+def test_an_item_red_twice_is_taken_over_and_one_red_once_stays(tmp_path, stub_coder, monkeypatch, taken_ix, kept_ix):
+    runner, caps = _run(
+        tmp_path,
+        monkeypatch,
+        lambda c: [_verdict(c[taken_ix], 3), _verdict(c[kept_ix], 4), _verdict(c[taken_ix], 5)],
+        lambda c: {cid: f"coder:{cid}" for cid in c},
+    )
+    taken, kept = caps[taken_ix], caps[kept_ix]
+    fails = [(e.payload["work_item_id"], e.payload["round"]) for e in _events(runner, EventKind.TASK_FAILED)]
+    assert [w for w, _ in fails] == [taken, kept, taken], fails
+    # one build-wide round counter: three different rounds
+    assert len({r for _, r in fails}) == 3, fails
+    overs = _events(runner, EventKind.TASK_TAKEN_OVER)
+    assert [e.payload["work_item_id"] for e in overs] == [taken]
+    assert overs[0].payload["agent_name"] == f"coder:{taken}"
+    assert overs[0].payload["build_id"] == runner.build_id
+    assert overs[0].payload["plan_version"] == task_fails.plan_version_of(runner.plan)
+    key = dict(build_id=runner.build_id, plan_version=task_fails.plan_version_of(runner.plan))
+    with pytest.raises(task_fails.TaskRefused):
+        task_fails.assert_dispatchable(runner.ledger, work_item_id=taken, **key)
+    task_fails.assert_dispatchable(runner.ledger, work_item_id=kept, **key)
+
+
+@pytest.mark.parametrize("dispatch", [lambda c: {}, lambda c: {c[1]: "coder:other"}])
+def test_an_item_no_agent_wrote_is_nobodys_fail(tmp_path, stub_coder, monkeypatch, dispatch):
+    runner, caps = _run(
+        tmp_path,
+        monkeypatch,
+        lambda c: [_verdict(c[0], 3), _verdict(c[0], 4)],
+        dispatch,
+    )
+    assert _events(runner, EventKind.TASK_FAILED) == []
+    assert _events(runner, EventKind.TASK_TAKEN_OVER) == []
+    # the rounds themselves still happened
+    assert len(_events(runner, EventKind.REWORK)) >= 2
+
+
+class _Cap:
+    def __init__(self, cid, blocks):
+        self.capability_id, self.block_ids = cid, blocks
+
+
+class _Plan:
+    def __init__(self, *caps):
+        self.capabilities = list(caps)
+
+
+@pytest.mark.parametrize(
+    "a, b",
+    [
+        ((_Cap("x", ["b1", "b2"]), _Cap("y", [])), (_Cap("y", []), _Cap("x", ["b2", "b1"]))),
+        ((_Cap("p", ["q"]),), (_Cap("p", ["q"]),)),
+    ],
+)
+def test_plan_version_is_the_same_for_the_same_plan_in_any_order(a, b):
+    assert task_fails.plan_version_of(_Plan(*a)) == task_fails.plan_version_of(_Plan(*b))
+    assert len(task_fails.plan_version_of(_Plan(*a))) == 12
+
+
+@pytest.mark.parametrize(
+    "a, b",
+    [
+        ((_Cap("x", ["b1"]),), (_Cap("x", ["b2"]),)),  # another block
+        ((_Cap("x", []),), (_Cap("x", []), _Cap("y", []))),  # another capability
+    ],
+)
+def test_plan_version_changes_with_the_plan(a, b):
+    assert task_fails.plan_version_of(_Plan(*a)) != task_fails.plan_version_of(_Plan(*b))
+
+
+@pytest.mark.parametrize("plan", [_Plan(), object()])
+def test_a_plan_with_no_capabilities_has_no_version(plan):
+    with pytest.raises(ValueError):
+        task_fails.plan_version_of(plan)
