@@ -175,7 +175,9 @@ from app.factory.build.acceptance_floor import (
 #:   rule 1 (real code, nothing less accepted from an agent) and rule 2
 #:   (one piece of feedback after a first fail, take over after a second).
 #:   The fail count itself is the Factory's (``task_fails``); this is the
-#:   teaching only.
+#:   teaching only. The Blind Rule line (locked spec step 6, carried from
+#:   FQA) and the build-from-scratch block folder line (carried from FDOCK)
+#:   join it in the same bump.
 PROMPT_VERSION = "writer_worker_prompt.v23"
 
 _TEMPLATE = """You are the WRITER role of the CerebrumDev factory, manufacturing a
@@ -197,6 +199,12 @@ yourself. There is no third round and no looping. When you see
 [SYSTEM ALERT: Sub-agent <name> has failed twice. Take over and write this
 code yourself. Do not delegate again.] in your instructions, that task is
 yours: write it yourself and do not delegate it again.
+
+You do not have access to the test cases. Build the feature as described.
+
+Every capability the brief lists as build-from-scratch ships as its own
+block folder blocks/<capability_id>/ in the Store's form: a block.json, a
+block.py with run(), and a Dockerfile.
 
 HOW A PASS RUNS:
 - NEVER START THE PRODUCT AS A SERVER (no uvicorn, no docker, nothing left

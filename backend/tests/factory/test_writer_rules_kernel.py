@@ -94,3 +94,25 @@ def test_render_writer_prompt_drops_the_six_path_stub_ban(blueprint, extra):
     text = _flat(writer_prompt.render_writer_prompt(blueprint, brief="b", **extra))
     assert "no stubs on auth" not in text
     assert "never a stub that passes" not in text
+
+
+@pytest.mark.parametrize("blueprint,extra", _CASES)
+def test_render_writer_prompt_states_the_blind_rule(blueprint, extra):
+    """Locked spec step 6: the Writer's prompt says it, word for word."""
+    text = _flat(writer_prompt.render_writer_prompt(blueprint, brief="b", **extra))
+    assert (
+        "You do not have access to the test cases. Build the feature as"
+        " described." in text
+    )
+
+
+@pytest.mark.parametrize("blueprint,extra", _CASES)
+def test_render_writer_prompt_teaches_the_block_folder_form(blueprint, extra):
+    """A build-from-scratch capability ships as blocks/<capability_id>/ with
+    block.json, block.py with run(), and a Dockerfile (the dock reads it)."""
+    text = _flat(writer_prompt.render_writer_prompt(blueprint, brief="b", **extra))
+    assert (
+        "ships as its own block folder blocks/<capability_id>/ in the"
+        " Store's form: a block.json, a block.py with run(), and a"
+        " Dockerfile." in text
+    )
