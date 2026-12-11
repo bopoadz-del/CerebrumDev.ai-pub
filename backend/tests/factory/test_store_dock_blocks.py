@@ -17,11 +17,11 @@ BLOCKS = {
 }
 
 
-def _store_and_product(tmp_path: Path):
+def _store_and_product(tmp_path: Path, blocks=BLOCKS):
     store = tmp_path / "store"
     product = tmp_path / "product"
     rows, cloned = [], {}
-    for block_id, files in BLOCKS.items():
+    for block_id, files in blocks.items():
         src = store / "block_registry" / block_id
         for rel, text in files.items():
             (src / rel).parent.mkdir(parents=True, exist_ok=True)
@@ -33,11 +33,15 @@ def _store_and_product(tmp_path: Path):
     return store, product, rows, cloned
 
 
-def test_unmodified_fetched_blocks_pass(tmp_path):
-    store, product, rows, cloned = _store_and_product(tmp_path)
+@pytest.mark.parametrize(
+    "block_ids", [("alpha_block",), ("beta_block",), ("alpha_block", "beta_block")]
+)
+def test_unmodified_fetched_blocks_pass(tmp_path, block_ids):
+    blocks = {b: BLOCKS[b] for b in block_ids}
+    store, product, rows, cloned = _store_and_product(tmp_path, blocks)
     cert = dock_blocks.certify_fetched(product, store, rows, cloned)
     assert cert.ok
-    assert cert.unmodified == ("alpha_block", "beta_block")
+    assert cert.unmodified == block_ids
     assert cert.reasons == ()
 
 
