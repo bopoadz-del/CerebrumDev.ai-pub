@@ -23,10 +23,16 @@ import app.factory.platform_chat_flow as platform_chat_flow
 REPO = Path(__file__).resolve().parents[3]
 
 
-def test_the_bars_cover_exactly_the_levels_in_the_data():
-    ids = level_specs.level_ids()
-    assert [level.value for level in build_level.BuildLevel] == ids
-    assert sorted(level.value for level in build_level.BARS) == sorted(ids)
+@pytest.mark.parametrize(
+    "view",
+    [
+        lambda: [level.value for level in build_level.BuildLevel],
+        lambda: [level.value for level in build_level.BARS],
+    ],
+    ids=["enum", "bars"],
+)
+def test_the_bars_cover_exactly_the_levels_in_the_data(view):
+    assert view() == level_specs.level_ids()
 
 
 @pytest.mark.parametrize("raw", ["light", "  enterprise "])
@@ -93,10 +99,31 @@ def test_the_levels_above_follow_the_data_order_and_the_bars(monkeypatch, order,
     assert platform_chat_flow._levels_above(level_id) == above
 
 
-def test_the_repro_pool_reads_the_data_levels():
+def _repro_pool():
     spec = importlib.util.spec_from_file_location("repro_pool_levels", REPO / "scripts" / "repro_pool.py")
     module = importlib.util.module_from_spec(spec)
     assert spec.loader is not None
     spec.loader.exec_module(module)
-    assert list(module.BUILD_LEVELS) == level_specs.level_ids()
-    assert "light" not in module.BUILD_LEVELS
+    return module
+
+
+@pytest.mark.parametrize("raw, held", [("light", False), ("pilot", True), ("production", True)])
+def test_the_repro_pool_checks_the_level_against_the_data(raw, held):
+    pool = _repro_pool()
+    assert list(pool.BUILD_LEVELS) == level_specs.level_ids()
+    doc = {
+        "schema": pool.BLUEPRINT_SCHEMA,
+        "id": "zq_pool",
+        "name": "Zq pool",
+        "vertical": "zq",
+        "country": "ZQ",
+        "currency": "ZQX",
+        "build_level": raw,
+        "brief": "A brief.",
+    }
+    if held:
+        assert pool._check_blueprint(doc, "zq_pool.json")["build_level"] == raw
+    else:
+        with pytest.raises(pool.PoolError) as exc:
+            pool._check_blueprint(doc, "zq_pool.json")
+        assert ", ".join(level_specs.level_ids()) in str(exc.value)

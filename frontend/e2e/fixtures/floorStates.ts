@@ -76,7 +76,7 @@ const ANSWER = 'We are in the UAE and we work in dirhams. A prototype is enough 
 const DRAFT_ASK =
   'Register contracts, raise variation orders and issue payment certificates, each with an approval step. Draft it.'
 const ASKS =
-  'Got it — a contracts platform. Three things I need before I draft it: which country do you operate in, which currency do you work in, and which build level do you want — prototype, light, pilot or production?'
+  'Got it — a contracts platform. Three things I need before I draft it: which country do you operate in, which currency do you work in, and which build level do you want — prototype, pilot or production?'
 const PROPOSES =
   'Thanks. I have put country AE, currency AED and build level prototype on the intake line as a proposal — press Confirm to store them, or Change to edit. Then tell me what the platform must do and I will draft the feature list.'
 const CONFIRMED =
