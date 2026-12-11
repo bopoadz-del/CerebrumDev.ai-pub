@@ -1,8 +1,7 @@
 """What a block needs before a capability may declare it.
 
-F11 says a capability must invoke every block it declares. That rule is only
-honest if the capability *can* invoke the block successfully -- and the
-factory had no check that it could. Two capabilities of the four in session
+A capability that calls a block must be able to call it successfully --
+and the factory had no check that it could. Two capabilities of the four in session
 sess_6400b6c shipped, booted, and failed on exactly that gap:
 
     daily_log_management  document_engine: No input files provided
@@ -239,7 +238,7 @@ def assert_feedable(
     """Fail before codegen, naming the missing field.
 
     Deliberately raises rather than warning: a capability that cannot feed a
-    block it declares fails F11 at the WRITER gate, and finding that out by
+    block it declares fails when the platform runs, and finding that out by
     running the platform costs the whole build.
     """
     findings = audit_capability(capability_id, block_ids, spec)
