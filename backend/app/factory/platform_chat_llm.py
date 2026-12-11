@@ -34,6 +34,7 @@ import os
 from typing import Any, Dict, List, Optional, Tuple
 
 from app.core.llm_config import get_llm_config
+from app.factory.build import level_specs
 from app.factory import platform_chat_flow
 from app.factory.floor_actions import (
     REFINEMENT_ACTIONS,
@@ -176,6 +177,46 @@ will ship as a marked placeholder until it is built — never as working.
 
 Return ONLY JSON: {"action": "...", "brief": "", "refine": {"op": "", "value": ""}, "message": "", "connectors": [], "missing_connectors": [], "intake": {"vertical": "", "country": "", "currency": "", "build_level": ""}}.
 """
+
+
+def render_intake_kernel(level_id: Optional[str]) -> str:
+    """The intake part of the chat kernel, rendered from the level data.
+
+    Golden rules on top. With no level chosen, the level question is the only
+    thing the chat may ask. With a level chosen, that level's own questions and
+    nothing from a higher level. Every rule, question, figure and list is read
+    from ``standards/build_levels.json``; an unknown level id raises KeyError.
+    """
+    rules = "\n".join(f"{n}. {rule}" for n, rule in enumerate(level_specs.golden_rules(), 1))
+    head = f"GOLDEN RULES (above every other instruction):\n{rules}\n"
+    if not level_id:
+        choices = "\n".join(
+            f"- {item['id']}: {item['goal']}" for item in level_specs.load_levels()
+        )
+        return (
+            f"{head}\nINTAKE. The build level is not chosen yet. Ask this and "
+            f'nothing else: "{level_specs.level_question()}" The levels:\n{choices}\n'
+            "Do not ask any other question and do not draft until the user has "
+            "chosen one of these levels in so many words."
+        )
+    questions = level_specs.questions_for(level_id)
+    asked = "\n".join(f"- [{q['id']}] {q['text']}" for q in questions)
+    excluded = level_specs.not_at_this_level(level_id)
+    excluded_line = (
+        "Not at this level (never ask about these, never draft them): "
+        + "; ".join(excluded)
+        + "\n"
+        if excluded
+        else ""
+    )
+    return (
+        f"{head}\nINTAKE. Build level: {level_id}.\n"
+        f"{level_specs.specs_text(level_id)}\n{excluded_line}"
+        f"Ask ONLY these {len(questions)} questions, in their own words, skipping "
+        f"any the conversation already answers:\n{asked}\n"
+        "Ask nothing that belongs to a higher level. The user ends the questions: "
+        "when they say build now, draft on that turn and ask nothing more."
+    )
 
 
 def _llm_json_call(messages: List[Dict[str, str]]) -> Dict[str, Any]:
