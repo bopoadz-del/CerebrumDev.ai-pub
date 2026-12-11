@@ -2991,13 +2991,25 @@ class RoleRunner:
 
     def reopen_after_store_gate(self, verdict: Any) -> GateDecision:
         """The N3 Store gate answers after the runner returned: run its verdict
-        through the same rule. A STOP is the run's verdict, written as such."""
-        decision = self.decide(
-            BuildRole.STORE_MANAGER,
-            verdict,
-            rework_used=self._rework_rounds_this_build(),
-            reopen=True,
-        )
+        through the same rule. A STOP is the run's verdict, written as such.
+        A QA brief the Factory cannot use ends the run as ``run()`` ends it
+        (``_qa_brief_fault``) and the decision is that STOP."""
+        rework_used = self._rework_rounds_this_build()
+        try:
+            decision = self.decide(
+                BuildRole.STORE_MANAGER,
+                verdict,
+                rework_used=rework_used,
+                reopen=True,
+            )
+        except QABriefError as exc:
+            ended = self._qa_brief_fault(BuildRole.STORE_MANAGER, exc, rework_used)
+            return GateDecision(
+                kind=DECISION_STOP,
+                outcome=ended.outcome,
+                detail=ended.detail,
+                findings=tuple(ended.findings),
+            )
         if decision.kind == DECISION_STOP:
             self.ledger.append(
                 EventKind.RUN_FAILED,

@@ -373,3 +373,94 @@ def test_the_writer_prompt_carries_nothing_of_the_qa_brief(tmp_path, monkeypatch
     for secret in secrets:
         assert secret not in prompt, secret
         assert secret not in recorded, secret
+
+
+@pytest.mark.parametrize("exc", [qa.QABriefError("bad schema"), qa.BlindRuleBreach("reached")])
+def test_store_gate_reopen_ends_a_bad_qa_brief_as_run_does(tmp_path, exc):
+    """``reopen_after_store_gate`` reaches ``_brief_defined_checks`` through
+    ``decide``: the typed error ends the run through the same
+    ``_qa_brief_fault`` and the decision is a STOP."""
+    from types import SimpleNamespace
+
+    import app.factory.build.failure_owner as failure_owner
+
+    def decide(*a, **k):
+        raise exc
+
+    fake = SimpleNamespace(ledger=_Ledger(), decide=decide, _rework_rounds_this_build=lambda: 1)
+    fake._finish = lambda outcome, detail, **kw: runner.BuildOutcome(
+        outcome=outcome, detail=detail, failed_phase=kw.get("phase")
+    )
+    fake._qa_brief_fault = lambda role, e, rw: runner.RoleRunner._qa_brief_fault(fake, role, e, rw)
+    decision = runner.RoleRunner.reopen_after_store_gate(fake, SimpleNamespace(ok=False))
+    assert decision.kind == runner.DECISION_STOP
+    assert decision.outcome is runner.Outcome.FAILED_ROLE_ERROR
+    assert type(exc).__name__ in decision.detail
+    [(kind, kw)] = fake.ledger.appended
+    assert kind is EventKind.PHASE_ABORTED and kw["role"] is runner.BuildRole.STORE_MANAGER
+    assert kw["payload"]["owner"] == failure_owner.FACTORY
+
+
+def _brief_dispatch_ctx(ws, work_list=()):
+    from app.factory.blueprint import load_blueprint
+    from app.factory.build.authority import BuildRole
+    from app.factory.build.roles import RoleContext
+    from app.factory.build.workspace import RoleWorkspace
+    from app.factory.product_architect import plan_blueprint
+
+    smoke = Path(__file__).resolve().parents[3] / "blueprints/examples/runner_smoke.yaml"
+    bp = load_blueprint(smoke)
+    return RoleContext(
+        role=BuildRole.WRITER,
+        workspace=RoleWorkspace(BuildRole.WRITER, ws),
+        blueprint=bp,
+        plan=plan_blueprint(bp),
+        work_list=tuple(work_list),
+        state={},
+    )
+
+
+@pytest.mark.parametrize("spec", _BLIND_BRIEFS, ids=["qx7", "wm3"])
+@pytest.mark.parametrize("rework", [False, True], ids=["first_pass", "rework_pass"])
+def test_the_compiled_brief_dispatch_carries_nothing_of_the_qa_brief(tmp_path, spec, rework):
+    """The default Writer path (brief dispatch, ``run_writer``): the brief is
+    compiled by ``brief_compiler.compile_brief_from_ctx``, written by
+    ``coder_session.write_brief_artifacts``, overlaid per phase by
+    ``writer_phases.compile_phase_brief`` (what ``dispatch_compiled_brief`` is
+    handed) and read back by ``coder_session._brief_text`` (what the CLI
+    session is given). None of it names the stored QA brief's ids or texts."""
+    from app.factory.build.brief_compiler import compile_brief_from_ctx
+    from app.factory.build.writer_phases import WRITER_PHASE_BACKEND, compile_phase_brief
+
+    ws = tmp_path / "builds" / "build"
+    ws.mkdir(parents=True)
+    brief = {
+        "schema": qa.SCHEMA,
+        "level": "prototype",
+        "testing_list": [
+            {"id": p, "capability_id": "cap_a", "kind": "http", "path": spec["path"]}
+            for p in spec["probes"]
+        ],
+        "grading_list": [
+            {"id": c, "capability_id": "cap_a", "question": spec["question"]}
+            for c in spec["criteria"]
+        ],
+    }
+    stored = qa.store(brief, qa.qa_root(ws))
+    secrets = [*spec["probes"], *spec["criteria"], spec["question"], spec["path"]]
+    assert all(s in stored.read_text(encoding="utf-8") for s in secrets)
+
+    failed = "tests/test_routes.py::test_every_capability_route_answers [failure]"
+    ctx = _brief_dispatch_ctx(ws, work_list=(failed,) if rework else ())
+    compiled = compile_brief_from_ctx(ctx)
+    assert ("A previous attempt failed these checks" in compiled.text) is rework
+    assert (failed in compiled.text) is rework
+    coder_session.write_brief_artifacts(ctx, compiled)
+    phase_brief = compile_phase_brief(compiled, WRITER_PHASE_BACKEND)
+    coder_session.write_brief_artifacts(ctx, phase_brief)
+    handed = coder_session._brief_text(coder_session._workspace_root(ctx), phase_brief)
+    assert phase_brief.text.strip() in handed
+    recorded = json.dumps(ctx.state, default=str)
+    for secret in secrets:
+        for text in (compiled.text, phase_brief.text, handed, recorded):
+            assert secret not in text, secret
