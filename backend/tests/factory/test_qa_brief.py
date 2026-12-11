@@ -4,13 +4,12 @@ make a failure defined in brief_gates.brief_defined_checks."""
 from __future__ import annotations
 
 import json
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from app.factory.build import brief_gates
-from app.factory.build.qa import brief as qa
+import app.factory.build.brief_gates as brief_gates
+import app.factory.build.qa.brief as qa
 
 
 def _brief(probes=("p1", "p2"), criteria=("g1",), level="pilot"):
