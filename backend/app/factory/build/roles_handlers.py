@@ -2014,6 +2014,34 @@ def _checkpoint_writer_capability(ctx: RoleContext, capability_id: str) -> None:
     checkpoint_landed_capability(ctx, capability_id)
 
 
+#: The ledger NOTE for a suggested-block row the Writer left without a
+#: handler. The blocks are suggestions (locked spec, step 3): the row is
+#: recorded as a fact, never a halt.
+SUGGESTED_ROW_WITHOUT_HANDLER_NOTE = (
+    "suggested block row without a handler: {cid} (recorded, not a halt)"
+)
+
+
+def note_suggested_rows_without_handler(
+    ctx: RoleContext, compiled_brief: Any, without_handler: Sequence[str]
+) -> List[str]:
+    """Record, as a ledger NOTE, each REUSE row of the compiled brief whose
+    capability has no handler on disk. Returns the ids noted, in order."""
+    reuse_ids = {
+        item.capability_id
+        for item in getattr(compiled_brief, "inventory", ()) or ()
+        if getattr(item, "is_reuse", False)
+    }
+    noted = [cid for cid in without_handler if cid in reuse_ids]
+    for cid in noted:
+        ctx.note(
+            SUGGESTED_ROW_WITHOUT_HANDLER_NOTE.format(cid=cid),
+            stage="handlers",
+            capability=cid,
+        )
+    return noted
+
+
 def _stage_handler_for_commit(ctx: RoleContext, handler_rel: Path) -> None:
     """Record a harvested/keep-path handler so staged WRITER commit copies it.
 
@@ -5395,6 +5423,7 @@ def run_writer(
         )
 
     persist_root = persist_workspace_root(ctx.workspace)
+    without_handler: List[str] = []
     for cap in ctx.plan.capabilities:
         cid = cap.capability_id
         handler_rel = persist_handler_rel(cid)
@@ -5403,6 +5432,8 @@ def run_writer(
             if handler_rel.as_posix() not in ctx.workspace.written:
                 _stage_handler_for_commit(ctx, handler_rel)
             continue
+        without_handler.append(cid)
+    note_suggested_rows_without_handler(ctx, compiled_brief, without_handler)
 
     ctx.workspace.write_text(
         Path("app") / "actions" / "__init__.py",
