@@ -164,7 +164,7 @@ def test_a_plan_with_no_capabilities_has_no_version(plan):
         task_fails.plan_version_of(plan)
 
 
-def _run_real_writer(tmp_path, monkeypatch, verdicts_of, agent_ixs, label):
+def _run_real_writer(tmp_path, monkeypatch, verdicts_of, agent_ixs, label, calls=None):
     """The REAL WRITER role names the agent's items itself: the coder call
     answers a body for the capabilities at ``agent_ixs`` and nothing for the
     rest, which the role writes without an agent."""
@@ -181,6 +181,8 @@ def _run_real_writer(tmp_path, monkeypatch, verdicts_of, agent_ixs, label):
         return lambda ctx: queue.pop(0) if queue else gate(ctx)
 
     def coder_body(ctx, cap, usable, spec, previous):
+        if calls is not None:
+            calls.append(cap.capability_id)
         if cap.capability_id not in agent_ids:
             return None
         return rh._capability_handler_body(cap.capability_id, usable), label
@@ -193,7 +195,7 @@ def _run_real_writer(tmp_path, monkeypatch, verdicts_of, agent_ixs, label):
     caps = sorted(c.capability_id for c in runner.plan.capabilities)
     agent_ids.update(caps[i] for i in agent_ixs)
     queue.extend(verdicts_of(caps))
-    runner.run()
+    runner.outcome = runner.run()
     return runner, caps
 
 
@@ -217,3 +219,21 @@ def test_an_item_the_writer_role_wrote_without_an_agent_is_nobodys_fail(tmp_path
     assert _events(runner, EventKind.TASK_FAILED) == []
     assert runner.state[task_fails.AGENT_DISPATCHED_KEY] == {}
     assert len(_events(runner, EventKind.REWORK)) >= 2
+
+
+@pytest.mark.parametrize("ix, label", [(0, "coder LLM (model-a)"), (1, "coder LLM (model-b)")])
+def test_a_third_dispatch_of_a_taken_over_item_is_refused(tmp_path, stub_coder, monkeypatch, ix, label):
+    calls: list = []
+    runner, caps = _run_real_writer(
+        tmp_path, monkeypatch, lambda c: [_verdict(c[ix], 3), _verdict(c[ix], 4)], [ix], label, calls
+    )
+    # dispatched on the first pass and on the rework pass, never a third time
+    assert calls.count(caps[ix]) == 2
+    assert runner.state[task_fails.REFUSED_DISPATCH_KEY] == [caps[ix]]
+    (over,) = runner.state[task_fails.TAKE_OVERS_KEY]
+    assert (over["work_item_id"], over["agent_name"]) == (caps[ix], label)
+    assert [f["fail_no"] for f in over["fails"]] == [1, 2]
+    # no Writer session on this path: the refused item is not templated, the
+    # WRITER phase fails with the item named (the existing fail path)
+    assert runner.outcome.failed_phase is BuildRole.WRITER
+    assert caps[ix] in runner.outcome.detail

@@ -2141,6 +2141,8 @@ class RoleRunner:
         self._deadline_box["at"] = deadline
         self._deadline_box["clock"] = self.clock
         self._deadline_box["inspect"] = self._maybe_stage_inspect
+        if role is BuildRole.WRITER:
+            self._publish_take_overs()
         ctx = RoleContext(
             role=role,
             workspace=ws,
@@ -2713,6 +2715,24 @@ class RoleRunner:
             payload=payload,
         )
         return GateDecision(DECISION_REWORK, work_list=work, record=rec)
+
+    def _publish_take_overs(self) -> None:
+        """Before a WRITER pass: the items that failed twice with an agent.
+
+        A fact from the ledger, not a choice: ``split_dispatchable`` names the
+        items whose third dispatch is refused, and their ``TakeOver`` records
+        go into state for the brief compiler's alert (3a.3)."""
+        ids = [str(c.capability_id) for c in getattr(self.plan, "capabilities", ())]
+        if not ids:
+            return
+        _, take_overs = task_fails.split_dispatchable(
+            self.ledger,
+            build_id=self.build_id,
+            plan_version=task_fails.plan_version_of(self.plan),
+            work_item_ids=ids,
+        )
+        self.state[task_fails.REFUSED_DISPATCH_KEY] = [t.work_item_id for t in take_overs]
+        self.state[task_fails.TAKE_OVERS_KEY] = task_fails.take_overs_json(take_overs)
 
     def _record_agent_fails(self, parts: Sequence[Any], *, round_no: int) -> None:
         """The two-fails referee's count (task_fails): this round's typed

@@ -320,6 +320,12 @@ def record_round_fails(
 #: for exactly the items an agent (a per-capability coder call) wrote.
 AGENT_DISPATCHED_KEY = "agent_dispatched"
 
+#: ``ctx.state`` keys the runner fills before each WRITER pass: the items no
+#: agent may be dispatched again (the third dispatch is refused) and their
+#: ``TakeOver`` facts as JSON, which the brief compiler renders as the alert.
+REFUSED_DISPATCH_KEY = "refused_dispatch"
+TAKE_OVERS_KEY = "take_overs"
+
 
 def plan_version_of(plan: Any) -> str:
     """The content hash of the capability plan the Writer is given (Q15).

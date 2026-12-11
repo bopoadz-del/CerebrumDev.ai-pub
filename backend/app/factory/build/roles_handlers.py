@@ -64,7 +64,7 @@ from app.factory.build.workflow_accept import (
     handler_satisfies_event_bus_contract,
     needs_grounded_event_bus_handler,
 )
-from app.factory.build.task_fails import AGENT_DISPATCHED_KEY
+from app.factory.build.task_fails import AGENT_DISPATCHED_KEY, REFUSED_DISPATCH_KEY
 from app.factory.build.writer_fanout import (
     FanOut,
     coder_fanout,
@@ -5185,10 +5185,14 @@ def run_writer(
     # regenerated, and the brief path already answered for all of them in one
     # dispatch.
     _persist_root = persist_workspace_root(ctx.workspace)
+    # An item that failed twice with an agent is never dispatched a third
+    # time (task_fails, 3a.3); the runner names those items before the pass.
+    refused = {str(i) for i in (ctx.state.get(REFUSED_DISPATCH_KEY) or ())}
     body_ids = [
         cap.capability_id
         for cap in ctx.plan.capabilities
-        if not use_brief_dispatch
+        if cap.capability_id not in refused
+        and not use_brief_dispatch
         and not (
             cap.capability_id not in failing
             and (_persist_root / persist_handler_rel(cap.capability_id)).is_file()
@@ -5317,6 +5321,14 @@ def run_writer(
                 continue
         elif use_brief_dispatch:
             authored = None
+        elif cid in refused:
+            # Taken over after two agent fails. On this path the Writer has no
+            # session of its own, so the item is not templated: it fails here
+            # and the build goes down the existing fail path (3a.3).
+            raise RoleError(
+                f"work item {cid} failed twice with its agent; a third dispatch"
+                " is refused and no Writer session is available to take it over"
+            )
         else:
             body_shots.replay(ctx, cid)
             authored = body_shots.values.get(cid)
