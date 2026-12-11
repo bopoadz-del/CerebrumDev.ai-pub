@@ -120,3 +120,21 @@ def test_code_repeats_no_figure_from_the_file():
     nums = {str(x["max_capabilities"]) for x in RAW["levels"]} | {str(len(x["questions"])) for x in RAW["levels"]}
     found = set(re.findall(r"\b\d+\b", src))
     assert not (nums & found)
+
+
+@pytest.mark.parametrize(
+    "reader",
+    [
+        ls.level,
+        ls.questions_for,
+        ls.specs_text,
+        ls.not_at_this_level,
+        ls.environment_for,
+        ls.max_capabilities,
+    ],
+)
+@pytest.mark.parametrize("bad", ["no-such-level", "PROTOTYPE", ""])
+def test_unknown_level_is_refused(reader, bad):
+    """A level id the data does not hold is refused by every reader, never answered."""
+    with pytest.raises(KeyError):
+        reader(bad)
