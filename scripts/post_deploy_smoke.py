@@ -572,9 +572,10 @@ def wait_for_export(sid, tok, *, wait_s, sleep=time.sleep, clock=time.time, obse
     return s, blob, build
 
 
-#: Upper bound on answered question rounds. The server caps elicitation
-#: (MAX_ELICITATION_ROUNDS) and turns the next ask into a draft, so the loop
-#: ends by the product's own contract; this only stops a server that broke it.
+#: Upper bound on answered question rounds. The server refuses a question
+#: past the number the saved level holds and sends the model back to draft
+#: or reply; it never drafts for the model. This stops a run where neither
+#: happened.
 MAX_SMOKE_ELICITATION_TURNS = 8
 
 

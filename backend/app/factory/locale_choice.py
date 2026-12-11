@@ -42,7 +42,11 @@ def apply_build_level(pd: Any, level: Optional[str]) -> None:
     define raises BuildLevelError -- it is refused, never mapped."""
     if level is None:
         return
-    pd.build_level = parse_build_level(level).value if str(level).strip() else None
+    chosen = parse_build_level(level).value if str(level).strip() else None
+    if chosen != getattr(pd, "build_level", None):
+        # Another level has its own questions: its count starts again.
+        pd.level_questions_asked = 0
+    pd.build_level = chosen
     sync_blueprint_intake(pd)
 
 

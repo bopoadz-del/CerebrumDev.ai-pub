@@ -159,21 +159,33 @@ def test_answers_reach_the_architect_verbatim(monkeypatch):
 
 @pytest.mark.parametrize("level_id", LEVELS)
 def test_code_never_turns_a_question_into_a_draft(monkeypatch, level_id):
-    """No round cap: the level's own question list bounds the asking, in the
-    kernel. A model that asks again is answered with its question, and every
-    line the user said is kept."""
+    """The level's own question list bounds the asking, and code checks it:
+    every question of the level has its turn, the one after the last goes
+    back to the model with the reason, and a model that asks again ends the
+    turn as a typed refusal. Code never drafts for it, and every line the
+    user said is kept."""
     state = _fresh_state()
     state.product_design.build_level = level_id
     limit = len(level_specs.questions_for(level_id))
     briefs = _capture_draft(monkeypatch)
     ask = {"action": "ask_user", "message": "One more question?"}
-    _script(monkeypatch, [dict(ask) for _ in range(limit + 1)])
+    sent = _script(monkeypatch, [dict(ask) for _ in range(limit + 2)])
 
     said = [f"answer {i}" for i in range(limit + 1)]
-    for line in said:
+    for n, line in enumerate(said[:limit], start=1):
         result = _say(state, line)
         assert result.get("elicitation") is True
         assert result["summary"].endswith("One more question?")
+        assert platform_chat_llm.questions_asked(state) == n
+    assert len(sent) == limit
+
+    result = _say(state, said[limit])
+
+    assert len(sent) == limit + 2
+    assert sent[-1].startswith("REFUSED: ") and f"All {limit} questions" in sent[-1]
+    assert result["refused"] == platform_chat_llm.DECISION_REFUSED
+    assert result.get("elicitation") is not True
+    assert platform_chat_llm.questions_asked(state) == limit
     assert briefs == []
     assert state.product_design.elicitation_turns == said
 
@@ -789,3 +801,55 @@ def test_user_turns_start_after_the_level_was_saved(monkeypatch, level_id, first
     ]
     # The draft clears the stored turns and the mark together.
     assert state.product_design.level_turn_mark is None
+
+
+# --- the level's questions are counted by code, from the level data ---------
+
+import app.factory.locale_choice as locale_choice  # noqa: E402
+
+
+def _state_at(level_id: str) -> SessionState:
+    s = _fresh_state()
+    s.product_design.build_level = level_id
+    return s
+
+
+@pytest.mark.parametrize("level_id", LEVELS)
+def test_past_the_last_question_the_model_may_still_draft(monkeypatch, level_id):
+    limit = len(level_specs.questions_for(level_id))
+    state = _state_at(level_id)
+    state.product_design.level_questions_asked = limit
+    briefs = _capture_draft(monkeypatch)
+    sent = _script(
+        monkeypatch,
+        [{"action": "ask_user", "message": "again?"}, {"action": "draft_platform", "brief": "b"}],
+    )
+
+    result = _say(state, BRIEF)
+
+    assert len(sent) == 2 and level_id in sent[1]
+    assert len(briefs) == 1 and result["sse"] == "blueprint"
+    assert platform_chat_llm.questions_asked(state) == 0
+
+
+@pytest.mark.parametrize("asks", [1, 2, 4])
+def test_a_question_with_no_level_saved_is_not_counted(monkeypatch, asks):
+    state = _fresh_state()
+    _capture_draft(monkeypatch)
+    _script(monkeypatch, [{"action": "ask_user", "message": "which level?"}] * asks)
+
+    for n in range(asks):
+        assert _say(state, f"line {n}").get("elicitation") is True
+
+    assert platform_chat_llm.questions_asked(state) == 0
+
+
+@pytest.mark.parametrize("first, second, kept", [(0, 1, 0), (1, 0, 0), (0, 0, 2), (1, 1, 2)])
+def test_another_level_starts_its_count_again(first, second, kept):
+    state = _state_at(LEVELS[first])
+    state.product_design.level_questions_asked = 2
+
+    locale_choice.apply_build_level(state.product_design, LEVELS[second])
+
+    assert state.product_design.build_level == LEVELS[second]
+    assert platform_chat_llm.questions_asked(state) == kept

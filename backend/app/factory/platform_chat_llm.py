@@ -708,7 +708,21 @@ def decision_refusal(state: Any, decision: Dict[str, Any]) -> Optional[str]:
                 "A blueprint is pending or a coding run exists: ask_user is not "
                 "allowed now."
             )
+        level_id = saved_level(state)
+        if level_id is not None:
+            limit = len(level_specs.questions_for(level_id))
+            if questions_asked(state) >= limit:
+                return (
+                    f"All {limit} questions of the {level_id} level have been asked: "
+                    "ask_user is not allowed now. Draft from what the user said, or reply."
+                )
     return None
+
+
+def questions_asked(state: Any) -> int:
+    """How many questions the chat has put to the user under the saved level."""
+    pd = getattr(state, "product_design", None)
+    return int(getattr(pd, "level_questions_asked", 0) or 0)
 
 
 def _decision_of(data: Any) -> Dict[str, Any]:
@@ -1095,6 +1109,10 @@ def _apply_decision(state: Any, message: str, decision: Dict[str, Any]) -> Dict[
         return _refusal_reply(state, str(decision.get("reason") or ""))
 
     if action == "ask_user":
+        if saved_level(state) is not None:
+            # One more of the level's questions has had its turn. The check in
+            # decision_refusal reads this count against the level data.
+            state.product_design.level_questions_asked = questions_asked(state) + 1
         notice = _kit_notice(state)
         return {
             "sse": "info",
@@ -1130,6 +1148,7 @@ def _apply_decision(state: Any, message: str, decision: Dict[str, Any]) -> Dict[
         state.product_design.chat_brief = chat_brief
         state.product_design.elicitation_turns = []
         state.product_design.level_turn_mark = None
+        state.product_design.level_questions_asked = 0
         # The model's own words ride along with the draft. Dropping them made
         # a draft look like a silent switch.
         said = " ".join(

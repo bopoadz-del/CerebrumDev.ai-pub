@@ -70,6 +70,9 @@ class ProductDesignState(BaseModel):
     #: Index in ``elicitation_turns`` of the first line the user said while a
     #: build level was saved (``chat_brief.v1`` ``user_turns`` start there).
     level_turn_mark: Optional[int] = None
+    #: Questions the chat has asked under the saved build level. Checked
+    #: against the number of questions the level data holds for that level.
+    level_questions_asked: int = 0
     #: The "no ready kit for this" notice is said once per session.
     kit_notice_given: bool = False
     #: The vertical the USER chose on the Floor (picked or typed). The only
