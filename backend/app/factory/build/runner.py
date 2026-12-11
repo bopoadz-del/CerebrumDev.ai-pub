@@ -3005,7 +3005,7 @@ class RoleRunner:
                 findings = list(findings) + [lie]
                 phase = phase or BuildRole.TESTER
             # "Thin SUCCESS is a failure" is the pilot-and-above bar; a
-            # prototype or light build is not held to the authorship floor.
+            # level whose bar does not set it (prototype) is not held to it.
             thin_applies = bar is None or bar.thin_success_is_failure
             blocked = self._thin_cli_success_blocker() if thin_applies else None
             if blocked:

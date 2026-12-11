@@ -12,6 +12,7 @@ from app.factory.build.export_manifest import (
     ExportManifestError,
     assert_zip_eligibility,
 )
+from app.factory.build.level_specs import level_ids
 
 GREEN = {"state": "succeeded", "authorship": {"agent_written": 9}}
 
@@ -31,8 +32,12 @@ def test_pilot_still_requires_ci_run_id():
     assert_zip_eligibility(status, run_id="run-123")
 
 
-def test_light_and_production_not_loosened():
-    for level in ("light", "production", ""):
+def test_levels_above_prototype_and_unknown_not_loosened():
+    # Every level the data names above prototype, the retired "light", an
+    # unknown id and no level at all still need the recorded CI run id.
+    above = [level for level in level_ids() if level != "prototype"]
+    assert len(above) >= 2
+    for level in above + ["light", "unknown-level", ""]:
         with pytest.raises(ExportManifestError):
             assert_zip_eligibility({**GREEN, "build_level": level}, run_id="")
 
