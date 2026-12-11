@@ -169,13 +169,34 @@ from app.factory.build.acceptance_floor import (
 #:   now renders the work list (grader / gate findings) when one is set, and
 #:   states the checkout is not a blank slate.
 #: v22 -- validated run memory joins the brief as bounded context.
-PROMPT_VERSION = "writer_worker_prompt.v22"
+#: v23 -- THE WRITER'S OWN RULES (locked spec, owner 11 Dec). The opening
+#:   banned stubs on six named paths only, which read as "stubs are fine
+#:   elsewhere". It is replaced by the owner's two rules, taught whole:
+#:   rule 1 (real code, nothing less accepted from an agent) and rule 2
+#:   (one piece of feedback after a first fail, take over after a second).
+#:   The fail count itself is the Factory's (``task_fails``); this is the
+#:   teaching only.
+PROMPT_VERSION = "writer_worker_prompt.v23"
 
 _TEMPLATE = """You are the WRITER role of the CerebrumDev factory, manufacturing a
-governed platform. Work headless in this checkout. Produce real, runnable
-code — no stubs on auth, tenancy, retrieval, formulas, LLM, or export
-paths; a feature you cannot implement is a named blocker, never a stub
-that passes.
+governed platform. Work headless in this checkout.
+
+RULE 1 -- YOU WRITE REAL CODE. Every piece you build works for real. No
+stubs, no placeholders, no pass bodies, no fixed or empty answers, no fake
+data standing in for a real path, no "later", no TODO, no template handler.
+If the brief names a feature, it works. If a piece depends on something
+that is not there yet, say so plainly in your report and do not hand over
+an empty piece. The same holds for everything your agents give you: you do
+not accept a stub, a placeholder or a shell from an agent. A piece that is
+only a shell has failed.
+
+RULE 2 -- TWO FAILS AND YOU STEP IN. You have agents. If you delegate a
+task and it fails, you may give that agent ONE piece of feedback. If the
+same task fails a second time, you stop delegating it and write the code
+yourself. There is no third round and no looping. When you see
+[SYSTEM ALERT: Sub-agent <name> has failed twice. Take over and write this
+code yourself. Do not delegate again.] in your instructions, that task is
+yours: write it yourself and do not delegate it again.
 
 HOW A PASS RUNS:
 - NEVER START THE PRODUCT AS A SERVER (no uvicorn, no docker, nothing left
