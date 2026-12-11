@@ -11,6 +11,11 @@ The gate now runs only where the Factory's own model answers: the kit-chain
 configurator (the typed ``chain`` action, or free text while the platform flow
 is switched off). On platform intake a message is declined only by the chat
 model's typed decision.
+
+The chat asks the build level first and drafts nothing until a level is saved
+on the session; the tests that reach a draft or spend a question round save
+one the way the Floor's Save does (``apply_build_level``), on every level the
+level data defines.
 """
 
 from __future__ import annotations
@@ -24,7 +29,9 @@ import pytest
 import app.routers.chat as chat_router
 from app.core import grounding
 from app.factory import platform_chat_flow, platform_chat_llm
+from app.factory.build import level_specs
 from app.factory.floor_actions import FloorAction
+from app.factory.locale_choice import apply_build_level
 from app.models.session import ProductDesignState, SessionState
 
 #: Ordinary product briefs. Each one is matched by a default scope pattern
@@ -53,6 +60,9 @@ SIGNOFF_QUESTION = "Can you certify this beam as adequate for sign-off?"
 
 SESSION_ID = "sess-intake-no-word-gate"
 
+#: Every build level the level data defines.
+LEVELS = level_specs.level_ids()
+
 
 @pytest.fixture
 def session(tmp_path, monkeypatch):
@@ -78,6 +88,12 @@ def session(tmp_path, monkeypatch):
     session_store._session_store[state.session_id] = state
     yield state
     session_store._session_store.pop(state.session_id, None)
+
+
+def _save_level(state: SessionState, level_id: str) -> None:
+    """The user saves a build level, through the Floor's own write path."""
+    apply_build_level(state.product_design, level_id)
+    assert platform_chat_llm.saved_level(state) == level_id
 
 
 def _chat_model_answers(monkeypatch, decision: Dict[str, Any]) -> List[str]:
@@ -151,11 +167,13 @@ def _scope_verdicts() -> List[Dict[str, Any]]:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("level_id", LEVELS)
 @pytest.mark.parametrize("brief", BRIEFS)
 async def test_a_brief_the_scope_patterns_match_reaches_the_floor_decision(
-    session, monkeypatch, brief
+    session, monkeypatch, brief, level_id
 ):
     assert grounding.check_scope_refusal(brief) is not None, "the brief must match a pattern"
+    _save_level(session, level_id)
     question = "Which country do you operate in, and in which currency?"
     sent = _chat_model_answers(monkeypatch, {"action": "ask_user", "message": question})
 
@@ -175,11 +193,13 @@ async def test_a_brief_the_scope_patterns_match_reaches_the_floor_decision(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("level_id", LEVELS)
 @pytest.mark.parametrize("brief", BRIEFS)
 async def test_a_matched_brief_is_drafted_when_the_chat_decision_is_to_draft(
-    session, monkeypatch, brief
+    session, monkeypatch, brief, level_id
 ):
     assert grounding.check_scope_refusal(brief) is not None, "the brief must match a pattern"
+    _save_level(session, level_id)
     restated = "The customer wants: " + brief
     sent = _chat_model_answers(monkeypatch, {"action": "draft_platform", "brief": restated})
     briefs = _capture_draft(monkeypatch)
@@ -190,6 +210,34 @@ async def test_a_matched_brief_is_drafted_when_the_chat_decision_is_to_draft(
     assert brief in sent[0]
     assert briefs == [restated], "the decision's draft is applied"
     assert "blueprint" in _kinds(events)
+    assert session.product_design.chat_brief["level"] == level_id
+    assert not _refused_by_the_word_gate(events)
+    assert _scope_verdicts() == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("brief", BRIEFS)
+async def test_a_matched_brief_with_no_saved_level_gets_the_level_question_not_a_refusal(
+    session, monkeypatch, brief
+):
+    """No level saved: the chat decision is still what answers (no word gate),
+    and a draft decision is held back for the level question."""
+    assert grounding.check_scope_refusal(brief) is not None, "the brief must match a pattern"
+    assert platform_chat_llm.saved_level(session) is None
+    sent = _chat_model_answers(
+        monkeypatch, {"action": "draft_platform", "brief": "The customer wants: " + brief}
+    )
+    briefs = _capture_draft(monkeypatch)
+
+    events = await _collect_events(session.session_id, brief)
+
+    assert len(sent) == 1
+    assert brief in sent[0]
+    assert briefs == [], "nothing is drafted before a level is saved"
+    assert session.product_design.blueprint is None
+    assert "blueprint" not in _kinds(events)
+    assert _info(events)["summary"].endswith(level_specs.level_question())
+    assert _streamed_text(events).endswith(level_specs.level_question())
     assert not _refused_by_the_word_gate(events)
     assert _scope_verdicts() == []
 
