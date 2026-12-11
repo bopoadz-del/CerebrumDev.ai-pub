@@ -788,13 +788,6 @@ def render_slot_bodies(
     from app.factory.build.money_contract import money_brief_lines
 
     do_lines += ["", *money_brief_lines(blueprint)]
-    # Placeholder connectors: which capabilities answer the typed unavailable
-    # refusal, and what their tests assert instead of a round trip.
-    from app.factory.build.placeholder_connectors import brief_lines as placeholder_brief_lines
-
-    placeholder = placeholder_brief_lines(blueprint)
-    if placeholder:
-        do_lines += ["", *placeholder]
 
     # The user's BUILD LEVEL decides which rungs this run owes: a prototype
     # stops at CODE, and the authorship floor ("thin SUCCESS is a failure")
@@ -825,8 +818,7 @@ def render_slot_bodies(
         "- one-record round-trip per capability (POST creates, GET returns it); the store entity "
         "read back is the one its route declares it saves to (ROUTE_ENTITIES in the Factory's "
         "app/routes.py) -- your migration's table and your handler's ENTITY use that same "
-        "name; a capability calling a declared placeholder connector answers HTTP 503 "
-        f"error_kind unavailable instead and is not judged  [check:{PRODUCT_ROUND_TRIP_CHECK}]",
+        f"name  [check:{PRODUCT_ROUND_TRIP_CHECK}]",
         persist_accept_acceptance_line(),
         schema_accept_acceptance_line(),
         *writer_gate_acceptance_lines(),
@@ -845,8 +837,7 @@ def render_slot_bodies(
             "Do not treat thin SUCCESS / templates-only / stubbed capabilities / "
             "authorship below the launching-ready full-pilot floor as done."
             if thin_binds
-            else "Stubbed capabilities are not done; Factory-template handlers "
-            "are accepted at this build level."
+            else "Stubbed or templated capabilities are not done."
         ),
         "",
         "Block-level acceptance (from block.json, report-only until flip):",

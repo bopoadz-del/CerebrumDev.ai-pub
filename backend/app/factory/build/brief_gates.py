@@ -3,8 +3,8 @@
 The owner's standing order (AGENTS.md, GATES.md), replacing "after every
 build, add the failure a gate missed to GATES.md and patch the Store":
 
-    A gate failure the brief never defined means the GATE is wrong, not the
-    product: the gate goes advisory immediately, with the reason in the
+    A gate failure the QA brief never defined means the GATE is wrong, not
+    the product: the gate goes advisory immediately, with the reason in the
     ledger, and no patch is written.
 
 The old order grew the bar after every build -- each miss became a new gate,
@@ -15,10 +15,13 @@ BEFORE a writer is dispatched.
 * A failure names the check it measures: a verdict's ``payload["check"]``
   (one id for every finding), ``payload["finding_checks"]`` (one id per
   finding, parallel to ``findings``), and otherwise the gate's own name.
-* THIS build's brief defines a check when its compiled brief turns it on:
-  the ``[check:<id>]`` ids of the compiled ACCEPTANCE slot, plus the
-  acceptance-floor checks the brief enforces (universal ones, and the
-  conditionals whose ``applies_when`` signal the brief raised).
+* THIS build's QA brief (``qa.brief``, ``QA_BRIEF.json``) defines a check
+  when a probe id of its Testing List or a criterion id of its Grading List
+  is the check's id: the QA brief is the source of pass and fail on
+  behaviour. The compiled brief's ``[check:<id>]`` ids and the
+  acceptance-floor ids still define the Writer's own structural checks
+  until the Tester and Grader read the lists (the QA lane's PR 4 removes
+  them).
 * Anything else is factory-invented. It is recorded as advisory, with the
   reason, and never reaches the writer's work list.
 
@@ -54,7 +57,7 @@ WRITER_CHECKS = (
 )
 
 #: Why a factory-invented failure is advisory -- the reason in the ledger.
-REASON_NOT_DEFINED = "not defined by the brief"
+REASON_NOT_DEFINED = "not defined by the QA brief"
 
 
 def _norm(check: Any) -> str:
@@ -161,14 +164,20 @@ def advisory_checks(events: Iterable[Any]) -> List[dict]:
 
 
 def brief_defined_checks(
-    blueprint: Any, acceptance_checks: Iterable[str]
+    blueprint: Any,
+    acceptance_checks: Iterable[str],
+    qa_brief: Optional[Any] = None,
 ) -> FrozenSet[str]:
-    """Every check THIS build's brief turns on: its compiled ACCEPTANCE ids
-    plus the acceptance-floor checks it enforces."""
+    """Every check THIS build defines: the QA brief's probe and criterion
+    ids, plus the compiled ACCEPTANCE ids and the acceptance-floor checks
+    it enforces (removed when the Tester and Grader read the QA lists)."""
     from app.factory.build.acceptance_floor import enforced_ids
+    from app.factory.build.qa import brief as qa_brief_mod
 
-    return frozenset(_norm(c) for c in enforced_ids(blueprint)) | frozenset(
-        _norm(c) for c in acceptance_checks if _norm(c)
+    return (
+        frozenset(_norm(c) for c in enforced_ids(blueprint))
+        | frozenset(_norm(c) for c in acceptance_checks if _norm(c))
+        | qa_brief_mod.defined_ids(qa_brief)
     )
 
 
