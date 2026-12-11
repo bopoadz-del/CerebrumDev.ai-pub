@@ -333,7 +333,6 @@ def test_the_chat_models_draft_obeys_the_frozen_rule(tmp_path, monkeypatch, clie
         "message": "",
         "refine": {"op": "", "value": ""},
         "connectors": [],
-        "missing_connectors": [],
     }
     monkeypatch.setattr(platform_chat_llm, "should_orchestrate", lambda *a, **k: True)
     monkeypatch.setattr(platform_chat_llm, "try_decide_with_reason", lambda *a, **k: (dict(decision), None))

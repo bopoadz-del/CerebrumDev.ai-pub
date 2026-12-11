@@ -364,7 +364,6 @@ def test_the_model_proposal_alone_stores_nothing(session):
         "brief": "",
         "refine": {"op": "set_vertical", "value": "zorblat_yards"},
         "connectors": [],
-        "missing_connectors": [],
         "intake": {"country": "zq", "currency": "zqx", "build_level": "pilot"},
     }
     result = platform_chat_llm.apply_decision(session, "zq, zqx, pilot please", decision)

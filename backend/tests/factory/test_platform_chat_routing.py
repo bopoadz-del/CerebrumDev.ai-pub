@@ -176,7 +176,6 @@ async def test_approve_in_text_does_not_build(session, monkeypatch, llm_says_sta
                     "message": "",
                     "refine": {"op": "", "value": ""},
                     "connectors": [],
-                    "missing_connectors": [],
                 },
                 None,
             ),
