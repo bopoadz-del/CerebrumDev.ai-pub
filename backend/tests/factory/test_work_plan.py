@@ -180,13 +180,19 @@ def test_load_work_plan_reads_docs_work_plan_md(tmp_path, name):
     assert [c.capability_id for c in plan.capabilities] == list(capability_ids_of(_manifest(name)))
 
 
-def test_capability_ids_of_keeps_manifest_order_without_repeats():
+@pytest.mark.parametrize(
+    "fetched_caps, scratch_caps, expected",
+    [
+        (("cap_1", "cap_1"), ("cap_2",), ("cap_1", "cap_2")),
+        (("cap_9", "cap_3"), ("cap_3", "cap_9", "cap_4"), ("cap_9", "cap_3", "cap_4")),
+    ],
+)
+def test_capability_ids_of_keeps_manifest_order_without_repeats(fetched_caps, scratch_caps, expected):
     shared = BuildManifest(
-        (
-            FetchedBlock("b1", "whole", "s", "cap_1", "sha256:0", ""),
-            FetchedBlock("b2", "partial", "s", "cap_1", "sha256:0", ""),
+        tuple(
+            FetchedBlock(f"b{i}", "whole", "s", cap, "sha256:0", "")
+            for i, cap in enumerate(fetched_caps)
         ),
-        (ScratchItem("cap_2", "architect", ""),),
+        tuple(ScratchItem(cap, "architect", "") for cap in scratch_caps),
     )
-    assert capability_ids_of(shared) == ("cap_1", "cap_2")
-    assert capability_ids_of(_manifest("two_blocks")) == ("cap_p", "cap_q", "cap_r")
+    assert capability_ids_of(shared) == expected
