@@ -1,5 +1,6 @@
 """build_levels.json and app.factory.build.level_specs: shape, stacking, no repeated figures."""
 import copy
+import itertools
 import json
 import re
 from pathlib import Path
@@ -138,3 +139,42 @@ def test_unknown_level_is_refused(reader, bad):
     """A level id the data does not hold is refused by every reader, never answered."""
     with pytest.raises(KeyError):
         reader(bad)
+
+
+@pytest.mark.parametrize("level_id", ls.level_ids())
+def test_environment_items_are_id_and_text_from_the_file(level_id):
+    item = next(x for x in RAW["levels"] if x["id"] == level_id)
+    got = ls.environment_for(level_id)
+    assert got == item["environment"] and got
+    assert all(set(e) == {"id", "text"} and e["id"] and e["text"] for e in got)
+    assert len({e["id"] for e in got}) == len(got)
+    got[0]["text"] = "changed by a caller"
+    assert ls.environment_for(level_id) == item["environment"]
+
+
+@pytest.mark.parametrize("pair", list(itertools.combinations(ls.level_ids(), 2)))
+def test_one_environment_id_means_one_text_on_every_level(pair):
+    """Two levels that hold the same item id hold the same text for it."""
+    low, high = ({e["id"]: e["text"] for e in ls.environment_for(x)} for x in pair)
+    shared = low.keys() & high.keys()
+    assert shared
+    assert {i: low[i] for i in shared} == {i: high[i] for i in shared}
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        ["Dockerized and boots cleanly."],
+        [{"id": "a"}],
+        [{"id": "", "text": "t"}],
+        [{"id": "a", "text": "  "}],
+        [{"id": "a", "text": "t", "extra": 1}],
+        [{"id": "a", "text": "t"}, {"id": "a", "text": "u"}],
+        [],
+        None,
+    ],
+)
+def test_a_malformed_environment_item_is_refused(monkeypatch, bad):
+    monkeypatch.setattr(ls, "level", lambda level_id: {"id": level_id, "environment": bad})
+    with pytest.raises(ls.LevelDataError):
+        ls.environment_for(ls.level_ids()[0])
