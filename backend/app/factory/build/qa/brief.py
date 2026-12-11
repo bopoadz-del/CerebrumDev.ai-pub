@@ -172,12 +172,20 @@ def defined_ids(brief: Optional[dict]) -> FrozenSet[str]:
 
 def write_receipts(root: Any, tester: dict, grader: Optional[dict] = None) -> Path:
     """``QA_RECEIPTS.json`` (``qa_receipts.v1``): ``{tester: {verdict}, grader:
-    {verdict}}``. A verdict outside PASS, FAIL, ERROR is refused."""
-    body = {"schema": RECEIPTS_SCHEMA, "tester": dict(tester), "grader": dict(grader or {})}
+    {verdict}}``. A record with no verdict, or a verdict outside PASS, FAIL,
+    ERROR, is refused: a receipt with no verdict is not a receipt. ``grader``
+    is ``None`` only before the Grader has run; its key is then absent."""
+    body: dict = {"schema": RECEIPTS_SCHEMA, "tester": tester}
+    if grader is not None:
+        body["grader"] = grader
     for who in ("tester", "grader"):
-        verdict = body[who].get("verdict")
-        if body[who] and verdict not in VERDICTS:
+        if who not in body:
+            continue
+        record = body[who]
+        verdict = record.get("verdict") if isinstance(record, dict) else None
+        if verdict not in VERDICTS:
             raise QABriefError(f"{who} verdict {verdict!r} is not one of {VERDICTS}")
+        body[who] = dict(record)
     root = Path(root)
     root.mkdir(parents=True, exist_ok=True)
     path = root / RECEIPTS_FILE

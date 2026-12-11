@@ -133,7 +133,22 @@ def test_receipts_roundtrip_and_verdict_refused(tmp_path, tester, grader):
     with pytest.raises(qa.QABriefError):
         qa.write_receipts(tmp_path, {"verdict": "MAYBE"})
     qa.write_receipts(tmp_path, {"verdict": tester})
-    assert qa.read_receipts(tmp_path)["grader"] == {}
+    assert "grader" not in qa.read_receipts(tmp_path)
+
+
+@pytest.mark.parametrize(
+    "tester, grader, who",
+    [
+        ({}, {"verdict": "PASS"}, "tester"),
+        ({"verdict": "FAIL"}, {}, "grader"),
+        ({"reason": "no verdict"}, None, "tester"),
+        ({"verdict": "PASS"}, {"verdict": None}, "grader"),
+    ],
+)
+def test_receipts_refuse_an_empty_record(tmp_path, tester, grader, who):
+    with pytest.raises(qa.QABriefError, match=f"^{who} verdict"):
+        qa.write_receipts(tmp_path, tester, grader)
+    assert qa.read_receipts(tmp_path) is None
 
 
 def test_brief_defined_checks_includes_qa_ids():
