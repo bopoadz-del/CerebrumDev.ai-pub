@@ -87,6 +87,37 @@ def test_entry_without_an_llm_drafts_and_stores_nothing(monkeypatch, tmp_path, l
 
 
 @pytest.mark.parametrize(
+    "setting, level_id, drafts",
+    [("1", "prototype", True), ("true", "production", True), ("0", "pilot", False), ("off", "prototype", False)],
+)
+def test_draft_architect_order_without_use_llm_reads_the_drafting_setting(
+    monkeypatch, tmp_path, setting, level_id, drafts
+):
+    """``use_llm`` left out: ``draft_architect_order`` asks
+    ``llm_drafting_enabled()``. On, the LLM drafts and the order is stored;
+    off, ``ArchitectUnavailable`` and the provider is never called."""
+    _store(monkeypatch, ["blk_a"])
+    monkeypatch.setenv(product_architect.LLM_DRAFTING_ENV, setting)
+    calls = []
+
+    def fake_call(messages, **_kw):
+        calls.append(messages)
+        return _reply(level_id, "blk_a")
+
+    monkeypatch.setattr(product_architect, "_llm_json_call", fake_call)
+    if drafts:
+        order = product_architect.draft_architect_order(_brief(["first"]), level_id, root=tmp_path)
+        assert len(calls) == 1
+        assert order.level == level_id
+        assert load_order(tmp_path) == order
+    else:
+        with pytest.raises(architect_draft.ArchitectUnavailable):
+            product_architect.draft_architect_order(_brief(["first"]), level_id, root=tmp_path)
+        assert calls == []
+        assert not (tmp_path / ORDER_RELPATH).exists()
+
+
+@pytest.mark.parametrize(
     "reply_text",
     ["User Safety: safe", "", '{"level": "pilot", "capabilities": [', "{}"],
     ids=["prose", "empty", "unbalanced", "empty_object"],
