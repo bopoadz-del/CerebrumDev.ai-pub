@@ -51,13 +51,19 @@ def test_validate_refuses_bad_shape(mutate, why):
         qa.validate([])
 
 
-def test_validate_limits_and_capabilities():
+def test_validate_probe_kinds_and_capabilities():
     b = _brief(probes=("a", "b", "c"), criteria=("d",))
-    qa.validate(b, max_probes=3, max_criteria=1)
-    with pytest.raises(qa.QABriefError, match="limit 2"):
-        qa.validate(b, max_probes=2)
-    with pytest.raises(qa.QABriefError, match="limit 0"):
-        qa.validate(b, max_criteria=0)
+    for kind in qa.PROBE_KINDS:
+        b["testing_list"][0]["kind"] = kind.upper()
+        qa.validate(b)
+    for bad in ("shell", "httpx"):
+        b["testing_list"][1]["kind"] = bad
+        with pytest.raises(qa.QABriefError, match="not one of"):
+            qa.validate(b)
+    b["testing_list"][1]["kind"] = "reload"
+    # no size cap on the lists (ruling 6.2): many probes are accepted
+    many = _brief(probes=tuple(f"p{i}" for i in range(200)), criteria=("g",))
+    assert qa.validate(many) is many
     qa.validate(b, capability_ids=["CAP_A", "cap_b"])
     with pytest.raises(qa.QABriefError, match="plan does not have"):
         qa.validate(b, capability_ids=["cap_z"])

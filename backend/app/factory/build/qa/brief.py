@@ -2,8 +2,8 @@
 
 The Architect LLM writes the lists (step 6). This module holds no list
 content and chooses nothing: it checks the SHAPE of what the LLM wrote
-(unique ids, every entry names a capability, sizes inside the limits the
-caller read from the level data), stores it where the Writer cannot reach
+(unique ids, every entry names a capability, every probe kind is one the
+Tester can run), stores it where the Writer cannot reach
 it, and reads it back. The ids it returns are the ONLY source of pass and
 fail on behaviour (``brief_gates``).
 
@@ -26,6 +26,9 @@ BRIEF_FILE = "QA_BRIEF.json"
 RECEIPTS_FILE = "QA_RECEIPTS.json"
 RECEIPTS_SCHEMA = "qa_receipts.v1"
 VERDICTS = ("PASS", "FAIL", "ERROR")
+# The probe kinds the Tester can run (contract 5). A probe of any other kind
+# is refused; the lists themselves have no size cap (coverage rules them).
+PROBE_KINDS = ("http", "reload", "ui")
 
 
 class QABriefError(ValueError):
@@ -62,14 +65,10 @@ def _entries(data: Any, key: str, required: Tuple[str, ...]) -> List[dict]:
 def validate(
     data: Any,
     *,
-    max_probes: Optional[int] = None,
-    max_criteria: Optional[int] = None,
     capability_ids: Optional[Any] = None,
 ) -> dict:
     """``data`` when it is a valid ``qa_brief.v1``, else :class:`QABriefError`.
 
-    ``max_probes`` / ``max_criteria`` are the level's limits, read by the
-    caller from the level data (None: no limit given, none applied).
     ``capability_ids``: the approved plan's capability ids; when given,
     every entry must name one of them. An empty Testing List is invalid: a
     build with no tests proves nothing.
@@ -90,10 +89,11 @@ def validate(
         if key in seen:
             raise QABriefError(f"duplicate id {row['id']!r}")
         seen.add(key)
-    if max_probes is not None and len(probes) > max_probes:
-        raise QABriefError(f"testing_list has {len(probes)} probes, limit {max_probes}")
-    if max_criteria is not None and len(criteria) > max_criteria:
-        raise QABriefError(f"grading_list has {len(criteria)} criteria, limit {max_criteria}")
+    for row in probes:
+        if _norm(row["kind"]) not in PROBE_KINDS:
+            raise QABriefError(
+                f"{row['id']!r} has kind {row['kind']!r}, not one of {PROBE_KINDS}"
+            )
     if capability_ids is not None:
         known = {_norm(c) for c in capability_ids}
         for row in probes + criteria:
@@ -105,9 +105,9 @@ def validate(
     return data
 
 
-def store(brief: dict, root: Any, **limits: Any) -> Path:
+def store(brief: dict, root: Any, *, capability_ids: Optional[Any] = None) -> Path:
     """Validate and write ``QA_BRIEF.json`` under ``root`` (atomically)."""
-    validate(brief, **limits)
+    validate(brief, capability_ids=capability_ids)
     root = Path(root)
     root.mkdir(parents=True, exist_ok=True)
     path = root / BRIEF_FILE
