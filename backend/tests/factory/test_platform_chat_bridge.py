@@ -9,6 +9,8 @@ flow. PLATFORM_CHAT_FLOW_ENABLED=off restores the legacy configurator.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from app.factory import platform_chat_flow
@@ -46,21 +48,23 @@ def test_no_prose_routing_function_survives():
         "is_kit_config_vocabulary",
         "is_explicit_platform_command",
         "should_handle_platform_message",
+        "platform_chat_enabled",
     ):
         assert not hasattr(platform_chat_flow, gone), gone
 
 
-# --- The env gate still selects the legacy configurator ----------------------
+# --- No env gate selects a legacy configurator any more ----------------------
 
-def test_platform_chat_gate_defaults_on(monkeypatch):
-    # Doctrine: the chat's purpose is building platforms -- default ON.
-    monkeypatch.delenv("PLATFORM_CHAT_FLOW_ENABLED", raising=False)
-    assert platform_chat_flow.platform_chat_enabled()
+@pytest.mark.parametrize("setting", ["off", "0"])
+def test_no_env_setting_brings_back_the_configurator(monkeypatch, setting):
+    """The kit-chain configurator is deleted whole (stage 1 ruling Q1): the
+    chat router reads no PLATFORM_CHAT_FLOW_ENABLED and has no chain route."""
+    from app.routers import chat as chat_router
 
-
-def test_platform_chat_gate_honors_explicit_off(monkeypatch):
-    monkeypatch.setenv("PLATFORM_CHAT_FLOW_ENABLED", "off")
-    assert not platform_chat_flow.platform_chat_enabled()
+    monkeypatch.setenv("PLATFORM_CHAT_FLOW_ENABLED", setting)
+    src = Path(chat_router.__file__).read_text(encoding="utf-8")
+    assert "PLATFORM_CHAT_FLOW_ENABLED" not in src
+    assert "chain" not in {a.value for a in FloorAction}
 
 
 # --- Flow: draft -> pending -> approve -> generate ---------------------------

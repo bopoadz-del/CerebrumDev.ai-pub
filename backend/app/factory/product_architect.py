@@ -86,9 +86,9 @@ class LlmSoftMiss(Exception):
     """Expected empty / unusable model output — fall back, do not Sentry-error.
 
     OpenRouter free / vendor completions sometimes return ``''`` or ``{}``
-    under billing pressure. That is a miss, not a contract bug. Floor chat
-    logs these at warning and uses regex routing. Non-empty invalid actions
-    stay ``ValueError`` (fail-closed).
+    under billing pressure. That is a miss, not a contract bug. The Floor
+    chat says no usable answer came and points at the typed controls.
+    Non-empty invalid actions stay ``ValueError`` (fail-closed).
     """
 
 

@@ -225,11 +225,16 @@ def test_no_code_path_from_a_link_into_a_fresh_generation():
     assert "next_fresh_output(" not in src
 
 
-def test_the_link_is_checked_before_any_other_chat_routing():
+def test_the_chat_path_does_not_read_a_link_out_of_the_words():
+    """A resume is a typed control: the chat no longer parses a pasted link to
+    pick an action (stage 1 ruling Q4); attach_from_link itself stays for
+    the build stage."""
+    from app.factory import platform_chat_flow
     from app.routers import chat
 
     src = Path(chat.__file__).read_text(encoding="utf-8")
-    assert src.index("attach_from_link(") < src.index("has_pending_blueprint(state):")
+    assert "attach_from_link" not in src
+    assert callable(platform_chat_flow.attach_from_link)
 
 
 def test_empty_blueprint_file_is_not_a_blueprint(tmp_path):

@@ -49,17 +49,14 @@ async def test_free_text_never_picks_an_action(session, message):
     assert kinds[-1] == "done"
 
 
-@pytest.mark.asyncio
-async def test_the_chain_action_reaches_the_legacy_configurator(session, monkeypatch):
-    from app.routers import chat as chat_router
+@pytest.mark.parametrize("action", ["chain", "set_vertical"])
+def test_the_configurator_actions_are_gone(action):
+    """The legacy kit-chain configurator and the industry control are deleted
+    whole: their actions are refused as unknown, never routed."""
+    from app.factory.floor_actions import FloorActionError, parse_action
 
-    async def _boom(**kwargs):
-        raise RuntimeError("zorblat chain generator reached")
-
-    monkeypatch.setattr(chat_router, "generate_chain_suggestion", _boom)
-    events = await _collect_events(session.session_id, "review this contract", action="chain")
-    kinds = [e["event"] for e in events]
-    assert kinds[0] == "status"  # the legacy path opens with status:thinking
+    with pytest.raises(FloorActionError):
+        parse_action(action)
 
 
 # --- (b) + fallthrough: SSE stream contract ---------------------------------
@@ -119,9 +116,15 @@ async def test_pending_blueprint_unrecognized_message_never_hits_legacy_chain(se
 
 
 @pytest.mark.asyncio
-async def test_blueprint_summary_emitted_exactly_once(session):
+@pytest.mark.parametrize("level_index", [0, -1])
+async def test_blueprint_summary_emitted_exactly_once(session, monkeypatch, level_index):
     # A typed Draft re-drafts: the summary must arrive ONLY in the blueprint
     # card event -- zero delta re-stream (that doubled the text).
+    from app.factory.flow import levels as flow_levels
+    from tests.factory.test_chat_router_flow import real_architect
+
+    real_architect(monkeypatch)
+    session.product_design.build_level = flow_levels.level_ids()[level_index]
     events = await _collect_events(session.session_id, "build a platform for retail", action="draft")
     kinds = [e["event"] for e in events]
     assert kinds.count("blueprint") == 1
@@ -149,8 +152,9 @@ async def test_approval_generation_emitted_exactly_once(session, monkeypatch):
 async def test_approve_in_text_does_not_build(session, monkeypatch, llm_says_start):
     """No approve -> no build. A chat message that SAYS 'approve' carries no
     typed approve action, so it must not start a build -- with no chat model,
-    and with a chat model that answers start_coder."""
-    from app.factory import platform_chat_llm
+    and with a chat model that answers start_coder (not an action the chat
+    model has: refused, re-asked once, refused again)."""
+    from app.routers import chat as chat_router
 
     started = []
 
@@ -165,22 +169,12 @@ async def test_approve_in_text_does_not_build(session, monkeypatch, llm_says_sta
     monkeypatch.setattr(platform_chat_flow, "approve_and_generate", _approve)
     monkeypatch.setattr(platform_chat_flow, "start_or_resume_coder", _resume)
     if llm_says_start:
-        monkeypatch.setattr(platform_chat_llm, "should_orchestrate", lambda *a, **k: True)
-        monkeypatch.setattr(
-            platform_chat_llm,
-            "try_decide_with_reason",
-            lambda *a, **k: (
-                {
-                    "action": "start_coder",
-                    "brief": "",
-                    "message": "",
-                    "refine": {"op": "", "value": ""},
-                    "connectors": [],
-                    "missing_connectors": [],
-                },
-                None,
-            ),
-        )
+        from tests.factory.test_chat_router_flow import chat_model
+
+        start = {"action": "start_coder", "message": "Starting the build."}
+        chat_model(monkeypatch, start, start)
+    else:
+        monkeypatch.setattr(chat_router, "chat_provider_configured", lambda: False)
     events = await _collect_events(session.session_id, "approve - please approve and build it")
     kinds = [e["event"] for e in events]
     assert started == []
