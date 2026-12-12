@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from app.factory.flow import flow_run
+import app.factory.flow.flow_run as flow_run
 
 
 def _entry(step, status, name):
