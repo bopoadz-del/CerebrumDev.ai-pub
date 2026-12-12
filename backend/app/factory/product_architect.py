@@ -31,7 +31,7 @@ from app.core.llm_config import (
     _is_cursor_chat_host,
     _is_openrouter_base,
 )
-from app.factory.flow.architect_order import ArchitectOrder, Usage, write_order
+from app.factory.flow.architect_order import ArchitectOrder, Usage
 from app.factory.blueprint import (
     FactoryScenario,
     ProductBlueprint,
@@ -696,44 +696,6 @@ def store_block_lines() -> List[str]:
 
     manifests = block_manifests()
     return [index_line(catalogue_entry(b, manifests.get(b))) for b in sorted(dual_registered_ids())]
-
-
-def _architect_json_call(messages: List[Dict[str, str]]) -> Dict[str, Any]:
-    """The Architect's provider call. A reply that is not a JSON object (no
-    object, unbalanced, undecodable, empty) is a typed provider failure
-    (ruling 6.9 Q5); the provider ladder's own refusals stay as they are."""
-    from app.factory.flow.architect_draft import ArchitectProviderFailure
-
-    try:
-        return _llm_json_call(messages)
-    except (ValueError, LlmSoftMiss) as err:
-        raise ArchitectProviderFailure(f"the Architect's provider sent no JSON object: {err}") from err
-
-
-def draft_architect_order(
-    chat_brief: Dict[str, Any],
-    level_id: str,
-    *,
-    root: Optional[Path] = None,
-    use_llm: Optional[bool] = None,
-) -> ArchitectOrder:
-    """Draft the architect order (contract 2) from the chat brief (contract 0)
-    at the chosen level, and store it at ``<root>/docs/ARCHITECT_ORDER.json``
-    when *root* is given. No LLM configured: ``ArchitectUnavailable``, nothing
-    is drafted (there is no fallback draft)."""
-    from app.factory.flow.architect_draft import draft_order
-
-    if use_llm is None:
-        use_llm = llm_drafting_enabled()
-    order = draft_order(
-        chat_brief,
-        level_id,
-        store_block_lines(),
-        _architect_json_call if use_llm else None,
-    )
-    if root is not None:
-        write_order(root, order)
-    return order
 
 
 def order_to_blueprint(order: ArchitectOrder, *, vertical: str) -> ProductBlueprint:
