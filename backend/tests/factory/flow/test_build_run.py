@@ -20,6 +20,19 @@ START = {"argv": ["run"], "port": 8000, "health": "/health"}
 GREEN = [sys.executable, "-c", "print('ok')"]
 
 
+def _approve(root, *, decision="approved", level="prototype"):
+    from app.factory.flow import plan_review as pr
+
+    ok = decision == "approved"
+    pr.write_review(root, pr.PlanReview(
+        build_id="b1", level=level, decision=decision,
+        blocked_reason=None if ok else "off_track",
+        approved_plan_sha256=pr.sha256_of(root / pr.PLAN_RELPATH) if ok else None,
+        approved_order_sha256=pr.sha256_of(root / pr.ORDER_RELPATH) if ok else None,
+        approved_brief_sha256=pr.sha256_of(root / pr.BRIEF_RELPATH) if ok else None,
+        coder_trace="absent", rounds=[]))
+
+
 @pytest.mark.parametrize(
     "paths,failing,agents",
     [
@@ -38,6 +51,7 @@ def test_two_fails_reach_the_prompt_and_the_receipt(tmp_path, paths, failing, ag
     with pytest.raises(DispatchRefused):
         open_ledger(tmp_path).check_dispatch(failing, "late")
 
+    _approve(tmp_path)
     prompt = writer_prompt(tmp_path, facts=["the form rejects empty input"])
     assert two_fails_alert(agents[-1]) in prompt
     assert two_fails_alert(agents[0]) not in prompt
@@ -56,6 +70,7 @@ def test_two_fails_reach_the_prompt_and_the_receipt(tmp_path, paths, failing, ag
 def test_close_refuses_done_when_a_scratch_block_json_is_missing(tmp_path, scratch, missing):
     make_root(tmp_path, ["a/b.py"], scratch=scratch)
     (tmp_path / missing).unlink()
+    _approve(tmp_path)
     receipt = close_build(tmp_path, build_id="b2", round=2, start=START, selftest_argv=GREEN, timeout_s=30)
     assert receipt.status == "NOT_BUILT"
     assert receipt.manifest_missing == [missing]
@@ -66,21 +81,9 @@ def test_close_refuses_done_when_a_scratch_block_json_is_missing(tmp_path, scrat
 def test_close_runs_the_selftest_itself(tmp_path, code):
     make_root(tmp_path, ["a/b.py"])
     argv = [sys.executable, "-c", f"raise SystemExit({code})"]
+    _approve(tmp_path)
     receipt = close_build(tmp_path, build_id="b3", round=1, start=START, selftest_argv=argv, timeout_s=30)
     assert receipt.status == "NOT_BUILT" and receipt.selftest.exit_code == code
-
-
-def _approve(root, *, decision="approved"):
-    from app.factory.flow import plan_review as pr
-
-    ok = decision == "approved"
-    pr.write_review(root, pr.PlanReview(
-        build_id="b1", level="prototype", decision=decision,
-        blocked_reason=None if ok else "off_track",
-        approved_plan_sha256=pr.sha256_of(root / pr.PLAN_RELPATH) if ok else None,
-        approved_order_sha256=pr.sha256_of(root / pr.ORDER_RELPATH) if ok else None,
-        approved_brief_sha256=pr.sha256_of(root / pr.BRIEF_RELPATH) if ok else None,
-        coder_trace="absent", rounds=[]))
 
 
 @pytest.mark.parametrize("facts", [[], ["a fact"]])
@@ -99,3 +102,93 @@ def test_run_build_needs_the_approved_plan(tmp_path, facts):
     (tmp_path / "docs" / "BUILD_BRIEF.md").write_text("changed\n", encoding="utf-8")
     with pytest.raises(PlanNotApproved):
         run_build(tmp_path, facts=facts)
+
+
+@pytest.mark.parametrize("brief_edit", [None, "changed after approval\n"])
+def test_close_build_needs_the_approved_plan_and_writes_no_receipt(tmp_path, brief_edit):
+    from app.factory.flow.build_receipt import RECEIPT_RELPATH
+    from app.factory.flow.plan_review import PlanNotApproved
+
+    make_root(tmp_path, ["svc/a.py"])
+    if brief_edit is not None:
+        _approve(tmp_path)
+        (tmp_path / "docs" / "BUILD_BRIEF.md").write_text(brief_edit, encoding="utf-8")
+    with pytest.raises(PlanNotApproved):
+        close_build(tmp_path, build_id="b4", round=1, start=START, selftest_argv=GREEN, timeout_s=30)
+    assert not (tmp_path / RECEIPT_RELPATH).exists()
+    _approve(tmp_path, decision="plan_blocked")
+    with pytest.raises(PlanNotApproved):
+        close_build(tmp_path, build_id="b4", round=1, start=START, selftest_argv=GREEN, timeout_s=30)
+    assert not (tmp_path / RECEIPT_RELPATH).exists()
+
+
+@pytest.mark.parametrize(
+    "level,ids",
+    [("pilot", ["deploy_scripts", "env_settings"]), ("production", ["env_settings", "deploy_scripts"])],
+)
+def test_close_build_environment_is_declared_per_level_item(tmp_path, level, ids):
+    paths = ["svc/a.py", "ops/deploy.sh", "ops/app.env"]
+    make_root(tmp_path, paths, level=level)
+    _approve(tmp_path, level=level)
+    where = {"deploy_scripts": "ops/deploy.sh", "env_settings": "ops/app.env"}
+    declared = [{"id": i, "paths": [where[i]]} for i in ids]
+    receipt = close_build(tmp_path, build_id="e1", round=1, start=START, environment=declared,
+                          selftest_argv=GREEN, timeout_s=30)
+    assert receipt.status == "BUILT" and receipt.environment_missing == []
+    assert [e.id for e in load_receipt(tmp_path).environment] == ids
+
+
+def _env(**over):
+    base = {"deploy_scripts": ["ops/deploy.sh"], "env_settings": ["ops/app.env"]}
+    base.update(over)
+    return [{"id": k, "paths": v} for k, v in base.items() if v is not None]
+
+
+@pytest.mark.parametrize(
+    "environment,missing",
+    [
+        (None, ["deploy_scripts", "env_settings"]),
+        ([], ["deploy_scripts", "env_settings"]),
+        (_env(env_settings=None), ["env_settings"]),
+        (_env(deploy_scripts=[]), ["deploy_scripts"]),
+        (_env(deploy_scripts=["ops/gone.sh"]), ["deploy_scripts"]),
+        (_env(env_settings=["svc/extra.py"]), ["env_settings"]),
+        (_env(env_settings=["../outside.env"]), ["env_settings"]),
+        (_env(env_settings=["/abs/app.env"]), ["env_settings"]),
+        (_env() + [{"id": "docker_boot", "paths": ["ops/deploy.sh"]}], ["docker_boot"]),
+        (_env() + [{"id": "deploy_scripts", "paths": ["ops/deploy.sh"]}], ["deploy_scripts"]),
+    ],
+)
+def test_a_pilot_build_is_not_built_without_a_good_environment_declaration(tmp_path, environment, missing):
+    make_root(tmp_path, ["svc/a.py", "ops/deploy.sh", "ops/app.env"], level="pilot")
+    (tmp_path / "svc" / "extra.py").write_text("x = 1\n", encoding="utf-8")
+    _approve(tmp_path, level="pilot")
+    try:
+        receipt = close_build(tmp_path, build_id="e2", round=1, start=START, environment=environment,
+                              selftest_argv=GREEN, timeout_s=30)
+    except ValueError as exc:  # a path that leaves the root is refused by the receipt's own shape rule
+        assert "inside the product root" in str(exc)
+        return
+    assert receipt.status == "NOT_BUILT" and receipt.environment_missing == missing
+
+
+@pytest.mark.parametrize("environment", [None, _env()])
+def test_a_prototype_build_asks_for_no_declaration_beyond_the_boot_item(tmp_path, environment):
+    make_root(tmp_path, ["svc/a.py", "ops/deploy.sh", "ops/app.env"])
+    _approve(tmp_path)
+    receipt = close_build(tmp_path, build_id="e3", round=1, start=START, environment=environment,
+                          selftest_argv=GREEN, timeout_s=30)
+    if environment is None:
+        assert receipt.status == "BUILT" and receipt.environment_missing == []
+    else:
+        assert receipt.status == "NOT_BUILT" and receipt.environment_missing == ["deploy_scripts", "env_settings"]
+
+
+@pytest.mark.parametrize("gone,item", [("ops/deploy.sh", "deploy_scripts"), ("ops/app.env", "env_settings")])
+def test_a_declared_environment_file_in_the_manifest_but_off_disk_is_not_present(tmp_path, gone, item):
+    make_root(tmp_path, ["svc/a.py", "ops/deploy.sh", "ops/app.env"], level="pilot")
+    (tmp_path / gone).unlink()
+    _approve(tmp_path, level="pilot")
+    receipt = close_build(tmp_path, build_id="e4", round=1, start=START, environment=_env(),
+                          selftest_argv=GREEN, timeout_s=30)
+    assert receipt.status == "NOT_BUILT" and receipt.environment_missing == [item]

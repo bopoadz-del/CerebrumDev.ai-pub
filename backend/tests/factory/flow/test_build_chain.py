@@ -17,16 +17,17 @@ from app.factory.flow.build_selftest import run_selftest
 from tests.factory.flow.build_root import make_root
 
 START = {"argv": ["run"], "port": 8000, "health": "/health"}
+ENVIRONMENT = [{"id": "deploy_scripts", "paths": ["ops/up.sh"]}, {"id": "env_settings", "paths": ["ops/e.env"]}]
 
 
 @pytest.mark.parametrize(
-    "paths,failing,agents,level",
+    "paths,failing,agents,level,environment",
     [
-        (["svc/a.py", "svc/b.py"], ["svc/a.py"], ("one", "two"), "prototype"),
-        (["pkg/x.py", "pkg/y.py", "pkg/z.py"], ["pkg/y.py", "pkg/z.py"], ("red", "blue"), "pilot"),
+        (["svc/a.py", "svc/b.py"], ["svc/a.py"], ("one", "two"), "prototype", None),
+        (["pkg/x.py", "pkg/y.py", "pkg/z.py", "ops/up.sh", "ops/e.env"], ["pkg/y.py", "pkg/z.py"], ("red", "blue"), "pilot", ENVIRONMENT),
     ],
 )
-def test_build_round_from_files_to_receipt(tmp_path, paths, failing, agents, level):
+def test_build_round_from_files_to_receipt(tmp_path, paths, failing, agents, level, environment):
     make_root(tmp_path, paths, level=level)
     manifest = derive_facts(tmp_path).manifest
     ledger = FailLedger(manifest)
@@ -40,7 +41,7 @@ def test_build_round_from_files_to_receipt(tmp_path, paths, failing, agents, lev
     result = run_selftest(tmp_path, [sys.executable, "-c", "print('green')"], 30)
     reread = FailLedger.load(tmp_path, manifest)
     receipt = make_receipt(
-        tmp_path, build_id="chain1", round=1, selftest=result, start=START,
+        tmp_path, build_id="chain1", round=1, selftest=result, start=START, environment=environment,
         dispatches=reread.dispatches, takeovers=reread.takeovers(),
     )
     write_receipt(tmp_path, receipt)

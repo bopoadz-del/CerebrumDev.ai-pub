@@ -9,7 +9,9 @@ at the product root; nothing here asks a model.
   agent that holds a closed work item; ``facts`` are passed through.
 - ``close_build``: the Writer says the round is done. The self-test is run
   HERE (the caller cannot hand in a result), the receipt is made from the
-  files and written. ``NOT_BUILT`` is the refusal: it names what is missing.
+  files and written. The plan must be approved (``require_approved``) or
+  nothing is run and nothing is written. ``environment`` is the Writer's
+  declaration for the level's environment items other than the boot item. ``NOT_BUILT`` is the refusal: it names what is missing.
 """
 
 from __future__ import annotations
@@ -18,7 +20,7 @@ from pathlib import Path
 
 from app.factory.flow.brief_compiler import compile_writer_prompt, two_fails_alert
 from app.factory.flow.build_facts import BRIEF_RELPATH, PLAN_JSON_RELPATH, plan_files
-from app.factory.flow.build_receipt import BuildReceipt, StartSpec, make_receipt, write_receipt
+from app.factory.flow.build_receipt import BuildReceipt, EnvironmentEntry, StartSpec, make_receipt, write_receipt
 from app.factory.flow.build_referee import LEDGER_RELPATH, FailLedger
 from app.factory.flow.build_selftest import run_selftest
 from app.factory.flow.plan_review import require_approved
@@ -48,10 +50,12 @@ def close_build(
     build_id: str,
     round: int,
     start: StartSpec | dict | None,
+    environment: list[EnvironmentEntry | dict] | None = None,
     selftest_argv: list[str],
     timeout_s: float,
 ) -> BuildReceipt:
     root = Path(root)
+    require_approved(root)
     ledger = open_ledger(root)
     result = run_selftest(root, selftest_argv, timeout_s)
     receipt = make_receipt(
@@ -60,6 +64,7 @@ def close_build(
         round=round,
         selftest=result,
         start=start,
+        environment=environment,
         dispatches=ledger.dispatches,
         takeovers=ledger.takeovers(),
     )
