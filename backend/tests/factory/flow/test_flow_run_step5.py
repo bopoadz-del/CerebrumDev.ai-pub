@@ -27,8 +27,8 @@ def test_approved_plan_keeps_the_run_going_under_one_build_id(tmp_path, level):
     assert record["outcome"] == "running"
     review_path = tmp_path / "docs" / "PLAN_REVIEW.json"
     assert record["steps"] == [{
-        "step": 5, "status": "approved", "file": "docs/PLAN_REVIEW.json",
-        "sha256": plan_review.sha256_of(review_path),
+        "step": 5, "status": "approved", "files": [{"file": "docs/PLAN_REVIEW.json",
+                                             "sha256": plan_review.sha256_of(review_path)}],
     }]
     assert flow_run.load_flow_run(tmp_path) == record
     gate = plan_review.require_approved(tmp_path)

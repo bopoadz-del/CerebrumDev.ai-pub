@@ -8,16 +8,17 @@ import pytest
 import app.factory.flow.flow_run as flow_run
 
 
-def _entry(step, status, name):
-    return {"step": step, "status": status, "file": name, "sha256": f"{step:064x}"}
+def _entry(step, status, *names):
+    return {"step": step, "status": status,
+            "files": [{"file": name, "sha256": f"{step:063x}{i}"} for i, name in enumerate(names)]}
 
 
 RUNS = [
     (
         "store_green",
         [(5, "approved", "docs/PLAN_REVIEW.json"), (6, "written", "QA_BRIEF.json"),
-         (7, "built", "docs/BUILD_RECEIPT.json"), (8, "fail", "TESTER_RECEIPT.json"),
-         (7, "built", "docs/BUILD_RECEIPT.json"), (8, "pass", "TESTER_RECEIPT.json"),
+         (7, "built", "docs/BUILD_RECEIPT.json"), (8, "fail", "TESTER_RECEIPT.json", "GRADER_RECEIPT.json"),
+         (7, "built", "docs/BUILD_RECEIPT.json"), (8, "pass", "TESTER_RECEIPT.json", "GRADER_RECEIPT.json"),
          (9, "store_green", "docs/STORE_GATE.json")],
     ),
     ("plan_blocked", [(5, "plan_blocked", "docs/PLAN_REVIEW.json")]),
@@ -48,6 +49,13 @@ BAD_RECORDS = [
     ({"outcome": "store_green", "steps": [_entry(5, "approved", "a"), _entry(7, "built", "b")]}, "step 7 cannot follow step 5"),
     ({"outcome": "running", "steps": [_entry(6, "written", "a")]}, "step 6 cannot follow step 4"),
     ({"outcome": "running", "steps": [_entry(10, "x", "a")]}, "not one of"),
+    ({"outcome": "running", "steps": [_entry(5, "approved")]}, "files must be a list of one or more"),
+    ({"outcome": "running", "steps": [dict(_entry(5, "approved", "a"), files={"file": "a", "sha256": "0"})]},
+     "files must be a list of one or more"),
+    ({"outcome": "running", "steps": [dict(_entry(5, "approved", "a"), files=[{"file": "a", "sha256": "0", "criterion": "c"}])]},
+     "file entry .* is not"),
+    ({"outcome": "running", "steps": [dict(_entry(5, "approved", "a"), files=[{"file": "a"}])]}, "file entry .* is not"),
+    ({"outcome": "running", "steps": [dict(_entry(5, "approved", "a"), files=["a"])]}, "file entry .* is not"),
     ({"outcome": "hold", "steps": []}, "outcome"),
     ({"outcome": "running", "steps": [], "build_id": ""}, "build_id"),
 ]
