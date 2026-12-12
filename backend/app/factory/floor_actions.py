@@ -191,7 +191,7 @@ def require_build_level(product_design: Any) -> Optional[dict]:
         "refused": BUILD_LEVEL_REQUIRED,
         "summary": (
             "Choose the build level before the build starts: prototype (done "
-            "when the code passes), light, pilot, or production (the full "
+            "when the code passes), pilot, or production (the full "
             "acceptance floor). Nothing is built until you choose."
         ),
         "awaiting_action": FloorAction.SET_BUILD_LEVEL.value,

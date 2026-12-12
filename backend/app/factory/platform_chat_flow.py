@@ -2125,8 +2125,8 @@ def resume_pilot_cycle(
             "summary": (
                 f"This build's level is {bar.level.value}: it is done at "
                 "CODE_GREEN and no pilot cycle opens. The level is frozen with "
-                "the approved blueprint; draft a new platform at light, pilot "
-                "or production to climb to the Store gate."
+                "the approved blueprint; draft a new platform at pilot or "
+                "production to climb to the Store gate."
             ),
             "stream_delta": True,
             "already_complete": True,

@@ -1,7 +1,8 @@
 """The bar comes from the brief: the BUILD LEVEL is the user's typed choice.
 
-Owner's order (2026-10-05): the Floor asks the build level (prototype / light
-/ pilot / production) as a typed field, saved on the session and the
+Owner's order (2026-10-05): the Floor asks the build level (prototype /
+pilot / production; "light" folds into prototype by the data file's alias
+table) as a typed field, saved on the session and the
 blueprint, rendered into the writer brief's exit condition and the
 CODE -> PRODUCT -> STORE ladder. Prototype is DONE at CODE_GREEN; "thin
 SUCCESS is a failure" applies from pilot up; production adds the acceptance
@@ -76,8 +77,11 @@ def test_the_retired_rigor_field_is_dropped_not_translated():
 def test_the_ladder_each_level_climbs():
     assert BARS[BuildLevel.PROTOTYPE].stop_gate == "CODE"
     assert not BARS[BuildLevel.PROTOTYPE].reaches_pilot
-    for level in (BuildLevel.LIGHT, BuildLevel.PILOT, BuildLevel.PRODUCTION):
+    for level in (BuildLevel.PILOT, BuildLevel.PRODUCTION):
         assert BARS[level].stop_gate == "STORE"
+    # "light" is folded into prototype by the data file's alias table.
+    assert parse_build_level("light") is BuildLevel.PROTOTYPE
+    assert [lv.value for lv in BuildLevel] == ["prototype", "pilot", "production"]
     # Thin SUCCESS is a failure only at pilot and above.
     assert [lv.value for lv in BuildLevel if BARS[lv].thin_success_is_failure] == [
         "pilot",
@@ -92,7 +96,7 @@ def test_production_adds_the_floor_in_full():
 
     bp = load_blueprint(SMOKE)
     full = set(enforced_ids(_with_level(bp, "production")))
-    for level in ("prototype", "light", "pilot"):
+    for level in ("prototype", "pilot"):
         lowered = set(enforced_ids(_with_level(bp, level)))
         assert lowered < full, level
         assert (full - lowered) <= set(advisory_ids(_with_level(bp, level))), level
@@ -129,7 +133,8 @@ def test_the_start_message_states_the_stop_gate_and_when_download_unlocks():
         assert f"stops at the {gate} gate" in text, level
         assert f"Download unlocks only when the {gate} gate is green" in text, level
     assert "(CODE_GREEN)" in start_expectation(_with_level(bp, "prototype"))
-    assert "(STORE_GREEN)" in start_expectation(_with_level(bp, "light"))
+    assert "(STORE_GREEN)" in start_expectation(_with_level(bp, "pilot"))
+    assert "(CODE_GREEN)" in start_expectation(_with_level(bp, "light"))  # alias: light reads as prototype by data
     assert "download" in start_expectation(bp).lower()
 
 
@@ -400,13 +405,14 @@ async def test_confirm_intake_stores_every_proposed_field(session):
     events = await _events(session.session_id, action="confirm_intake")
     pd = session.product_design
     assert pd.vertical == "zorblat_yards"
-    assert (pd.country, pd.currency, pd.build_level) == ("ZQ", "ZQX", "light")
+    # "light" folds to prototype by the data file's alias table, at intake.
+    assert (pd.country, pd.currency, pd.build_level) == ("ZQ", "ZQX", "prototype")
     assert pd.intake_proposal is None
-    assert pd.blueprint["build_level"] == "light"
+    assert pd.blueprint["build_level"] == "prototype"
     assert pd.blueprint["locale"] == {"country": "ZQ", "currency": "ZQX"}
     intake = next(json.loads(e["data"]) for e in events if e["event"] == "intake")
     assert intake["proposal"] is None
-    assert intake["declared"]["build_level"] == "light"
+    assert intake["declared"]["build_level"] == "prototype"
 
 
 @pytest.mark.asyncio
