@@ -194,10 +194,11 @@ def test_run_step9_records_the_gate_and_ends_the_run(tmp_path, change, status, o
         flow_run.run_step9(product, qa, store)
 
 
-def test_run_step9_refuses_a_gate_for_another_build(tmp_path):
+@pytest.mark.parametrize("level_at,run_id", [(0, "e" * 32), (-1, "0" * 31 + "1")])
+def test_run_step9_refuses_a_gate_for_another_build(tmp_path, level_at, run_id):
     from tests.factory.flow.test_store_gate_chain import LEVELS, _env_build
-    product, qa, store, _ids = _env_build(tmp_path, LEVELS[0])
-    record = {"build_id": "e" * 32, "outcome": "running",
+    product, qa, store, _ids = _env_build(tmp_path, LEVELS[level_at])
+    record = {"build_id": run_id, "outcome": "running",
               "steps": [_entry(s, st) for s, st in [(5, "approved"), (6, "written"), (7, "BUILT"), (8, "PASS")]]}
     flow_run.write_flow_run(product, record)
     before = (product / flow_run.FLOW_RUN_RELPATH).read_bytes()
