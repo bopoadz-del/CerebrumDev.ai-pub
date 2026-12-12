@@ -2,35 +2,28 @@
 
 Nothing here is declared by a caller. The level comes from
 ``docs/ARCHITECT_ORDER.json`` (``architect_order.load_order``), the hashes are
-of the bytes of ``docs/WORK_PLAN.md`` and ``docs/BUILD_BRIEF.md``, the
-manifest is the ``files`` list of ``docs/WORK_PLAN.json`` (the file manifest of
-the work plan), and a file is missing when it is not a file on disk. Every
-piece built from scratch must ship ``scratch_blocks/<name>/block.json``; it
-counts as missing when that file is not on disk, whether or not the plan
-listed it. The scratch names come from typed files, never from the brief's
-prose: each block a capability uses (whole or partial) that the Collector put
-on ``from_scratch`` in ``docs/BLOCKS_COLLECTED.json``, and each capability
-of ``docs/ARCHITECT_ORDER.json`` that uses no block at all (named by its id).
-That is the rule the brief compiler writes its Build from Scratch list by.
+of the bytes of ``docs/WORK_PLAN.md`` and ``docs/BUILD_BRIEF.md``, and the
+manifest is the file manifest of the approved work plan,
+``docs/WORK_PLAN.json``, read by step 4's own reader (``work_plan.parse_plan``).
+A file is missing when it is not a file on disk. Every block the plan decides
+to build new must ship ``scratch_blocks/<block id>/block.json``
+(``work_plan.scratch_manifest_path``, the path step 4 already made the plan
+list); it counts as missing when that file is not on disk.
 """
 
 from __future__ import annotations
 
 import hashlib
-import json
 from pathlib import Path, PurePosixPath, PureWindowsPath
-from typing import Any
 
 from pydantic import BaseModel, ConfigDict
 
-from app.factory.flow.architect_order import ArchitectOrder, Usage, load_order
+from app.factory.flow.architect_order import load_order
+from app.factory.flow.work_plan import Decision, PlanError, parse_plan, scratch_manifest_path
 
 PLAN_MD_RELPATH = "docs/WORK_PLAN.md"
 PLAN_JSON_RELPATH = "docs/WORK_PLAN.json"
 BRIEF_RELPATH = "docs/BUILD_BRIEF.md"
-COLLECTED_RELPATH = "docs/BLOCKS_COLLECTED.json"
-SCRATCH_DIR = "scratch_blocks"
-SCRATCH_FILE = "block.json"
 
 
 class FactsError(ValueError):
@@ -55,35 +48,15 @@ def _read(root: Path, rel: str) -> bytes:
     return path.read_bytes()
 
 
-def manifest_paths(plan_json: bytes) -> list[str]:
-    """The ``files`` paths of a work plan, in plan order, as given."""
+def plan_files(plan_json: bytes) -> tuple[list[str], list[str]]:
+    """The approved plan's file manifest, in plan order, and the
+    ``block.json`` path of every block it builds new."""
     try:
-        plan: Any = json.loads(plan_json.decode("utf-8"))
-        files = plan["files"]
-        paths = [item["path"] for item in files]
-    except (ValueError, KeyError, TypeError) as exc:
-        raise FactsError(f"{PLAN_JSON_RELPATH} has no usable files list: {exc}") from exc
-    if not all(isinstance(p, str) and p for p in paths):
-        raise FactsError(f"{PLAN_JSON_RELPATH} holds a file with no path")
-    return paths
-
-
-def scratch_names(order: ArchitectOrder, collected_json: bytes) -> list[str]:
-    """The pieces built from scratch, in order: a used block the Store did not
-    supply (by block id), or a capability that uses no block (by its id)."""
-    try:
-        collected: Any = json.loads(collected_json.decode("utf-8"))
-        from_scratch = collected["from_scratch"]
-    except (ValueError, KeyError, TypeError) as exc:
-        raise FactsError(f"{COLLECTED_RELPATH} has no usable from_scratch list: {exc}") from exc
-    if not isinstance(from_scratch, list) or not all(isinstance(b, str) and b for b in from_scratch):
-        raise FactsError(f"{COLLECTED_RELPATH} from_scratch is not a list of block ids")
-    names: list[str] = []
-    for cap in order.capabilities:
-        used = [b.block_id for b in cap.blocks if b.usage is not Usage.none]
-        wanted = [b for b in used if b in from_scratch] if used else [cap.id]
-        names.extend(n for n in wanted if n not in names)
-    return names
+        plan = parse_plan(plan_json)
+    except PlanError as exc:
+        raise FactsError(f"{PLAN_JSON_RELPATH} is not a work plan: {exc}") from exc
+    scratch = [scratch_manifest_path(b.block_id) for b in plan.blocks if b.decision is Decision.build_new]
+    return [f.path for f in plan.files], scratch
 
 
 def inside_root(rel: str) -> bool:
@@ -102,19 +75,15 @@ def _on_disk(root: Path, rel: str) -> bool:
 
 def derive_facts(root: Path | str) -> RootFacts:
     root = Path(root)
-    order = load_order(root)
+    level = load_order(root).level
     plan_md = _read(root, PLAN_MD_RELPATH)
     brief = _read(root, BRIEF_RELPATH)
-    manifest = manifest_paths(_read(root, PLAN_JSON_RELPATH))
-    required = list(manifest)
-    for name in scratch_names(order, _read(root, COLLECTED_RELPATH)):
-        rel = f"{SCRATCH_DIR}/{name}/{SCRATCH_FILE}"
-        if rel not in required:
-            required.append(rel)
+    manifest, scratch = plan_files(_read(root, PLAN_JSON_RELPATH))
+    required = manifest + [rel for rel in scratch if rel not in manifest]
     written = [p for p in required if _on_disk(root, p)]
     missing = [p for p in required if p not in written]
     return RootFacts(
-        level=order.level,
+        level=level,
         work_plan_sha256=hashlib.sha256(plan_md).hexdigest(),
         build_brief_sha256=hashlib.sha256(brief).hexdigest(),
         manifest=manifest,
