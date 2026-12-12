@@ -27,7 +27,7 @@ from app.factory.flow import levels
 from app.factory.flow.architect_order import load_order
 from app.factory.flow.collector import COLLECTION_RELPATH, VENDOR_RELPATH, tree_sha256
 from app.factory.flow.qa_brief import load_qa_brief
-from app.factory.flow.qa_receipts import load_receipts
+from app.factory.flow.qa_receipts import ReceiptMalformed, ReceiptMissing, load_receipts
 from app.factory.flow.store import read_blocks
 
 GATE_SCHEMA = "store_gate.v1"
@@ -115,7 +115,10 @@ def check_qa_receipts(qa_root: Path) -> CheckResult:
     A failed item the brief never listed is advisory, unless the receipt
     names a level breach."""
     brief = load_qa_brief(qa_root)
-    tester, grader = load_receipts(qa_root)
+    try:
+        tester, grader = load_receipts(qa_root)
+    except (ReceiptMissing, ReceiptMalformed) as exc:
+        return CheckResult("qa_receipts", FAILED, [f"the receipts cannot be read: {exc}"])
     listed = {item.id for item in brief.testing} | {item.id for item in brief.grading}
     result = CheckResult("qa_receipts", PASSED)
     for role, receipt in (("tester", tester), ("grader", grader)):

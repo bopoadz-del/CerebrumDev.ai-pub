@@ -9,7 +9,7 @@ import shutil
 import pytest
 
 import app.factory.flow.levels as levels
-from app.factory.flow import store_gate
+from app.factory.flow import qa_receipts, store_gate
 from app.factory.flow.architect_order import ArchitectOrder, OrderBlock, OrderCapability, write_order
 from app.factory.flow.collector import collect
 from app.factory.flow.store import MANIFEST, REGISTRY
@@ -46,20 +46,23 @@ def _scratch(product, name, drop=None):
     (folder / "block.json").write_text(json.dumps(data), encoding="utf-8")
 
 
-def _qa(qa_root, *, tester="PASS", grader="PASS", unlisted=False, build=BUILD, boot=True, dockerfile=None, argv=ARGV):
+def _qa(qa_root, *, split=False, tester="PASS", grader="PASS", unlisted=False, build=BUILD, boot=True, dockerfile=None, argv=ARGV):
     qa_root.mkdir(parents=True, exist_ok=True)
     (qa_root / "QA_BRIEF.json").write_text(json.dumps({
         "build_id": BUILD, "level": "x", "seed": "s", "fingerprint": FP,
         "testing": [{"id": "t1"}], "grading": [{"id": "g1"}]}), encoding="utf-8")
     failed = "gX" if unlisted else "g1"
-    (qa_root / "TESTER_RECEIPT.json").write_text(json.dumps({
-        "build_id": build, "fingerprint": FP, "status": tester,
-        "results": [{"item_id": "t1", "ran": True, "unmet": [] if tester == "PASS" else ["status"]}]}), encoding="utf-8")
-    (qa_root / "GRADER_RECEIPT.json").write_text(json.dumps({
-        "build_id": BUILD, "fingerprint": FP, "status": grader, "level_breaches": [],
-        "verdicts": [{"item_id": failed, "verdict": "met" if grader == "PASS" else "not_met"}]}), encoding="utf-8")
-    (qa_root / "BOOT_RECEIPT.json").write_text(json.dumps({
-        "build_id": BUILD, "booted": boot, "start_argv": argv, "dockerfile_sha256": dockerfile}), encoding="utf-8")
+    ok = tester == "PASS"
+    qa_receipts.write_tester_receipt(qa_root, qa_receipts.TesterReceipt(
+        build_id=build, fingerprint=FP, status=tester, reason="" if ok else "a probe missed",
+        results=[qa_receipts.ProbeResult(item_id="t1", ran=True, observation="seen", unmet=[] if ok else ["status"])]))
+    good = grader == "PASS"
+    qa_receipts.write_grader_receipt(qa_root, qa_receipts.GraderReceipt(
+        build_id=BUILD if split else build, fingerprint=FP, level="x", status=grader, reason="" if good else "an item missed",
+        verdicts=[qa_receipts.ItemVerdict(item_id=failed, verdict="met" if good else "not_met",
+                                          evidence="seen" if good else "")]))
+    qa_receipts.write_boot_receipt(qa_root, qa_receipts.BootReceipt(
+        build_id=BUILD, booted=boot, start_argv=argv, dockerfile_sha256=dockerfile, health="/h", output_tail=""))
 
 
 def _product(tmp, level_id, *, store, fetched=("blk_a",), scratch=("made_x",), dockerfile=True):
@@ -238,3 +241,19 @@ def test_a_scratch_block_file_that_is_missing_or_unreadable_is_named(tmp_path, b
     cert = json.loads((product / "docs" / "BLOCK_CERTIFICATE.json").read_text())
     assert res.state == "failed" and cert["scratch"][0]["form_ok"] is False
     assert expected in cert["scratch"][0]["missing"][0]
+
+
+@pytest.mark.parametrize("missing", ["TESTER_RECEIPT.json", "GRADER_RECEIPT.json"])
+def test_an_absent_receipt_fails_check_one_with_the_cause_not_a_crash(tmp_path, missing):
+    product, qa, store = _green_env(tmp_path, LEVELS[0])
+    (qa / missing).unlink()
+    res = _states(run_store_gate(product, qa, store))["qa_receipts"]
+    assert res.state == "failed" and missing in res.reasons[0]
+
+
+def test_receipts_for_two_different_builds_fail_check_one_with_the_cause(tmp_path):
+    store = _store(tmp_path, ["blk_a", "blk_b"])
+    product, text = _product(tmp_path, LEVELS[0], store=store)
+    _qa(tmp_path / "qa", dockerfile=_sha(text), build="c" * 32, split=True)
+    res = _states(run_store_gate(product, tmp_path / "qa", store))["qa_receipts"]
+    assert res.state == "failed" and "not for the same build" in res.reasons[0]
