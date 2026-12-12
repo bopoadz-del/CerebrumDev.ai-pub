@@ -571,11 +571,17 @@ def test_start_product_and_command_probe_get_only_the_minimal_env(
     product.mkdir()
     (product / "server.py").write_text(ENV_SERVER, encoding="utf-8")
     port = _free_port()
-    start = {"argv": [sys.executable, "server.py", str(port), name], "port": port, "health": "/health"}
+    start = {
+        "argv": [sys.executable, "server.py", str(port), name],
+        "port": port,
+        "health": "/health",
+    }
     running = _boot(product, tmp_path / "qa", start)
     try:
         http = probe_run.run_probe(
-            as_item({"kind": "http", "method": "GET", "path": "/health", "expect": {"status": 200}}),
+            as_item(
+                {"kind": "http", "method": "GET", "path": "/health", "expect": {"status": 200}}
+            ),
             running,
         )
         cmd = probe_run.run_probe(
