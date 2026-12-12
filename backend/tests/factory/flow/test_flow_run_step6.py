@@ -27,7 +27,8 @@ def _approved(tmp_path, level="prototype"):
 
 def _reply(product):
     """A whole QA reply built from the order on disk: one probe per user line,
-    one grading item per not-at-this-level item."""
+    one grading item per not-at-this-level item and per environment item the
+    boot receipt does not prove."""
     order = architect_order.load_order(product)
     covers = [{"capability_id": c.id, "requirement": i} for c in order.capabilities for i in range(len(c.requirements))]
     covers += [{"unassigned": i} for i in range(len(order.unassigned_requirements))]
@@ -36,6 +37,9 @@ def _reply(product):
     level_items = range(len(levels.not_at_this_level(order.level)))
     grading = [{"id": f"g{n}", "covers": [{"level_item": n}], "criterion": f"sealed criterion {n}",
                 "evidence": f"sealed evidence {n}"} for n in level_items]
+    graded = [i["id"] for i in levels.environment_items(order.level) if i.get("proof") != qa_brief.BOOT_RECEIPT_PROOF]
+    grading += [{"id": f"e{n}", "covers": [{"environment": item}], "criterion": f"sealed environment criterion {n}",
+                 "evidence": f"sealed environment evidence {n}"} for n, item in enumerate(graded)]
     return {"testing": testing, "grading": grading or [
         {"id": "g0", "covers": covers[:1], "criterion": "sealed criterion 0", "evidence": "sealed evidence 0"}]}
 

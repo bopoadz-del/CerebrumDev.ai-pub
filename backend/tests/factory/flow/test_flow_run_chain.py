@@ -99,8 +99,32 @@ def test_a_step_back_or_a_step_again_is_refused(tmp_path, ran, step):
     assert not (tmp_path / "docs" / "FLOW_RUN.json").exists()
 
 
-@pytest.mark.parametrize("ran", [[5, 6, 7, 8, 7], [5, 6, 7, 8, 7, 8, 7, 8, 9]])
+@pytest.mark.parametrize("ran", [[5, 6, 7, 8, 7], [5, 6, 7, 8, 7, 8, 9]])
 def test_the_retry_8_to_7_is_the_one_step_back(tmp_path, ran):
     record = {"build_id": "c" * 32, "outcome": "running", "steps": _steps(ran)}
     flow_run.write_flow_run(tmp_path, record)
     assert [e["step"] for e in flow_run.load_flow_run(tmp_path)["steps"]] == ran
+
+
+@pytest.mark.parametrize("max_rounds,allowed,refused", [
+    (1, [5, 6, 7, 8, 9], [5, 6, 7, 8, 7]),
+    (2, [5, 6, 7, 8, 7], [5, 6, 7, 8, 7, 8, 7]),
+    (3, [5, 6, 7, 8, 7, 8, 7], [5, 6, 7, 8, 7, 8, 7, 8, 7]),
+])
+def test_step7_after_max_rounds_step8_rounds_is_refused(max_rounds, allowed, refused):
+    """Orders section 24, #405 F2: the retry 8 -> 7 is capped by the max_rounds passed in."""
+    flow_run.check_steps(_steps(allowed), max_rounds=max_rounds)
+    with pytest.raises(flow_run.FlowRunInvalid, match=f"after {max_rounds} step-8 rounds: the run holds after {max_rounds}"):
+        flow_run.check_steps(_steps(refused), max_rounds=max_rounds)
+
+
+@pytest.mark.parametrize("ran,refused", [([5, 6, 7, 8, 7], False), ([5, 6, 7, 8, 7, 8, 7], True)])
+def test_the_run_passes_two_rounds(tmp_path, ran, refused):
+    record = {"build_id": "d" * 32, "outcome": "running", "steps": _steps(ran)}
+    if refused:
+        with pytest.raises(flow_run.FlowRunInvalid, match="the run holds after 2"):
+            flow_run.write_flow_run(tmp_path, record)
+        assert not (tmp_path / "docs" / "FLOW_RUN.json").exists()
+    else:
+        flow_run.write_flow_run(tmp_path, record)
+        assert [e["step"] for e in flow_run.load_flow_run(tmp_path)["steps"]] == ran

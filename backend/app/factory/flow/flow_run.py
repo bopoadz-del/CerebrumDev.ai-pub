@@ -6,7 +6,9 @@ appear only after the step before it has appeared (the sequential gates of the
 spec): each entry is the step right after the one before it (5 first, then
 6, 7, 8, 9), so a step never runs twice and never runs again once a later step
 has run. The one exception is the retry the spec names: after step 8, step 7
-runs again, then step 8 again on the SAME lists.
+runs again, then step 8 again on the SAME lists. The retry is capped: once
+``max_rounds`` step-8 rounds have run, step 7 does not come back (the step 8
+rule: HOLD after at most that many rounds). The run passes ``MAX_ROUNDS``.
 
 The record lives in the product root, which the Writer can read, so an entry
 holds only the step, its status, the file it wrote and that file's sha256.
@@ -35,6 +37,7 @@ LAST_STEP = 9
 OUTCOMES = ("running", "plan_blocked", "held_qa", "not_ready", "store_green")
 ENTRY_KEYS = frozenset({"step", "status", "file", "sha256"})
 REPLY_RETURNS = 2  # orders section 11 item 11: the run passes 2 to every step
+MAX_ROUNDS = 2  # the step 8 rule (orders sections 11 and 12): HOLD after at most 2 rounds
 RETRY = (8, 7)  # the spec's retry: after step 8, step 7 runs again
 
 
@@ -46,6 +49,16 @@ class FlowRunInvalid(ValueError):
     """A run record that breaks the flow_run.v1 form or the step order."""
 
 
+class RunNotRunning(FlowRunInvalid):
+    """The run has ended (its outcome is not ``running``): no step runs and no
+    Writer prompt is made."""
+
+
+class StepNotCurrent(FlowRunInvalid):
+    """A Writer turn asked for when the run's last recorded step is not the
+    step that turn belongs to."""
+
+
 class BlindRuleBroken(ValueError):
     """A compiled Writer prompt that carries QA list text or lacks the blind sentence."""
 
@@ -55,11 +68,12 @@ def mint_build_id() -> str:
     return uuid.uuid4().hex
 
 
-def check_steps(steps: List[Dict[str, Any]]) -> None:
+def check_steps(steps: List[Dict[str, Any]], *, max_rounds: int) -> None:
     """Refuse an entry with a foreign key, or a step that is not the one right
     after the step before it (the first is step 5). The only step back is the
-    retry 8 -> 7."""
+    retry 8 -> 7, and it is refused once ``max_rounds`` step-8 rounds ran."""
     previous = FIRST_STEP - 1
+    rounds = 0
     for entry in steps:
         if set(entry) != ENTRY_KEYS:
             raise FlowRunInvalid(f"step entry keys {sorted(entry)} are not {sorted(ENTRY_KEYS)}")
@@ -68,15 +82,32 @@ def check_steps(steps: List[Dict[str, Any]]) -> None:
             raise FlowRunInvalid(f"step {step!r} is not one of {FIRST_STEP} to {LAST_STEP}")
         if step != previous + 1 and (previous, step) != RETRY:
             raise FlowRunInvalid(f"step {step} cannot follow step {previous}: steps run in order, the only step back is 8 -> 7")
+        if (previous, step) == RETRY and rounds >= max_rounds:
+            raise FlowRunInvalid(f"step 7 cannot run again after {rounds} step-8 rounds: the run holds after {max_rounds}")
+        rounds += step == RETRY[0]
         previous = step
 
 
-def require_next(record: Dict[str, Any], step: int) -> None:
-    """Refuse, before anything runs, a step the record could not take next."""
+def require_running(record: Dict[str, Any], step: int) -> None:
+    """Refuse any work of ``step`` once the run has ended."""
     if record["outcome"] != "running":
-        raise FlowRunInvalid(f"the run is {record['outcome']}: step {step} does not run")
+        raise RunNotRunning(f"the run is {record['outcome']}: step {step} does not run")
+
+
+def require_next(record: Dict[str, Any], step: int, *, max_rounds: int) -> None:
+    """Refuse, before anything runs, a step the record could not take next."""
+    require_running(record, step)
     probe = {"step": step, "status": "", "file": "", "sha256": ""}
-    check_steps(record["steps"] + [probe])
+    check_steps(record["steps"] + [probe], max_rounds=max_rounds)
+
+
+def require_current(record: Dict[str, Any], step: int) -> None:
+    """Refuse a later turn of ``step`` unless the run is running and its last
+    recorded step is ``step``."""
+    require_running(record, step)
+    last = record["steps"][-1]["step"] if record["steps"] else None
+    if last != step:
+        raise StepNotCurrent(f"the last step of the run is {last}, not {step}: no step-{step} turn")
 
 
 def flow_run_record(build_id: str, outcome: str, steps: List[Dict[str, Any]]) -> Dict[str, Any]:
@@ -85,7 +116,7 @@ def flow_run_record(build_id: str, outcome: str, steps: List[Dict[str, Any]]) ->
         raise FlowRunInvalid(f"outcome {outcome!r} is not one of {OUTCOMES}")
     if not isinstance(build_id, str) or not build_id:
         raise FlowRunInvalid("build_id is missing")
-    check_steps(steps)
+    check_steps(steps, max_rounds=MAX_ROUNDS)
     return {"schema": SCHEMA, "build_id": build_id, "outcome": outcome, "steps": list(steps)}
 
 
@@ -124,7 +155,7 @@ def run_step5(product_root: Path, *, reviewer: Any, writer_revise: Any) -> Dict[
     plan_blocked. When step 5 writes nothing (no reviewer, a refused reply),
     its error goes up and the record is left as it was."""
     record = load_flow_run(product_root)
-    require_next(record, 5)
+    require_next(record, 5, max_rounds=MAX_ROUNDS)
     review = plan_review.review_plan(
         product_root,
         build_id=record["build_id"],
@@ -153,7 +184,7 @@ def run_step6(product_root: Path, qa_root: Path, *, llm: Any) -> Dict[str, Any]:
     it. When step 6 writes nothing (no LLM, a refused reply, a QA root inside
     the product), its error goes up and the record is left as it was."""
     record = load_flow_run(product_root)
-    require_next(record, 6)
+    require_next(record, 6, max_rounds=MAX_ROUNDS)
     path = qa_brief.write_qa_brief(
         product_root,
         qa_root,
@@ -199,13 +230,16 @@ def step7_prompt(product_root: Path, qa_root: Path, *, facts: List[str]) -> str:
     one approval gate), passed through ``check_blind``. Step 7 comes next
     only after step 6, or after step 8 for the retry; a retry's QA feedback
     reaches the Writer only through ``facts``."""
-    require_next(load_flow_run(product_root), 7)
+    require_next(load_flow_run(product_root), 7, max_rounds=MAX_ROUNDS)
     return check_blind(build_run.run_build(product_root, facts=facts), qa_root, product_root)
 
 
 def writer_turn_prompt(product_root: Path, qa_root: Path, *, facts: List[str]) -> str:
     """Every later Writer prompt of a step-7 round (``build_run.writer_prompt``,
-    with its two-fails alerts), passed through ``check_blind``."""
+    with its two-fails alerts, behind the same approval gate), passed through
+    ``check_blind``. It is made only while the run is running and its last
+    recorded step is 7."""
+    require_current(load_flow_run(product_root), 7)
     return check_blind(build_run.writer_prompt(product_root, facts=facts), qa_root, product_root)
 
 
