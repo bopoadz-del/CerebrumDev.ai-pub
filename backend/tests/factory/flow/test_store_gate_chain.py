@@ -101,6 +101,10 @@ def test_a_fully_good_build_is_green_or_names_the_environment_item_it_cannot_che
     assert on_disk["build_id"] == BUILD and on_disk["level"] == level_id
     pending = [i["id"] for i in levels.environment_items(level_id) if i["id"] != "docker_boot"]
     assert on_disk["status"] == outcome.status
+    assert [(c["check"], c["state"]) for c in on_disk["checks"]] == [
+        ("qa_receipts", "passed"), ("block_certificate", "passed"), ("store_recommendations", "passed"),
+        ("environment", states["environment"].state)]
+    assert on_disk["checks"][0] == {"check": "qa_receipts", "state": "passed", "reasons": [], "advisory": []}
     if pending:
         assert outcome.status == "NOT_READY" and states["environment"].reasons == [
             f"environment item {i} has no checker in the dock yet" for i in pending]
@@ -207,3 +211,30 @@ def test_unreadable_inputs_raise_with_the_reason(tmp_path, what):
     with pytest.raises(StoreGateError) as err:
         run_store_gate(product, qa, store)
     assert ("cannot be read" if what == "collection" else "ghost") in str(err.value)
+
+
+@pytest.mark.parametrize("shape", [[], {"pulled": {}}, {"pulled": [], "from_scratch": []}])
+def test_a_collected_list_of_the_wrong_shape_raises(tmp_path, shape):
+    product, qa, store = _green_env(tmp_path, LEVELS[0])
+    (product / "docs" / "BLOCKS_COLLECTED.json").write_text(json.dumps(shape))
+    with pytest.raises(StoreGateError) as err:
+        run_store_gate(product, qa, store)
+    assert "has no pulled / from_scratch" in str(err.value)
+
+
+@pytest.mark.parametrize("breakage,expected", [
+    ("missing", "scratch_blocks/made_x/block.json"),
+    ("garbled", "block.json cannot be read"),
+    ("list", "block.json is not a JSON object"),
+])
+def test_a_scratch_block_file_that_is_missing_or_unreadable_is_named(tmp_path, breakage, expected):
+    product, qa, store = _green_env(tmp_path, LEVELS[0])
+    target = product / "scratch_blocks" / "made_x" / "block.json"
+    if breakage == "missing":
+        target.unlink()
+    else:
+        target.write_text("{oops" if breakage == "garbled" else "[]")
+    res = _states(run_store_gate(product, qa, store))["block_certificate"]
+    cert = json.loads((product / "docs" / "BLOCK_CERTIFICATE.json").read_text())
+    assert res.state == "failed" and cert["scratch"][0]["form_ok"] is False
+    assert expected in cert["scratch"][0]["missing"][0]
