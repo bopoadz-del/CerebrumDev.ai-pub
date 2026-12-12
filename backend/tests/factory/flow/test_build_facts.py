@@ -73,20 +73,20 @@ def test_inside_root_by_path_structure(rel, inside):
     assert inside_root(rel) is inside
 
 
-def test_a_manifest_path_that_leaves_the_root_is_missing_even_when_the_file_exists(tmp_path):
+@pytest.mark.parametrize("escape", ["parent", "absolute"])
+def test_a_manifest_path_that_leaves_the_root_is_missing_even_when_the_file_exists(tmp_path, escape):
     root = tmp_path / "product"
     root.mkdir()
     outside = tmp_path / "outside.py"
     outside.write_text("x = 1\n", encoding="utf-8")
     make_root(root, ["src/a.py"])
-    absolute = str(outside)
+    leaving = "../outside.py" if escape == "parent" else str(outside)
     (root / PLAN_JSON_RELPATH).write_text(
-        json.dumps({"files": [{"path": "src/a.py"}, {"path": "../outside.py"}, {"path": absolute}]}),
-        encoding="utf-8",
+        json.dumps({"files": [{"path": "src/a.py"}, {"path": leaving}]}), encoding="utf-8"
     )
     facts = derive_facts(root)
     assert facts.files_written == ["src/a.py"]
-    assert facts.manifest_missing == ["../outside.py", absolute]
+    assert facts.manifest_missing == [leaving]
 
 
 @pytest.mark.parametrize("collected", [b"{not json", b'{"pulled": {}}', b'{"from_scratch": "blk"}',
