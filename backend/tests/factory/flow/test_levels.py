@@ -54,7 +54,8 @@ def test_figures_are_read_from_file(level_id):
     assert len({q["id"] for q in qs}) == len(qs)
     assert ls.max_capabilities(level_id) == item["max_capabilities"]
     assert ls.not_at_this_level(level_id) == item["not_at_this_level"]
-    assert ls.environment_for(level_id) == item["environment"] and item["environment"]
+    assert ls.environment_items(level_id) == item["environment"] and item["environment"]
+    assert ls.environment_for(level_id) == [e["text"] for e in item["environment"]]
     assert [q["id"] for q in qs] == [q["id"] for q in item["questions"]]
     text = ls.specs_text(level_id)
     assert str(item["max_capabilities"]) in text
@@ -157,3 +158,31 @@ def test_a_level_without_a_true_false_uploads_flag_is_malformed(monkeypatch, fla
     monkeypatch.setattr(ls, "level", lambda level_id: dict(item))
     with pytest.raises(ls.LevelDataError, match="chat_uploads"):
         ls.chat_uploads("made_up")
+
+
+@pytest.mark.parametrize(
+    "level_id,expected",
+    [
+        ("prototype", ["docker_boot"]),
+        ("pilot", ["docker_boot", "deploy_scripts", "env_settings"]),
+    ],
+)
+def test_environment_items_carry_ids(level_id, expected):
+    assert [item["id"] for item in ls.environment_items(level_id)] == expected
+
+
+@pytest.mark.parametrize(
+    "environment,message",
+    [
+        ([{"id": "docker_boot"}], "without an id and text"),
+        ([{"id": "", "text": "Boots."}], "without an id and text"),
+        (["Boots."], "without an id and text"),
+        ([{"id": "a", "text": "One."}, {"id": "a", "text": "Two."}], "repeats an environment item id"),
+    ],
+)
+def test_malformed_environment_items_are_refused(monkeypatch, environment, message):
+    data = copy.deepcopy(RAW)
+    data["levels"][0]["environment"] = environment
+    monkeypatch.setattr(ls, "_load", lambda: data)
+    with pytest.raises(ls.LevelDataError, match=message):
+        ls.environment_items(data["levels"][0]["id"])

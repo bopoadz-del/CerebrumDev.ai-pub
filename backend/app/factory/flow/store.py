@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Tuple
 
 REGISTRY = "block_registry"
 MANIFEST = "block.json"
@@ -63,10 +63,15 @@ def index_line(block_id: str, manifest: Dict[str, Any]) -> str:
 
 def read_manifests(store_root: Path) -> Dict[str, Dict[str, Any]]:
     """block id -> its ``block.json``, as the Store holds it."""
+    return {bid: manifest for bid, (_, manifest) in read_blocks(store_root).items()}
+
+
+def read_blocks(store_root: Path) -> Dict[str, Tuple[Path, Dict[str, Any]]]:
+    """block id -> (its folder in the Store, its ``block.json``)."""
     registry = Path(store_root) / REGISTRY
     if not registry.is_dir():
         raise StoreReadError(f"the Store at {store_root} has no {REGISTRY}/ folder")
-    out: Dict[str, Dict[str, Any]] = {}
+    out: Dict[str, Tuple[Path, Dict[str, Any]]] = {}
     for path in sorted(registry.glob(f"*/{MANIFEST}")):
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
@@ -74,7 +79,7 @@ def read_manifests(store_root: Path) -> Dict[str, Dict[str, Any]]:
             raise StoreReadError(f"{path.parent.name}/{MANIFEST} cannot be read: {exc}") from exc
         if not isinstance(data, dict):
             raise StoreReadError(f"{path.parent.name}/{MANIFEST} is not a JSON object")
-        out[str(data.get("id") or path.parent.name)] = data
+        out[str(data.get("id") or path.parent.name)] = (path.parent, data)
     return out
 
 

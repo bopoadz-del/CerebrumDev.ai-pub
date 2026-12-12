@@ -72,8 +72,8 @@ class ScriptedLlm:
         return self.replies.pop(0)
 
 
-def _events(workspace):
-    return [(r["step"], r["event"]) for r in Ledger(workspace).read()]
+def _events(workspace, step=ARCHITECT_STEP):
+    return [(r["step"], r["event"]) for r in Ledger(workspace).read() if r["step"] == step]
 
 
 @pytest.mark.parametrize("level_id", LEVELS)
@@ -88,7 +88,7 @@ def test_step2_writes_the_order_with_the_users_words(tmp_path, store_root, level
     assert [c.requirements for c in order.capabilities] == [[TURNS[1]], [TURNS[2]], [TURNS[3]]]
     assert order.capabilities[0].blocks[0].block_id == "neutral_alpha"
     assert _events(workspace) == [(ARCHITECT_STEP, "STEP_STARTED"), (ARCHITECT_STEP, "STEP_DONE")]
-    assert result.ledger[-1]["detail"] == str(ORDER_RELPATH)
+    assert [r["detail"] for r in result.ledger if r["event"] == "STEP_DONE"][0] == str(ORDER_RELPATH)
 
 
 @pytest.mark.parametrize("level_id", LEVELS)

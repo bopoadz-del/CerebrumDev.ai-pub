@@ -2,7 +2,10 @@
 steps in order, recording each one in the ledger.
 
 Step 2, the Architect: the LLM drafts the capabilities against the Store's
-blocks and the order is written to ``docs/ARCHITECT_ORDER.json``. A step that
+blocks and the order is written to ``docs/ARCHITECT_ORDER.json``.
+Step 3, the Collector and Cloner: from that file, the suggested blocks the
+Store has are pulled into the workspace, the rest go on the Build from Scratch
+list, and the brief compiler writes ``docs/BUILD_BRIEF.md``. A step that
 is refused records ``STEP_REFUSED`` with the reason, writes no file and raises
 its own typed error; nothing after it runs.
 """
@@ -22,12 +25,15 @@ from app.factory.flow.architect_draft import (
     UnknownBuildLevel,
     draft_order,
 )
-from app.factory.flow.architect_order import ArchitectOrder, OrderError, write_order
+from app.factory.flow.architect_order import ArchitectOrder, OrderError, load_order, write_order
+from app.factory.flow.brief_compiler import write_brief
+from app.factory.flow.collector import CollectError, Collection, collect
 from app.factory.flow.ledger import Ledger, StepEvent
 from app.factory.flow.llm import CallStopped, CallTimedOut, NoJsonObject
 from app.factory.flow.store import StoreReadError, block_lines
 
 ARCHITECT_STEP = 2
+COLLECT_STEP = 3
 
 # Errors that refuse a step: recorded in the ledger, then raised unchanged.
 _REFUSALS = (
@@ -41,12 +47,16 @@ _REFUSALS = (
     CallTimedOut,
     CallStopped,
 )
+# Errors that refuse step 3.
+_COLLECT_REFUSALS = (OrderError, StoreReadError, CollectError)
 
 
 @dataclass
 class FlowResult:
     order: ArchitectOrder
     order_path: Path
+    collection: Collection
+    brief_path: Path
     ledger: List[Dict[str, Any]] = field(default_factory=list)
 
 
@@ -83,6 +93,22 @@ def run(
     except _REFUSALS as exc:
         ledger.append(ARCHITECT_STEP, StepEvent.refused, f"{type(exc).__name__}: {exc}")
         raise
-    path = write_order(workspace, order)
-    ledger.append(ARCHITECT_STEP, StepEvent.done, str(path.relative_to(workspace)))
-    return FlowResult(order=order, order_path=path, ledger=ledger.read())
+    order_path = write_order(workspace, order)
+    ledger.append(ARCHITECT_STEP, StepEvent.done, str(order_path.relative_to(workspace)))
+
+    ledger.append(COLLECT_STEP, StepEvent.started)
+    try:
+        collected = load_order(workspace)
+        collection = collect(collected, Path(store_root), Path(workspace))
+    except _COLLECT_REFUSALS as exc:
+        ledger.append(COLLECT_STEP, StepEvent.refused, f"{type(exc).__name__}: {exc}")
+        raise
+    brief_path = write_brief(Path(workspace), collected, collection)
+    ledger.append(COLLECT_STEP, StepEvent.done, str(brief_path.relative_to(workspace)))
+    return FlowResult(
+        order=collected,
+        order_path=order_path,
+        collection=collection,
+        brief_path=brief_path,
+        ledger=ledger.read(),
+    )
