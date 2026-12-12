@@ -223,10 +223,14 @@ def test_the_boot_receipt_is_written_with_write_boot_receipt_and_read_back(
         qa_receipts._read(tmp_path, qa_receipts.TESTER_FILE, qa_receipts.TesterReceipt)
 
 
-def test_the_private_writer_returns_the_file_it_wrote(tmp_path):
+@pytest.mark.parametrize(
+    ("folder", "name", "build_id"),
+    [("deep", "X.json", "b"), ("other/nested", "Y.json", "c")],
+)
+def test_the_private_writer_returns_the_file_it_wrote(tmp_path, folder, name, build_id):
     record = qa_receipts.BootReceipt(
-        build_id="b", booted=False, start_argv=[], health="/h", output_tail="t"
+        build_id=build_id, booted=False, start_argv=[], health="/h", output_tail="t"
     )
-    path = qa_receipts._write(tmp_path / "deep", "X.json", record)
-    assert path == tmp_path / "deep" / "X.json"
-    assert json.loads(path.read_text(encoding="utf-8"))["build_id"] == "b"
+    path = qa_receipts._write(tmp_path / folder, name, record)
+    assert path == tmp_path / folder / name
+    assert json.loads(path.read_text(encoding="utf-8"))["build_id"] == build_id

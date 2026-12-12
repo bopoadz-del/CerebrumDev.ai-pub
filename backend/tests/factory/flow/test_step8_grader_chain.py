@@ -45,21 +45,26 @@ class Scripted:
         return self.replies.pop(0)
 
 
-def _grade(tmp_path, llm, items=ITEMS, build=None, returns=1, round_=1):
+def _grade(tmp_path, llm, items=ITEMS, build=None, returns=1, round_=1, fingerprint="fp1"):
     return grader.run_grading(
         build or Build(), round_, tmp_path / "qa", items, FILES,
-        fingerprint="fp1", level_id=LEVEL, llm=llm, reply_returns=returns,
+        fingerprint=fingerprint, level_id=LEVEL, llm=llm, reply_returns=returns,
     )
 
 
-def test_run_grading_passes_only_when_every_item_is_met_with_real_evidence(tmp_path):
+@pytest.mark.parametrize(
+    ("build_id", "fingerprint"), [("b1", "fp1"), ("b9", "fp9")]
+)
+def test_run_grading_passes_only_when_every_item_is_met_with_real_evidence(
+    tmp_path, build_id, fingerprint
+):
     llm = Scripted(_reply(_v("g1"), _v("g2", evidence="show(total)")))
-    receipt = _grade(tmp_path, llm)
+    receipt = _grade(tmp_path, llm, build=Build(build_id=build_id), fingerprint=fingerprint)
     disk = qa_receipts.GraderReceipt.model_validate(
         json.loads((tmp_path / "qa" / "GRADER_RECEIPT.json").read_text(encoding="utf-8"))
     )
     assert receipt.status == disk.status == "PASS"
-    assert (disk.build_id, disk.fingerprint, disk.level) == ("b1", "fp1", LEVEL)
+    assert (disk.build_id, disk.fingerprint, disk.level) == (build_id, fingerprint, LEVEL)
 
 
 @pytest.mark.parametrize(
@@ -75,10 +80,11 @@ def test_run_grading_a_breach_fails_even_when_unlisted_and_advisory_does_not(tmp
     assert receipt.status == status
 
 
-def test_run_grading_refuses_before_step_7_ended_and_writes_nothing(tmp_path):
+@pytest.mark.parametrize("status", ["NOT_BUILT", "FAILED"])
+def test_run_grading_refuses_before_step_7_ended_and_writes_nothing(tmp_path, status):
     llm = Scripted(_reply(_v("g1"), _v("g2")))
-    with pytest.raises(Exception, match="NOT_BUILT"):
-        _grade(tmp_path, llm, build=Build(status="NOT_BUILT"))
+    with pytest.raises(Exception, match=status):
+        _grade(tmp_path, llm, build=Build(status=status))
     assert llm.seen == [] and not (tmp_path / "qa").exists()
 
 
@@ -104,8 +110,13 @@ def test_check_reply_returns_a_reply_that_fails_a_check_then_refuses(tmp_path, b
     assert not (tmp_path / "qa").exists(), "a refused reply is never a receipt"
 
 
-def test_check_reply_accepts_whitespace_differences_in_a_quote_and_a_good_reply_after_a_return(tmp_path):
-    good = _reply(_v("g1", evidence="def orders():  return   list_all()"), _v("g2", evidence="show(total)"))
+@pytest.mark.parametrize(
+    "quote", ["def orders():  return   list_all()", "def  orders():" + chr(10) * 2 + "    return list_all()"]
+)
+def test_check_reply_accepts_whitespace_differences_in_a_quote_and_a_good_reply_after_a_return(
+    tmp_path, quote
+):
+    good = _reply(_v("g1", evidence=quote), _v("g2", evidence="show(total)"))
     assert grader._check_reply(good, ["g1", "g2"], FILES) == ""
     receipt = _grade(tmp_path, Scripted("prose", good), returns=1)
     assert receipt.status == "PASS"
@@ -127,15 +138,21 @@ def test_grading_messages_carry_the_items_the_level_and_the_files():
     assert all(entry in text for entry in levels.not_at_this_level(LEVEL))
 
 
-def test_collect_evidence_reads_text_files_skips_binary_and_refuses_rather_than_cut(tmp_path):
-    (tmp_path / "a.txt").write_text("alpha", encoding="utf-8")
+@pytest.mark.parametrize(
+    ("first", "second", "total"), [("alpha", "beta", 9), ("one", "twelve", 9)]
+)
+def test_collect_evidence_reads_text_files_skips_binary_and_refuses_rather_than_cut(
+    tmp_path, first, second, total
+):
+    assert len(first) + len(second) == total
+    (tmp_path / "a.txt").write_text(first, encoding="utf-8")
     (tmp_path / "sub").mkdir()
-    (tmp_path / "sub" / "b.txt").write_text("beta", encoding="utf-8")
+    (tmp_path / "sub" / "b.txt").write_text(second, encoding="utf-8")
     (tmp_path / "bin.dat").write_bytes(b"\xff\xfe\x00\x80")
     (tmp_path / "skipme").mkdir()
     (tmp_path / "skipme" / "c.txt").write_text("gamma", encoding="utf-8")
     got = grader.collect_evidence(tmp_path, max_bytes=100, skip_dirs=["skipme"])
-    assert got == {"a.txt": "alpha", "sub/b.txt": "beta"}
+    assert got == {"a.txt": first, "sub/b.txt": second}
     with pytest.raises(grader.EvidenceTooLarge):
         grader.collect_evidence(tmp_path, max_bytes=8, skip_dirs=["skipme"])
     assert grader.collect_evidence(tmp_path, max_bytes=9, skip_dirs=["skipme"]) == got

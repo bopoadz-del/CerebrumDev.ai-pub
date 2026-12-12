@@ -87,8 +87,9 @@ def _round(tmp_path, tests, llm, round_=1, max_rounds=2, **world):
     )
 
 
-def test_run_qa_round_passes_when_tester_and_grader_both_pass(tmp_path):
-    out = _round(tmp_path, [_probe("p1", "/ping")], _llm())
+@pytest.mark.parametrize("probes", [["p1"], ["p1", "p2"]])
+def test_run_qa_round_passes_when_tester_and_grader_both_pass(tmp_path, probes):
+    out = _round(tmp_path, [_probe(i, "/ping") for i in probes], _llm())
     assert (out.status, out.feedback, out.reasons) == ("PASS", [], [])
 
 
@@ -103,15 +104,19 @@ def test_run_qa_round_either_failing_gives_retry_with_failed_behaviour_only(tmp_
     assert ("the screen lists orders" in out.feedback) == (verdict == "not_met")
 
 
-def test_run_qa_round_the_last_round_holds_with_the_specific_reasons(tmp_path):
-    out = _round(tmp_path, [_probe("p1", "/missing", "orders can be fetched")], _llm("not_met"), round_=2)
+@pytest.mark.parametrize(
+    ("probe_id", "behaviour"), [("p1", "orders can be fetched"), ("q7", "a total is shown")]
+)
+def test_run_qa_round_the_last_round_holds_with_the_specific_reasons(tmp_path, probe_id, behaviour):
+    out = _round(tmp_path, [_probe(probe_id, "/missing", behaviour)], _llm("not_met"), round_=2)
     assert out.status == "HOLD"
-    assert "g1: absent" in out.reasons and any("p1" in r for r in out.reasons)
-    assert "orders can be fetched" in out.feedback
+    assert "g1: absent" in out.reasons and any(probe_id in r for r in out.reasons)
+    assert behaviour in out.feedback
 
 
-def test_failed_behaviour_a_product_that_does_not_boot_is_named_once_not_per_probe(tmp_path):
-    tests = [_probe("p1", "/ping", "a"), _probe("p2", "/ping", "b")]
+@pytest.mark.parametrize("count", [2, 3])
+def test_failed_behaviour_a_product_that_does_not_boot_is_named_once_not_per_probe(tmp_path, count):
+    tests = [_probe(f"p{i}", "/ping", f"b{i}") for i in range(count)]
     out = _round(tmp_path, tests, _llm(), argv_tail=["-c", "raise SystemExit(3)"])
     assert out.status == "RETRY"
     assert out.feedback == [qa_round.BOOT_FAILURE_BEHAVIOUR]
@@ -129,6 +134,7 @@ def test_run_qa_round_refuses_an_invalid_max_rounds_before_anything_runs(tmp_pat
     assert not qa.exists()
 
 
-def test_failed_behaviour_falls_back_to_the_item_id_when_a_probe_states_no_behaviour(tmp_path):
-    out = _round(tmp_path, [_probe("p9", "/missing")], _llm())
-    assert out.feedback == ["the behaviour checked by p9 does not hold"]
+@pytest.mark.parametrize("item_id", ["p9", "z3"])
+def test_failed_behaviour_falls_back_to_the_item_id_when_a_probe_states_no_behaviour(tmp_path, item_id):
+    out = _round(tmp_path, [_probe(item_id, "/missing")], _llm())
+    assert out.feedback == [f"the behaviour checked by {item_id} does not hold"]
