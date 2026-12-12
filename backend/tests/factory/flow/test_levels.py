@@ -138,3 +138,22 @@ def test_unknown_level_is_refused(reader, bad):
     """A level id the data does not hold is refused by every reader, never answered."""
     with pytest.raises(KeyError):
         reader(bad)
+
+
+@pytest.mark.parametrize("level_id", ["prototype", "pilot", "production"])
+def test_chat_uploads_is_read_from_the_levels_own_flag(level_id):
+    item = next(x for x in RAW["levels"] if x["id"] == level_id)
+    assert ls.chat_uploads(level_id) is item["chat_uploads"]
+
+
+@pytest.mark.parametrize("level_id,expected", [("pilot", False), ("production", True)])
+def test_only_a_level_whose_data_allows_uploads_reads_them(level_id, expected):
+    assert ls.chat_uploads(level_id) == expected
+
+
+@pytest.mark.parametrize("flag", [None, "yes", 1])
+def test_a_level_without_a_true_false_uploads_flag_is_malformed(monkeypatch, flag):
+    item = {"id": "made_up"} if flag is None else {"id": "made_up", "chat_uploads": flag}
+    monkeypatch.setattr(ls, "level", lambda level_id: dict(item))
+    with pytest.raises(ls.LevelDataError, match="chat_uploads"):
+        ls.chat_uploads("made_up")

@@ -1,9 +1,10 @@
 """Loader for the build-level data (``flow/standards/build_levels.json``).
 
 The file is the one copy of the golden rules, the level question and the three
-levels (goal, capability limit, tier, environment readiness, specs, the not-at-this-level list and
-the questions). Every figure and every sentence is read from it; nothing here
-repeats them. Callers ask by level id, which is one of the ids the file holds.
+levels (goal, capability limit, tier, whether the chat reads uploaded documents,
+environment readiness, specs, the not-at-this-level list and the questions).
+Every figure and every sentence is read from it; nothing here repeats them.
+Callers ask by level id, which is one of the ids the file holds.
 """
 
 from __future__ import annotations
@@ -81,3 +82,13 @@ def environment_for(level_id: str) -> list[str]:
 
 def max_capabilities(level_id: str) -> int:
     return int(level(level_id)["max_capabilities"])
+
+
+def chat_uploads(level_id: str) -> bool:
+    """Whether the chat at this level may read the user's uploaded documents
+    (the level's ``chat_uploads`` flag). A level without a true/false flag is
+    malformed data, never read as either answer."""
+    value = level(level_id).get("chat_uploads")
+    if not isinstance(value, bool):
+        raise LevelDataError(f"build level {level_id!r} carries no true/false chat_uploads flag")
+    return value
