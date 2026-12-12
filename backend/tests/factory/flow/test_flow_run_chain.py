@@ -1,0 +1,75 @@
+"""Chain test of the run record: a run's step entries in, docs/FLOW_RUN.json out, read back."""
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from app.factory.flow import flow_run
+
+
+def _entry(step, status, name):
+    return {"step": step, "status": status, "file": name, "sha256": f"{step:064x}"}
+
+
+RUNS = [
+    (
+        "store_green",
+        [(5, "approved", "docs/PLAN_REVIEW.json"), (6, "written", "QA_BRIEF.json"),
+         (7, "built", "docs/BUILD_RECEIPT.json"), (8, "fail", "TESTER_RECEIPT.json"),
+         (7, "built", "docs/BUILD_RECEIPT.json"), (8, "pass", "TESTER_RECEIPT.json"),
+         (9, "store_green", "docs/STORE_GATE.json")],
+    ),
+    ("plan_blocked", [(5, "revise", "docs/PLAN_REVIEW.json"), (5, "plan_blocked", "docs/PLAN_REVIEW.json")]),
+]
+
+
+@pytest.mark.parametrize("outcome,steps", RUNS)
+def test_record_written_and_read_back(tmp_path, outcome, steps):
+    build_id = flow_run.mint_build_id()
+    entries = [_entry(*s) for s in steps]
+    path = flow_run.write_flow_run(tmp_path, {"build_id": build_id, "outcome": outcome, "steps": entries})
+    assert path == tmp_path / "docs" / "FLOW_RUN.json"
+    on_disk = json.loads(path.read_text(encoding="utf-8"))
+    assert on_disk["schema"] == "flow_run.v1"
+    loaded = flow_run.load_flow_run(tmp_path)
+    assert loaded == {"schema": "flow_run.v1", "build_id": build_id, "outcome": outcome, "steps": entries}
+
+
+@pytest.mark.parametrize("count", [2, 5])
+def test_build_ids_are_fresh_hex(count):
+    ids = {flow_run.mint_build_id() for _ in range(count)}
+    assert len(ids) == count
+    assert all(isinstance(i, str) and len(i) == 32 and int(i, 16) >= 0 for i in ids)
+
+
+BAD_RECORDS = [
+    ({"outcome": "store_green", "steps": [dict(_entry(5, "approved", "a"), seed="x")]}, "keys"),
+    ({"outcome": "store_green", "steps": [_entry(5, "approved", "a"), _entry(7, "built", "b")]}, "before step 6"),
+    ({"outcome": "running", "steps": [_entry(6, "written", "a")]}, "before step 5"),
+    ({"outcome": "running", "steps": [_entry(10, "x", "a")]}, "not one of"),
+    ({"outcome": "hold", "steps": []}, "outcome"),
+    ({"outcome": "running", "steps": [], "build_id": ""}, "build_id"),
+]
+
+
+@pytest.mark.parametrize("record,reason", BAD_RECORDS)
+def test_bad_record_is_refused_and_nothing_written(tmp_path, record, reason):
+    record = dict({"build_id": "b" * 32}, **record)
+    with pytest.raises(flow_run.FlowRunInvalid, match=reason):
+        flow_run.write_flow_run(tmp_path, record)
+    assert not (tmp_path / "docs" / "FLOW_RUN.json").exists()
+
+
+@pytest.mark.parametrize("content,error", [
+    (None, flow_run.FlowRunNotFound),
+    ({"schema": "flow_run.v0", "build_id": "b", "outcome": "running", "steps": []}, flow_run.FlowRunInvalid),
+    ({"schema": "flow_run.v1", "build_id": "b", "outcome": "running", "steps": [_entry(8, "x", "a")]},
+     flow_run.FlowRunInvalid),
+])
+def test_bad_file_is_refused_on_load(tmp_path, content, error):
+    if content is not None:
+        (tmp_path / "docs").mkdir()
+        (tmp_path / "docs" / "FLOW_RUN.json").write_text(json.dumps(content), encoding="utf-8")
+    with pytest.raises(error):
+        flow_run.load_flow_run(tmp_path)
