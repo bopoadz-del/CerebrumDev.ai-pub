@@ -27,9 +27,10 @@ from app.factory.flow.llm import NoJsonObject, extract_json
 QA_BRIEF_SCHEMA = "qa_brief.v1"
 QA_BRIEF_NAME = "QA_BRIEF.json"
 WORK_PLAN_RELPATH = "docs/WORK_PLAN.md"
-# The level's environment item that the boot receipt proves as a fact (ORDERS_ENGINE59 11.8);
-# every other environment item is "present and valid", judged by the Grader, so it is a target.
-BOOT_ENVIRONMENT_ID = "docker_boot"
+# The proof an environment item names when the boot receipt (BOOT_RECEIPT.json, ORDERS_ENGINE59
+# 11.8) shows it as a fact. The level data says which item that is; no item id is named in code.
+# Every other environment item is "present and valid", judged by the Grader, so it is a target.
+BOOT_RECEIPT_PROOF = "boot_receipt"
 
 Messages = list[dict[str, str]]
 
@@ -263,7 +264,7 @@ def coverage_targets(order: architect_order.ArchitectOrder, level_id: str) -> li
     for index, text in enumerate(levels.not_at_this_level(level_id)):
         targets.append(Target(key=level_item_key(index), text=text))
     for item in levels.environment_items(level_id):
-        if item["id"] != BOOT_ENVIRONMENT_ID:
+        if item.get("proof") != BOOT_RECEIPT_PROOF:
             targets.append(Target(key=environment_key(item["id"]), text=item["text"]))
     return targets
 

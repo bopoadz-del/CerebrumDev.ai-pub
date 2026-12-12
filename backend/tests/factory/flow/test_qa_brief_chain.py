@@ -60,7 +60,7 @@ def _full_reply(order, level, drop=()):
     gradings += [
         {"environment": e["id"]}
         for e in levels.environment_items(level)
-        if e["id"] != qa_brief.BOOT_ENVIRONMENT_ID
+        if e.get("proof") != qa_brief.BOOT_RECEIPT_PROOF
     ]
     keys = [k for k in keys if json.dumps(k, sort_keys=True) not in drop]
     testing = [
@@ -187,7 +187,7 @@ def test_seed_differs_per_input_and_refuses_empty(bid, sha):
 def test_targets_count_and_unknown_level(tmp_path, level, n_caps, n_lines):
     _, _, order, _ = _make(tmp_path, level, n_caps, n_lines, "b")
     got = qa_brief.coverage_targets(order, level)
-    env = [e for e in levels.environment_items(level) if e["id"] != qa_brief.BOOT_ENVIRONMENT_ID]
+    env = [e for e in levels.environment_items(level) if e.get("proof") != qa_brief.BOOT_RECEIPT_PROOF]
     assert len(got) == n_lines + len(levels.not_at_this_level(level)) + len(env)
     assert len({t.key for t in got}) == len(got)
     with pytest.raises(qa_brief.UnknownBuildLevel):
@@ -288,9 +288,37 @@ def _env_targets(targets):
     return [t for t in targets if t.key.startswith("environment:")]
 
 
-def test_the_boot_id_is_a_real_environment_id_of_every_level():
+def _boot_proved(level):
+    return [e["id"] for e in levels.environment_items(level) if e.get("proof") == qa_brief.BOOT_RECEIPT_PROOF]
+
+
+def test_every_level_has_an_environment_item_the_boot_receipt_proves():
     for level in levels.level_ids():
-        assert qa_brief.BOOT_ENVIRONMENT_ID in [e["id"] for e in levels.environment_items(level)]
+        assert len(_boot_proved(level)) == 1
+
+
+@pytest.mark.parametrize(
+    "items,expected",
+    [
+        (
+            [{"id": "env_a", "text": "A ready.", "proof": "boot_receipt"}, {"id": "env_b", "text": "B ready."}],
+            [("environment:env_b", "B ready.")],
+        ),
+        (
+            [{"id": "env_a", "text": "A ready."}, {"id": "env_b", "text": "B ready.", "proof": "boot_receipt"}],
+            [("environment:env_a", "A ready.")],
+        ),
+        (
+            [{"id": "env_a", "text": "A ready."}, {"id": "env_b", "text": "B ready.", "proof": "other_fact"}],
+            [("environment:env_a", "A ready."), ("environment:env_b", "B ready.")],
+        ),
+    ],
+)
+def test_the_left_out_environment_item_is_read_from_its_proof_not_its_id(tmp_path, monkeypatch, items, expected):
+    _, _, order, _ = _make(tmp_path, "pilot", 2, 3, "b")
+    monkeypatch.setattr(levels, "environment_items", lambda level_id: [dict(i) for i in items])
+    env = _env_targets(qa_brief.coverage_targets(order, "pilot"))
+    assert [(t.key, t.text) for t in env] == expected
 
 
 @pytest.mark.parametrize("level,n_env", ENV_CASES)
@@ -301,10 +329,10 @@ def test_environment_targets_are_the_level_items_the_boot_does_not_prove(tmp_pat
     expected = [
         (qa_brief.environment_key(e["id"]), e["text"])
         for e in levels.environment_items(level)
-        if e["id"] != qa_brief.BOOT_ENVIRONMENT_ID
+        if e.get("proof") != qa_brief.BOOT_RECEIPT_PROOF
     ]
     assert [(t.key, t.text) for t in env] == expected
-    assert qa_brief.environment_key(qa_brief.BOOT_ENVIRONMENT_ID) not in [t.key for t in env]
+    assert all(qa_brief.environment_key(i) not in [t.key for t in env] for i in _boot_proved(level))
     assert all(t.key == "environment:" + t.key.split(":", 1)[1] for t in env)
 
 
@@ -316,7 +344,7 @@ def test_chain_environment_targets_reach_the_llm_and_the_brief(tmp_path, level, 
     prompt = llm.seen[0][1]["content"]
     for e in levels.environment_items(level):
         line = f"[{qa_brief.environment_key(e['id'])}] {e['text']}"
-        assert (line in prompt) == (e["id"] != qa_brief.BOOT_ENVIRONMENT_ID)
+        assert (line in prompt) == (e.get("proof") != qa_brief.BOOT_RECEIPT_PROOF)
     covered = [
         c.environment for g in qa_brief.load_grading_list(qa) for c in g.covers if c.environment is not None
     ]
@@ -359,7 +387,7 @@ def test_an_environment_item_covered_only_by_a_probe_is_refused(tmp_path, level,
 def test_an_environment_id_the_level_lacks_is_not_a_target(tmp_path, level):
     _, _, order, _ = _make(tmp_path, level, 2, 3, "b")
     targets = qa_brief.coverage_targets(order, level)
-    for env_id in [qa_brief.BOOT_ENVIRONMENT_ID, "no_such_item"]:
+    for env_id in _boot_proved(level) + ["no_such_item"]:
         reply = _full_reply(order, level)
         reply["grading"][0]["covers"].append({"environment": env_id})
         with pytest.raises(qa_brief.QaError) as err:
