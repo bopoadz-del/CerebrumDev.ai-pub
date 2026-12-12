@@ -24,6 +24,7 @@ from app.factory.flow.architect_draft import MAX_RETRIES, LlmCall, Messages
 from app.factory.flow.architect_order import ArchitectOrder, load_order
 from app.factory.flow.brief_compiler import BRIEF_RELPATH
 from app.factory.flow.collector import VENDOR_RELPATH, Collection, load_collection
+from app.factory.flow.paths import inside_root
 
 PLAN_JSON_RELPATH = Path("docs") / "WORK_PLAN.json"
 PLAN_RELPATH = Path("docs") / "WORK_PLAN.md"
@@ -169,7 +170,7 @@ def _check_files(plan: WorkPlan) -> None:
     twice = _duplicates(paths)
     if twice:
         raise PlanError(f"these files are planned more than once: {', '.join(twice)}")
-    outside = [p for p in paths if PurePosixPath(p).is_absolute() or ".." in PurePosixPath(p).parts]
+    outside = [p for p in paths if not inside_root(p)]
     if outside:
         raise PlanError(f"these paths leave the product folder: {', '.join(outside)}")
 
