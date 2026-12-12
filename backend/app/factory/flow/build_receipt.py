@@ -19,9 +19,11 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
-from app.factory.flow.build_facts import derive_facts, inside_root
+from app.factory.flow.build_facts import RootFacts, derive_facts, inside_root, on_disk
 from app.factory.flow.build_referee import Dispatch
 from app.factory.flow.build_selftest import SelfTestResult
+from app.factory.flow import levels
+from app.factory.flow.qa_brief import BOOT_RECEIPT_PROOF
 
 RECEIPT_SCHEMA = "build_receipt.v1"
 RECEIPT_RELPATH = "docs/BUILD_RECEIPT.json"
@@ -62,6 +64,35 @@ class StartSpec(BaseModel):
         return value
 
 
+class EnvironmentEntry(BaseModel):
+    """The Writer's declaration for one environment item of the level: the
+    repo-relative files that make it present."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: str = Field(min_length=1)
+    paths: list[str]
+
+
+def environment_gaps(root: Path, facts: RootFacts, environment: list[EnvironmentEntry]) -> list[str]:
+    """The environment ids that are not properly declared, in level order, then
+    any declared id the level does not ask for. An id is declared when exactly
+    one entry names it, with one path or more, each inside the root, on disk
+    and in the file manifest of the work plan."""
+    wanted = [i["id"] for i in levels.environment_items(facts.level) if i.get("proof") != BOOT_RECEIPT_PROOF]
+    declared = [e.id for e in environment]
+    gaps: list[str] = []
+    for item_id in wanted:
+        entries = [e for e in environment if e.id == item_id]
+        ok = len(entries) == 1 and bool(entries[0].paths) and all(
+            inside_root(p) and on_disk(root, p) and p in facts.manifest for p in entries[0].paths
+        )
+        if not ok:
+            gaps.append(item_id)
+    gaps += sorted({i for i in declared if i not in wanted})
+    return gaps
+
+
 class Takeover(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -81,6 +112,8 @@ class BuildReceipt(BaseModel):
     build_brief_sha256: str
     files_written: list[str]
     manifest_missing: list[str]
+    environment: list[EnvironmentEntry] = Field(default_factory=list)
+    environment_missing: list[str] = Field(default_factory=list)
     selftest: SelfTestResult
     start: StartSpec | None
     dispatches: list[Dispatch] = Field(default_factory=list)
@@ -100,6 +133,15 @@ class BuildReceipt(BaseModel):
             raise ValueError("a sha256 must be 64 lowercase hex characters")
         return value
 
+    @field_validator("environment")
+    @classmethod
+    def _environment_paths(cls, value: list[EnvironmentEntry]) -> list[EnvironmentEntry]:
+        for entry in value:
+            for path in entry.paths:
+                if not inside_root(path):
+                    raise ValueError(f"{path!r} is not a path inside the product root")
+        return value
+
     @field_validator("files_written", "manifest_missing")
     @classmethod
     def _relative(cls, value: list[str]) -> list[str]:
@@ -114,6 +156,8 @@ class BuildReceipt(BaseModel):
             return self
         if self.manifest_missing:
             raise ValueError(f"BUILT with manifest files missing: {self.manifest_missing}")
+        if self.environment_missing:
+            raise ValueError(f"BUILT with environment items not declared: {self.environment_missing}")
         if self.selftest.exit_code != 0 or self.selftest.timed_out:
             raise ValueError("BUILT needs a green self-test (exit code 0, no timeout)")
         if self.start is None:
@@ -128,14 +172,17 @@ def make_receipt(
     round: int,
     selftest: SelfTestResult,
     start: StartSpec | dict | None,
+    environment: list[EnvironmentEntry | dict] | None = None,
     dispatches: list[Dispatch] | None = None,
     takeovers: list[Takeover] | None = None,
 ) -> BuildReceipt:
     """The receipt for the product at ``root``. Its facts come from the files;
     the status is ``BUILT`` only when those facts allow it."""
     facts = derive_facts(root)
+    entries = [EnvironmentEntry.model_validate(e) for e in environment or []]
+    gaps = environment_gaps(root, facts, entries)
     green = selftest.exit_code == 0 and not selftest.timed_out
-    built = not facts.manifest_missing and green and start is not None
+    built = not facts.manifest_missing and not gaps and green and start is not None
     return BuildReceipt(
         build_id=build_id,
         round=round,
@@ -145,6 +192,8 @@ def make_receipt(
         build_brief_sha256=facts.build_brief_sha256,
         files_written=facts.files_written,
         manifest_missing=facts.manifest_missing,
+        environment=entries,
+        environment_missing=gaps,
         selftest=selftest,
         start=start,
         dispatches=dispatches or [],
@@ -162,6 +211,8 @@ def write_receipt(root: Path, receipt: BuildReceipt) -> Path:
         "manifest_missing": receipt.manifest_missing,
     }
     wrong = sorted(k for k, v in stated.items() if v != getattr(facts, k))
+    if receipt.environment_missing != environment_gaps(Path(root), facts, receipt.environment):
+        wrong.append("environment_missing")
     if wrong:
         raise ReceiptInvalid(f"the receipt states facts the product root does not bear out: {', '.join(wrong)}")
     path = Path(root) / RECEIPT_RELPATH

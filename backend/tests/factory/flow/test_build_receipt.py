@@ -145,3 +145,26 @@ def test_a_file_missing_on_disk_means_not_built(tmp_path, paths, scratch, expect
                            start={"argv": ["x"], "port": 8000, "health": "/h"})
     assert receipt.status == "NOT_BUILT"
     assert receipt.manifest_missing == expect_missing
+
+
+@pytest.mark.parametrize("missing", [["env_settings"], ["deploy_scripts", "env_settings"]])
+def test_built_refuses_environment_items_not_declared(missing):
+    with pytest.raises(ValueError):
+        BuildReceipt.model_validate(_data(environment_missing=missing))
+    assert BuildReceipt.model_validate(_data(environment_missing=missing, status="NOT_BUILT")).status == "NOT_BUILT"
+
+
+@pytest.mark.parametrize("level,lie", [("pilot", []), ("pilot", ["env_settings"])])
+def test_write_refuses_an_environment_gap_list_the_root_does_not_bear_out(tmp_path, level, lie):
+    make_root(tmp_path, ["src/m1.py"], level=level)
+    data = _facts_data(tmp_path, status="NOT_BUILT", environment_missing=lie)
+    with pytest.raises(ReceiptInvalid):
+        write_receipt(tmp_path, BuildReceipt.model_validate(data))
+
+
+@pytest.mark.parametrize("bad", ["../out.env", "/abs/out.env", "C:\out.env"])
+def test_an_environment_path_outside_the_root_is_refused_by_the_receipt(bad):
+    good = _data(environment=[{"id": "env_settings", "paths": ["ops/app.env"]}], status="NOT_BUILT")
+    assert BuildReceipt.model_validate(good).environment[0].paths == ["ops/app.env"]
+    with pytest.raises(ValueError):
+        BuildReceipt.model_validate(_data(environment=[{"id": "env_settings", "paths": [bad]}], status="NOT_BUILT"))
