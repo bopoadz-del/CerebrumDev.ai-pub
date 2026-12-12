@@ -24,6 +24,7 @@ from app.factory.flow.architect_draft import MAX_RETRIES, LlmCall, Messages
 from app.factory.flow.architect_order import ArchitectOrder, load_order
 from app.factory.flow.brief_compiler import BRIEF_RELPATH
 from app.factory.flow.collector import VENDOR_RELPATH, Collection, load_collection
+from app.factory.flow.paths import inside_root
 
 PLAN_JSON_RELPATH = Path("docs") / "WORK_PLAN.json"
 PLAN_RELPATH = Path("docs") / "WORK_PLAN.md"
@@ -38,7 +39,10 @@ for real. If a piece depends on something that is not there yet, say so in \
 its purpose; never plan an empty piece.
 2. The blocks in the brief are suggestions. You decide, per block, whether \
 you use it whole, use part of it, or do not use it. A block on the Build from \
-Scratch list does not exist yet: you build it new or leave it out.
+Scratch list named by a block id does not exist yet: you build it new or \
+leave it out. A Build from Scratch line named by a capability is not a block: \
+it is ordinary product code mapped under that capability, with no block \
+decision and no block.json.
 
 Return ONLY a JSON object with this shape:
 {
@@ -57,11 +61,12 @@ Return ONLY a JSON object with this shape:
 }
 A block you build new ships scratch_blocks/<block id>/block.json in the Store's \
 block.json form (inputs, outputs, reads, writes, never, acceptance); list it \
-in "files".
+in "files". Plan no other file under scratch_blocks/.
 A used block stays as the Store gave it, in its own folder; any adapter lives \
 outside that folder. Only a block you use whole or in part may name an adapter.
 Map every capability in the brief exactly once. Give every pulled block and \
-every Build from Scratch block exactly one decision.
+every Build from Scratch block (a line named by a block id) exactly one \
+decision.
 """
 
 
@@ -165,7 +170,7 @@ def _check_files(plan: WorkPlan) -> None:
     twice = _duplicates(paths)
     if twice:
         raise PlanError(f"these files are planned more than once: {', '.join(twice)}")
-    outside = [p for p in paths if PurePosixPath(p).is_absolute() or ".." in PurePosixPath(p).parts]
+    outside = [p for p in paths if not inside_root(p)]
     if outside:
         raise PlanError(f"these paths leave the product folder: {', '.join(outside)}")
 
@@ -218,6 +223,7 @@ def _check_blocks(plan: WorkPlan, collection: Collection) -> None:
             raise PlanError(f"block {block.block_id!r} was pulled from the Store: use it, use part of it, or leave it out")
         _check_adapter(plan, block)
         _check_scratch_manifest(plan, block)
+    _check_no_invented_scratch(plan)
 
 
 def scratch_manifest_path(block_id: str) -> str:
@@ -230,6 +236,27 @@ def _check_scratch_manifest(plan: WorkPlan, block: BlockPlan) -> None:
     wanted = scratch_manifest_path(block.block_id)
     if wanted not in {f.path for f in plan.files}:
         raise PlanError(f"block {block.block_id!r} is built new but the file manifest does not list {wanted}")
+
+
+def _scratch_owner(path: str) -> Optional[str]:
+    """The block folder a path sits in under scratch_blocks/, "" for a path
+    directly under it, or None when the path is not under scratch_blocks/."""
+    parts = PurePosixPath(path.replace("\\", "/")).parts
+    if not parts or parts[0] != SCRATCH_DIR:
+        return None
+    return parts[1] if len(parts) > 2 else ""
+
+
+def _check_no_invented_scratch(plan: WorkPlan) -> None:
+    """Only a block the plan builds new owns a folder under scratch_blocks/.
+    A capability with no block is product code, so a block file for anything
+    else is an invented block."""
+    built = {b.block_id for b in plan.blocks if b.decision is Decision.build_new}
+    invented = [f.path for f in plan.files if _scratch_owner(f.path) not in (None, *built)]
+    if invented:
+        raise PlanError(
+            f"these files sit under {SCRATCH_DIR}/ but no block is built new there: {', '.join(invented)}"
+        )
 
 
 def _check_adapter(plan: WorkPlan, block: BlockPlan) -> None:
