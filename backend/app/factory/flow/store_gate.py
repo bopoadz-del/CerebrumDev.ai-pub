@@ -20,11 +20,12 @@ import hashlib
 import json
 import re
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Dict, List, Optional
 
 from app.factory.flow import levels
 from app.factory.flow.architect_order import load_order
+from app.factory.flow.build_facts import PLAN_JSON_RELPATH, FactsError, plan_files
 from app.factory.flow.collector import COLLECTION_RELPATH, VENDOR_RELPATH, tree_sha256
 from app.factory.flow.qa_brief import load_qa_brief
 from app.factory.flow.qa_receipts import ReceiptMalformed, ReceiptMissing, load_receipts
@@ -184,6 +185,17 @@ def check_scratch_block(product_root: Path, name: str, keys: List[str], form: Di
     return entry
 
 
+def _built_new_manifests(product_root: Path) -> List[str]:
+    """The ``block.json`` path of every block the approved plan builds new
+    (step 4's reading of ``docs/WORK_PLAN.json``). A block the plan leaves out
+    is not certified."""
+    plan = Path(product_root) / PLAN_JSON_RELPATH
+    try:
+        return plan_files(plan.read_bytes())[1]
+    except (OSError, FactsError) as exc:
+        raise StoreGateError(f"the work plan ({PLAN_JSON_RELPATH}) cannot be read: {exc}") from exc
+
+
 def certify_blocks(product_root: Path, store_root: Path, build_id: str) -> Dict[str, Any]:
     """Compare every pulled block with the Store, check every scratch block's
     form, and write ``docs/BLOCK_CERTIFICATE.json``."""
@@ -205,7 +217,8 @@ def certify_blocks(product_root: Path, store_root: Path, build_id: str) -> Dict[
         fetched.append(entry)
     form = _store_form()
     keys = _scratch_form_keys({bid: manifest for bid, (_, manifest) in store.items()}, form)
-    scratch = [check_scratch_block(product_root, str(n), keys, form) for n in collected["from_scratch"]]
+    scratch = [check_scratch_block(product_root, PurePosixPath(rel).parent.name, keys, form)
+               for rel in _built_new_manifests(product_root)]
     certificate = {"schema": CERTIFICATE_SCHEMA, "build_id": build_id, "fetched": fetched, "scratch": scratch}
     _write_json(product_root / CERTIFICATE_RELPATH, certificate)
     return certificate

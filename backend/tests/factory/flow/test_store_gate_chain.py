@@ -13,6 +13,7 @@ from app.factory.flow import qa_brief, qa_receipts
 from app.factory.flow.architect_order import ArchitectOrder, OrderBlock, OrderCapability, write_order
 from app.factory.flow.collector import collect
 from app.factory.flow.store import MANIFEST, REGISTRY
+from app.factory.flow.work_plan import BlockPlan, CapabilityPlan, Decision, PlannedFile, WorkPlan, write_plan
 from app.factory.flow.store_gate import StoreGateError, dockerfile_command, run_store_gate
 
 BUILD = "b" * 32
@@ -69,11 +70,25 @@ def _qa(qa_root, *, split=False, tester="PASS", grader="PASS", unlisted=False, b
         build_id=BUILD, booted=boot, start_argv=argv, dockerfile_sha256=dockerfile, health="/h", output_tail=""))
 
 
-def _product(tmp, level_id, *, store, fetched=("blk_a",), scratch=("made_x",), dockerfile=True):
+def _plan(product, order, fetched, built, left_out):
+    """Step 4's real writer: fetched blocks used whole, ``built`` built new
+    (their block.json is in the manifest), ``left_out`` decided not_used."""
+    manifest = [f"scratch_blocks/{n}/block.json" for n in built] + ["app.py"]
+    plan = WorkPlan(
+        files=[PlannedFile(path=p, purpose="x") for p in manifest],
+        capabilities=[CapabilityPlan(capability_id="c1", files=["app.py"], approach="build it")],
+        blocks=[*(BlockPlan(block_id=b, decision=Decision.use_whole, how="use") for b in fetched),
+                *(BlockPlan(block_id=b, decision=Decision.build_new, how="build") for b in built),
+                *(BlockPlan(block_id=b, decision=Decision.not_used, how="skip") for b in left_out)])
+    write_plan(product, plan, order)
+
+
+def _product(tmp, level_id, *, store, fetched=("blk_a",), scratch=("made_x",), dockerfile=True, left_out=()):
     product = tmp / "product"
-    order = _order(level_id, list(fetched) + list(scratch))
+    order = _order(level_id, list(fetched) + list(scratch) + list(left_out))
     write_order(product, order)
     collect(order, store, product)
+    _plan(product, order, fetched, scratch, left_out)
     for name in scratch:
         _scratch(product, name)
     text = f'FROM scratch\nCMD {json.dumps(ARGV)}\n'
@@ -165,14 +180,38 @@ def test_a_fetched_block_that_differs_from_the_store_is_refused(tmp_path, change
 @pytest.mark.parametrize("drop", ["acceptance", "inputs"])
 def test_a_scratch_block_without_the_stores_form_is_refused_and_not_recommended(tmp_path, drop):
     store = _store(tmp_path, ["blk_a"])
-    product, text = _product(tmp_path, LEVELS[0], store=store, scratch=())
-    (product / "docs" / "BLOCKS_COLLECTED.json").write_text(json.dumps({"pulled": json.loads(
-        (product / "docs" / "BLOCKS_COLLECTED.json").read_text())["pulled"], "from_scratch": ["made_y"]}))
-    _scratch(product, "made_y", drop=drop)
+    product, text = _product(tmp_path, LEVELS[0], store=store, scratch=("made_y",))
+    (product / "scratch_blocks" / "made_y" / "block.json").unlink()
+    _scratch_replace(product, "made_y", drop)
     _qa(tmp_path / "qa", dockerfile=_sha(text))
     states = _states(run_store_gate(product, tmp_path / "qa", store))
     assert states["block_certificate"].state == "failed" and drop in states["block_certificate"].reasons[0]
     assert json.loads((product / "docs" / "STORE_RECOMMENDATIONS.json").read_text())["blocks"] == []
+
+
+def _scratch_replace(product, name, drop):
+    (product / "scratch_blocks" / name).rmdir()
+    _scratch(product, name, drop=drop)
+
+
+def test_a_scratch_block_the_plan_leaves_out_needs_no_block_json_and_a_built_one_still_does(tmp_path):
+    store = _store(tmp_path, ["blk_a"])
+    product, text = _product(tmp_path, LEVELS[0], store=store, scratch=("made_x",), left_out=("made_y",))
+    _qa(tmp_path / "qa", dockerfile=_sha(text))
+    res = _states(run_store_gate(product, tmp_path / "qa", store))["block_certificate"]
+    cert = json.loads((product / "docs" / "BLOCK_CERTIFICATE.json").read_text())
+    assert res.state == "passed" and [e["block_id"] for e in cert["scratch"]] == ["made_x"]
+    (product / "scratch_blocks" / "made_x" / "block.json").unlink()
+    res = _states(run_store_gate(product, tmp_path / "qa", store))["block_certificate"]
+    assert res.state == "failed" and "made_x" in res.reasons[0]
+
+
+def test_an_unreadable_work_plan_raises_with_the_reason(tmp_path):
+    product, qa, store = _green_env(tmp_path, LEVELS[0])
+    (product / "docs" / "WORK_PLAN.json").write_text("{nope")
+    with pytest.raises(StoreGateError) as err:
+        run_store_gate(product, qa, store)
+    assert "work plan" in str(err.value)
 
 
 @pytest.mark.parametrize("level_id", LEVELS[:2])
@@ -220,13 +259,13 @@ def test_unreadable_inputs_raise_with_the_reason(tmp_path, what):
     assert ("cannot be read" if what == "collection" else "ghost") in str(err.value)
 
 
-@pytest.mark.parametrize("shape", [[], {"pulled": {}}, {"pulled": [], "from_scratch": []}])
+@pytest.mark.parametrize("shape", [[], {"from_scratch": []}, {"pulled": []}])
 def test_a_collected_list_of_the_wrong_shape_raises(tmp_path, shape):
     product, qa, store = _green_env(tmp_path, LEVELS[0])
     (product / "docs" / "BLOCKS_COLLECTED.json").write_text(json.dumps(shape))
     with pytest.raises(StoreGateError) as err:
         run_store_gate(product, qa, store)
-    assert "has no pulled / from_scratch" in str(err.value)
+    assert "has no pulled" in str(err.value)
 
 
 @pytest.mark.parametrize("breakage,expected", [
