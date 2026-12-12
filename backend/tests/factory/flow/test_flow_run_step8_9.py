@@ -1,0 +1,163 @@
+"""The run record's turns into and out of step 8: ``record_step7`` reads the
+receipt ``close_build`` wrote, ``run_step9`` comes only after a step 8 that
+passed. Each refusal leaves docs/FLOW_RUN.json as it was."""
+from __future__ import annotations
+
+import json
+import socket
+import sys
+import textwrap
+
+import pytest
+
+import app.factory.flow.flow_run as flow_run
+import app.factory.flow.levels as levels
+import app.factory.flow.qa_brief as qa_brief
+from app.factory.flow.architect_order import ArchitectOrder, write_order
+from app.factory.flow.build_receipt import RECEIPT_RELPATH, BuildReceipt
+from app.factory.flow.build_selftest import SelfTestResult
+from app.factory.flow.qa_receipts import TESTER_FILE
+
+
+def _entry(step, status):
+    return {"step": step, "status": status, "file": "f", "sha256": f"{step:064x}"}
+
+
+def _run(tmp_path, steps):
+    record = {"build_id": "b" * 32, "outcome": "running", "steps": [_entry(s, st) for s, st in steps]}
+    flow_run.write_flow_run(tmp_path, record)
+    return (tmp_path / flow_run.FLOW_RUN_RELPATH).read_bytes()
+
+
+def _receipt(tmp_path, *, build_id="b" * 32, round_=1, status="NOT_BUILT"):
+    receipt = BuildReceipt(
+        build_id=build_id, round=round_, status=status, level="lvl",
+        work_plan_sha256="a" * 64, build_brief_sha256="c" * 64,
+        files_written=[], manifest_missing=["app.py"],
+        selftest=SelfTestResult(argv=["x"], exit_code=1, timed_out=False, output_tail="", seconds=0.1),
+        start=None,
+    )
+    path = tmp_path / RECEIPT_RELPATH
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(receipt.model_dump(by_alias=True)), encoding="utf-8")
+    return path
+
+
+@pytest.mark.parametrize("ran,round_", [([(5, "approved"), (6, "written")], 1),
+                                        ([(5, "approved"), (6, "written"), (7, "BUILT"), (8, "RETRY")], 2)])
+def test_record_step7_records_this_rounds_receipt(tmp_path, ran, round_):
+    _run(tmp_path, ran)
+    path = _receipt(tmp_path, round_=round_)
+    record = flow_run.record_step7(tmp_path)
+    assert record["steps"][-1] == {
+        "step": 7, "status": "NOT_BUILT", "file": RECEIPT_RELPATH,
+        "sha256": flow_run.plan_review.sha256_of(path),
+    }
+    assert flow_run.load_flow_run(tmp_path) == record
+
+
+@pytest.mark.parametrize("ran,receipt,reason", [
+    ([(5, "approved"), (6, "written")], {"build_id": "e" * 32}, "not this run's build"),
+    ([(5, "approved"), (6, "written")], {"round_": 2}, "round 2, the run is at round 1"),
+    ([(5, "approved"), (6, "written"), (7, "BUILT"), (8, "PASS")], {"round_": 2}, "ended PASS"),
+    ([(5, "approved"), (6, "written"), (7, "BUILT"), (8, "HOLD")], {"round_": 2}, "ended HOLD"),
+])
+def test_record_step7_refuses_a_receipt_out_of_turn(tmp_path, ran, receipt, reason):
+    before = _run(tmp_path, ran)
+    _receipt(tmp_path, **receipt)
+    with pytest.raises(flow_run.StepOutOfTurn, match=reason):
+        flow_run.record_step7(tmp_path)
+    assert (tmp_path / flow_run.FLOW_RUN_RELPATH).read_bytes() == before
+
+
+@pytest.mark.parametrize("last", ["RETRY", "HOLD"])
+def test_run_step9_runs_only_after_a_passing_step8(tmp_path, last):
+    before = _run(tmp_path, [(5, "approved"), (6, "written"), (7, "BUILT"), (8, last)])
+    with pytest.raises(flow_run.StepOutOfTurn, match=f"step 8 ended {last}: step 9 runs only after a PASS"):
+        flow_run.run_step9(tmp_path, tmp_path.parent / "qa", tmp_path.parent / "store")
+    assert (tmp_path / flow_run.FLOW_RUN_RELPATH).read_bytes() == before
+
+
+# --- step 8 as a chain: real files in, a real product booted, the record out ---
+
+SERVER = textwrap.dedent(
+    """
+    import sys
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a): pass
+        def do_GET(self):
+            self.send_response(200 if self.path in ("/health", "/ping") else 404)
+            self.send_header("Content-Length", "2"); self.end_headers(); self.wfile.write(b"{}")
+    HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
+    """
+)
+LEVEL = levels.level_ids()[0]
+REQUIREMENT = "the first requirement in the user's own words"
+BUILD_ID = "b" * 32
+
+
+def _port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def _world(tmp_path, probe_path, ran):
+    product, qa = tmp_path / "product", tmp_path / "qa"
+    product.mkdir()
+    (product / "server.py").write_text(SERVER, encoding="utf-8")
+    write_order(product, ArchitectOrder.model_validate({
+        "level": LEVEL, "product_name": "unit",
+        "capabilities": [{"id": "cap1", "description": "d", "requirements": [REQUIREMENT], "origin": "user"}],
+    }))
+    port = _port()
+    receipt = BuildReceipt(
+        build_id=BUILD_ID, round=sum(s == 8 for s, _ in ran) + 1, status="BUILT", level=LEVEL,
+        work_plan_sha256="a" * 64, build_brief_sha256="c" * 64, files_written=["server.py"], manifest_missing=[],
+        selftest=SelfTestResult(argv=["x"], exit_code=0, timed_out=False, output_tail="", seconds=0.1),
+        start={"argv": [sys.executable, "server.py", str(port)], "port": port, "health": "/health"},
+    )
+    (product / RECEIPT_RELPATH).write_text(json.dumps(receipt.model_dump(by_alias=True)), encoding="utf-8")
+    reply = qa_brief.QaReply.model_validate({
+        "testing": [{"id": "p1", "covers": [{"capability_id": "cap1", "requirement": 0}],
+                     "probe": {"kind": "http", "method": "GET", "path": probe_path},
+                     "expect": {"status": 200}}],
+        "grading": [{"id": "g1", "covers": [{"capability_id": "cap1", "requirement": 0}],
+                     "criterion": "crit", "evidence": "evid"}],
+    })
+    brief = qa_brief.QaBrief(
+        schema=qa_brief.QA_BRIEF_SCHEMA, build_id=BUILD_ID, level=LEVEL, seed="s", approved_plan_sha256="h",
+        fingerprint=qa_brief.fingerprint(reply.testing, reply.grading), testing=reply.testing, grading=reply.grading,
+    )
+    qa.mkdir()
+    (qa / qa_brief.QA_BRIEF_NAME).write_text(brief.model_dump_json(by_alias=True, indent=2), encoding="utf-8")
+    _run(product, ran)
+    return product, qa
+
+
+def _met(messages):
+    return {"verdicts": [{"item_id": "g1", "verdict": "met", "evidence": "serve_forever", "why": "w"}]}
+
+
+STEP8 = [
+    ("/ping", [(5, "approved"), (6, "written"), (7, "BUILT")], "PASS", "running"),
+    ("/missing", [(5, "approved"), (6, "written"), (7, "BUILT")], "RETRY", "running"),
+    ("/missing", [(5, "approved"), (6, "written"), (7, "BUILT"), (8, "RETRY"), (7, "BUILT")], "HOLD", "held_qa"),
+]
+
+
+@pytest.mark.parametrize("probe_path,ran,status,outcome", STEP8)
+def test_run_step8_records_the_round_on_the_sealed_lists(tmp_path, probe_path, ran, status, outcome):
+    product, qa = _world(tmp_path, probe_path, ran)
+    record, round_ = flow_run.run_step8(
+        product, qa, llm=_met, evidence_max_bytes=100_000, boot_timeout_s=20, http_timeout_s=5)
+    assert (round_.status, round_.round, record["outcome"]) == (status, sum(s == 8 for s, _ in ran) + 1, outcome)
+    assert record["steps"][-1] == {"step": 8, "status": status, "file": TESTER_FILE,
+                                   "sha256": flow_run.plan_review.sha256_of(qa / TESTER_FILE)}
+    assert flow_run.load_flow_run(product) == record
+    assert round_.feedback == ([] if status == "PASS" else [REQUIREMENT])
+    assert (round_.reasons != []) == (status == "HOLD")
+    on_disk = (product / flow_run.FLOW_RUN_RELPATH).read_text(encoding="utf-8")
+    for list_text in (probe_path, "p1", "g1", "crit", "evid"):
+        assert list_text not in on_disk
