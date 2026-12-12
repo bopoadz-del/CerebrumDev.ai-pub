@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any, Dict, List, Optional
@@ -262,12 +261,20 @@ def write_store_recommendations(product_root: Path, qa_root: Path, certificate: 
 # ---- check 4: environment readiness ---------------------------------------
 
 
+#: The Dockerfile instructions that give the command: the line's first token.
+INSTRUCTIONS = frozenset(("ENTRYPOINT", "CMD"))
+
+
 def dockerfile_command(text: str) -> Optional[List[str]]:
     """The exec-form command a Dockerfile runs: its last ENTRYPOINT followed by
     its last CMD. ``None`` when either is in shell form or neither exists."""
     found: Dict[str, Any] = {}
-    for match in re.finditer(r"^\s*(ENTRYPOINT|CMD)\s+(.*)$", text, re.IGNORECASE | re.MULTILINE):
-        word, rest = match.group(1).upper(), match.group(2).strip()
+    for line in text.splitlines():
+        parts = line.split(None, 1)
+        word = parts[0].upper() if parts else ""
+        if word not in INSTRUCTIONS:
+            continue
+        rest = parts[1].strip() if len(parts) > 1 else ""
         try:
             value = json.loads(rest) if rest.startswith("[") else None
         except ValueError:

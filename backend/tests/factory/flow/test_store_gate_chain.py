@@ -240,6 +240,11 @@ def test_boot_fact_failures_name_the_reason(tmp_path, case):
     ('ENTRYPOINT ["x"]\nCMD ["y"]\n', ["x", "y"]),
     ("CMD run it\n", None),
     ("FROM scratch\n", None),
+    ('cmd\t["q"]\n', ["q"]),
+    ('  ENTRYPOINT ["p"]\n  CMD ["r", "s"]\n', ["p", "r", "s"]),
+    ('CMDX ["z"]\n', None),
+    ('RUN echo CMD ["z"]\n', None),
+    ('CMD ["a"]\nCMD ["b"]\n', ["b"]),
 ])
 def test_dockerfile_command_reads_the_exec_form_only(text, expected):
     assert dockerfile_command(text) == expected
