@@ -2,8 +2,9 @@
 
 This package holds the factory flow as the locked spec defines it: the build
 levels and their data (``levels``, ``standards/build_levels.json``), the
-architect order contract (``architect_order``) and the Architect's
-level-aware draft (``architect_draft``). Each later step of the flow lands
+chat that ends in the chat brief (``chat``, ``chat_session``,
+``chat_brief``), the architect order contract (``architect_order``) and the
+Architect's level-aware draft (``architect_draft``). Each later step of the flow lands
 here when it is really built.
 
 The flow stands on its own: no module in this package imports
