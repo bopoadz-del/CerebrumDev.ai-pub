@@ -194,9 +194,10 @@ def _scratch_replace(product, name, drop):
     _scratch(product, name, drop=drop)
 
 
-def test_a_scratch_block_the_plan_leaves_out_needs_no_block_json_and_a_built_one_still_does(tmp_path):
+@pytest.mark.parametrize("left_out", [("made_y",), ("made_y", "made_z")])
+def test_a_scratch_block_the_plan_leaves_out_needs_no_block_json_and_a_built_one_still_does(tmp_path, left_out):
     store = _store(tmp_path, ["blk_a"])
-    product, text = _product(tmp_path, LEVELS[0], store=store, scratch=("made_x",), left_out=("made_y",))
+    product, text = _product(tmp_path, LEVELS[0], store=store, scratch=("made_x",), left_out=left_out)
     _qa(tmp_path / "qa", dockerfile=_sha(text))
     res = _states(run_store_gate(product, tmp_path / "qa", store))["block_certificate"]
     cert = json.loads((product / "docs" / "BLOCK_CERTIFICATE.json").read_text())
