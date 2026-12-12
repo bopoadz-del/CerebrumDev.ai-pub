@@ -1,0 +1,579 @@
+"""Step 5, plan review: the Architect reviews the Writer's work plan.
+
+Input: ``docs/WORK_PLAN.md`` (step 4), ``docs/BUILD_BRIEF.md`` (step 3) and
+``docs/ARCHITECT_ORDER.json`` (step 2). Output: ``docs/PLAN_REVIEW.json``
+(``plan_review.v1``), the only approval gate: ``require_approved``.
+
+The LLM leads. Code reads the two files, produces FACTS about the plan
+(unmapped capabilities, unknown blocks, a count over the level's limit, a path
+inside a fetched block's folder) and checks the SHAPE of the verdict. It never
+decides what the plan means and never flips a decision. Round 1 is feedback
+(``feedback`` or ``off_track``); round 2 is a real ``pass`` or ``fail`` (or
+``off_track``). A fail at round 2, or an off-track plan at any round, is
+PLAN_BLOCKED with the LLM's restart suggestion for the user. With no reviewer,
+or no valid reply, nothing is written, and no review means not approved.
+
+The reviewer has no tools. The coder's behaviour (the step ledger) reaches it
+as text only, so its sight of the coder is read-only by construction.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from pathlib import Path, PurePosixPath
+from typing import Any, Callable, Dict, List, Literal, Optional
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+from app.factory.flow import levels
+from app.factory.flow.architect_order import ArchitectOrder, load_order
+from app.factory.flow.ledger import Ledger
+from app.factory.flow.llm import NoJsonObject, extract_json
+
+REVIEW_SCHEMA = "plan_review.v1"
+REVIEW_RELPATH = "docs/PLAN_REVIEW.json"
+PLAN_RELPATH = "docs/WORK_PLAN.md"
+BRIEF_RELPATH = "docs/BUILD_BRIEF.md"
+VENDOR_RELPATH = "vendor/blocks"
+MAX_ROUNDS = 2
+
+SECTIONS = ("File manifest", "Route map", "Capability mapping", "Block execution")
+BRIEF_SECTIONS = ("Build from Scratch", "Block manifest")
+NONE_ROW = "- (none)"
+
+Messages = List[Dict[str, str]]
+Reviewer = Callable[[Messages], Any]
+Revise = Callable[[str], None]
+
+
+class PlanMalformed(ValueError):
+    """WORK_PLAN.md is not in the form step 5 reads; ``str(err)`` names section and line."""
+
+
+class BriefMalformed(ValueError):
+    """BUILD_BRIEF.md is not in the form step 5 reads."""
+
+
+class VerdictError(ValueError):
+    """The reviewer's reply is refused; ``str(err)`` is the reason sent back to it."""
+
+
+class ReviewerUnavailable(RuntimeError):
+    """No reviewer is configured; nothing was reviewed and nothing was written."""
+
+
+class ReviewRefused(RuntimeError):
+    """The reviewer never gave a valid reply; nothing was written."""
+
+
+class PlanNotApproved(RuntimeError):
+    """The sequential gate: the plan is not approved, so nothing may be coded."""
+
+
+# ---- reading the two input files ------------------------------------------------
+
+
+def _sections(text: str, wanted: tuple, error: type) -> Dict[str, List[tuple]]:
+    found: Dict[str, List[tuple]] = {}
+    current: Optional[str] = None
+    for number, line in enumerate(text.splitlines(), 1):
+        if line.startswith("## "):
+            current = line[3:].strip()
+            if current in found:
+                raise error(f"the section '{current}' appears twice (line {number})")
+            found[current] = []
+        elif current is not None and line.strip():
+            found[current].append((number, line.strip()))
+    missing = [name for name in wanted if name not in found]
+    if missing:
+        raise error("missing section(s): " + ", ".join(f"'## {name}'" for name in missing))
+    return found
+
+
+def _names(text: str) -> List[str]:
+    return [] if text.strip() == "none" else [part.strip() for part in text.split(", ") if part.strip()]
+
+
+def _ticked(text: str) -> List[str]:
+    return [] if text.strip() == "none" else re.findall(r"`([^`]+)`", text)
+
+
+class PlannedFile(BaseModel):
+    path: str
+    purpose: str
+    capabilities: List[str]
+
+
+class PlannedRoute(BaseModel):
+    key: str
+    file: str
+    purpose: str
+    capabilities: List[str]
+
+
+class MappedCapability(BaseModel):
+    id: str
+    approach: str
+    files: List[str]
+    routes: List[str]
+
+
+class BlockStep(BaseModel):
+    kind: Literal["block", "scratch"]
+    name: str
+    usage: Optional[str] = None
+    plan: str
+    adapter: Optional[str] = None
+    capabilities: List[str] = Field(default_factory=list)
+
+
+class WorkPlan(BaseModel):
+    files: List[PlannedFile]
+    routes: List[PlannedRoute]
+    mapping: List[MappedCapability]
+    blocks: List[BlockStep]
+
+
+_FILE = re.compile(r"^- `(?P<path>[^`]+)`: (?P<purpose>.+)\. Capability: (?P<caps>.+)$")
+_ROUTE = re.compile(
+    r"^- `(?P<key>(?:GET|POST|PUT|PATCH|DELETE) /[^`]*)` -> `(?P<file>[^`]+)`: (?P<purpose>.+)\. Capability: (?P<caps>.+)$"
+)
+_MAPPING = re.compile(r"^- (?P<id>[^\s:]+): (?P<approach>.+)\. Files: (?P<files>.+)\. Routes: (?P<routes>.+)$")
+_BLOCK = re.compile(
+    r"^- Block: (?P<name>\S+?)\. Usage: (?P<usage>whole|partial|none)\. Plan: (?P<plan>.+)\. Adapter: (?P<adapter>`[^`]+`|none)$"
+)
+_SCRATCH = re.compile(r"^- Scratch: (?P<name>.+?)\. Capability: (?P<caps>.+?)\. Plan: (?P<plan>.+)$")
+
+
+def _rows(section: str, rows: List[tuple], patterns: List[re.Pattern]) -> List[tuple]:
+    out = []
+    for number, line in rows:
+        if line == NONE_ROW:
+            continue
+        for pattern in patterns:
+            found = pattern.match(line)
+            if found:
+                out.append(found)
+                break
+        else:
+            raise PlanMalformed(f"section '{section}', line {number}: not in the form of this section: {line}")
+    return out
+
+
+def read_work_plan(text: str) -> WorkPlan:
+    """Parse the four sections of WORK_PLAN.md; a missing section or a line not in
+    its section's form raises ``PlanMalformed`` naming the section and line."""
+    found = _sections(text, SECTIONS, PlanMalformed)
+    files = [
+        PlannedFile(path=m["path"], purpose=m["purpose"], capabilities=_names(m["caps"]))
+        for m in _rows("File manifest", found["File manifest"], [_FILE])
+    ]
+    routes = [
+        PlannedRoute(key=m["key"], file=m["file"], purpose=m["purpose"], capabilities=_names(m["caps"]))
+        for m in _rows("Route map", found["Route map"], [_ROUTE])
+    ]
+    mapping = [
+        MappedCapability(id=m["id"], approach=m["approach"], files=_ticked(m["files"]), routes=_ticked(m["routes"]))
+        for m in _rows("Capability mapping", found["Capability mapping"], [_MAPPING])
+    ]
+    blocks = []
+    for m in _rows("Block execution", found["Block execution"], [_BLOCK, _SCRATCH]):
+        if "usage" in m.groupdict():
+            adapter = _ticked(m["adapter"])
+            blocks.append(
+                BlockStep(kind="block", name=m["name"], usage=m["usage"], plan=m["plan"], adapter=adapter[0] if adapter else None)
+            )
+        else:
+            blocks.append(BlockStep(kind="scratch", name=m["name"], plan=m["plan"], capabilities=_names(m["caps"])))
+    return WorkPlan(files=files, routes=routes, mapping=mapping, blocks=blocks)
+
+
+class BriefManifest(BaseModel):
+    blocks: Dict[str, str]  # block id -> the usage the Architect suggested
+    scratch: List[str]
+
+
+_MANIFEST_LINE = re.compile(r"^Block: (?P<id>\S+?)\. Usage: (?P<usage>whole|partial|none)\. Suggestion: (?P<how>.+)$")
+_SCRATCH_LINE = re.compile(r"^Scratch: (?P<name>.+?)\. Capability: (?P<cap>.+?)\. Reason: (?P<why>.+)$")
+NO_BLOCK_LINE = "(no block was suggested)"
+
+
+def read_brief_manifest(text: str) -> BriefManifest:
+    """Read ``Block: <id>. Usage: ... Suggestion: ...`` lines and the Build from
+    Scratch list from BUILD_BRIEF.md; an unreadable line raises ``BriefMalformed``."""
+    found = _sections(text, BRIEF_SECTIONS, BriefMalformed)
+    blocks: Dict[str, str] = {}
+    for number, line in found["Block manifest"]:
+        if line == NO_BLOCK_LINE:
+            continue
+        m = _MANIFEST_LINE.match(line)
+        if not m:
+            raise BriefMalformed(f"section 'Block manifest', line {number}: not a manifest line: {line}")
+        blocks.setdefault(m["id"], m["usage"])
+    scratch: List[str] = []
+    for number, line in found["Build from Scratch"]:
+        if line == NONE_ROW:
+            continue
+        m = _SCRATCH_LINE.match(line)
+        if not m:
+            raise BriefMalformed(f"section 'Build from Scratch', line {number}: not a scratch line: {line}")
+        scratch.append(m["name"])
+    return BriefManifest(blocks=blocks, scratch=scratch)
+
+
+# ---- facts: code produces them, the LLM judges ------------------------------------
+
+
+class PlanFacts(BaseModel):
+    capabilities_unmapped: List[str]
+    mapping_unknown_capability: List[str]
+    duplicate_work_items: List[str]
+    blocks_unknown: List[str]
+    blocks_unplanned: List[str]
+    usage_differs: List[Dict[str, str]]
+    files_without_capability: List[str]
+    routes_without_capability: List[str]
+    paths_inside_block_folder: List[str]
+    capability_count: int
+    max_capabilities: int
+    unassigned_requirements: List[str]
+
+
+def _inside_vendor(path: str) -> bool:
+    parts, base = PurePosixPath(path).parts, PurePosixPath(VENDOR_RELPATH).parts
+    return parts[: len(base)] == base and len(parts) > len(base) + 1
+
+
+def plan_facts(plan: WorkPlan, manifest: BriefManifest, order: ArchitectOrder) -> PlanFacts:
+    """Facts only, no verdict."""
+    wanted = [cap.id for cap in order.capabilities]
+    mapped = [m.id for m in plan.mapping]
+    known = set(manifest.blocks) | set(manifest.scratch)
+    planned = [b.name for b in plan.blocks]
+    planned_usage = {b.name: b.usage for b in plan.blocks if b.kind == "block"}
+    adapters = [b.adapter for b in plan.blocks if b.adapter]
+    return PlanFacts(
+        capabilities_unmapped=[c for c in wanted if c not in mapped],
+        mapping_unknown_capability=sorted(set(mapped) - set(wanted)),
+        duplicate_work_items=sorted({m for m in mapped if mapped.count(m) > 1}),
+        blocks_unknown=sorted(set(planned) - known),
+        blocks_unplanned=sorted(known - set(planned)),
+        usage_differs=[
+            {"block": name, "suggested": suggested, "planned": planned_usage[name]}
+            for name, suggested in manifest.blocks.items()
+            if name in planned_usage and planned_usage[name] != suggested
+        ],
+        files_without_capability=[f.path for f in plan.files if not f.capabilities],
+        routes_without_capability=[r.key for r in plan.routes if not r.capabilities],
+        paths_inside_block_folder=sorted({p for p in [f.path for f in plan.files] + adapters if _inside_vendor(p)}),
+        capability_count=len(order.capabilities),
+        max_capabilities=levels.max_capabilities(order.level),
+        unassigned_requirements=list(order.unassigned_requirements),
+    )
+
+
+def hard_facts(facts: PlanFacts) -> List[str]:
+    """The facts a ``pass`` may not contradict, each as a sentence for the LLM."""
+    out = []
+    if facts.capabilities_unmapped:
+        out.append("capabilities with no Capability mapping line: " + ", ".join(facts.capabilities_unmapped))
+    if facts.mapping_unknown_capability:
+        out.append("mapping lines naming a capability the order lacks: " + ", ".join(facts.mapping_unknown_capability))
+    if facts.duplicate_work_items:
+        out.append("capabilities mapped more than once: " + ", ".join(facts.duplicate_work_items))
+    if facts.blocks_unknown:
+        out.append("blocks in the plan that the brief neither manifests nor lists to build: " + ", ".join(facts.blocks_unknown))
+    if facts.capability_count > facts.max_capabilities:
+        out.append(f"{facts.capability_count} capabilities against the level's limit of {facts.max_capabilities}")
+    if facts.paths_inside_block_folder:
+        out.append(
+            "File manifest or adapter paths inside a fetched block's folder (a block's source is never edited): "
+            + ", ".join(facts.paths_inside_block_folder)
+        )
+    return out
+
+
+# ---- the verdict ------------------------------------------------------------------
+
+Decision = Literal["feedback", "pass", "fail", "off_track"]
+ROUND_DECISIONS = {1: ("feedback", "off_track"), 2: ("pass", "fail", "off_track")}
+MALFORMED_DECISIONS = ("fail", "off_track")
+
+
+class Finding(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    check: Literal["level", "blocks", "user_ask"]
+    section: Literal["File manifest", "Route map", "Capability mapping", "Block execution"]
+    says: str = Field(min_length=1)
+
+
+class ReviewVerdict(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    decision: Decision
+    findings: List[Finding] = Field(default_factory=list)
+    feedback_to_writer: Optional[str] = None
+    restart_suggestion: Optional[str] = None
+    advice_on_coder: Optional[str] = None
+
+
+def _filled(text: Optional[str]) -> bool:
+    return isinstance(text, str) and bool(text.strip())
+
+
+def validate_verdict(raw: Any, round_no: int, facts: Optional[PlanFacts]) -> ReviewVerdict:
+    """Check the reply's shape; raise ``VerdictError`` with the reason for the LLM.
+
+    ``facts`` is None when the plan could not be read (the decision is then
+    ``fail`` or ``off_track`` only). The decision itself is never changed here."""
+    try:
+        body = extract_json(raw) if isinstance(raw, str) else raw
+    except NoJsonObject as exc:
+        raise VerdictError(f"your reply holds no JSON verdict: {exc}") from exc
+    try:
+        verdict = ReviewVerdict.model_validate(body)
+    except ValidationError as exc:
+        where = "; ".join(f"{'.'.join(str(p) for p in e['loc']) or 'verdict'}: {e['msg']}" for e in exc.errors())
+        raise VerdictError(f"your verdict does not match the verdict shape: {where}") from exc
+    allowed = ROUND_DECISIONS[round_no] if facts is not None else MALFORMED_DECISIONS
+    if verdict.decision not in allowed:
+        raise VerdictError(
+            f"'{verdict.decision}' is not allowed in round {round_no}; the allowed decisions are: " + ", ".join(allowed)
+        )
+    if verdict.decision == "feedback" and not _filled(verdict.feedback_to_writer):
+        raise VerdictError("'feedback' needs feedback_to_writer (it may say no change is needed)")
+    if verdict.decision in ("fail", "off_track") and not _filled(verdict.restart_suggestion):
+        raise VerdictError(f"'{verdict.decision}' needs restart_suggestion: what you advise the user to do next")
+    if verdict.decision == "pass" and facts is not None and hard_facts(facts):
+        raise VerdictError(
+            "you passed a plan that contradicts these facts, counted by code: "
+            + "; ".join(hard_facts(facts))
+            + ". Decide again."
+        )
+    return verdict
+
+
+# ---- the reviewer's prompt and the call --------------------------------------------
+
+_TEACHING = """You are the Architect of a software Factory. The Writer has planned a build \
+(WORK_PLAN.md) and no code may be written until you approve the plan. You review it on three checks:
+1. level adherence: nothing from outside the build level (see the level's specs and its not-at-this-level list);
+2. block usage: whole, partial or none per block. "Partial" means wrapping or configuring a block, never \
+editing the block's source, which stays as the Store gave it;
+3. whether the plan solves what the user asked, in the user's own words (a plan for a monkey sanctuary is not \
+a plan for a bakery).
+Facts counted by code are given below; you judge what they mean. You have no tools. The coder's behaviour is given \
+as text, read-only, so you can advise.
+Reply with ONLY a JSON object:
+{"decision": "<one of the allowed decisions>",
+ "findings": [{"check": "level | blocks | user_ask", "section": "File manifest | Route map | Capability mapping | Block execution", "says": "..."}],
+ "feedback_to_writer": "<what the Writer must change, or say no change is needed>" | null,
+ "restart_suggestion": "<for the user: what to do next>" | null,
+ "advice_on_coder": "<advice on the coder's behaviour>" | null}
+Decisions: "feedback" (round 1: the Writer revises), "pass" (round 2 only: the plan is approved), "fail" (round 2 only: the \
+plan is not good enough, the build is blocked), "off_track" (any round: the plan is not about what the user asked; the build \
+is blocked). "fail" and "off_track" need restart_suggestion. Round 1 is feedback; round 2 is a real pass or fail."""
+
+
+def coder_trace_text(root: Path) -> str:
+    """The step ledger as read-only text for the reviewer, or ``coder_trace: absent``."""
+    entries = Ledger(root).read()
+    if not entries:
+        return "coder_trace: absent"
+    return "coder_trace: present\n" + "\n".join(json.dumps(entry, sort_keys=True) for entry in entries)
+
+
+def review_messages(
+    order: ArchitectOrder,
+    round_no: int,
+    plan_text: str,
+    manifest_text: str,
+    facts: Optional[PlanFacts],
+    coder_trace: str,
+    malformed: Optional[str] = None,
+) -> Messages:
+    """The Architect's prompt for one round."""
+    allowed = ROUND_DECISIONS[round_no] if malformed is None else MALFORMED_DECISIONS
+    lines = [
+        f"Round {round_no} of {MAX_ROUNDS}. Allowed decisions: " + ", ".join(allowed),
+        "",
+        f"Build level: {order.level}",
+        levels.specs_text(order.level),
+        "Not at this level:",
+        *[f"- {item}" for item in levels.not_at_this_level(order.level)],
+        f"At most {levels.max_capabilities(order.level)} capabilities.",
+        "",
+        "The user's own words, per capability (verbatim):",
+    ]
+    for cap in order.capabilities:
+        lines.append(f"{cap.id}: {cap.description}")
+        lines.extend(f'  user said: "{req}"' for req in cap.requirements)
+    loose = [f'  user said: "{r}"' for r in order.unassigned_requirements] or ["  (none)"]
+    lines += ["The user's lines no capability carries:", *loose]
+    lines += ["", "WORK_PLAN.md:", plan_text, "", "BUILD_BRIEF manifest:", manifest_text]
+    if malformed is not None:
+        lines += ["", "The plan could not be read, so it cannot pass: " + malformed]
+    if facts is not None:
+        lines += ["", "Facts counted by code:", facts.model_dump_json(indent=2)]
+    lines += ["", coder_trace]
+    return [{"role": "system", "content": _TEACHING}, {"role": "user", "content": "\n".join(lines)}]
+
+
+def ask_reviewer(
+    messages: Messages,
+    round_no: int,
+    facts: Optional[PlanFacts],
+    reviewer: Optional[Reviewer],
+    reply_returns: int,
+) -> ReviewVerdict:
+    """Call the injected reviewer. A refused reply goes back to it with the
+    reason, at most ``reply_returns`` times; then ``ReviewRefused``."""
+    if reviewer is None:
+        raise ReviewerUnavailable("no reviewer is configured; nothing was reviewed")
+    last = ""
+    for _ in range(reply_returns + 1):
+        raw = reviewer(messages)
+        try:
+            return validate_verdict(raw, round_no, facts)
+        except VerdictError as err:
+            last = str(err)
+            reply = raw if isinstance(raw, str) else json.dumps(raw, default=str)
+            messages = messages + [
+                {"role": "assistant", "content": reply},
+                {"role": "user", "content": f"Your reply was returned: {err}. Send the whole verdict again."},
+            ]
+    raise ReviewRefused(f"the reviewer's reply failed its checks {reply_returns + 1} times; last reason: {last}")
+
+
+# ---- the stored review and the gate -------------------------------------------------
+
+
+class RoundRecord(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    round: int
+    plan_sha256: str
+    facts: Optional[PlanFacts] = None
+    malformed: Optional[str] = None
+    verdict: ReviewVerdict
+
+
+class PlanReview(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    schema_: str = Field(default=REVIEW_SCHEMA, alias="schema")
+    build_id: str = Field(min_length=1)
+    level: str = Field(min_length=1)
+    decision: Literal["approved", "plan_blocked"]
+    blocked_reason: Optional[Literal["round2_fail", "off_track"]] = None
+    approved_plan_sha256: Optional[str] = None
+    restart_suggestion: Optional[str] = None
+    coder_trace: Literal["present", "absent"]
+    rounds: List[RoundRecord]
+
+
+def sha256_of(path: Path) -> str:
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def write_review(root: str | Path, review: PlanReview) -> Path:
+    path = Path(root) / REVIEW_RELPATH
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(review.model_dump_json(indent=2, by_alias=True) + "\n", encoding="utf-8")
+    return path
+
+
+def load_review(root: str | Path) -> PlanReview:
+    """Read ``docs/PLAN_REVIEW.json``; ``PlanNotApproved`` when it is missing or unreadable."""
+    path = Path(root) / REVIEW_RELPATH
+    if not path.is_file():
+        raise PlanNotApproved(f"no plan review at {REVIEW_RELPATH}: the plan is not approved")
+    try:
+        return PlanReview.model_validate_json(path.read_text(encoding="utf-8"))
+    except ValidationError as exc:
+        raise PlanNotApproved(f"{REVIEW_RELPATH} is not a {REVIEW_SCHEMA} file: {exc}") from exc
+
+
+def require_approved(root: str | Path) -> PlanReview:
+    """The only approval gate: the Writer cannot code before this returns."""
+    review = load_review(root)
+    if review.decision != "approved":
+        raise PlanNotApproved(f"the plan review is {review.decision} ({review.blocked_reason}): nothing may be coded")
+    plan = Path(root) / PLAN_RELPATH
+    if not plan.is_file() or sha256_of(plan) != review.approved_plan_sha256:
+        raise PlanNotApproved(f"{PLAN_RELPATH} is not the plan that was approved: review it again")
+    return review
+
+
+# ---- the step-5 loop ------------------------------------------------------------------
+
+
+def _blocked(reason: str, verdict: ReviewVerdict) -> Dict[str, Any]:
+    return {"decision": "plan_blocked", "blocked_reason": reason, "restart_suggestion": verdict.restart_suggestion}
+
+
+def review_plan(
+    root: str | Path,
+    *,
+    build_id: str,
+    reviewer: Optional[Reviewer],
+    writer_revise: Revise,
+    reply_returns: int,
+) -> PlanReview:
+    """Run step 5 and write ``docs/PLAN_REVIEW.json``.
+
+    Round 1: ``feedback`` goes to ``writer_revise`` and the revised file is
+    reviewed in round 2; ``off_track`` blocks. Round 2: ``pass`` approves;
+    ``fail`` or ``off_track`` blocks. A WORK_PLAN.md that cannot be read counts
+    as a round. Nothing is written when the reviewer is missing or refused."""
+    base = Path(root)
+    order = load_order(base)
+    brief_text = (base / BRIEF_RELPATH).read_text(encoding="utf-8")
+    manifest = read_brief_manifest(brief_text)
+    trace = coder_trace_text(base)
+    (base / REVIEW_RELPATH).unlink(missing_ok=True)
+    rounds: List[RoundRecord] = []
+    outcome: Dict[str, Any] = {}
+    for round_no in range(1, MAX_ROUNDS + 1):
+        plan_bytes = (base / PLAN_RELPATH).read_bytes()
+        plan_text = plan_bytes.decode("utf-8")
+        facts: Optional[PlanFacts] = None
+        malformed: Optional[str] = None
+        try:
+            facts = plan_facts(read_work_plan(plan_text), manifest, order)
+        except PlanMalformed as err:
+            malformed = str(err)
+        if malformed is not None and round_no < MAX_ROUNDS:
+            verdict = ReviewVerdict(decision="feedback", feedback_to_writer=malformed)
+        else:
+            messages = review_messages(order, round_no, plan_text, brief_text, facts, trace, malformed)
+            verdict = ask_reviewer(messages, round_no, facts, reviewer, reply_returns)
+        rounds.append(
+            RoundRecord(
+                round=round_no,
+                plan_sha256=hashlib.sha256(plan_bytes).hexdigest(),
+                facts=facts,
+                malformed=malformed,
+                verdict=verdict,
+            )
+        )
+        if verdict.decision == "feedback":
+            writer_revise(str(verdict.feedback_to_writer))
+            continue
+        if verdict.decision == "pass":
+            outcome = {"decision": "approved", "approved_plan_sha256": rounds[-1].plan_sha256}
+        else:
+            outcome = _blocked("off_track" if verdict.decision == "off_track" else "round2_fail", verdict)
+        break
+    review = PlanReview(
+        build_id=build_id,
+        level=order.level,
+        coder_trace="absent" if trace == "coder_trace: absent" else "present",
+        rounds=rounds,
+        **outcome,
+    )
+    write_review(base, review)
+    return review
