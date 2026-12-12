@@ -160,3 +160,11 @@ def test_write_refuses_an_environment_gap_list_the_root_does_not_bear_out(tmp_pa
     data = _facts_data(tmp_path, status="NOT_BUILT", environment_missing=lie)
     with pytest.raises(ReceiptInvalid):
         write_receipt(tmp_path, BuildReceipt.model_validate(data))
+
+
+@pytest.mark.parametrize("bad", ["../out.env", "/abs/out.env", "C:\out.env"])
+def test_an_environment_path_outside_the_root_is_refused_by_the_receipt(bad):
+    good = _data(environment=[{"id": "env_settings", "paths": ["ops/app.env"]}], status="NOT_BUILT")
+    assert BuildReceipt.model_validate(good).environment[0].paths == ["ops/app.env"]
+    with pytest.raises(ValueError):
+        BuildReceipt.model_validate(_data(environment=[{"id": "env_settings", "paths": [bad]}], status="NOT_BUILT"))
