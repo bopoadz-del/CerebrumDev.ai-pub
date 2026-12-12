@@ -1,6 +1,10 @@
 """Step 8's Tester, as code: boot the Writer's product, run typed probes,
 state what was observed.
 
+The product and every command probe run with ``build_selftest.minimal_env``:
+no variable of the Factory process reaches them except what a process needs
+to start, so code the Writer wrote never sees the Factory's keys.
+
 The Tester does not read the Writer's code and does not judge: it starts the
 product with the argv the Writer declared, makes each probe exactly as
 written, and reports facts. A probe that cannot run is never a pass.
@@ -28,6 +32,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional
 
+from app.factory.flow.build_selftest import minimal_env
 from app.factory.flow.qa_brief import CommandProbe, HttpProbe, JsonPathEquals, TestingItem
 from app.factory.flow.qa_receipts import BootReceipt, write_boot_receipt
 
@@ -141,7 +146,9 @@ def start_product(
     log_path = Path(log.name)
     try:
         with open(log_path, "wb") as sink:
-            process = subprocess.Popen(argv, cwd=root, stdout=sink, stderr=subprocess.STDOUT)
+            process = subprocess.Popen(
+                argv, cwd=root, env=minimal_env(root), stdout=sink, stderr=subprocess.STDOUT
+            )
     except OSError as exc:
         raise failed_boot(
             qa_root, build_id, start, docker_hash, f"start.argv could not be launched: {exc}"
@@ -232,7 +239,11 @@ def _command(probe: CommandProbe, running: RunningProduct) -> Observation:
     timeout_s = probe.timeout_s
     try:
         done = subprocess.run(
-            probe.argv, cwd=running.product_root, capture_output=True, timeout=timeout_s
+            probe.argv,
+            cwd=running.product_root,
+            env=minimal_env(running.product_root),
+            capture_output=True,
+            timeout=timeout_s,
         )
     except subprocess.TimeoutExpired:
         return Observation(False, error=f"the command did not finish within {timeout_s} s")
