@@ -1,0 +1,431 @@
+"""Step 6 of the new flow: the QA brief.
+
+The Architect LLM writes the Testing List and the Grading List. Code gives it
+facts (the approved plan, the order, the level's not-at-this-level items, the
+seed, the coverage targets) and checks the reply. A reply that fails a check
+goes back to the LLM with the reason, at most ``reply_returns`` times. Code
+never picks, adds, cuts or fills an item; with no LLM nothing is written.
+
+Output: ``<qa_root>/QA_BRIEF.json`` (``qa_brief.v1``). ``qa_root`` lies outside
+the product root, so the Writer cannot read it (the Blind Rule as access
+control, ``sealed_root``).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+from typing import Annotated, Any, Callable, Literal, Union
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+
+from app.factory.flow import architect_order, levels, plan_review
+from app.factory.flow.llm import NoJsonObject, extract_json
+
+QA_BRIEF_SCHEMA = "qa_brief.v1"
+QA_BRIEF_NAME = "QA_BRIEF.json"
+WORK_PLAN_RELPATH = "docs/WORK_PLAN.md"
+BLIND_SENTENCE = "You do not have access to the test cases. Build the feature as described."
+
+Messages = list[dict[str, str]]
+
+
+# ---- errors ---------------------------------------------------------------
+
+
+class QaError(ValueError):
+    """A QA brief or QA reply that fails a check; the text names the reason."""
+
+
+class QaRootInsideProduct(QaError):
+    pass
+
+
+class QaInputMissing(QaError):
+    pass
+
+
+class UnknownBuildLevel(QaError):
+    pass
+
+
+class BuildIdMismatch(QaError):
+    pass
+
+
+class CoverageGap(QaError):
+    pass
+
+
+class QaRefused(QaError):
+    def __init__(self, attempts: int, last_reason: str) -> None:
+        super().__init__(f"the Architect's QA lists were refused {attempts} times; last reason: {last_reason}")
+        self.attempts = attempts
+        self.last_reason = last_reason
+
+
+class QaBriefNotFound(QaError):
+    pass
+
+
+class QaUnavailable(RuntimeError):
+    """No LLM is configured; nothing is picked in its place."""
+
+
+# ---- models ---------------------------------------------------------------
+
+
+class _Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class Cover(_Strict):
+    """What an item covers: one requirement, one unassigned line or one level item."""
+
+    capability_id: str | None = None
+    requirement: int | None = Field(default=None, ge=0)
+    unassigned: int | None = Field(default=None, ge=0)
+    level_item: int | None = Field(default=None, ge=0)
+
+    @model_validator(mode="after")
+    def _one_form(self) -> "Cover":
+        forms = [
+            self.capability_id is not None and self.requirement is not None,
+            self.unassigned is not None,
+            self.level_item is not None,
+        ]
+        stray = (self.capability_id is None) != (self.requirement is None)
+        if stray or sum(forms) != 1:
+            raise ValueError(
+                "a cover is exactly one of {capability_id, requirement}, {unassigned} or {level_item}"
+            )
+        return self
+
+
+class Target(_Strict):
+    """One thing the QA brief must cover, as a fact with a stable key."""
+
+    key: str
+    text: str
+
+
+class JsonPathEquals(_Strict):
+    path: list[str | int] = Field(min_length=1)
+    value: Any
+
+
+class Expect(_Strict):
+    status: int | None = None
+    body_contains: str | None = None
+    json_path_equals: JsonPathEquals | None = None
+    exit_code: int | None = None
+
+
+class HttpProbe(_Strict):
+    kind: Literal["http"]
+    method: Literal["GET", "POST", "PUT", "PATCH", "DELETE"]
+    path: str = Field(pattern=r"^/")
+    body: Any = None
+
+
+class CommandProbe(_Strict):
+    kind: Literal["command"]
+    argv: list[str] = Field(min_length=1)
+    timeout_s: int = Field(gt=0)
+
+
+Probe = Annotated[Union[HttpProbe, CommandProbe], Field(discriminator="kind")]
+
+_HTTP_EXPECTS = ("status", "body_contains", "json_path_equals")
+_COMMAND_EXPECTS = ("exit_code",)
+
+
+class TestingItem(_Strict):
+    __test__ = False  # not a pytest class
+
+    id: str = Field(min_length=1)
+    covers: list[Cover] = Field(min_length=1)
+    probe: Probe
+    expect: Expect
+
+    @model_validator(mode="after")
+    def _expect_fits_probe(self) -> "TestingItem":
+        given = {name for name, value in self.expect.model_dump().items() if value is not None}
+        if not given:
+            raise ValueError(f"item {self.id}: a probe needs at least one expectation")
+        allowed = _HTTP_EXPECTS if self.probe.kind == "http" else _COMMAND_EXPECTS
+        wrong = sorted(given - set(allowed))
+        if wrong:
+            raise ValueError(
+                f"item {self.id}: a {self.probe.kind} probe takes {list(allowed)}, not {wrong}"
+            )
+        return self
+
+
+class GradingItem(_Strict):
+    id: str = Field(min_length=1)
+    covers: list[Cover] = Field(min_length=1)
+    criterion: str = Field(min_length=1)
+    evidence: str = Field(min_length=1)
+
+
+class QaReply(_Strict):
+    """``qa_reply.v1``: what the LLM writes. The header is added by code."""
+
+    testing: list[TestingItem] = Field(min_length=1)
+    grading: list[GradingItem] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _unique_ids(self) -> "QaReply":
+        seen: set[str] = set()
+        for item in [*self.testing, *self.grading]:
+            if item.id in seen:
+                raise ValueError(f"item id {item.id!r} is used twice")
+            seen.add(item.id)
+        return self
+
+
+class QaBrief(QaReply):
+    schema_: Literal["qa_brief.v1"] = Field(alias="schema")
+    build_id: str = Field(min_length=1)
+    level: str = Field(min_length=1)
+    seed: str = Field(min_length=1)
+    approved_plan_sha256: str = Field(min_length=1)
+    fingerprint: str = Field(min_length=1)
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+
+# ---- facts ----------------------------------------------------------------
+
+
+def sealed_root(product_root: str | Path, qa_root: str | Path) -> Path:
+    """The Blind Rule as access control: ``qa_root`` may not be the product root or inside it."""
+    product = Path(product_root).resolve()
+    qa = Path(qa_root).resolve()
+    if qa == product or product in qa.parents:
+        raise QaRootInsideProduct(f"qa_root {qa} lies inside the product root {product}")
+    return qa
+
+
+def qa_seed(build_id: str, approved_plan_sha256: str) -> str:
+    """``sha256(build_id + approved_plan_sha256)``: different every build, reproducible."""
+    if not build_id or not approved_plan_sha256:
+        raise QaInputMissing("the seed needs a build_id and the approved plan's sha256")
+    return hashlib.sha256((build_id + approved_plan_sha256).encode("utf-8")).hexdigest()
+
+
+def requirement_key(capability_id: str, index: int) -> str:
+    return f"requirement:{capability_id}:{index}"
+
+
+def unassigned_key(index: int) -> str:
+    return f"unassigned:{index}"
+
+
+def level_item_key(index: int) -> str:
+    return f"level_item:{index}"
+
+
+def cover_key(cover: Cover) -> str:
+    if cover.unassigned is not None:
+        return unassigned_key(cover.unassigned)
+    if cover.level_item is not None:
+        return level_item_key(cover.level_item)
+    return requirement_key(str(cover.capability_id), int(cover.requirement or 0))
+
+
+def coverage_targets(order: architect_order.ArchitectOrder, level_id: str) -> list[Target]:
+    """Every user requirement and every not-at-this-level item, each with its key."""
+    if level_id not in levels.level_ids():
+        raise UnknownBuildLevel(f"unknown build level {level_id!r}")
+    targets: list[Target] = []
+    for cap in order.capabilities:
+        for index, text in enumerate(cap.requirements):
+            targets.append(Target(key=requirement_key(cap.id, index), text=text))
+    for index, text in enumerate(order.unassigned_requirements):
+        targets.append(Target(key=unassigned_key(index), text=text))
+    for index, text in enumerate(levels.not_at_this_level(level_id)):
+        targets.append(Target(key=level_item_key(index), text=text))
+    return targets
+
+
+def uncovered(reply: QaReply, targets: list[Target]) -> list[Target]:
+    """The targets that no item's ``covers`` names."""
+    named = {cover_key(c) for item in [*reply.testing, *reply.grading] for c in item.covers}
+    return [t for t in targets if t.key not in named]
+
+
+def fingerprint(testing: list[TestingItem], grading: list[GradingItem]) -> str:
+    """sha256 of the canonical JSON of both lists with the ids left out."""
+    body = {
+        "testing": [item.model_dump(mode="json", exclude={"id"}) for item in testing],
+        "grading": [item.model_dump(mode="json", exclude={"id"}) for item in grading],
+    }
+    canonical = json.dumps(body, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+# ---- the prompt and the reply check ----------------------------------------
+
+_TEACHING = """You are the Architect. The plan is approved. Write the QA brief: the Testing List and the Grading List.
+
+- Testing List: black-box probes a program runs against the built product exactly as written. A probe is
+  {"kind": "http", "method", "path", "body"} or {"kind": "command", "argv", "timeout_s"}. An http probe expects
+  "status", "body_contains" and/or "json_path_equals" ({"path": [key or index, ...], "value": ...}); a command
+  probe expects "exit_code".
+- Grading List: what a probe cannot show (screens, roles, a level breach, no stubs and no placeholders). Each
+  item has a "criterion" and the "evidence" the Grader looks at.
+- Every item carries "covers": the targets it covers, written as {"capability_id", "requirement"},
+  {"unassigned"} or {"level_item"} with the index shown on the target's line.
+- MANDATORY: every target listed below is covered by at least one item.
+- Beyond the mandatory coverage, add supplemental probes, chosen with the seed below so that they differ build to
+  build. The seed is a fact; you choose.
+- Reply with one JSON object {"testing": [...], "grading": [...]} and nothing else. Each item has a unique "id"."""
+
+
+def qa_messages(
+    order: architect_order.ArchitectOrder,
+    work_plan_text: str,
+    level_id: str,
+    seed: str,
+    targets: list[Target],
+) -> Messages:
+    """The Architect's prompt. Code writes no item."""
+    system = "\n\n".join(
+        [
+            _TEACHING,
+            "Golden rules:\n" + "\n".join(f"- {rule}" for rule in levels.golden_rules()),
+            f"Build level: {level_id}\n{levels.specs_text(level_id)}",
+        ]
+    )
+    target_lines = "\n".join(f"- [{t.key}] {t.text}" for t in targets)
+    schema = json.dumps(QaReply.model_json_schema(), sort_keys=True)
+    user = (
+        f"Product: {order.product_name}\n\nSeed: {seed}\n\n"
+        f"Targets (each must be covered):\n{target_lines}\n\n"
+        f"WORK_PLAN.md:\n{work_plan_text}\n\nReply schema:\n{schema}"
+    )
+    return [{"role": "system", "content": system}, {"role": "user", "content": user}]
+
+
+def check_qa_reply(raw: Any, targets: list[Target]) -> QaReply:
+    """Facts only: the shape, each cover pointing at a real target, no target left uncovered."""
+    try:
+        body = raw if isinstance(raw, dict) else extract_json(raw)
+        reply = QaReply.model_validate(body)
+    except NoJsonObject as exc:
+        raise QaError(str(exc)) from exc
+    except ValidationError as exc:
+        raise QaError("; ".join(f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in exc.errors())) from exc
+    real = {t.key for t in targets}
+    for item in [*reply.testing, *reply.grading]:
+        for cover in item.covers:
+            if cover_key(cover) not in real:
+                raise QaError(f"item {item.id}: covers {cover_key(cover)}, which is not a target")
+    gaps = uncovered(reply, targets)
+    if gaps:
+        raise CoverageGap("not covered: " + "; ".join(f"[{t.key}] {t.text}" for t in gaps))
+    return reply
+
+
+# ---- the chain ------------------------------------------------------------
+
+Llm = Callable[[Messages], Any]
+
+
+def write_qa_brief(
+    product_root: str | Path,
+    qa_root: str | Path,
+    llm: Llm | None,
+    *,
+    build_id: str,
+    reply_returns: int,
+) -> Path:
+    """Gate, order, plan, seed, targets, the LLM's lists, the checks; then the one file."""
+    review = plan_review.require_approved(product_root)
+    qa = sealed_root(product_root, qa_root)
+    if review.build_id != build_id:
+        raise BuildIdMismatch(f"the approval is for build {review.build_id!r}, not {build_id!r}")
+    if llm is None:
+        raise QaUnavailable("no LLM is configured; the QA brief is not picked by code")
+    order = architect_order.load_order(product_root)
+    plan_text = (Path(product_root) / WORK_PLAN_RELPATH).read_text(encoding="utf-8")
+    seed = qa_seed(build_id, review.approved_plan_sha256)
+    targets = coverage_targets(order, order.level)
+    messages = qa_messages(order, plan_text, order.level, seed, targets)
+    attempts = reply_returns + 1
+    reason = ""
+    reply: QaReply | None = None
+    for _ in range(attempts):
+        raw = llm(list(messages))
+        try:
+            reply = check_qa_reply(raw, targets)
+            break
+        except QaError as exc:
+            reason = str(exc)
+            messages = [
+                *messages,
+                {"role": "assistant", "content": raw if isinstance(raw, str) else json.dumps(raw)},
+                {"role": "user", "content": f"Refused: {reason}\nReply again with the whole corrected JSON object."},
+            ]
+    if reply is None:
+        raise QaRefused(attempts, reason)
+    brief = QaBrief(
+        schema=QA_BRIEF_SCHEMA,
+        build_id=build_id,
+        level=order.level,
+        seed=seed,
+        approved_plan_sha256=review.approved_plan_sha256,
+        fingerprint=fingerprint(reply.testing, reply.grading),
+        testing=reply.testing,
+        grading=reply.grading,
+    )
+    qa.mkdir(parents=True, exist_ok=True)
+    path = qa / QA_BRIEF_NAME
+    path.write_text(brief.model_dump_json(by_alias=True, indent=2) + "\n", encoding="utf-8")
+    return path
+
+
+def load_qa_brief(qa_root: str | Path) -> QaBrief:
+    """Read and validate ``QA_BRIEF.json``; the fingerprint must match the lists."""
+    path = Path(qa_root) / QA_BRIEF_NAME
+    if not path.is_file():
+        raise QaBriefNotFound(str(path))
+    try:
+        brief = QaBrief.model_validate_json(path.read_text(encoding="utf-8"))
+    except ValidationError as exc:
+        raise QaError(f"{path.name} does not match {QA_BRIEF_SCHEMA}: {exc}") from exc
+    if brief.fingerprint != fingerprint(brief.testing, brief.grading):
+        raise QaError(f"{path.name}: the fingerprint does not match the lists")
+    return brief
+
+
+def load_testing_list(qa_root: str | Path) -> list[TestingItem]:
+    return load_qa_brief(qa_root).testing
+
+
+def load_grading_list(qa_root: str | Path) -> list[GradingItem]:
+    return load_qa_brief(qa_root).grading
+
+
+def blind_leaks(writer_prompt: str, qa_root: str | Path) -> list[str]:
+    """Facts about a compiled Writer prompt: the blind sentence missing, or brief text inside it."""
+    leaks: list[str] = []
+    if BLIND_SENTENCE not in writer_prompt:
+        leaks.append("the blind sentence is missing")
+    brief = load_qa_brief(qa_root)
+    pieces: list[tuple[str, str]] = []
+    for item in brief.testing:
+        if item.probe.kind == "http":
+            pieces.append((f"{item.id}: path", item.probe.path))
+        else:
+            pieces.append((f"{item.id}: argv", " ".join(item.probe.argv)))
+        if item.expect.body_contains:
+            pieces.append((f"{item.id}: body_contains", item.expect.body_contains))
+    for graded in brief.grading:
+        pieces.append((f"{graded.id}: criterion", graded.criterion))
+        pieces.append((f"{graded.id}: evidence", graded.evidence))
+    leaks += [f"{where} appears in the Writer prompt" for where, text in pieces if text and text in writer_prompt]
+    return leaks
