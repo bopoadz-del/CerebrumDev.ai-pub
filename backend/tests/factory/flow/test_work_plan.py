@@ -22,10 +22,20 @@ COLLECTION = Collection(uses=[], pulled={"alpha": {"block": {"id": "alpha", "inp
                         from_scratch=["ghost"])
 
 
+RENDER_ORDER = validate_order({
+    "level": "prototype", "product_name": "P",
+    "capabilities": [
+        {"id": "c1", "description": "d", "origin": "architect",
+         "blocks": [{"block_id": "ghost", "usage": "partial"}, {"block_id": "alpha", "usage": "partial"}]},
+        {"id": "c2", "description": "d", "origin": "architect"},
+    ],
+})
+
+
 def plan(**change):
     base = {
         "files": [{"path": "app/main.py", "purpose": "the app"}, {"path": "app/visits.py", "purpose": "visits"}],
-        "routes": [{"method": "GET", "path": "/visits", "purpose": "list"}],
+        "routes": [{"method": "GET", "path": "/visits", "file": "app/visits.py", "purpose": "list"}],
         "capabilities": [
             {"capability_id": "c1", "files": ["app/visits.py"], "routes": ["GET /visits"], "approach": "a"},
             {"capability_id": "c2", "files": ["app/main.py"], "routes": [], "approach": "b"},
@@ -62,7 +72,21 @@ def test_a_good_plan_passes(raw):
     [
         ("{not json", "not valid JSON"),
         (plan(files="x"), "does not match the plan shape"),
-        (plan(routes=[{"method": "FETCH", "path": "/v", "purpose": "p"}]), "does not match the plan shape"),
+        (plan(routes=[{"method": "FETCH", "path": "/v", "file": "app/main.py", "purpose": "p"}]), "does not match the plan shape"),
+        (plan(routes=[{"method": "GET", "path": "/visits", "purpose": "list"}]), "does not match the plan shape"),
+        (plan(routes=[{"method": "GET", "path": "/visits", "file": "app/other.py", "purpose": "list"}]),
+         "served by a file the manifest does not hold: GET /visits -> app/other.py"),
+        (plan(routes=[{"method": "GET", "path": "/visits", "file": "app/visits.py", "purpose": "a"},
+                      {"method": "GET", "path": "/visits", "file": "app/main.py", "purpose": "b"}]),
+         "routes are planned more than once: GET /visits"),
+        (plan(blocks=[{"block_id": "alpha", "decision": "not_used", "how": "h", "adapter": "app/main.py"},
+                      {"block_id": "ghost", "decision": "build_new", "how": "h"}]), "names an adapter but is not used"),
+        (plan(blocks=[{"block_id": "alpha", "decision": "use_part", "how": "h", "adapter": "app/none.py"},
+                      {"block_id": "ghost", "decision": "build_new", "how": "h"}]), "the file manifest does not hold"),
+        (plan(files=[{"path": "vendor/blocks/alpha/glue.py", "purpose": "g"}, {"path": "app/main.py", "purpose": "m"},
+                     {"path": "app/visits.py", "purpose": "v"}],
+              blocks=[{"block_id": "alpha", "decision": "use_part", "how": "h", "adapter": "vendor/blocks/alpha/glue.py"},
+                      {"block_id": "ghost", "decision": "build_new", "how": "h"}]), "sits inside its block folder"),
         (plan(files=[{"path": "a.py", "purpose": "p"}, {"path": "a.py", "purpose": "q"}]), "planned more than once"),
         (plan(files=[{"path": "../a.py", "purpose": "p"}]), "leave the product folder"),
         (plan(files=[{"path": "/etc/a.py", "purpose": "p"}]), "leave the product folder"),
@@ -121,13 +145,20 @@ def test_the_writer_kernel_carries_the_block_specs_and_the_brief(collection, spe
 @pytest.mark.parametrize(
     "raw, expected",
     [
-        (plan(), ["## File manifest\n- `app/main.py`: the app", "- `GET /visits`: list",
-                  "### c1\nFiles: app/visits.py\nRoutes: GET /visits\na", "- ghost: build_new. write it"]),
-        (plan(routes=[], blocks=[], capabilities=[{"capability_id": "c1", "approach": "a"}]),
-         ["## Route map\n- (none)", "Files: (none)\nRoutes: (none)", "## Block execution\n- (none)"]),
+        (plan(), ["## File manifest\n- `app/main.py`: the app. Capability: c2",
+                  "- `GET /visits` -> `app/visits.py`: list. Capability: c1",
+                  "## Capability mapping\n- c1: a. Files: `app/visits.py`. Routes: `GET /visits`",
+                  "- c2: b. Files: `app/main.py`. Routes: none",
+                  "## Block execution\n- Block: alpha. Usage: partial. Plan: wrap it. Adapter: none",
+                  "- Scratch: ghost. Capability: c1. Plan: write it"]),
+        (plan(routes=[], blocks=[{"block_id": "alpha", "decision": "use_whole", "how": "call\nit",
+                                  "adapter": "app/main.py"}],
+              capabilities=[{"capability_id": "c1", "approach": "a"}]),
+         ["## Route map\n- (none)", "- c1: a. Files: none. Routes: none", "- `app/visits.py`: visits. Capability: none",
+          "## Block execution\n- Block: alpha. Usage: whole. Plan: call it. Adapter: `app/main.py`"]),
     ],
 )
 def test_render_has_the_four_sections(raw, expected):
-    text = wp.render_plan(wp.parse_plan(raw))
+    text = wp.render_plan(wp.parse_plan(raw), RENDER_ORDER)
     for part in expected:
         assert part in text

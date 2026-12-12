@@ -16,13 +16,14 @@ import json
 from collections import Counter
 from enum import Enum
 from pathlib import Path, PurePosixPath
-from typing import Any, List
+from typing import Any, Dict, List, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from app.factory.flow.architect_draft import MAX_RETRIES, LlmCall, Messages
-from app.factory.flow.architect_order import ArchitectOrder
-from app.factory.flow.collector import Collection
+from app.factory.flow.architect_order import ArchitectOrder, load_order
+from app.factory.flow.brief_compiler import BRIEF_RELPATH
+from app.factory.flow.collector import VENDOR_RELPATH, Collection, load_collection
 
 PLAN_JSON_RELPATH = Path("docs") / "WORK_PLAN.json"
 PLAN_RELPATH = Path("docs") / "WORK_PLAN.md"
@@ -42,6 +43,7 @@ Return ONLY a JSON object with this shape:
 {
   "files": [{"path": "<relative path>", "purpose": "<what the file does>"}],
   "routes": [{"method": "GET | POST | PUT | PATCH | DELETE", "path": "/...",
+              "file": "<the path from files that serves it>",
               "purpose": "<what it serves>"}],
   "capabilities": [{"capability_id": "<an id from the brief>",
                     "files": ["<paths from files>"],
@@ -49,8 +51,11 @@ Return ONLY a JSON object with this shape:
                     "approach": "<how the files and routes deliver it>"}],
   "blocks": [{"block_id": "<a pulled or Build from Scratch block>",
               "decision": "use_whole | use_part | not_used | build_new",
-              "how": "<how it is called or built, or why it is not used>"}]
+              "how": "<how it is called or built, or why it is not used>",
+              "adapter": "<path from files that adapts a used block> | null"}]
 }
+A used block stays as the Store gave it, in its own folder; any adapter lives \
+outside that folder. Only a block you use whole or in part may name an adapter.
 Map every capability in the brief exactly once. Give every pulled block and \
 every Build from Scratch block exactly one decision.
 """
@@ -83,6 +88,7 @@ class PlannedFile(_Strict):
 class PlannedRoute(_Strict):
     method: Method
     path: str = Field(pattern=r"^/")
+    file: str = Field(min_length=1)
     purpose: str = Field(min_length=1)
 
     def key(self) -> str:
@@ -100,6 +106,7 @@ class BlockPlan(_Strict):
     block_id: str = Field(min_length=1)
     decision: Decision
     how: str = Field(min_length=1)
+    adapter: Optional[str] = None
 
 
 class WorkPlan(_Strict):
@@ -173,6 +180,12 @@ def _check_capabilities(plan: WorkPlan, order: ArchitectOrder) -> None:
         raise PlanError(f"these capabilities are mapped more than once: {', '.join(twice)}")
     files = {f.path for f in plan.files}
     routes = {r.key() for r in plan.routes}
+    unserved = [f"{r.key()} -> {r.file}" for r in plan.routes if r.file not in files]
+    if unserved:
+        raise PlanError(f"these routes are served by a file the manifest does not hold: {', '.join(unserved)}")
+    twice = _duplicates([r.key() for r in plan.routes])
+    if twice:
+        raise PlanError(f"these routes are planned more than once: {', '.join(twice)}")
     for cap in plan.capabilities:
         stray = [p for p in cap.files if p not in files] + [r for r in cap.routes if r not in routes]
         if stray:
@@ -199,6 +212,19 @@ def _check_blocks(plan: WorkPlan, collection: Collection) -> None:
             raise PlanError(f"block {block.block_id!r} is on the Build from Scratch list: build it new or leave it out")
         if block.block_id in pulled and block.decision is Decision.build_new:
             raise PlanError(f"block {block.block_id!r} was pulled from the Store: use it, use part of it, or leave it out")
+        _check_adapter(plan, block)
+
+
+def _check_adapter(plan: WorkPlan, block: BlockPlan) -> None:
+    if block.adapter is None:
+        return
+    if block.decision not in (Decision.use_whole, Decision.use_part):
+        raise PlanError(f"block {block.block_id!r} names an adapter but is not used")
+    if block.adapter not in {f.path for f in plan.files}:
+        raise PlanError(f"block {block.block_id!r} names adapter {block.adapter} that the file manifest does not hold")
+    folder = (VENDOR_RELPATH / block.block_id).as_posix()
+    if block.adapter == folder or block.adapter.startswith(folder + "/"):
+        raise PlanError(f"block {block.block_id!r}'s adapter sits inside its block folder {folder}: put it outside")
 
 
 def check_plan(plan: WorkPlan, order: ArchitectOrder, collection: Collection) -> None:
@@ -221,7 +247,10 @@ def plan_messages(brief: str, collection: Collection) -> Messages:
 def draft_plan(brief: str, order: ArchitectOrder, collection: Collection, llm: LlmCall | None) -> WorkPlan:
     if llm is None:
         raise WriterUnavailable("no Writer LLM is configured; nothing was planned")
-    messages = plan_messages(brief, collection)
+    return _plan_loop(plan_messages(brief, collection), order, collection, llm)
+
+
+def _plan_loop(messages: Messages, order: ArchitectOrder, collection: Collection, llm: LlmCall) -> WorkPlan:
     failed = 0
     while True:
         raw = llm(messages)
@@ -241,29 +270,113 @@ def draft_plan(brief: str, order: ArchitectOrder, collection: Collection, llm: L
         return plan
 
 
-def render_plan(plan: WorkPlan) -> str:
+_USAGE = {Decision.use_whole: "whole", Decision.use_part: "partial", Decision.not_used: "none"}
+
+
+def _one_line(text: str) -> str:
+    return " ".join(text.split())
+
+
+def _ticked(items: List[str]) -> str:
+    return ", ".join(f"`{item}`" for item in items) or "none"
+
+
+def render_plan(plan: WorkPlan, order: ArchitectOrder) -> str:
+    """WORK_PLAN.md in the form step 5 reads: one line per file, route,
+    capability and block, each naming the capability ids it serves."""
+    by_file: Dict[str, List[str]] = {}
+    by_route: Dict[str, List[str]] = {}
+    for cap in plan.capabilities:
+        for path in cap.files:
+            by_file.setdefault(path, []).append(cap.capability_id)
+        for key in cap.routes:
+            by_route.setdefault(key, []).append(cap.capability_id)
+    asked_by: Dict[str, List[str]] = {}
+    for ocap in order.capabilities:
+        for block in ocap.blocks:
+            asked_by.setdefault(block.block_id, []).append(ocap.id)
+
     def rows(items: List[str]) -> List[str]:
         return items or ["- (none)"]
 
+    def caps(ids: List[str]) -> str:
+        return ", ".join(ids) or "none"
+
     lines = ["# WORK PLAN", "", "## File manifest"]
-    lines += rows([f"- `{f.path}`: {f.purpose}" for f in plan.files])
+    lines += rows([
+        f"- `{f.path}`: {_one_line(f.purpose)}. Capability: {caps(by_file.get(f.path, []))}" for f in plan.files
+    ])
     lines += ["", "## Route map"]
-    lines += rows([f"- `{r.key()}`: {r.purpose}" for r in plan.routes])
+    lines += rows([
+        f"- `{r.key()}` -> `{r.file}`: {_one_line(r.purpose)}. Capability: {caps(by_route.get(r.key(), []))}"
+        for r in plan.routes
+    ])
     lines += ["", "## Capability mapping"]
-    for cap in plan.capabilities:
-        lines.append(f"### {cap.capability_id}")
-        lines.append(f"Files: {', '.join(cap.files) or '(none)'}")
-        lines.append(f"Routes: {', '.join(cap.routes) or '(none)'}")
-        lines.append(cap.approach)
-        lines.append("")
-    lines += ["## Block execution"]
-    lines += rows([f"- {b.block_id}: {b.decision.value}. {b.how}" for b in plan.blocks])
+    lines += rows([
+        f"- {c.capability_id}: {_one_line(c.approach)}. Files: {_ticked(c.files)}. Routes: {_ticked(c.routes)}"
+        for c in plan.capabilities
+    ])
+    lines += ["", "## Block execution"]
+    blocks = []
+    for b in plan.blocks:
+        if b.decision is Decision.build_new:
+            blocks.append(
+                f"- Scratch: {b.block_id}. Capability: {caps(asked_by.get(b.block_id, []))}. Plan: {_one_line(b.how)}"
+            )
+        else:
+            adapter = f"`{b.adapter}`" if b.adapter else "none"
+            blocks.append(
+                f"- Block: {b.block_id}. Usage: {_USAGE[b.decision]}. Plan: {_one_line(b.how)}. Adapter: {adapter}"
+            )
+    lines += rows(blocks)
     return "\n".join(lines) + "\n"
 
 
-def write_plan(workspace: Path, plan: WorkPlan) -> Path:
+def write_plan(workspace: Path, plan: WorkPlan, order: ArchitectOrder) -> Path:
     root = Path(workspace)
     (root / PLAN_JSON_RELPATH).parent.mkdir(parents=True, exist_ok=True)
     (root / PLAN_JSON_RELPATH).write_text(plan.model_dump_json(indent=2) + "\n", encoding="utf-8")
-    (root / PLAN_RELPATH).write_text(render_plan(plan), encoding="utf-8")
+    (root / PLAN_RELPATH).write_text(render_plan(plan, order), encoding="utf-8")
     return root / PLAN_RELPATH
+
+
+# ---- revise: the Writer redoes its plan after a plan-review round ----------
+
+
+class PlanMissing(RuntimeError):
+    """Step 4 has not written a plan; there is nothing to revise."""
+
+
+class FeedbackEmpty(ValueError):
+    """The review feedback is empty; nothing to revise against."""
+
+
+def revise_plan(workspace: Path, feedback: str, llm: LlmCall | None) -> WorkPlan:
+    """Send the Writer its last plan and the reviewer's feedback; the revised
+    plan passes the same checks (at most ``MAX_RETRIES`` returns) and replaces
+    ``docs/WORK_PLAN.json`` and ``docs/WORK_PLAN.md``. Nothing is written when
+    the revision is refused."""
+    if not isinstance(feedback, str) or not feedback.strip():
+        raise FeedbackEmpty("the plan review sent no feedback; nothing was revised")
+    if llm is None:
+        raise WriterUnavailable("no Writer LLM is configured; nothing was revised")
+    root = Path(workspace)
+    brief_file = root / BRIEF_RELPATH
+    if not brief_file.is_file():
+        raise BriefMissing(f"step 3 has not written {BRIEF_RELPATH}; the Writer cannot revise")
+    plan_file = root / PLAN_JSON_RELPATH
+    if not plan_file.is_file():
+        raise PlanMissing(f"step 4 has not written {PLAN_JSON_RELPATH}; there is no plan to revise")
+    previous = parse_plan(plan_file.read_text(encoding="utf-8"))
+    order, collection = load_order(root), load_collection(root)
+    messages = plan_messages(brief_file.read_text(encoding="utf-8"), collection) + [
+        {"role": "assistant", "content": previous.model_dump_json()},
+        {
+            "role": "user",
+            "content": f"A plan review returned your plan with this feedback: {feedback.strip()}\n"
+            "Send the whole plan again, revised.",
+        },
+    ]
+    plan = _plan_loop(messages, order, collection, llm)
+    write_plan(root, plan, order)
+    return plan

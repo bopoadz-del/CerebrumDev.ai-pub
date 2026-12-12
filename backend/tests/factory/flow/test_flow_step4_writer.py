@@ -13,12 +13,22 @@ from app.factory.flow.architect_draft import MAX_RETRIES
 from app.factory.flow.brief_compiler import BRIEF_RELPATH
 from app.factory.flow.chat_brief import Citation, build_chat_brief
 from app.factory.flow.ledger import Ledger
-from app.factory.flow.runner import ARCHITECT_STEP, COLLECT_STEP, WRITER_STEP, UnknownStep, run
+from app.factory.flow.runner import (
+    ARCHITECT_STEP,
+    COLLECT_STEP,
+    WRITER_STEP,
+    UnknownStep,
+    revise,
+    run,
+    writer_reviser,
+)
 from app.factory.flow.store import MANIFEST, REGISTRY
 from app.factory.flow.work_plan import (
     PLAN_JSON_RELPATH,
     PLAN_RELPATH,
     BriefMissing,
+    FeedbackEmpty,
+    PlanMissing,
     PlanRefused,
     WriterProviderFailure,
     WriterUnavailable,
@@ -58,8 +68,8 @@ def _order(level_id):
 
 PLAN = {
     "files": [{"path": "app/visits.py", "purpose": "visit records"}, {"path": "app/pdf.py", "purpose": "PDF out"}],
-    "routes": [{"method": "POST", "path": "/visits", "purpose": "log a visit"},
-               {"method": "GET", "path": "/export.pdf", "purpose": "the PDF"}],
+    "routes": [{"method": "POST", "path": "/visits", "file": "app/visits.py", "purpose": "log a visit"},
+               {"method": "GET", "path": "/export.pdf", "file": "app/pdf.py", "purpose": "the PDF"}],
     "capabilities": [
         {"capability_id": "log_visit", "files": ["app/visits.py"], "routes": ["POST /visits"], "approach": "store it"},
         {"capability_id": "export", "files": ["app/pdf.py"], "routes": ["GET /export.pdf"], "approach": "render it"},
@@ -97,7 +107,9 @@ def test_step4_writes_the_work_plan_after_steps_2_and_3(tmp_path, store_root, le
     text = (ws / PLAN_RELPATH).read_text(encoding="utf-8")
     for section in ("## File manifest", "## Route map", "## Capability mapping", "## Block execution"):
         assert section in text
-    assert "- pdf_writer: build_new. write app/pdf.py" in text
+    assert "- Scratch: pdf_writer. Capability: log_visit. Plan: write app/pdf.py" in text
+    assert "- Block: neutral_alpha. Usage: whole. Plan: call run(). Adapter: none" in text
+    assert "- `POST /visits` -> `app/visits.py`: log a visit. Capability: log_visit" in text
     assert json.loads((ws / PLAN_JSON_RELPATH).read_text(encoding="utf-8"))["routes"][0]["path"] == "/visits"
     assert _events(ws) == [(s, e) for s in (ARCHITECT_STEP, COLLECT_STEP, WRITER_STEP)
                            for e in ("STEP_STARTED", "STEP_DONE")]
@@ -159,3 +171,58 @@ def test_the_runner_refuses_a_step_it_does_not_have(tmp_path, store_root, throug
     with pytest.raises(UnknownStep):
         run(_chat_brief(LEVELS[0]), workspace=tmp_path / "ws", store_root=store_root, llm=None, through=through)
     assert Ledger(tmp_path / "ws").read() == []
+
+
+# ---- the Writer's revise entry (after a plan-review round) ------------------
+
+REVISED = {**PLAN, "files": PLAN["files"] + [{"path": "app/health.py", "purpose": "health page"}]}
+
+
+def _planned(tmp_path, store_root, level_id):
+    ws = tmp_path / "ws"
+    run(_chat_brief(level_id), workspace=ws, store_root=store_root,
+        llm=Scripted(_order(level_id)), writer_llm=Scripted(PLAN))
+    return ws
+
+
+@pytest.mark.parametrize("level_id", LEVELS)
+def test_revise_rewrites_the_plan_against_the_feedback(tmp_path, store_root, level_id):
+    ws = _planned(tmp_path, store_root, level_id)
+    writer = Scripted(REVISED)
+    writer_reviser(ws, writer)("add a health page")
+
+    assert "- `app/health.py`: health page. Capability: none" in (ws / PLAN_RELPATH).read_text(encoding="utf-8")
+    sent = writer.seen[0]
+    assert sent[-2]["role"] == "assistant" and json.loads(sent[-2]["content"])["files"] == PLAN["files"]
+    assert sent[-1]["content"].startswith("A plan review returned your plan with this feedback: add a health page")
+    assert sent[1]["content"] == (ws / BRIEF_RELPATH).read_text(encoding="utf-8")
+    records = [r for r in Ledger(ws).read() if r["step"] == WRITER_STEP]
+    assert [r["event"] for r in records][-2:] == ["STEP_STARTED", "STEP_DONE"]
+    assert records[-1]["detail"] == "revise: docs/WORK_PLAN.md"
+
+
+@pytest.mark.parametrize(
+    "feedback, writer, error",
+    [
+        ("  ", lambda: Scripted(REVISED), FeedbackEmpty),
+        ("add a health page", lambda: None, WriterUnavailable),
+        ("add a health page", lambda: Scripted(*[{**PLAN, "capabilities": []}] * (MAX_RETRIES + 1)), PlanRefused),
+    ],
+)
+def test_a_refused_revision_keeps_the_old_plan(tmp_path, store_root, feedback, writer, error):
+    ws = _planned(tmp_path, store_root, LEVELS[0])
+    before = (ws / PLAN_RELPATH).read_text(encoding="utf-8")
+    with pytest.raises(error):
+        revise(ws, feedback, writer_llm=writer())
+    assert (ws / PLAN_RELPATH).read_text(encoding="utf-8") == before
+    assert _events(ws, WRITER_STEP)[-1] == (WRITER_STEP, "STEP_REFUSED")
+
+
+@pytest.mark.parametrize("level_id", LEVELS)
+def test_there_is_nothing_to_revise_before_step_4(tmp_path, store_root, level_id):
+    ws = tmp_path / "ws"
+    run(_chat_brief(level_id), workspace=ws, store_root=store_root,
+        llm=Scripted(_order(level_id)), through=COLLECT_STEP)
+    with pytest.raises(PlanMissing):
+        revise(ws, "add a health page", writer_llm=Scripted(REVISED))
+    assert not (ws / PLAN_RELPATH).exists()
