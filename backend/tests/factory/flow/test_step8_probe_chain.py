@@ -408,18 +408,16 @@ def test_tail_keeps_the_last_characters(tmp_path, text, chars, want):
     assert probe_run._tail(path, chars) == want
 
 
-def test_get_status_reads_live_and_dead_products(tmp_path):
+@pytest.mark.parametrize("path, want", [("/health", 200), ("/nope", 404)])
+def test_get_status_reads_live_and_dead_products(tmp_path, path, want):
     product, qa, start = _product(tmp_path)
     running = _boot(product, qa, start)
     try:
-        live = (
-            probe_run._get_status(running.base_url + "/health", 5),
-            probe_run._get_status(running.base_url + "/nope", 5),
-        )
+        live = probe_run._get_status(running.base_url + path, 5)
     finally:
         probe_run.stop_product(running)
-    assert live == (200, 404)
-    assert probe_run._get_status(running.base_url + "/health", 1) is None
+    assert live == want
+    assert probe_run._get_status(running.base_url + path, 1) is None
 
 
 @pytest.mark.parametrize(
