@@ -16,11 +16,11 @@ import app.factory.flow.qa_brief as qa_brief
 from app.factory.flow.architect_order import ArchitectOrder, write_order
 from app.factory.flow.build_receipt import RECEIPT_RELPATH, BuildReceipt
 from app.factory.flow.build_selftest import SelfTestResult
-from app.factory.flow.qa_receipts import TESTER_FILE
+from app.factory.flow.qa_receipts import GRADER_FILE, TESTER_FILE
 
 
 def _entry(step, status):
-    return {"step": step, "status": status, "file": "f", "sha256": f"{step:064x}"}
+    return {"step": step, "status": status, "files": [{"file": "f", "sha256": f"{step:064x}"}]}
 
 
 def _run(tmp_path, steps):
@@ -50,8 +50,7 @@ def test_record_step7_records_this_rounds_receipt(tmp_path, ran, round_):
     path = _receipt(tmp_path, round_=round_)
     record = flow_run.record_step7(tmp_path)
     assert record["steps"][-1] == {
-        "step": 7, "status": "NOT_BUILT", "file": RECEIPT_RELPATH,
-        "sha256": flow_run.plan_review.sha256_of(path),
+        "step": 7, "status": "NOT_BUILT", "files": [{"file": RECEIPT_RELPATH, "sha256": flow_run.plan_review.sha256_of(path)}],
     }
     assert flow_run.load_flow_run(tmp_path) == record
 
@@ -107,6 +106,9 @@ def _world(tmp_path, probe_path, ran):
     product, qa = tmp_path / "product", tmp_path / "qa"
     product.mkdir()
     (product / "server.py").write_text(SERVER, encoding="utf-8")
+    (product / "docs").mkdir()
+    (product / "docs" / "BUILD_BRIEF.md").write_text(f"# Brief\n\n{REQUIREMENT}\n", encoding="utf-8")
+    (product / "docs" / "WORK_PLAN.md").write_text("# Work plan\n\nserver.py serves /health.\n", encoding="utf-8")
     write_order(product, ArchitectOrder.model_validate({
         "level": LEVEL, "product_name": "unit",
         "capabilities": [{"id": "cap1", "description": "d", "requirements": [REQUIREMENT], "origin": "user"}],
@@ -153,11 +155,18 @@ def test_run_step8_records_the_round_on_the_sealed_lists(tmp_path, probe_path, r
     record, round_ = flow_run.run_step8(
         product, qa, llm=_met, evidence_max_bytes=100_000, boot_timeout_s=20, http_timeout_s=5)
     assert (round_.status, round_.round, record["outcome"]) == (status, sum(s == 8 for s, _ in ran) + 1, outcome)
-    assert record["steps"][-1] == {"step": 8, "status": status, "file": TESTER_FILE,
-                                   "sha256": flow_run.plan_review.sha256_of(qa / TESTER_FILE)}
+    assert record["steps"][-1] == {"step": 8, "status": status, "files": [
+        {"file": TESTER_FILE, "sha256": flow_run.plan_review.sha256_of(qa / TESTER_FILE)},
+        {"file": GRADER_FILE, "sha256": flow_run.plan_review.sha256_of(qa / GRADER_FILE)}]}
     assert flow_run.load_flow_run(product) == record
     assert round_.feedback == ([] if status == "PASS" else [REQUIREMENT])
     assert (round_.reasons != []) == (status == "HOLD")
     on_disk = (product / flow_run.FLOW_RUN_RELPATH).read_text(encoding="utf-8")
     for list_text in (probe_path, "p1", "g1", "crit", "evid"):
         assert list_text not in on_disk
+    # check_blind on the record itself: its one fact is that a record is no Writer prompt
+    # (no blind sentence); no list text leaks. Control: the probe path put in is named.
+    with pytest.raises(flow_run.BlindRuleBroken, match=r"^the blind sentence is missing$"):
+        flow_run.check_blind(on_disk, qa, product)
+    with pytest.raises(flow_run.BlindRuleBroken, match=r"p1: path appears in the Writer prompt"):
+        flow_run.check_blind(on_disk + probe_path, qa, product)
