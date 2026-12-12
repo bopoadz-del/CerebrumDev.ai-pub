@@ -1,0 +1,73 @@
+"""Chain test of the run through step 5: the real step-5 input files in,
+docs/PLAN_REVIEW.json and docs/FLOW_RUN.json out, the gate read back."""
+from __future__ import annotations
+
+import json
+
+import pytest
+
+import app.factory.flow.flow_run as flow_run
+import app.factory.flow.plan_review as plan_review
+
+from .plan_review_fixtures import Reviser, Scripted, plan_text, verdict, write_inputs
+
+BAD = "this is not a verdict"
+
+
+def _run(root, replies, revised):
+    flow_run.start_run(root)
+    return flow_run.run_step5(root, reviewer=Scripted(replies), writer_revise=Reviser(root, revised))
+
+
+@pytest.mark.parametrize("level", ["prototype", "pilot"])
+def test_approved_plan_keeps_the_run_going_under_one_build_id(tmp_path, level):
+    write_inputs(tmp_path, level)
+    # two refused replies in round 1: only a run that passes reply_returns=2 reaches the verdict
+    record = _run(tmp_path, [BAD, BAD, verdict("feedback"), verdict("pass")], [plan_text()])
+    assert record["outcome"] == "running"
+    review_path = tmp_path / "docs" / "PLAN_REVIEW.json"
+    assert record["steps"] == [{
+        "step": 5, "status": "approved", "file": "docs/PLAN_REVIEW.json",
+        "sha256": plan_review.sha256_of(review_path),
+    }]
+    assert flow_run.load_flow_run(tmp_path) == record
+    gate = plan_review.require_approved(tmp_path)
+    assert gate.build_id == record["build_id"] and gate.level == level
+    assert json.loads(review_path.read_text(encoding="utf-8"))["build_id"] == record["build_id"]
+
+
+@pytest.mark.parametrize("last,reason", [("fail", "round2_fail"), ("off_track", "off_track")])
+def test_blocked_plan_ends_the_run_and_step5_does_not_run_again(tmp_path, last, reason):
+    write_inputs(tmp_path)
+    record = _run(tmp_path, [verdict("feedback"), verdict(last)], [plan_text()])
+    assert record["outcome"] == "plan_blocked"
+    assert [(e["step"], e["status"]) for e in record["steps"]] == [(5, "plan_blocked")]
+    assert plan_review.load_review(tmp_path).blocked_reason == reason
+    with pytest.raises(plan_review.PlanNotApproved):
+        plan_review.require_approved(tmp_path)
+    with pytest.raises(flow_run.FlowRunInvalid, match="does not run again"):
+        flow_run.run_step5(tmp_path, reviewer=Scripted([verdict("feedback"), verdict("pass")]),
+                           writer_revise=Reviser(tmp_path, [plan_text()]))
+    assert flow_run.load_flow_run(tmp_path) == record
+
+
+@pytest.mark.parametrize("reviewer,error", [
+    (None, plan_review.ReviewerUnavailable),
+    (Scripted([BAD, BAD, BAD]), plan_review.ReviewRefused),
+])
+def test_step5_writing_nothing_leaves_the_record_as_it_was(tmp_path, reviewer, error):
+    write_inputs(tmp_path)
+    started = flow_run.start_run(tmp_path)
+    with pytest.raises(error):
+        flow_run.run_step5(tmp_path, reviewer=reviewer, writer_revise=Reviser(tmp_path, [plan_text()]))
+    assert flow_run.load_flow_run(tmp_path) == started == {
+        "schema": "flow_run.v1", "build_id": started["build_id"], "outcome": "running", "steps": []}
+    assert not (tmp_path / "docs" / "PLAN_REVIEW.json").exists()
+
+
+def test_step5_without_a_started_run_is_refused(tmp_path):
+    write_inputs(tmp_path)
+    with pytest.raises(flow_run.FlowRunNotFound):
+        flow_run.run_step5(tmp_path, reviewer=Scripted([verdict("feedback"), verdict("pass")]),
+                           writer_revise=Reviser(tmp_path, [plan_text()]))
+    assert not (tmp_path / "docs" / "PLAN_REVIEW.json").exists()

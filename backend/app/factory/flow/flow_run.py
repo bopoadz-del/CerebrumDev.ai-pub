@@ -11,7 +11,9 @@ holds only the step, its status, the file it wrote and that file's sha256.
 Any other key is refused: no seed and no QA item text can be carried here
 (the Blind Rule).
 
-The step calls themselves join this module as each step lands on master.
+The step calls join this module as each step lands on master. Step 5
+(``plan_review.review_plan``) is called by ``run_step5``; steps 6 to 9 join
+when they are on master.
 """
 from __future__ import annotations
 
@@ -20,12 +22,15 @@ import uuid
 from pathlib import Path
 from typing import Any, Dict, List
 
+from app.factory.flow import plan_review
+
 FLOW_RUN_RELPATH = Path("docs") / "FLOW_RUN.json"
 SCHEMA = "flow_run.v1"
 FIRST_STEP = 5
 LAST_STEP = 9
 OUTCOMES = ("running", "plan_blocked", "held_qa", "not_ready", "store_green")
 ENTRY_KEYS = frozenset({"step", "status", "file", "sha256"})
+REPLY_RETURNS = 2  # orders section 11 item 11: the run passes 2 to every step
 
 
 class FlowRunNotFound(FileNotFoundError):
@@ -83,3 +88,39 @@ def load_flow_run(product_root: Path) -> Dict[str, Any]:
     if data.get("schema") != SCHEMA:
         raise FlowRunInvalid(f"schema {data.get('schema')!r} is not {SCHEMA}")
     return flow_run_record(data.get("build_id", ""), data.get("outcome", ""), data.get("steps", []))
+
+
+def start_run(product_root: Path) -> Dict[str, Any]:
+    """Mint the build id and write the first record: running, no step yet."""
+    record = flow_run_record(mint_build_id(), "running", [])
+    write_flow_run(product_root, record)
+    return record
+
+
+def run_step5(product_root: Path, *, reviewer: Any, writer_revise: Any) -> Dict[str, Any]:
+    """Run step 5 under this run's build id and record its decision.
+
+    The reviewer (the Architect LLM) and the Writer's revise entry are passed
+    in. An approved plan keeps the run going; a blocked plan ends it as
+    plan_blocked. When step 5 writes nothing (no reviewer, a refused reply),
+    its error goes up and the record is left as it was."""
+    record = load_flow_run(product_root)
+    if record["outcome"] != "running":
+        raise FlowRunInvalid(f"the run is {record['outcome']}: step 5 does not run again")
+    review = plan_review.review_plan(
+        product_root,
+        build_id=record["build_id"],
+        reviewer=reviewer,
+        writer_revise=writer_revise,
+        reply_returns=REPLY_RETURNS,
+    )
+    entry = {
+        "step": 5,
+        "status": review.decision,
+        "file": plan_review.REVIEW_RELPATH,
+        "sha256": plan_review.sha256_of(Path(product_root) / plan_review.REVIEW_RELPATH),
+    }
+    outcome = "running" if review.decision == "approved" else "plan_blocked"
+    updated = flow_run_record(record["build_id"], outcome, record["steps"] + [entry])
+    write_flow_run(product_root, updated)
+    return updated
