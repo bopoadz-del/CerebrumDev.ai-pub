@@ -14,11 +14,12 @@ list); it counts as missing when that file is not on disk.
 from __future__ import annotations
 
 import hashlib
-from pathlib import Path, PurePosixPath, PureWindowsPath
+from pathlib import Path, PurePosixPath
 
 from pydantic import BaseModel, ConfigDict
 
 from app.factory.flow.architect_order import load_order
+from app.factory.flow.paths import inside_root
 from app.factory.flow.work_plan import Decision, PlanError, parse_plan, scratch_manifest_path
 
 PLAN_MD_RELPATH = "docs/WORK_PLAN.md"
@@ -57,14 +58,6 @@ def plan_files(plan_json: bytes) -> tuple[list[str], list[str]]:
         raise FactsError(f"{PLAN_JSON_RELPATH} is not a work plan: {exc}") from exc
     scratch = [scratch_manifest_path(b.block_id) for b in plan.blocks if b.decision is Decision.build_new]
     return [f.path for f in plan.files], scratch
-
-
-def inside_root(rel: str) -> bool:
-    """True when ``rel`` is a relative path that stays inside the product
-    root: no drive, no root, no parent step (on either path flavour)."""
-    win = PureWindowsPath(rel)
-    posix = PurePosixPath(rel.replace("\\", "/"))
-    return not (win.drive or win.root or posix.is_absolute() or ".." in posix.parts)
 
 
 def _on_disk(root: Path, rel: str) -> bool:
