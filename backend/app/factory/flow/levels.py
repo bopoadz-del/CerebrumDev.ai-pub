@@ -78,8 +78,10 @@ def not_at_this_level(level_id: str) -> list[str]:
 def environment_items(level_id: str) -> list[dict[str, str]]:
     """The level's environment readiness items (the Store gate's check 4), each
     an ``{"id", "text"}`` pair, so a checker matches on the id, never the
-    wording. An item without a non-empty id and text, or an id given twice,
-    is malformed data."""
+    wording. An item may also name the ``proof`` that shows it as a fact (for
+    example ``boot_receipt``), so code learns from the data which item a
+    receipt proves. An item without a non-empty id and text, a proof that is
+    not a non-empty string, or an id given twice, is malformed data."""
     items = level(level_id)["environment"]
     out: list[dict[str, str]] = []
     for item in items:
@@ -88,7 +90,13 @@ def environment_items(level_id: str) -> list[dict[str, str]]:
         )
         if not ok:
             raise LevelDataError(f"build level {level_id!r} has an environment item without an id and text")
-        out.append({"id": item["id"], "text": item["text"]})
+        entry = {"id": item["id"], "text": item["text"]}
+        if "proof" in item:
+            proof = item["proof"]
+            if not (isinstance(proof, str) and proof.strip()):
+                raise LevelDataError(f"build level {level_id!r} environment item {item['id']!r} has an empty proof")
+            entry["proof"] = proof
+        out.append(entry)
     ids = [item["id"] for item in out]
     if len(set(ids)) != len(ids):
         raise LevelDataError(f"build level {level_id!r} repeats an environment item id")
