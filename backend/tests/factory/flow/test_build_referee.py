@@ -71,15 +71,19 @@ def test_two_fails_close_the_work_item_whatever_the_agent_name(manifest, paths, 
     assert [d.outcome for d in ledger.dispatches] == ["failed", "failed", "refused"]
 
 
-def test_an_accepted_delivery_is_not_a_fail_and_other_items_stay_open():
-    ledger = FailLedger(MANIFEST_A)
-    ledger.record(["src/m1.py"], "alpha", accepted=False)
-    ledger.record(["src/m1.py"], "alpha", accepted=True)
-    ledger.record(["src/m2.py"], "alpha", accepted=False)
+@pytest.mark.parametrize(
+    "manifest,one,other",
+    [(MANIFEST_A, "src/m1.py", "src/m2.py"), (MANIFEST_B, "lib/q9.py", "lib/q8.py")],
+)
+def test_an_accepted_delivery_is_not_a_fail_and_other_items_stay_open(manifest, one, other):
+    ledger = FailLedger(manifest)
+    ledger.record([one], "alpha", accepted=False)
+    ledger.record([one], "alpha", accepted=True)
+    ledger.record([other], "alpha", accepted=False)
     assert ledger.takeovers() == []
-    ledger.record(["src/m1.py"], "beta", accepted=False)
-    assert [t["work_item_id"] for t in ledger.takeovers()] == ["src/m1.py"]
-    ledger.check_dispatch(["src/m2.py"], "beta")  # a different work item is open
+    ledger.record([one], "beta", accepted=False)
+    assert [t["work_item_id"] for t in ledger.takeovers()] == [one]
+    ledger.check_dispatch([other], "beta")  # a different work item is open
 
 
 @pytest.mark.parametrize("manifest,paths", [(MANIFEST_A, ["web/v1.tsx"]), (MANIFEST_B, ["lib/q8.py"])])

@@ -33,11 +33,12 @@ def test_runs_in_the_root_with_a_minimal_env(tmp_path, monkeypatch):
     assert "SOME_API_KEY" not in result.output_tail
 
 
-def test_minimal_env_holds_only_what_a_process_needs(tmp_path, monkeypatch):
-    monkeypatch.setenv("PATH", "/x")
-    monkeypatch.setenv("OTHER_THING", "1")
+@pytest.mark.parametrize("path_value,other", [("/x", "1"), ("/y/z", "two")])
+def test_minimal_env_holds_only_what_a_process_needs(tmp_path, monkeypatch, path_value, other):
+    monkeypatch.setenv("PATH", path_value)
+    monkeypatch.setenv("OTHER_THING", other)
     env = minimal_env(tmp_path)
-    assert env["PATH"] == "/x"
+    assert env["PATH"] == path_value
     assert "OTHER_THING" not in env
     assert env["HOME"] == str(tmp_path)
 
