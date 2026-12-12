@@ -9,14 +9,18 @@ import shutil
 import pytest
 
 import app.factory.flow.levels as levels
-from app.factory.flow import qa_receipts, store_gate
+from app.factory.flow import qa_brief, qa_receipts, store_gate
 from app.factory.flow.architect_order import ArchitectOrder, OrderBlock, OrderCapability, write_order
 from app.factory.flow.collector import collect
 from app.factory.flow.store import MANIFEST, REGISTRY
 from app.factory.flow.store_gate import StoreGateError, dockerfile_command, run_store_gate
 
 BUILD = "b" * 32
-FP = "f" * 16
+TESTING = [qa_brief.TestingItem(id="t1", covers=[qa_brief.Cover(unassigned=0)],
+                                probe=qa_brief.CommandProbe(kind="command", argv=["x"], timeout_s=5),
+                                expect=qa_brief.Expect(exit_code=0))]
+GRADING = [qa_brief.GradingItem(id="g1", covers=[qa_brief.Cover(unassigned=0)], criterion="c", evidence="e")]
+FP = qa_brief.fingerprint(TESTING, GRADING)
 LEVELS = levels.level_ids()
 STORE_KEYS = {"id": None, "inputs": [], "outputs": [], "acceptance": ["x"], "digests": {}, "signature": "s"}
 ARGV = ["serve", "--port", "8000"]
@@ -48,9 +52,9 @@ def _scratch(product, name, drop=None):
 
 def _qa(qa_root, *, split=False, tester="PASS", grader="PASS", unlisted=False, build=BUILD, boot=True, dockerfile=None, argv=ARGV):
     qa_root.mkdir(parents=True, exist_ok=True)
-    (qa_root / "QA_BRIEF.json").write_text(json.dumps({
-        "build_id": BUILD, "level": "x", "seed": "s", "fingerprint": FP,
-        "testing": [{"id": "t1"}], "grading": [{"id": "g1"}]}), encoding="utf-8")
+    brief = qa_brief.QaBrief(schema="qa_brief.v1", build_id=BUILD, level="x", seed="s", approved_plan_sha256="p",
+                             fingerprint=FP, testing=TESTING, grading=GRADING)
+    (qa_root / qa_brief.QA_BRIEF_NAME).write_text(brief.model_dump_json(by_alias=True), encoding="utf-8")
     failed = "gX" if unlisted else "g1"
     ok = tester == "PASS"
     qa_receipts.write_tester_receipt(qa_root, qa_receipts.TesterReceipt(
