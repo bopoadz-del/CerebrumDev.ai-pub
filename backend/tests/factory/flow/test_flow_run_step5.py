@@ -45,7 +45,7 @@ def test_blocked_plan_ends_the_run_and_step5_does_not_run_again(tmp_path, last, 
     assert plan_review.load_review(tmp_path).blocked_reason == reason
     with pytest.raises(plan_review.PlanNotApproved):
         plan_review.require_approved(tmp_path)
-    with pytest.raises(flow_run.FlowRunInvalid, match="does not run again"):
+    with pytest.raises(flow_run.FlowRunInvalid, match="step 5 does not run"):
         flow_run.run_step5(tmp_path, reviewer=Scripted([verdict("feedback"), verdict("pass")]),
                            writer_revise=Reviser(tmp_path, [plan_text()]))
     assert flow_run.load_flow_run(tmp_path) == record

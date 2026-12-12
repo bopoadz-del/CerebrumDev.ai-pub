@@ -20,7 +20,7 @@ RUNS = [
          (7, "built", "docs/BUILD_RECEIPT.json"), (8, "pass", "TESTER_RECEIPT.json"),
          (9, "store_green", "docs/STORE_GATE.json")],
     ),
-    ("plan_blocked", [(5, "revise", "docs/PLAN_REVIEW.json"), (5, "plan_blocked", "docs/PLAN_REVIEW.json")]),
+    ("plan_blocked", [(5, "plan_blocked", "docs/PLAN_REVIEW.json")]),
 ]
 
 
@@ -45,8 +45,8 @@ def test_build_ids_are_fresh_hex(count):
 
 BAD_RECORDS = [
     ({"outcome": "store_green", "steps": [dict(_entry(5, "approved", "a"), seed="x")]}, "keys"),
-    ({"outcome": "store_green", "steps": [_entry(5, "approved", "a"), _entry(7, "built", "b")]}, "before step 6"),
-    ({"outcome": "running", "steps": [_entry(6, "written", "a")]}, "before step 5"),
+    ({"outcome": "store_green", "steps": [_entry(5, "approved", "a"), _entry(7, "built", "b")]}, "step 7 cannot follow step 5"),
+    ({"outcome": "running", "steps": [_entry(6, "written", "a")]}, "step 6 cannot follow step 4"),
     ({"outcome": "running", "steps": [_entry(10, "x", "a")]}, "not one of"),
     ({"outcome": "hold", "steps": []}, "outcome"),
     ({"outcome": "running", "steps": [], "build_id": ""}, "build_id"),
@@ -73,3 +73,34 @@ def test_bad_file_is_refused_on_load(tmp_path, content, error):
         (tmp_path / "docs" / "FLOW_RUN.json").write_text(json.dumps(content), encoding="utf-8")
     with pytest.raises(error):
         flow_run.load_flow_run(tmp_path)
+
+
+def _steps(numbers):
+    return [_entry(n, "x", "f") for n in numbers]
+
+
+STEPS_BACK = [
+    ([5], 5),
+    ([5, 6], 5),
+    ([5, 6], 6),
+    ([5, 6, 7, 8], 6),
+    ([5, 6, 7, 8, 9], 7),
+    ([5, 6, 7], 7),
+]
+
+
+@pytest.mark.parametrize("ran,step", STEPS_BACK)
+def test_a_step_back_or_a_step_again_is_refused(tmp_path, ran, step):
+    """Orders section 23, F-1: no step lower than or equal to one already run,
+    except the retry 8 -> 7."""
+    record = {"build_id": "b" * 32, "outcome": "running", "steps": _steps(ran + [step])}
+    with pytest.raises(flow_run.FlowRunInvalid, match=f"step {step} cannot follow step {ran[-1]}"):
+        flow_run.write_flow_run(tmp_path, record)
+    assert not (tmp_path / "docs" / "FLOW_RUN.json").exists()
+
+
+@pytest.mark.parametrize("ran", [[5, 6, 7, 8, 7], [5, 6, 7, 8, 7, 8, 7, 8, 9]])
+def test_the_retry_8_to_7_is_the_one_step_back(tmp_path, ran):
+    record = {"build_id": "c" * 32, "outcome": "running", "steps": _steps(ran)}
+    flow_run.write_flow_run(tmp_path, record)
+    assert [e["step"] for e in flow_run.load_flow_run(tmp_path)["steps"]] == ran

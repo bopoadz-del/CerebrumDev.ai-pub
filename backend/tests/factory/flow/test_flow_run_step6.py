@@ -78,7 +78,7 @@ def test_step6_runs_once(tmp_path, level):
     product, qa, _ = _approved(tmp_path, level)
     first = flow_run.run_step6(product, qa, llm=Scripted([_reply(product)]))
     sealed = (qa / qa_brief.QA_BRIEF_NAME).read_bytes()
-    with pytest.raises(flow_run.FlowRunInvalid, match=r"with steps \[5, 6\]"):
+    with pytest.raises(flow_run.FlowRunInvalid, match="step 6 cannot follow step 6"):
         flow_run.run_step6(product, qa, llm=Scripted([_reply(product)]))
     assert flow_run.load_flow_run(product) == first
     assert (qa / qa_brief.QA_BRIEF_NAME).read_bytes() == sealed
@@ -89,7 +89,7 @@ def test_step6_before_step5_is_refused(tmp_path, level):
     product, qa = tmp_path / "product", tmp_path / "qa"
     write_inputs(product, level)
     started = flow_run.start_run(product)
-    with pytest.raises(flow_run.FlowRunInvalid, match=r"with steps \[\]"):
+    with pytest.raises(flow_run.FlowRunInvalid, match="step 6 cannot follow step 4"):
         flow_run.run_step6(product, qa, llm=Scripted([_reply(product)]))
     assert flow_run.load_flow_run(product) == started
 
@@ -108,3 +108,19 @@ def test_step6_writing_nothing_leaves_the_record_as_it_was(tmp_path, llm, qa_ins
         flow_run.run_step6(product, qa, llm=scripted)
     assert flow_run.load_flow_run(product) == after5
     assert not (qa / qa_brief.QA_BRIEF_NAME).exists()
+
+
+@pytest.mark.parametrize("sealed", [False, True])
+def test_step5_after_an_approved_step5_is_refused_and_reviews_nothing(tmp_path, sealed):
+    """Orders section 23, F-1: step 5 is refused after [5] approved and after
+    [5, 6]; the reviewer is never asked and the approved plan stays."""
+    product, qa, record = _approved(tmp_path)
+    if sealed:
+        record = flow_run.run_step6(product, qa, llm=Scripted([_reply(product)]))
+    review = (product / plan_review.REVIEW_RELPATH).read_bytes()
+    reviewer = Scripted([verdict("pass")])
+    with pytest.raises(flow_run.FlowRunInvalid, match=f"step 5 cannot follow step {record['steps'][-1]['step']}"):
+        flow_run.run_step5(product, reviewer=reviewer,
+                           writer_revise=Reviser(product, [plan_text(extra_files=["app/more.py"])]))
+    assert flow_run.load_flow_run(product) == record
+    assert (product / plan_review.REVIEW_RELPATH).read_bytes() == review
