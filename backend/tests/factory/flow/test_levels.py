@@ -178,6 +178,8 @@ def test_environment_items_carry_ids(level_id, expected):
         ([{"id": "", "text": "Boots."}], "without an id and text"),
         (["Boots."], "without an id and text"),
         ([{"id": "a", "text": "One."}, {"id": "a", "text": "Two."}], "repeats an environment item id"),
+        ([{"id": "a", "text": "One.", "proof": ""}], "has an empty proof"),
+        ([{"id": "a", "text": "One.", "proof": 7}], "has an empty proof"),
     ],
 )
 def test_malformed_environment_items_are_refused(monkeypatch, environment, message):
@@ -186,3 +188,23 @@ def test_malformed_environment_items_are_refused(monkeypatch, environment, messa
     monkeypatch.setattr(ls, "_load", lambda: data)
     with pytest.raises(ls.LevelDataError, match=message):
         ls.environment_items(data["levels"][0]["id"])
+
+
+@pytest.mark.parametrize("level_id", ["prototype", "pilot", "production"])
+def test_the_item_a_receipt_proves_is_named_by_the_data(level_id):
+    """Each level's data names which environment item the boot receipt
+    proves, and environment_items passes it on; the other items carry none."""
+    item = next(x for x in RAW["levels"] if x["id"] == level_id)
+    got = ls.environment_items(level_id)
+    assert [e.get("proof") for e in got] == [e.get("proof") for e in item["environment"]]
+    assert [e["id"] for e in got if e.get("proof") == "boot_receipt"] == [
+        e["id"] for e in item["environment"] if e.get("proof") == "boot_receipt"] != []
+
+
+def test_a_proof_is_passed_on_only_where_the_data_gives_one(monkeypatch):
+    data = copy.deepcopy(RAW)
+    data["levels"][0]["environment"] = [
+        {"id": "a", "text": "One.", "proof": "receipt_a"}, {"id": "b", "text": "Two."}]
+    monkeypatch.setattr(ls, "_load", lambda: data)
+    assert ls.environment_items(data["levels"][0]["id"]) == [
+        {"id": "a", "text": "One.", "proof": "receipt_a"}, {"id": "b", "text": "Two."}]
