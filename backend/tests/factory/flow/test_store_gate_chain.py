@@ -9,7 +9,7 @@ import shutil
 import pytest
 
 import app.factory.flow.levels as levels
-from app.factory.flow import qa_brief, qa_receipts, store_gate
+from app.factory.flow import qa_brief, qa_receipts
 from app.factory.flow.architect_order import ArchitectOrder, OrderBlock, OrderCapability, write_order
 from app.factory.flow.collector import collect
 from app.factory.flow.store import MANIFEST, REGISTRY
