@@ -492,3 +492,27 @@ def test_failed_boot_writes_the_receipt_and_returns_the_error(tmp_path, start, r
         "abc",
     )
     assert boot.output_tail == (tail + "\n" + reason).strip()
+
+
+SICK = (
+    "import sys\n"
+    "from http.server import BaseHTTPRequestHandler, HTTPServer\n"
+    "class H(BaseHTTPRequestHandler):\n"
+    "    def log_message(self, *a): pass\n"
+    "    def do_GET(self):\n"
+    "        self.send_response(int(sys.argv[2])); self.send_header('Content-Length', '0'); self.end_headers()\n"
+    "HTTPServer(('127.0.0.1', int(sys.argv[1])), H).serve_forever()\n"
+)
+
+
+@pytest.mark.parametrize("code, boots", [(200, True), (204, True), (500, False), (404, False)])
+def test_only_a_2xx_health_answer_counts_as_booted(tmp_path, code, boots):
+    product, qa, start = _product(tmp_path)
+    (product / "sick.py").write_text(SICK, encoding="utf-8")
+    start = {**start, "argv": [sys.executable, "sick.py", str(start["port"]), str(code)]}
+    if boots:
+        probe_run.stop_product(_boot(product, qa, start))
+    else:
+        with pytest.raises(probe_run.ProductDidNotStart, match="no 2xx answer"):
+            probe_run.start_product(product, qa, start, "b", boot_timeout_s=1.5, http_timeout_s=0.5)
+    assert qa_receipts.load_boot_receipt(qa).booted is boots
