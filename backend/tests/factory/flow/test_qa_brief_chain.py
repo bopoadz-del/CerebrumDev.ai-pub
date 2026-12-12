@@ -128,18 +128,20 @@ def test_no_llm_writes_nothing(tmp_path):
     assert not (qa / "QA_BRIEF.json").exists()
 
 
-def test_qa_root_inside_product_refused_and_nothing_written(tmp_path):
-    product, _, order, _ = _make(tmp_path, "prototype", 2, 3, "b")
+@pytest.mark.parametrize("level", ["prototype", "pilot"])
+def test_qa_root_inside_product_refused_and_nothing_written(tmp_path, level):
+    product, _, order, _ = _make(tmp_path, level, 2, 3, "b")
     inside = product / "qa"
-    llm = Scripted([json.dumps(_full_reply(order, "prototype"))])
+    llm = Scripted([json.dumps(_full_reply(order, level))])
     with pytest.raises(qa_brief.QaRootInsideProduct):
         qa_brief.write_qa_brief(product, inside, llm, build_id="b", reply_returns=2)
     assert not (inside / "QA_BRIEF.json").exists() and llm.seen == []
 
 
-def test_unapproved_plan_and_other_build_write_nothing(tmp_path):
-    product, qa, order, sha = _make(tmp_path, "prototype", 2, 3, "b")
-    llm = Scripted([json.dumps(_full_reply(order, "prototype"))] * 2)
+@pytest.mark.parametrize("level", ["prototype", "pilot"])
+def test_unapproved_plan_and_other_build_write_nothing(tmp_path, level):
+    product, qa, order, sha = _make(tmp_path, level, 2, 3, "b")
+    llm = Scripted([json.dumps(_full_reply(order, level))] * 2)
     with pytest.raises(qa_brief.BuildIdMismatch):
         qa_brief.write_qa_brief(product, qa, llm, build_id="other", reply_returns=2)
     (product / "docs/WORK_PLAN.md").write_bytes((PLAN + "edited").encode())
@@ -148,18 +150,19 @@ def test_unapproved_plan_and_other_build_write_nothing(tmp_path):
     assert not (qa / "QA_BRIEF.json").exists() and llm.seen == []
 
 
-def test_sealed_root_returns_resolved_outside_path(tmp_path):
-    for sub in ("one", "two"):
-        got = qa_brief.sealed_root(tmp_path / "p", tmp_path / sub)
-        assert got == (tmp_path / sub).resolve()
+@pytest.mark.parametrize("sub", ["one", "two"])
+def test_sealed_root_returns_resolved_outside_path(tmp_path, sub):
+    got = qa_brief.sealed_root(tmp_path / "p", tmp_path / sub)
+    assert got == (tmp_path / sub).resolve()
     with pytest.raises(qa_brief.QaRootInsideProduct):
-        qa_brief.sealed_root(tmp_path / "p", tmp_path / "p")
+        qa_brief.sealed_root(tmp_path / "p", tmp_path / "p" / sub)
 
 
-def test_seed_differs_per_input_and_refuses_empty():
-    a, b = qa_brief.qa_seed("x", "y"), qa_brief.qa_seed("x", "z")
-    assert a == hashlib.sha256(b"xy").hexdigest() and a != b
-    for args in (("", "y"), ("x", "")):
+@pytest.mark.parametrize("bid,sha", [("x", "y"), ("build", "plan")])
+def test_seed_differs_per_input_and_refuses_empty(bid, sha):
+    a, b = qa_brief.qa_seed(bid, sha), qa_brief.qa_seed(bid, sha + "z")
+    assert a == hashlib.sha256((bid + sha).encode()).hexdigest() and a != b
+    for args in (("", sha), (bid, "")):
         with pytest.raises(qa_brief.QaInputMissing):
             qa_brief.qa_seed(*args)
 
@@ -174,10 +177,11 @@ def test_targets_count_and_unknown_level(tmp_path, level, n_caps, n_lines):
         qa_brief.coverage_targets(order, "no-such-level")
 
 
-def test_check_reply_refuses_each_kind_of_fault(tmp_path):
-    _, _, order, _ = _make(tmp_path, "prototype", 2, 3, "b")
-    targets = qa_brief.coverage_targets(order, "prototype")
-    good = _full_reply(order, "prototype")
+@pytest.mark.parametrize("level", ["prototype", "pilot"])
+def test_check_reply_refuses_each_kind_of_fault(tmp_path, level):
+    _, _, order, _ = _make(tmp_path, level, 2, 3, "b")
+    targets = qa_brief.coverage_targets(order, level)
+    good = _full_reply(order, level)
     assert qa_brief.check_qa_reply(json.dumps(good), targets).testing[0].id == "t0"
     def mutate(fn):
         r = json.loads(json.dumps(good)); fn(r); return r
@@ -196,8 +200,9 @@ def test_check_reply_refuses_each_kind_of_fault(tmp_path):
     assert qa_brief.check_qa_reply(cmd, targets).testing[0].probe.kind == "command"
 
 
-def test_fingerprint_ignores_ids_and_sees_content(tmp_path):
-    for level, caps, lines in (("prototype", 2, 3), ("pilot", 3, 4)):
+@pytest.mark.parametrize("level,caps,lines", [("prototype", 2, 3), ("pilot", 3, 4)])
+def test_fingerprint_ignores_ids_and_sees_content(tmp_path, level, caps, lines):
+    if True:
         _, _, order, _ = _make(tmp_path / level, level, caps, lines, "b")
         t = qa_brief.coverage_targets(order, level)
         a = qa_brief.check_qa_reply(_full_reply(order, level), t)
@@ -224,12 +229,29 @@ def test_load_refuses_missing_and_tampered_brief(tmp_path):
         qa_brief.load_qa_brief(qa)
 
 
-def test_blind_leaks_reports_missing_sentence_and_copied_text(tmp_path):
-    product, qa, order, _ = _make(tmp_path, "prototype", 2, 3, "b")
-    qa_brief.write_qa_brief(product, qa, Scripted([json.dumps(_full_reply(order, "prototype"))]), build_id="b", reply_returns=0)
+@pytest.mark.parametrize("level", ["prototype", "pilot"])
+def test_blind_leaks_reports_missing_sentence_and_copied_text(tmp_path, level):
+    product, qa, order, _ = _make(tmp_path, level, 2, 3, "b")
+    qa_brief.write_qa_brief(product, qa, Scripted([json.dumps(_full_reply(order, level))]), build_id="b", reply_returns=0)
     blind = f"# brief\n{qa_brief.BLIND_SENTENCE}\n"
     assert qa_brief.blind_leaks(blind, qa) == []
     assert qa_brief.blind_leaks("# brief\n", qa) == ["the blind sentence is missing"]
     leaked = blind + "check /r0 and crit 0"
     out = qa_brief.blind_leaks(leaked, qa)
     assert any("t0: path" in x for x in out) and any("g0: criterion" in x for x in out)
+
+
+@pytest.mark.parametrize("cover", [
+    {"capability_id": "cap_1"},
+    {"requirement": 0},
+    {"unassigned": 0, "level_item": 0},
+    {"capability_id": "cap_1", "requirement": 0, "level_item": 0},
+    {},
+])
+def test_a_cover_must_be_exactly_one_form(tmp_path, cover):
+    _, _, order, _ = _make(tmp_path, "prototype", 2, 3, "b")
+    targets = qa_brief.coverage_targets(order, "prototype")
+    reply = _full_reply(order, "prototype")
+    reply["testing"][0]["covers"] = [cover]
+    with pytest.raises(qa_brief.QaError):
+        qa_brief.check_qa_reply(reply, targets)
