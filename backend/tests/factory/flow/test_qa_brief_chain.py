@@ -393,3 +393,53 @@ def test_an_environment_id_the_level_lacks_is_not_a_target(tmp_path, level):
         with pytest.raises(qa_brief.QaError) as err:
             qa_brief.check_qa_reply(reply, targets)
         assert "not a target" in str(err.value)
+
+
+# ---- seat calibration points 15, 16, 18 and 19 (seat run of 12 Dec) ----------------
+
+
+@pytest.mark.parametrize("level,n_caps,n_lines,build_id", CASES)
+def test_qa_messages_teach_fields_go_ahead_and_store_gate_and_show_each_capability(tmp_path, level, n_caps, n_lines, build_id):
+    """Points 15, 16 and 19: the teaching lines are there, and each requirement target
+    shows its capability's statement; a line no capability carries shows none."""
+    _, _, order, _ = _make(tmp_path, level, n_caps, n_lines, build_id)
+    caps = [c.model_copy(update={"description": f"statement of {c.id}"}) for c in order.capabilities]
+    order = order.model_copy(update={"capabilities": caps})
+    targets = qa_brief.coverage_targets(order, level)
+    system, user = (m["content"] for m in qa_brief.qa_messages(order, PLAN, level, "s", targets))
+    assert "Probe the routes with the fields the plan gives" in system
+    assert "asks for nothing to build (a go-ahead, or who will try the product)" in system
+    assert "A block-unchanged check (a fetched block against the Store's copy) is the Store gate's, not a Grading item" in system
+    for cap in caps:
+        for index, text in enumerate(cap.requirements):
+            assert f"- [{qa_brief.requirement_key(cap.id, index)}] ({cap.id}: statement of {cap.id}) {text}" in user
+    for index, text in enumerate(order.unassigned_requirements):
+        assert f"- [{qa_brief.unassigned_key(index)}] {text}" in user
+    assert all(t.text == t.text.strip() and "statement of" not in t.text for t in targets)
+
+
+@pytest.mark.parametrize("level,n_caps,n_lines,build_id", CASES)
+def test_check_qa_reply_names_every_fault_in_one_return(tmp_path, level, n_caps, n_lines, build_id):
+    """Point 18. Wrong move (seat): an invented cover AND a dropped requirement. Both
+    faults come back in one numbered return; the next reply, corrected, is taken."""
+    product, qa, order, _ = _make(tmp_path, level, n_caps, n_lines, build_id)
+    targets = qa_brief.coverage_targets(order, level)
+    good = _full_reply(order, level)
+    dropped = json.dumps({"capability_id": "cap_1", "requirement": 0}, sort_keys=True)
+    bad = _full_reply(order, level, drop=(dropped,))
+    bad["grading"][0]["covers"].append({"capability_id": "cap_invented", "requirement": 0})
+    with pytest.raises(qa_brief.QaError) as err:
+        qa_brief.check_qa_reply(bad, targets)
+    assert not isinstance(err.value, qa_brief.CoverageGap)
+    text = str(err.value)
+    assert text.startswith("1) item ") and "requirement:cap_invented:0, which is not a target" in text
+    assert "2) not covered: [requirement:cap_1:0]" in text
+    gap_only = _full_reply(order, level, drop=(dropped,))
+    with pytest.raises(qa_brief.CoverageGap) as gap:
+        qa_brief.check_qa_reply(gap_only, targets)
+    assert str(gap.value).startswith("1) not covered: [requirement:cap_1:0]") and "2)" not in str(gap.value)
+    llm = Scripted([json.dumps(bad), json.dumps(good)])
+    qa_brief.write_qa_brief(product, qa, llm, build_id=build_id, reply_returns=1)
+    returned = llm.seen[1][-1]["content"]
+    assert returned.startswith("Your reply was returned: 1) item ") and "2) not covered" in returned
+    assert qa_brief.numbered(["a", "b", "c"]) == "1) a 2) b 3) c"

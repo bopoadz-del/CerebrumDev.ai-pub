@@ -15,7 +15,7 @@ from app.factory.flow import levels
 from app.factory.flow.architect_order import load_order
 from app.factory.flow.ledger import Ledger, StepEvent
 
-from .plan_review_fixtures import USER_LINES, Reviser, Scripted, plan_text, verdict, write_inputs
+from .plan_review_fixtures import BRIEF, USER_LINES, Reviser, Scripted, plan_text, verdict, write_inputs
 
 
 def run(root: Path, replies, revisions, reply_returns=2):
@@ -414,3 +414,76 @@ def test_blocked_carries_the_llms_restart(decision, reason):
 def test_sha256_of_hashes_the_bytes_on_disk(tmp_path, body):
     (tmp_path / "f").write_bytes(body)
     assert plan_review.sha256_of(tmp_path / "f") == hashlib.sha256(body).hexdigest()
+
+
+# ---- seat calibration points 12, 13 and 9 (seat run of 12 Dec) ----------------------
+
+SEAT_BRIEF = """# BUILD BRIEF: neutral product
+
+## Build from Scratch
+Scratch: new_piece. Capability: cap_a. Reason: the Store holds no such block.
+Scratch: {cap}. Capability: {cap}. Reason: no block fits this capability.
+
+## Block manifest
+Block: blk_one. Usage: whole. Suggestion: use it as it is
+Block: blk_off. Usage: none. Suggestion: not needed at this level
+"""
+
+
+@pytest.mark.parametrize("cap", ["cap_a", "cap_b"])
+def test_plan_facts_blocks_unplanned_counts_only_what_the_writer_calls_a_block(tmp_path, cap):
+    """Point 12. Right move: the plan decides blk_one and new_piece only; a line named
+    by a capability and a block suggested as none are owed no block decision.
+    Wrong move: the plan drops a real block, which is still counted."""
+    write_inputs(tmp_path)
+    order = load_order(tmp_path)
+    manifest = plan_review.read_brief_manifest(SEAT_BRIEF.format(cap=cap))
+    assert set(manifest.scratch) == {"new_piece", cap} and manifest.blocks["blk_off"] == "none"
+    right = plan_review.plan_facts(plan_review.read_work_plan(plan_text()), manifest, order)
+    assert right.blocks_unplanned == [] and right.blocks_unknown == []
+    no_scratch = plan_text().replace("- Scratch: new_piece. Capability: cap_a. Plan: build it\n", "")
+    wrong = plan_review.plan_facts(plan_review.read_work_plan(no_scratch), manifest, order)
+    assert wrong.blocks_unplanned == ["new_piece"]
+    no_block = plan_text().replace("- Block: blk_one. Usage: whole. Plan: wrap it. Adapter: `app/adapter.py`\n", "")
+    assert plan_review.plan_facts(plan_review.read_work_plan(no_block), manifest, order).blocks_unplanned == ["blk_one"]
+
+
+@pytest.mark.parametrize(
+    "feedback,says",
+    [("add the missing route for cap_b", "cap_b has no route"), ("drop the stray file", "a file maps to nothing")],
+)
+def test_review_messages_round_two_carries_the_round_one_feedback_and_findings(tmp_path, feedback, says):
+    """Point 13. The round-2 reviewer sees what it asked in round 1; round 1 sees no earlier round."""
+    write_inputs(tmp_path)
+    first = verdict(
+        "feedback",
+        feedback_to_writer=feedback,
+        findings=[{"check": "user_ask", "section": "Route map", "says": says}],
+    )
+    reviewer = Scripted([first, verdict("pass")])
+    plan_review.review_plan(tmp_path, build_id="b1", reviewer=reviewer, writer_revise=Reviser(tmp_path, [plan_text()]), reply_returns=0)
+    round1, round2 = reviewer.prompts[0][1]["content"], reviewer.prompts[1][1]["content"]
+    assert f"Round 1 feedback sent to the Writer: {feedback}" in round2
+    assert f"- [user_ask] Route map: {says}" in round2
+    assert feedback not in round1 and says not in round1 and "Round 0" not in round1
+    no_findings = plan_review.review_messages(
+        load_order(tmp_path), 2, plan_text(), BRIEF, None, "coder_trace: absent",
+        earlier=plan_review.ReviewVerdict(decision="feedback", feedback_to_writer=feedback),
+    )[1]["content"]
+    assert "Your round 1 findings:\n- (none)" in no_findings
+
+
+@pytest.mark.parametrize("level", ["prototype", "pilot"])
+def test_review_messages_teach_the_writers_rule_and_show_environment_readiness(tmp_path, level):
+    """Point 9. Check 4 is taught, the level's Environment readiness list is in the input,
+    and a finding under check 4 is a valid verdict; an unknown check is still refused."""
+    write_inputs(tmp_path, level)
+    messages = plan_review.review_messages(load_order(tmp_path), 1, plan_text(), BRIEF, None, "coder_trace: absent")
+    system, user = messages[0]["content"], messages[1]["content"]
+    assert "4. the Writer's own rule: no placeholder, stub or \"later\"" in system and "four checks" in system
+    items = levels.environment_for(level)
+    assert items and all(f"- {item}" in user for item in items)
+    ok = verdict("feedback", findings=[{"check": "writer_rules", "section": "File manifest", "says": "a stub"}])
+    assert plan_review.validate_verdict(ok, 1, _clean_facts()).findings[0].check == "writer_rules"
+    with pytest.raises(plan_review.VerdictError):
+        plan_review.validate_verdict(ok.replace("writer_rules", "style"), 1, _clean_facts())
