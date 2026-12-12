@@ -1,4 +1,4 @@
-"""Chain tests for step 8's Tester half: a real product is booted from its
+﻿"""Chain tests for step 8's Tester half: a real product is booted from its
 declared start command, typed probes are made against it, and the receipts
 are read back from disk. No model, no mock of the product."""
 
@@ -105,10 +105,10 @@ def test_booted_product_probed_and_receipt_read_back(tmp_path, probes, met):
     [
         ({"argv": [sys.executable, "-c", "print('boom'); raise SystemExit(4)"]}, "exited with code 4"),
         ({"argv": [sys.executable, "-c", "import time; time.sleep(60)"]}, "no 2xx answer"),
-        ({"argv": []}, "start.argv"),
+        ({"argv": []}, "not a non-empty list"),
         ({"port": "80"}, "start.port"),
         ({"health": "health"}, "start.health"),
-        ({"argv": ["definitely-not-a-program-xyz"]}, "could not be launched"),
+        ({"argv": ["definitely-not-a-program-xyz"]}, "start.argv could not be launched"),
     ],
 )
 def test_product_that_does_not_boot_leaves_a_failed_boot_receipt(tmp_path, start_edit, reason):
@@ -183,19 +183,20 @@ def test_check_expectations_names_each_unmet_expectation(probe, obs, expected):
     assert probe_run.check_expectations(probe, obs) == expected
 
 
-def test_start_receipt_and_tester_receipt_pair_round_trip(tmp_path):
+@pytest.mark.parametrize("level, item", [("prototype", "g1"), ("production", "g2")])
+def test_start_receipt_and_tester_receipt_pair_round_trip(tmp_path, level, item):
     results = [qa_receipts.ProbeResult(item_id="t1", ran=True, observation="status 201")]
     qa = tmp_path / "qa"
     qa_receipts.write_tester_receipt(qa, qa_receipts.TesterReceipt(build_id="b", fingerprint="f", status="PASS", results=results))
     qa_receipts.write_grader_receipt(
         qa,
         qa_receipts.GraderReceipt(
-            build_id="b", fingerprint="f", level="prototype", status="PASS",
-            verdicts=[qa_receipts.ItemVerdict(item_id="g1", verdict="met", evidence="seen at routes.py:3")],
+            build_id="b", fingerprint="f", level=level, status="PASS",
+            verdicts=[qa_receipts.ItemVerdict(item_id=item, verdict="met", evidence="seen at routes.py:3")],
         ),
     )
     tester, grader = qa_receipts.load_receipts(qa)
-    assert (tester.status, grader.status, grader.level) == ("PASS", "PASS", "prototype")
+    assert (tester.status, grader.status, grader.level, grader.verdicts[0].item_id) == ("PASS", "PASS", level, item)
     on_disk = json.loads((qa / qa_receipts.TESTER_FILE).read_text(encoding="utf-8"))
     assert on_disk["schema"] == "qa_receipt.v1" and "code_version" not in on_disk
 
@@ -210,7 +211,7 @@ def _tester(status, results, reason=""):
         lambda: _tester("PASS", []),
         lambda: _tester("PASS", [qa_receipts.ProbeResult(item_id="t", ran=True, observation="", unmet=["x"])]),
         lambda: _tester("FAIL", [qa_receipts.ProbeResult(item_id="t", ran=True, observation="")], "reason"),
-        lambda: _tester("FAIL", [qa_receipts.ProbeResult(item_id="t", ran=True, observation="", unmet=["x"])]) and _tester("FAIL", []),
+        lambda: _tester("FAIL", []),
         lambda: qa_receipts.ProbeResult(item_id="t", ran=False, observation=""),
         lambda: qa_receipts.ItemVerdict(item_id="g", verdict="met"),
         lambda: qa_receipts.GraderReceipt(
@@ -258,3 +259,90 @@ def test_load_receipts_refuses_missing_malformed_and_unpaired(tmp_path):
     (qa / qa_receipts.TESTER_FILE).write_text(json.dumps(raw), encoding="utf-8")
     with pytest.raises(qa_receipts.ReceiptMalformed):
         qa_receipts.load_receipts(qa)
+
+
+@pytest.mark.parametrize("text, chars, want", [("abcdef", 3, "def"), ("ab", 10, "ab")])
+def test_tail_keeps_the_last_characters(tmp_path, text, chars, want):
+    path = tmp_path / "log.txt"
+    path.write_text(text, encoding="utf-8")
+    assert probe_run._tail(path, chars) == want
+
+
+def test_get_status_reads_live_and_dead_products(tmp_path):
+    product, qa, start = _product(tmp_path)
+    running = _boot(product, qa, start)
+    try:
+        live = (probe_run._get_status(running.base_url + "/health", 5), probe_run._get_status(running.base_url + "/nope", 5))
+    finally:
+        probe_run.stop_product(running)
+    assert live == (200, 404)
+    assert probe_run._get_status(running.base_url + "/health", 1) is None
+
+
+@pytest.mark.parametrize(
+    "document, path, want",
+    [({"a": [{"b": 7}]}, "a.0.b", 7), ({"a": {"x": "y"}}, "a.x", "y")],
+)
+def test_json_path_walks_maps_and_lists(document, path, want):
+    assert probe_run._json_path(document, path) == want
+    with pytest.raises((KeyError, IndexError, ValueError, TypeError)):
+        probe_run._json_path(document, path + ".zz")
+
+
+@pytest.mark.parametrize(
+    "wanted, body, expected",
+    [
+        ({"a": 1}, '{"a": 1}', []),
+        ({"a": 2}, '{"a": 1}', ["a was 1, expected 2"]),
+        ("a", "{}", ["json_path_equals is not a map of path to value"]),
+        ({"a": 1}, "x", ["the body is not JSON"]),
+    ],
+)
+def test_json_unmet_lists_each_unmet_path(wanted, body, expected):
+    assert probe_run._json_unmet(wanted, body) == expected
+
+
+@pytest.mark.parametrize(
+    "probe, status, text",
+    [
+        ({"kind": "http", "method": "POST", "path": "/items", "body": {"n": 1}}, 201, "count"),
+        ({"kind": "http", "method": "get", "path": "/missing"}, 404, "error"),
+    ],
+)
+def test_http_makes_the_request_as_written(tmp_path, probe, status, text):
+    product, qa, start = _product(tmp_path)
+    running = _boot(product, qa, start)
+    try:
+        obs = probe_run._http(probe, running)
+    finally:
+        probe_run.stop_product(running)
+    assert (obs.ran, obs.status) == (True, status) and text in obs.body
+
+
+@pytest.mark.parametrize(
+    "code, exit_code",
+    [("print('x')", 0), ("raise SystemExit(5)", 5)],
+)
+def test_command_reports_exit_code_and_output(tmp_path, code, exit_code):
+    product, qa, start = _product(tmp_path)
+    running = _boot(product, qa, start)
+    try:
+        obs = probe_run._command({"argv": [sys.executable, "-c", code], "timeout_s": 10}, running)
+    finally:
+        probe_run.stop_product(running)
+    assert (obs.ran, obs.exit_code) == (True, exit_code)
+
+
+@pytest.mark.parametrize(
+    "start, reason, tail, argv",
+    [
+        ({"argv": ["a", "b"], "health": "/h"}, "r1", "t1", ["a", "b"]),
+        ({"argv": "nope"}, "r2", "", []),
+    ],
+)
+def test_failed_boot_writes_the_receipt_and_returns_the_error(tmp_path, start, reason, tail, argv):
+    err = probe_run.failed_boot(tmp_path / "qa", "bid", start, "abc", reason, tail)
+    assert isinstance(err, probe_run.ProductDidNotStart) and str(err) == reason
+    boot = qa_receipts.load_boot_receipt(tmp_path / "qa")
+    assert (boot.booted, boot.build_id, boot.start_argv, boot.dockerfile_sha256) == (False, "bid", argv, "abc")
+    assert boot.output_tail == (tail + "\n" + reason).strip()

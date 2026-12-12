@@ -82,6 +82,30 @@ def _get_status(url: str, timeout_s: float) -> Optional[int]:
         return None
 
 
+def failed_boot(
+    qa_root: Path,
+    build_id: str,
+    start: Mapping[str, Any],
+    docker_hash: Optional[str],
+    reason: str,
+    tail: str = "",
+) -> ProductDidNotStart:
+    """Write the ``booted: false`` receipt and return the error to raise."""
+    argv = start.get("argv")
+    write_boot_receipt(
+        qa_root,
+        BootReceipt(
+            build_id=build_id,
+            booted=False,
+            start_argv=[str(a) for a in argv] if isinstance(argv, list) else [],
+            dockerfile_sha256=docker_hash,
+            health=str(start.get("health") or ""),
+            output_tail=(tail + "\n" + reason).strip(),
+        ),
+    )
+    return ProductDidNotStart(reason)
+
+
 def start_product(
     product_root: Path,
     qa_root: Path,
@@ -102,22 +126,9 @@ def start_product(
     argv = start.get("argv")
     port = start.get("port")
     health = start.get("health")
-    shown_argv = [str(a) for a in argv] if isinstance(argv, list) else []
-    fingerprint = dockerfile_sha256(root)
 
     def refuse(reason: str, tail: str = "") -> ProductDidNotStart:
-        write_boot_receipt(
-            qa_root,
-            BootReceipt(
-                build_id=build_id,
-                booted=False,
-                start_argv=shown_argv,
-                dockerfile_sha256=fingerprint,
-                health=str(health or ""),
-                output_tail=(tail + "\n" + reason).strip(),
-            ),
-        )
-        return ProductDidNotStart(reason)
+        return failed_boot(qa_root, build_id, start, dockerfile_sha256(root), reason, tail)
 
     if not (isinstance(argv, list) and argv and all(isinstance(a, str) and a for a in argv)):
         raise refuse("start.argv is not a non-empty list of strings")
@@ -154,7 +165,7 @@ def start_product(
         build_id=build_id,
         booted=True,
         start_argv=list(argv),
-        dockerfile_sha256=fingerprint,
+        dockerfile_sha256=dockerfile_sha256(root),
         health=health,
         output_tail=_tail(log_path, tail_chars),
     )
