@@ -4,14 +4,15 @@ at the product root; nothing here asks a model.
 
 - ``open_ledger``: the fail ledger of the product, its manifest read from
   ``docs/WORK_PLAN.json`` (never from the caller), loaded when saved before.
-- ``writer_prompt``: the Writer's next prompt. The brief is read from
+- ``writer_prompt``: the Writer's next prompt, only for an approved plan
+  (``require_approved``, the one gate of every coding prompt). The brief is read from
   ``docs/BUILD_BRIEF.md``; one two-fails alert (the compiler's own text) per
   agent that holds a closed work item; ``facts`` are passed through.
 - ``close_build``: the Writer says the round is done. The self-test is run
   HERE (the caller cannot hand in a result), the receipt is made from the
   files and written. The plan must be approved (``require_approved``) or
   nothing is run and nothing is written. ``environment`` is the Writer's
-  declaration for the level's environment items other than the boot item. ``NOT_BUILT`` is the refusal: it names what is missing.
+  declaration for the level's environment items other than the one the boot receipt proves. ``NOT_BUILT`` is the refusal: it names what is missing.
 """
 
 from __future__ import annotations
@@ -36,6 +37,7 @@ def open_ledger(root: Path | str) -> FailLedger:
 
 def writer_prompt(root: Path | str, *, facts: list[str]) -> str:
     root = Path(root)
+    require_approved(root)
     brief = (root / BRIEF_RELPATH).read_text(encoding="utf-8")
     agents: list[str] = []
     for item in open_ledger(root).takeovers():
@@ -73,8 +75,7 @@ def close_build(
 
 
 def run_build(root: Path | str, *, facts: list[str]) -> str:
-    """The entry of step 7: the Writer's first prompt. The plan must be
-    approved (``plan_review.require_approved``, the one gate) or nothing is
-    returned and ``PlanNotApproved`` is raised."""
-    require_approved(root)
+    """The entry of step 7: the Writer's first prompt. ``writer_prompt`` holds
+    the one gate (``plan_review.require_approved``): without an approved plan
+    nothing is returned and ``PlanNotApproved`` is raised."""
     return writer_prompt(root, facts=facts)
