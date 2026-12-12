@@ -31,7 +31,7 @@ from app.core.llm_config import (
     _is_cursor_chat_host,
     _is_openrouter_base,
 )
-from app.factory.architect_order import ArchitectOrder, Usage, write_order
+from app.factory.flow.architect_order import ArchitectOrder, Usage, write_order
 from app.factory.blueprint import (
     FactoryScenario,
     ProductBlueprint,
@@ -702,7 +702,7 @@ def _architect_json_call(messages: List[Dict[str, str]]) -> Dict[str, Any]:
     """The Architect's provider call. A reply that is not a JSON object (no
     object, unbalanced, undecodable, empty) is a typed provider failure
     (ruling 6.9 Q5); the provider ladder's own refusals stay as they are."""
-    from app.factory.architect_draft import ArchitectProviderFailure
+    from app.factory.flow.architect_draft import ArchitectProviderFailure
 
     try:
         return _llm_json_call(messages)
@@ -721,7 +721,7 @@ def draft_architect_order(
     at the chosen level, and store it at ``<root>/docs/ARCHITECT_ORDER.json``
     when *root* is given. No LLM configured: ``ArchitectUnavailable``, nothing
     is drafted (there is no fallback draft)."""
-    from app.factory.architect_draft import draft_order
+    from app.factory.flow.architect_draft import draft_order
 
     if use_llm is None:
         use_llm = llm_drafting_enabled()

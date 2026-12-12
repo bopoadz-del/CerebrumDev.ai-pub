@@ -1,4 +1,4 @@
-"""Loader for the build-level data (``standards/build_levels.json``).
+"""Loader for the build-level data (``flow/standards/build_levels.json``).
 
 The file is the one copy of the golden rules, the level question and the three
 levels (goal, capability limit, tier, environment readiness, specs, the not-at-this-level list and
@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 SCHEMA = "build_levels.v1"
-LEVELS_PATH = Path(__file__).resolve().parent.parent / "standards" / "build_levels.json"
+LEVELS_PATH = Path(__file__).resolve().parent / "standards" / "build_levels.json"
 
 
 class LevelDataError(ValueError):

@@ -1,4 +1,4 @@
-"""build_levels.json and app.factory.build.level_specs: shape, stacking, no repeated figures."""
+"""flow/standards/build_levels.json and app.factory.flow.levels: shape, stacking, no repeated figures."""
 import copy
 import json
 import re
@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-import app.factory.build.level_specs as ls
+import app.factory.flow.levels as ls
 
 RAW = json.loads(ls.LEVELS_PATH.read_text(encoding="utf-8"))
 

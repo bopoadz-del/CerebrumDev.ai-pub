@@ -6,9 +6,9 @@ import json
 
 import pytest
 
-import app.factory.architect_draft as architect_draft
-import app.factory.build.level_specs as level_specs
-from app.factory.architect_order import DraftOverLimit, InvalidRequirementRef
+import app.factory.flow.architect_draft as architect_draft
+import app.factory.flow.levels as levels
+from app.factory.flow.architect_order import DraftOverLimit, InvalidRequirementRef
 from app.factory.requirement_provenance import MAX_RETRIES
 
 
@@ -54,11 +54,11 @@ class _Llm:
 @pytest.mark.parametrize("level_id", ["prototype", "production"])
 def test_prompt_carries_the_levels_specs_limit_and_outside_list(level_id):
     system = architect_draft.draft_messages(_brief(BRIEFS[0]), level_id, ["- blk_a: for: x"])[0]["content"]
-    assert level_specs.specs_text(level_id) in system
-    for item in level_specs.not_at_this_level(level_id):
+    assert levels.specs_text(level_id) in system
+    for item in levels.not_at_this_level(level_id):
         assert f"- {item}" in system
-    assert f"At most {level_specs.max_capabilities(level_id)} capabilities" in system
-    for rule in level_specs.golden_rules():
+    assert f"At most {levels.max_capabilities(level_id)} capabilities" in system
+    for rule in levels.golden_rules():
         assert rule in system
     assert "- blk_a: for: x" in system
 
@@ -102,7 +102,7 @@ def test_a_brief_without_user_turns_is_refused_and_nothing_is_asked(turns):
 
 @pytest.mark.parametrize("level_id", ["prototype", "pilot"])
 def test_over_limit_goes_back_to_the_llm_and_is_never_cut(level_id):
-    limit = level_specs.max_capabilities(level_id)
+    limit = levels.max_capabilities(level_id)
     llm = _Llm([_draft(level_id, limit + 1), _draft(level_id, limit)])
     order = architect_draft.draft_order(_brief(BRIEFS[0]), level_id, [], llm)
     assert len(order.capabilities) == limit
@@ -112,7 +112,7 @@ def test_over_limit_goes_back_to_the_llm_and_is_never_cut(level_id):
 
 @pytest.mark.parametrize("level_id", ["prototype", "pilot"])
 def test_still_over_after_the_allowance_is_refused_typed(level_id):
-    limit = level_specs.max_capabilities(level_id)
+    limit = levels.max_capabilities(level_id)
     llm = _Llm([_draft(level_id, limit + 3)] * (MAX_RETRIES + 1))
     with pytest.raises(architect_draft.DraftRefused) as info:
         architect_draft.draft_order(_brief(BRIEFS[1]), level_id, [], llm)
@@ -207,7 +207,7 @@ def test_only_user_origin_is_returned_for_citing_no_line(origin, expected_calls)
 
 @pytest.mark.parametrize("level_id", ["prototype", "pilot"])
 def test_the_unbacked_return_spends_the_retry_allowance(level_id):
-    limit = level_specs.max_capabilities(level_id)
+    limit = levels.max_capabilities(level_id)
     over = _draft(level_id, limit + 1)
     replies = [_draft(level_id, 1, refs=())] + [over] * MAX_RETRIES + [_draft(level_id, 1)]
     llm = _Llm(replies)

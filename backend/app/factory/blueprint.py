@@ -10,7 +10,7 @@ from typing import Annotated, Any, Dict, FrozenSet, List, Optional, Type
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from app.factory.architect_order import Origin
+from app.factory.flow.architect_order import Origin
 
 
 class BlueprintError(ValueError):
