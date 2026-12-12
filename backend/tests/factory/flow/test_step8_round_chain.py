@@ -61,7 +61,11 @@ def _world(tmp_path: Path, round_=1, argv_tail=None):
 
 
 def _probe(item_id, path, behaviour=None):
-    item = {"id": item_id, "kind": "http", "method": "GET", "path": path, "expect": {"status": 200}}
+    item = {
+        "id": item_id,
+        "probe": {"kind": "http", "method": "GET", "path": path},
+        "expect": {"status": 200},
+    }
     if behaviour:
         item["behaviour"] = behaviour
     return item

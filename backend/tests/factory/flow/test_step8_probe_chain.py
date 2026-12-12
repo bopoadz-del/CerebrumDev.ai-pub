@@ -16,6 +16,16 @@ import app.factory.flow.probe_run as probe_run
 import app.factory.flow.qa_receipts as qa_receipts
 from app.factory.flow.probe_run import Observation
 
+def as_item(flat, item_id="p1"):
+    """A flat probe literal as the QA brief's testing item: probe and expect apart."""
+    flat = dict(flat)
+    expect = flat.pop("expect", None)
+    item = {"id": item_id, "probe": flat}
+    if expect is not None:
+        item["expect"] = expect
+    return item
+
+
 SERVER = textwrap.dedent(
     """
     import json, sys
@@ -75,7 +85,7 @@ def _boot(product, qa, start, build_id="b1"):
                     "method": "POST",
                     "path": "/items",
                     "body": {"name": "a"},
-                    "expect": {"status": 201, "json_path_equals": {"count": 1}},
+                    "expect": {"status": 201, "json_path_equals": {"path": ["count"], "value": 1}},
                 },
                 {
                     "kind": "http",
@@ -83,7 +93,7 @@ def _boot(product, qa, start, build_id="b1"):
                     "path": "/items",
                     "expect": {
                         "status": 200,
-                        "json_path_equals": {"items.0.name": "a"},
+                        "json_path_equals": {"path": ["items", 0, "name"], "value": "a"},
                         "body_contains": "items",
                     },
                 },
@@ -97,20 +107,20 @@ def _boot(product, qa, start, build_id="b1"):
                     "kind": "http",
                     "method": "GET",
                     "path": "/missing",
-                    "expect": {"status": 404, "json_path_equals": {"error": "no"}},
+                    "expect": {"status": 404, "json_path_equals": {"path": ["error"], "value": "no"}},
                 },
                 {
                     "kind": "http",
                     "method": "POST",
                     "path": "/items",
                     "body": {"name": "b"},
-                    "expect": {"json_path_equals": {"count": 5}},
+                    "expect": {"json_path_equals": {"path": ["count"], "value": 5}},
                 },
                 {
                     "kind": "command",
                     "argv": [sys.executable, "-c", "print('hi')"],
                     "timeout_s": 10,
-                    "expect": {"exit_code": 0, "body_contains": "hi"},
+                    "expect": {"exit_code": 0},
                 },
                 {
                     "kind": "command",
@@ -127,7 +137,10 @@ def test_booted_product_probed_and_receipt_read_back(tmp_path, probes, met):
     product, qa, start = _product(tmp_path)
     running = _boot(product, qa, start)
     try:
-        unmet = [probe_run.check_expectations(p, probe_run.run_probe(p, running)) for p in probes]
+        items = [as_item(p) for p in probes]
+        unmet = [
+            probe_run.check_expectations(i, probe_run.run_probe(i, running)) for i in items
+        ]
     finally:
         probe_run.stop_product(running)
     assert [not u for u in unmet] == met
@@ -211,12 +224,12 @@ def test_a_probe_that_cannot_run_is_never_met(tmp_path, probe, obs_kind):
     product, qa, start = _product(tmp_path)
     running = _boot(product, qa, start)
     try:
-        obs = probe_run.run_probe(probe, running)
+        obs = probe_run.run_probe(as_item(probe), running)
     finally:
         probe_run.stop_product(running)
     assert obs.ran is False
     assert obs_kind in obs.error
-    unmet = probe_run.check_expectations(probe, obs)
+    unmet = probe_run.check_expectations(as_item(probe), obs)
     assert unmet and "did not run" in unmet[0]
 
 
@@ -225,7 +238,8 @@ def test_http_probe_with_dead_product_does_not_run(tmp_path):
     running = _boot(product, qa, start)
     probe_run.stop_product(running)
     obs = probe_run.run_probe(
-        {"kind": "http", "method": "GET", "path": "/health", "expect": {"status": 200}}, running
+        as_item({"kind": "http", "method": "GET", "path": "/health", "expect": {"status": 200}}),
+        running,
     )
     assert obs.ran is False and "could not be made" in obs.error
 
@@ -261,24 +275,24 @@ def test_http_probe_with_dead_product_does_not_run(tmp_path):
             ["the output does not contain 'x'"],
         ),
         (
-            {"kind": "http", "expect": {"json_path_equals": {"a": 1}}},
+            {"kind": "http", "expect": {"json_path_equals": {"path": ["a"], "value": 1}}},
             Observation(True, status=200, body="nope"),
             ["the body is not JSON"],
         ),
         (
-            {"kind": "http", "expect": {"json_path_equals": {"a.9": 1}}},
+            {"kind": "http", "expect": {"json_path_equals": {"path": ["a", 9], "value": 1}}},
             Observation(True, status=200, body='{"a": [1]}'),
-            ["a.9 is not in the body"],
+            ["['a', 9] is not in the body"],
         ),
         (
-            {"kind": "http", "expect": {"json_path_equals": {"a.0": 2}}},
+            {"kind": "http", "expect": {"json_path_equals": {"path": ["a", 0], "value": 2}}},
             Observation(True, status=200, body='{"a": [1]}'),
-            ["a.0 was 1, expected 2"],
+            ["['a', 0] was 1, expected 2"],
         ),
         (
             {"kind": "http", "expect": {"json_path_equals": ["a"]}},
             Observation(True, status=200, body="{}"),
-            ["json_path_equals is not a map of path to value"],
+            ["json_path_equals is not {path: [keys or indexes], value}"],
         ),
         (
             {"kind": "command", "expect": {"exit_code": 0}},
@@ -288,7 +302,7 @@ def test_http_probe_with_dead_product_does_not_run(tmp_path):
     ],
 )
 def test_check_expectations_names_each_unmet_expectation(probe, obs, expected):
-    assert probe_run.check_expectations(probe, obs) == expected
+    assert probe_run.check_expectations(as_item(probe), obs) == expected
 
 
 @pytest.mark.parametrize("level, item", [("prototype", "g1"), ("production", "g2")])
@@ -423,24 +437,25 @@ def test_get_status_reads_live_and_dead_products(tmp_path, path, want):
 
 @pytest.mark.parametrize(
     "document, path, want",
-    [({"a": [{"b": 7}]}, "a.0.b", 7), ({"a": {"x": "y"}}, "a.x", "y")],
+    [({"a": [{"b": 7}]}, ["a", 0, "b"], 7), ({"a": {"x": "y"}}, ["a", "x"], "y")],
 )
 def test_json_path_walks_maps_and_lists(document, path, want):
     assert probe_run._json_path(document, path) == want
-    with pytest.raises((KeyError, IndexError, ValueError, TypeError)):
-        probe_run._json_path(document, path + ".zz")
+    with pytest.raises((KeyError, IndexError, TypeError)):
+        probe_run._json_path(document, path + ["zz"])
 
 
 @pytest.mark.parametrize(
     "wanted, body, expected",
     [
-        ({"a": 1}, '{"a": 1}', []),
-        ({"a": 2}, '{"a": 1}', ["a was 1, expected 2"]),
-        ("a", "{}", ["json_path_equals is not a map of path to value"]),
-        ({"a": 1}, "x", ["the body is not JSON"]),
+        ({"path": ["a"], "value": 1}, '{"a": 1}', []),
+        ({"path": ["a"], "value": 2}, '{"a": 1}', ["['a'] was 1, expected 2"]),
+        ({"path": ["a", 3], "value": 2}, '{"a": [1]}', ["['a', 3] is not in the body"]),
+        ("a", "{}", ["json_path_equals is not {path: [keys or indexes], value}"]),
+        ({"path": ["a"], "value": 1}, "x", ["the body is not JSON"]),
     ],
 )
-def test_json_unmet_lists_each_unmet_path(wanted, body, expected):
+def test_json_unmet_names_the_unmet_path(wanted, body, expected):
     assert probe_run._json_unmet(wanted, body) == expected
 
 

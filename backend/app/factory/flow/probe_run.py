@@ -8,12 +8,13 @@ written, and reports facts. A probe that cannot run is never a pass.
 Probe forms (from the QA brief; an unknown kind or expectation is an unmet
 expectation, never skipped):
 
-* ``{"kind": "http", "method", "path", "body"?, "expect": {...}}``
-* ``{"kind": "command", "argv", "timeout_s", "expect": {...}}``
+An item is the QA brief's testing item: ``{"id", "probe": {...}, "expect": {...}}``.
 
-Expectations: ``status``, ``body_contains``, ``json_path_equals`` (a map of
-dotted path to value) for ``http``; ``exit_code``, ``body_contains`` (stdout
-and stderr) for ``command``.
+* ``probe``: ``{"kind": "http", "method", "path", "body"?}`` or
+  ``{"kind": "command", "argv", "timeout_s"}``
+* ``expect`` (a key whose value is ``None`` is not stated and is skipped):
+  ``status``, ``body_contains``, ``json_path_equals`` (``{"path": [key or
+  index, ...], "value": ...}``) for ``http``; ``exit_code`` for ``command``.
 """
 
 from __future__ import annotations
@@ -34,7 +35,7 @@ from app.factory.flow.qa_receipts import BootReceipt, write_boot_receipt
 #: Which expectations make sense for which probe kind: the form itself.
 EXPECTATIONS = {
     "http": ("status", "body_contains", "json_path_equals"),
-    "command": ("exit_code", "body_contains"),
+    "command": ("exit_code",),
 }
 
 
@@ -207,6 +208,11 @@ def stop_product(running: RunningProduct) -> None:
     running.log_path.unlink(missing_ok=True)
 
 
+def _probe_of(item: Mapping[str, Any]) -> Mapping[str, Any]:
+    probe = item.get("probe")
+    return probe if isinstance(probe, Mapping) else {}
+
+
 def _http(probe: Mapping[str, Any], running: RunningProduct) -> Observation:
     body = probe.get("body")
     data: Optional[bytes] = None
@@ -255,8 +261,9 @@ def _command(probe: Mapping[str, Any], running: RunningProduct) -> Observation:
     return Observation(True, body=text, exit_code=done.returncode)
 
 
-def run_probe(probe: Mapping[str, Any], running: RunningProduct) -> Observation:
-    """Make one probe against the running product, exactly as written."""
+def run_probe(item: Mapping[str, Any], running: RunningProduct) -> Observation:
+    """Make the probe of one testing item against the running product, exactly as written."""
+    probe = _probe_of(item)
     kind = probe.get("kind")
     if kind == "http":
         return _http(probe, running)
@@ -265,32 +272,33 @@ def run_probe(probe: Mapping[str, Any], running: RunningProduct) -> Observation:
     return Observation(False, error=f"unknown probe kind {kind!r}")
 
 
-def _json_path(document: Any, path: str) -> Any:
+def _json_path(document: Any, path: List[Any]) -> Any:
     node = document
-    for part in path.split("."):
-        if isinstance(node, list):
-            node = node[int(part)]
-        else:
-            node = node[part]
+    for part in path:
+        node = node[part]
     return node
 
 
-def check_expectations(probe: Mapping[str, Any], observation: Observation) -> List[str]:
-    """The expectations of ``probe`` that ``observation`` does not meet.
+def check_expectations(item: Mapping[str, Any], observation: Observation) -> List[str]:
+    """The expectations of ``item`` that ``observation`` does not meet.
 
     Empty means every expectation was met. A probe that did not run, or that
     states no expectation, is never met.
     """
     if not observation.ran:
         return [f"the probe did not run: {observation.error}"]
-    expect = probe.get("expect")
-    if not isinstance(expect, Mapping) or not expect:
+    kind = _probe_of(item).get("kind")
+    expect = item.get("expect")
+    stated = (
+        {k: v for k, v in expect.items() if v is not None} if isinstance(expect, Mapping) else {}
+    )
+    if not stated:
         return ["the probe states no expectation"]
-    allowed = EXPECTATIONS.get(str(probe.get("kind")), ())
+    allowed = EXPECTATIONS.get(str(kind), ())
     unmet: List[str] = []
-    for key, want in expect.items():
+    for key, want in stated.items():
         if key not in allowed:
-            unmet.append(f"expectation {key!r} does not apply to a {probe.get('kind')!r} probe")
+            unmet.append(f"expectation {key!r} does not apply to a {kind!r} probe")
         elif key == "status" and observation.status != want:
             unmet.append(f"status was {observation.status}, expected {want}")
         elif key == "exit_code" and observation.exit_code != want:
@@ -303,19 +311,22 @@ def check_expectations(probe: Mapping[str, Any], observation: Observation) -> Li
 
 
 def _json_unmet(wanted: Any, body: str) -> List[str]:
-    if not isinstance(wanted, Mapping):
-        return ["json_path_equals is not a map of path to value"]
+    if not (
+        isinstance(wanted, Mapping)
+        and isinstance(wanted.get("path"), list)
+        and wanted["path"]
+        and "value" in wanted
+    ):
+        return ["json_path_equals is not {path: [keys or indexes], value}"]
     try:
         document = json.loads(body)
     except json.JSONDecodeError:
         return ["the body is not JSON"]
-    unmet: List[str] = []
-    for path, value in wanted.items():
-        try:
-            found = _json_path(document, str(path))
-        except (KeyError, IndexError, ValueError, TypeError):
-            unmet.append(f"{path} is not in the body")
-            continue
-        if found != value:
-            unmet.append(f"{path} was {found!r}, expected {value!r}")
-    return unmet
+    path = wanted["path"]
+    try:
+        found = _json_path(document, path)
+    except (KeyError, IndexError, TypeError):
+        return [f"{path} is not in the body"]
+    if found != wanted["value"]:
+        return [f"{path} was {found!r}, expected {wanted['value']!r}"]
+    return []

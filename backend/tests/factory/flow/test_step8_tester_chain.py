@@ -86,9 +86,7 @@ def _run(build, product, qa, items, round_=1):
 def _http(item_id, path, status):
     return {
         "id": item_id,
-        "kind": "http",
-        "method": "GET",
-        "path": path,
+        "probe": {"kind": "http", "method": "GET", "path": path},
         "expect": {"status": status},
     }
 
@@ -140,7 +138,7 @@ def test_the_tester_cannot_run_before_step_7_ended(tmp_path, changes, message):
     "items, message",
     [
         ([], "no probe"),
-        ([{"kind": "http", "path": "/ping", "expect": {"status": 200}}], "no id"),
+        ([{"probe": {"kind": "http", "path": "/ping"}, "expect": {"status": 200}}], "no id"),
         ([_http("p1", "/ping", 200), _http("p1", "/health", 200)], "share the id"),
     ],
 )
