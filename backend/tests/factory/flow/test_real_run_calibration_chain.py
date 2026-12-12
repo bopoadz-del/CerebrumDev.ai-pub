@@ -81,14 +81,22 @@ def test_a_carry_that_does_not_point_back_to_an_earlier_http_probe_is_refused(pi
     assert pick != "command" or order.index(source) < order.index(holder)
     with pytest.raises(ValidationError) as exc:
         QaReply.model_validate(reply)
-    assert f"a carry comes from an earlier http probe of this list; {source!r} is not one" in str(exc.value)
+    assert f"a carry comes from an earlier http probe of this list; {source!r} is not one" in str(
+        exc.value
+    )
 
 
 @pytest.mark.parametrize(
     "carry",
     [
         {"from_probe": "a", "into": "header", "name": "X"},
-        {"from_probe": "a", "reply_json_path": ["t"], "reply_header": "h", "into": "cookie", "name": "X"},
+        {
+            "from_probe": "a",
+            "reply_json_path": ["t"],
+            "reply_header": "h",
+            "into": "cookie",
+            "name": "X",
+        },
     ],
 )
 def test_a_carry_names_exactly_one_reply_source(carry):
@@ -177,7 +185,9 @@ def _run(tmp_path: Path, items: list, secret: str):
     product.mkdir()
     (product / "server.py").write_text(SERVER, encoding="utf-8")
     port = _free_port()
-    build = Build("b1", 1, "BUILT", Start([sys.executable, "server.py", str(port), secret], port, "/health"))
+    build = Build(
+        "b1", 1, "BUILT", Start([sys.executable, "server.py", str(port), secret], port, "/health")
+    )
     qa = tmp_path / "qa"
     receipt = tester.run_testing_list(
         build, 1, product, qa, items, fingerprint="f", boot_timeout_s=20, http_timeout_s=5
@@ -189,7 +199,15 @@ def _run(tmp_path: Path, items: list, secret: str):
     "carry, secret, status, why",
     [
         (
-            [{"from_probe": "in", "reply_json_path": ["auth", "token"], "into": "header", "name": "X-Pass", "prefix": "Tok "}],
+            [
+                {
+                    "from_probe": "in",
+                    "reply_json_path": ["auth", "token"],
+                    "into": "header",
+                    "name": "X-Pass",
+                    "prefix": "Tok ",
+                }
+            ],
             "k1",
             "PASS",
             "",
@@ -202,14 +220,23 @@ def _run(tmp_path: Path, items: list, secret: str):
         ),
         ([], "k3", "FAIL", "status was 401"),
         (
-            [{"from_probe": "in", "reply_json_path": ["auth", "absent"], "into": "header", "name": "X-Pass"}],
+            [
+                {
+                    "from_probe": "in",
+                    "reply_json_path": ["auth", "absent"],
+                    "into": "header",
+                    "name": "X-Pass",
+                }
+            ],
             "k4",
             "FAIL",
             "carry could not be resolved",
         ),
     ],
 )
-def test_the_tester_carries_the_sign_in_reply_only_as_declared(tmp_path, carry, secret, status, why):
+def test_the_tester_carries_the_sign_in_reply_only_as_declared(
+    tmp_path, carry, secret, status, why
+):
     receipt, on_disk = _run(tmp_path, _items(carry), secret)
     assert receipt.status == status
     own = next(r for r in receipt.results if r.item_id == "own")
@@ -220,7 +247,9 @@ def test_the_tester_carries_the_sign_in_reply_only_as_declared(tmp_path, carry, 
 
 @pytest.mark.parametrize("ran_first", [True, False])
 def test_a_carry_from_a_probe_that_did_not_run_does_not_run(ran_first):
-    item = _items([{"from_probe": "in", "reply_header": "x-session", "into": "header", "name": "X"}])[1]
+    item = _items(
+        [{"from_probe": "in", "reply_header": "x-session", "into": "header", "name": "X"}]
+    )[1]
     earlier = {"in": probe_run.Observation(ran_first, status=200, headers={"x-session": "v"})}
     if ran_first:
         assert probe_run.carried_headers(item.probe, earlier) == {"X": "v"}
@@ -237,7 +266,13 @@ def test_a_carry_from_a_probe_that_did_not_run_does_not_run(ran_first):
         (
             [
                 {"from_probe": "in", "reply_header": "a", "into": "cookie", "name": "p"},
-                {"from_probe": "in", "reply_json_path": ["b", 0], "into": "cookie", "name": "q", "prefix": "z"},
+                {
+                    "from_probe": "in",
+                    "reply_json_path": ["b", 0],
+                    "into": "cookie",
+                    "name": "q",
+                    "prefix": "z",
+                },
             ],
             {"Cookie": "p=1; q=z7"},
         ),
@@ -260,7 +295,9 @@ def test_carried_values_go_where_the_probe_declares(carry, expected):
 
 
 def _real_met() -> dict:
-    return next(v for v in _real_grader()["verdicts"] if v["verdict"] == "met" and "html=" in v["evidence"])
+    return next(
+        v for v in _real_grader()["verdicts"] if v["verdict"] == "met" and "html=" in v["evidence"]
+    )
 
 
 @pytest.mark.parametrize("case_fixed", [False, True])
@@ -281,7 +318,9 @@ def test_the_real_miscased_quote_is_returned_with_how_to_copy_it(case_fixed):
 
 @pytest.mark.parametrize("path", ["app/one.py", "web/two.js"])
 def test_the_grader_is_told_the_file_frame_is_not_product_text(path):
-    frame_quote = next(v["evidence"] for v in _real_grader()["verdicts"] if v["evidence"].startswith("==="))
+    frame_quote = next(
+        v["evidence"] for v in _real_grader()["verdicts"] if v["evidence"].startswith("===")
+    )
     item = QaReply.model_validate(_real_qa()).grading[0]
     messages = grader.grading_messages("prototype", [item], {path: "body"})
     assert f"=== {path} ===" in messages[1]["content"]
