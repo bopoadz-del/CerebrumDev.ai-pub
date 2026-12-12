@@ -28,7 +28,6 @@ from app.factory.flow import levels
 from app.factory.flow.architect_order import load_order
 from app.factory.flow.build_facts import PLAN_JSON_RELPATH, FactsError, derive_facts, on_disk, plan_files
 from app.factory.flow.build_receipt import ReceiptError, load_receipt
-from app.factory.flow.paths import inside_root
 from app.factory.flow.collector import COLLECTION_RELPATH, VENDOR_RELPATH, tree_sha256
 from app.factory.flow.qa_brief import BOOT_RECEIPT_PROOF, cover_key, environment_key, load_qa_brief
 from app.factory.flow.qa_receipts import ReceiptMalformed, ReceiptMissing, load_receipts
@@ -314,9 +313,7 @@ def _declared_paths(product_root: Path, facts: Any, entry: Any) -> List[str]:
     if not entry.paths:
         reasons.append("declares no path")
     for rel in entry.paths:
-        if not inside_root(rel):
-            reasons.append(f"{rel} is not a path inside the product root")
-        elif not on_disk(product_root, rel):
+        if not on_disk(product_root, rel):
             reasons.append(f"{rel} is not on disk")
         elif rel not in facts.manifest:
             reasons.append(f"{rel} is not in the work plan's file manifest")

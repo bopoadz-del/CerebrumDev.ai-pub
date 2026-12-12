@@ -192,6 +192,17 @@ def test_a_declared_file_that_is_gone_is_named(tmp_path, pilot, which):
     assert res.reasons == [f"{ids[which]}: env/{ids[which]}.txt is not on disk"]
 
 
+@pytest.mark.parametrize("empty", [0, 1])
+def test_an_item_declared_with_no_path_is_named(tmp_path, pilot, empty):
+    ids = _declared_ids(pilot)
+    store = _store(tmp_path, ["blk_a", "blk_b"])
+    product, text = _product(tmp_path, pilot, store=store, extra=[f"env/{i}.txt" for i in ids])
+    _write_env(product, ids, {i: [] if n == empty else [f"env/{i}.txt"] for n, i in enumerate(ids)})
+    _qa(tmp_path / "qa", dockerfile=_sha(text), env=ids)
+    res = _environment(product, tmp_path / "qa", store)
+    assert res.reasons == [f"{ids[empty]}: declares no path"]
+
+
 @pytest.mark.parametrize("planned", [0, 1])
 def test_a_declared_file_outside_the_manifest_is_named(tmp_path, pilot, planned):
     ids = _declared_ids(pilot)
