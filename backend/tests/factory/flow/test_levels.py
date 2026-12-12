@@ -201,10 +201,15 @@ def test_the_item_a_receipt_proves_is_named_by_the_data(level_id):
         e["id"] for e in item["environment"] if e.get("proof") == "boot_receipt"] != []
 
 
-def test_a_proof_is_passed_on_only_where_the_data_gives_one(monkeypatch):
+@pytest.mark.parametrize(
+    "environment",
+    [
+        [{"id": "a", "text": "One.", "proof": "receipt_a"}, {"id": "b", "text": "Two."}],
+        [{"id": "a", "text": "One."}, {"id": "b", "text": "Two.", "proof": "receipt_b"}],
+    ],
+)
+def test_a_proof_is_passed_on_only_where_the_data_gives_one(monkeypatch, environment):
     data = copy.deepcopy(RAW)
-    data["levels"][0]["environment"] = [
-        {"id": "a", "text": "One.", "proof": "receipt_a"}, {"id": "b", "text": "Two."}]
+    data["levels"][0]["environment"] = copy.deepcopy(environment)
     monkeypatch.setattr(ls, "_load", lambda: data)
-    assert ls.environment_items(data["levels"][0]["id"]) == [
-        {"id": "a", "text": "One.", "proof": "receipt_a"}, {"id": "b", "text": "Two."}]
+    assert ls.environment_items(data["levels"][0]["id"]) == environment
