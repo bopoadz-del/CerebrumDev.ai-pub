@@ -1,0 +1,254 @@
+"""The run through steps 5 to 9: the run record (``docs/FLOW_RUN.json``).
+
+The record is the fact of where one build stands: the build id minted once
+per build, the outcome, and one entry per step that ran, in order. A step may
+appear only after the step before it has appeared (the sequential gates of the
+spec): each entry is the step right after the one before it (5 first, then
+6, 7, 8, 9), so a step never runs twice and never runs again once a later step
+has run. The one exception is the retry the spec names: after step 8, step 7
+runs again, then step 8 again on the SAME lists. The retry is capped: once
+``max_rounds`` step-8 rounds have run, step 7 does not come back (the step 8
+rule: HOLD after at most that many rounds). The run passes ``MAX_ROUNDS``.
+
+The record lives in the product root, which the Writer can read, so an entry
+holds only the step, its status, the file it wrote and that file's sha256.
+Any other key is refused: no seed and no QA item text can be carried here
+(the Blind Rule).
+
+The step calls join this module as each step lands on master. Step 5
+(``plan_review.review_plan``) is called by ``run_step5`` and step 6
+(``qa_brief.write_qa_brief``) by ``run_step6``. Every prompt the run hands to
+the Writer at step 7 (``build_run.run_build`` and each later
+``build_run.writer_prompt``) passes ``check_blind`` first.
+"""
+from __future__ import annotations
+
+import json
+import uuid
+from pathlib import Path
+from typing import Any, Callable, Dict, List
+
+from app.factory.flow import architect_order, build_facts, build_run, plan_review, qa_brief
+
+FLOW_RUN_RELPATH = Path("docs") / "FLOW_RUN.json"
+SCHEMA = "flow_run.v1"
+FIRST_STEP = 5
+LAST_STEP = 9
+OUTCOMES = ("running", "plan_blocked", "held_qa", "not_ready", "store_green")
+ENTRY_KEYS = frozenset({"step", "status", "file", "sha256"})
+REPLY_RETURNS = 2  # orders section 11 item 11: the run passes 2 to every step
+MAX_ROUNDS = 2  # the step 8 rule (orders sections 11 and 12): HOLD after at most 2 rounds
+RETRY = (8, 7)  # the spec's retry: after step 8, step 7 runs again
+
+
+class FlowRunNotFound(FileNotFoundError):
+    """No run record in this product root."""
+
+
+class FlowRunInvalid(ValueError):
+    """A run record that breaks the flow_run.v1 form or the step order."""
+
+
+class RunNotRunning(FlowRunInvalid):
+    """The run has ended (its outcome is not ``running``): no step runs and no
+    Writer prompt is made."""
+
+
+class StepNotCurrent(FlowRunInvalid):
+    """A Writer turn asked for when the run's last recorded step is not the
+    step that turn belongs to."""
+
+
+class BlindRuleBroken(ValueError):
+    """A compiled Writer prompt that carries QA list text or lacks the blind sentence."""
+
+
+def mint_build_id() -> str:
+    """One build id per build; every step's output carries it."""
+    return uuid.uuid4().hex
+
+
+def check_steps(steps: List[Dict[str, Any]], *, max_rounds: int) -> None:
+    """Refuse an entry with a foreign key, or a step that is not the one right
+    after the step before it (the first is step 5). The only step back is the
+    retry 8 -> 7, and it is refused once ``max_rounds`` step-8 rounds ran."""
+    previous = FIRST_STEP - 1
+    rounds = 0
+    for entry in steps:
+        if set(entry) != ENTRY_KEYS:
+            raise FlowRunInvalid(f"step entry keys {sorted(entry)} are not {sorted(ENTRY_KEYS)}")
+        step = entry["step"]
+        if not isinstance(step, int) or not FIRST_STEP <= step <= LAST_STEP:
+            raise FlowRunInvalid(f"step {step!r} is not one of {FIRST_STEP} to {LAST_STEP}")
+        if step != previous + 1 and (previous, step) != RETRY:
+            raise FlowRunInvalid(f"step {step} cannot follow step {previous}: steps run in order, the only step back is 8 -> 7")
+        if (previous, step) == RETRY and rounds >= max_rounds:
+            raise FlowRunInvalid(f"step 7 cannot run again after {rounds} step-8 rounds: the run holds after {max_rounds}")
+        rounds += step == RETRY[0]
+        previous = step
+
+
+def require_running(record: Dict[str, Any], step: int) -> None:
+    """Refuse any work of ``step`` once the run has ended."""
+    if record["outcome"] != "running":
+        raise RunNotRunning(f"the run is {record['outcome']}: step {step} does not run")
+
+
+def require_next(record: Dict[str, Any], step: int, *, max_rounds: int) -> None:
+    """Refuse, before anything runs, a step the record could not take next."""
+    require_running(record, step)
+    probe = {"step": step, "status": "", "file": "", "sha256": ""}
+    check_steps(record["steps"] + [probe], max_rounds=max_rounds)
+
+
+def require_current(record: Dict[str, Any], step: int) -> None:
+    """Refuse a later turn of ``step`` unless the run is running and its last
+    recorded step is ``step``."""
+    require_running(record, step)
+    last = record["steps"][-1]["step"] if record["steps"] else None
+    if last != step:
+        raise StepNotCurrent(f"the last step of the run is {last}, not {step}: no step-{step} turn")
+
+
+def flow_run_record(build_id: str, outcome: str, steps: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Build a checked flow_run.v1 record."""
+    if outcome not in OUTCOMES:
+        raise FlowRunInvalid(f"outcome {outcome!r} is not one of {OUTCOMES}")
+    if not isinstance(build_id, str) or not build_id:
+        raise FlowRunInvalid("build_id is missing")
+    check_steps(steps, max_rounds=MAX_ROUNDS)
+    return {"schema": SCHEMA, "build_id": build_id, "outcome": outcome, "steps": list(steps)}
+
+
+def write_flow_run(product_root: Path, record: Dict[str, Any]) -> Path:
+    """Check the record again and write it to docs/FLOW_RUN.json."""
+    checked = flow_run_record(record.get("build_id", ""), record.get("outcome", ""), record.get("steps", []))
+    path = Path(product_root) / FLOW_RUN_RELPATH
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(checked, indent=2, sort_keys=True), encoding="utf-8")
+    return path
+
+
+def load_flow_run(product_root: Path) -> Dict[str, Any]:
+    """Read and check docs/FLOW_RUN.json."""
+    path = Path(product_root) / FLOW_RUN_RELPATH
+    if not path.is_file():
+        raise FlowRunNotFound(str(path))
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if data.get("schema") != SCHEMA:
+        raise FlowRunInvalid(f"schema {data.get('schema')!r} is not {SCHEMA}")
+    return flow_run_record(data.get("build_id", ""), data.get("outcome", ""), data.get("steps", []))
+
+
+def start_run(product_root: Path) -> Dict[str, Any]:
+    """Mint the build id and write the first record: running, no step yet."""
+    record = flow_run_record(mint_build_id(), "running", [])
+    write_flow_run(product_root, record)
+    return record
+
+
+def run_step5(product_root: Path, *, reviewer: Any, writer_revise: Any) -> Dict[str, Any]:
+    """Run step 5 under this run's build id and record its decision.
+
+    The reviewer (the Architect LLM) and the Writer's revise entry are passed
+    in. An approved plan keeps the run going; a blocked plan ends it as
+    plan_blocked. When step 5 writes nothing (no reviewer, a refused reply),
+    its error goes up and the record is left as it was."""
+    record = load_flow_run(product_root)
+    require_next(record, 5, max_rounds=MAX_ROUNDS)
+    review = plan_review.review_plan(
+        product_root,
+        build_id=record["build_id"],
+        reviewer=reviewer,
+        writer_revise=writer_revise,
+        reply_returns=REPLY_RETURNS,
+    )
+    entry = {
+        "step": 5,
+        "status": review.decision,
+        "file": plan_review.REVIEW_RELPATH,
+        "sha256": plan_review.sha256_of(Path(product_root) / plan_review.REVIEW_RELPATH),
+    }
+    outcome = "running" if review.decision == "approved" else "plan_blocked"
+    updated = flow_run_record(record["build_id"], outcome, record["steps"] + [entry])
+    write_flow_run(product_root, updated)
+    return updated
+
+
+def run_step6(product_root: Path, qa_root: Path, *, llm: Any) -> Dict[str, Any]:
+    """Run step 6 under this run's build id: the sealed QA brief, written once,
+    right after an approved step 5.
+
+    The entry names only the file (``QA_BRIEF.json``) and its sha256, never the
+    sealed folder or any list text: the record lives where the Writer can read
+    it. When step 6 writes nothing (no LLM, a refused reply, a QA root inside
+    the product), its error goes up and the record is left as it was."""
+    record = load_flow_run(product_root)
+    require_next(record, 6, max_rounds=MAX_ROUNDS)
+    path = qa_brief.write_qa_brief(
+        product_root,
+        qa_root,
+        llm,
+        build_id=record["build_id"],
+        reply_returns=REPLY_RETURNS,
+    )
+    entry = {"step": 6, "status": "written", "file": qa_brief.QA_BRIEF_NAME, "sha256": plan_review.sha256_of(path)}
+    updated = flow_run_record(record["build_id"], "running", record["steps"] + [entry])
+    write_flow_run(product_root, updated)
+    return updated
+
+
+def held_text(product_root: Path) -> str:
+    """The texts the Writer is entitled to hold (orders section 23): its
+    docs/BUILD_BRIEF.md, its own docs/WORK_PLAN.md, and the texts of
+    ``qa_brief.coverage_targets`` for the order and its level, which are the
+    user's own order and level texts that step 8's feedback sends by design."""
+    root = Path(product_root)
+    order = architect_order.load_order(root)
+    texts = [
+        (root / build_facts.BRIEF_RELPATH).read_text(encoding="utf-8"),
+        (root / qa_brief.WORK_PLAN_RELPATH).read_text(encoding="utf-8"),
+    ]
+    texts += [target.text for target in qa_brief.coverage_targets(order, order.level)]
+    return "\n".join(texts)
+
+
+def check_blind(prompt: str, qa_root: Path, product_root: Path) -> str:
+    """Give the prompt back only when it carries the blind sentence and no
+    text found only in the sealed QA lists. The check is
+    ``qa_brief.blind_leaks``; this code compares strings and does not judge.
+    A leak refuses the prompt with every leak named."""
+    sealed = qa_brief.sealed_root(product_root, qa_root)
+    leaks = qa_brief.blind_leaks(prompt, sealed, held_text(product_root))
+    if leaks:
+        raise BlindRuleBroken("; ".join(leaks))
+    return prompt
+
+
+def step7_prompt(product_root: Path, qa_root: Path, *, facts: List[str]) -> str:
+    """The Writer's first step-7 prompt: ``build_run.run_build`` (behind the
+    one approval gate), passed through ``check_blind``. Step 7 comes next
+    only after step 6, or after step 8 for the retry; a retry's QA feedback
+    reaches the Writer only through ``facts``."""
+    require_next(load_flow_run(product_root), 7, max_rounds=MAX_ROUNDS)
+    return check_blind(build_run.run_build(product_root, facts=facts), qa_root, product_root)
+
+
+def writer_turn_prompt(product_root: Path, qa_root: Path, *, facts: List[str]) -> str:
+    """Every later Writer prompt of a step-7 round (``build_run.writer_prompt``,
+    with its two-fails alerts, behind the same approval gate), passed through
+    ``check_blind``. It is made only while the run is running and its last
+    recorded step is 7."""
+    require_current(load_flow_run(product_root), 7)
+    return check_blind(build_run.writer_prompt(product_root, facts=facts), qa_root, product_root)
+
+
+def blind_compiler(compiler: Callable[..., str], qa_root: Path, product_root: Path) -> Callable[..., str]:
+    """Wrap the Writer-prompt compiler so every prompt it gives, retry rounds
+    included, passes ``check_blind`` before it reaches the Writer."""
+    qa_brief.sealed_root(product_root, qa_root)
+
+    def compile_blind(build_brief_md: str, *, system_alerts: List[str], facts: List[str]) -> str:
+        return check_blind(compiler(build_brief_md, system_alerts=system_alerts, facts=facts), qa_root, product_root)
+
+    return compile_blind
