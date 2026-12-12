@@ -20,9 +20,9 @@ from __future__ import annotations
 import json
 import uuid
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Callable, Dict, List
 
-from app.factory.flow import plan_review
+from app.factory.flow import plan_review, qa_brief
 
 FLOW_RUN_RELPATH = Path("docs") / "FLOW_RUN.json"
 SCHEMA = "flow_run.v1"
@@ -39,6 +39,10 @@ class FlowRunNotFound(FileNotFoundError):
 
 class FlowRunInvalid(ValueError):
     """A run record that breaks the flow_run.v1 form or the step order."""
+
+
+class BlindRuleBroken(ValueError):
+    """A compiled Writer prompt that carries QA list text or lacks the blind sentence."""
 
 
 def mint_build_id() -> str:
@@ -124,3 +128,25 @@ def run_step5(product_root: Path, *, reviewer: Any, writer_revise: Any) -> Dict[
     updated = flow_run_record(record["build_id"], outcome, record["steps"] + [entry])
     write_flow_run(product_root, updated)
     return updated
+
+
+def blind_compiler(compiler: Callable[..., str], qa_root: Path, product_root: Path) -> Callable[..., str]:
+    """Wrap the Writer-prompt compiler so every prompt it gives, retry rounds
+    included, is checked against the sealed QA brief before it reaches the Writer.
+
+    What the Writer already holds is not a leak: the BUILD_BRIEF.md text passed
+    to the compiler and the Writer's own docs/WORK_PLAN.md (orders section 20).
+    The check is ``qa_brief.blind_leaks``; this code compares strings and does
+    not judge. A leak refuses the prompt with every leak named."""
+    sealed = qa_brief.sealed_root(product_root, qa_root)
+    plan_path = Path(product_root) / qa_brief.WORK_PLAN_RELPATH
+
+    def compile_blind(build_brief_md: str, *, system_alerts: List[str], facts: List[str]) -> str:
+        prompt = compiler(build_brief_md, system_alerts=system_alerts, facts=facts)
+        held = build_brief_md + "\n" + plan_path.read_text(encoding="utf-8")
+        leaks = qa_brief.blind_leaks(prompt, sealed, held)
+        if leaks:
+            raise BlindRuleBroken("; ".join(leaks))
+        return prompt
+
+    return compile_blind
