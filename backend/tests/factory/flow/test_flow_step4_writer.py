@@ -227,3 +227,13 @@ def test_there_is_nothing_to_revise_before_step_4(tmp_path, store_root, level_id
     with pytest.raises(PlanMissing):
         revise(ws, "add a health page", writer_llm=Scripted(REVISED))
     assert not (ws / PLAN_RELPATH).exists()
+
+
+@pytest.mark.parametrize("level_id", LEVELS)
+def test_a_revision_with_no_json_is_the_providers_failure(tmp_path, store_root, level_id):
+    ws = _planned(tmp_path, store_root, level_id)
+    before = (ws / PLAN_RELPATH).read_text(encoding="utf-8")
+    with pytest.raises(WriterProviderFailure, match="sent no JSON object"):
+        revise(ws, "add a health page", writer_llm=_no_json())
+    assert (ws / PLAN_RELPATH).read_text(encoding="utf-8") == before
+    assert _events(ws, WRITER_STEP)[-1] == (WRITER_STEP, "STEP_REFUSED")

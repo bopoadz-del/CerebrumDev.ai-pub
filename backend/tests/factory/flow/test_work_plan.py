@@ -165,3 +165,15 @@ def test_render_has_the_four_sections(raw, expected):
     text = wp.render_plan(wp.parse_plan(raw), RENDER_ORDER)
     for part in expected:
         assert part in text
+
+
+@pytest.mark.parametrize(
+    "raw, reason",
+    [(plan(capabilities=[]), "not mapped: c1, c2"), ("{not json", "not valid JSON")],
+)
+def test_a_refusal_carries_the_attempts_and_the_last_reason(raw, reason):
+    with pytest.raises(wp.PlanRefused) as caught:
+        wp.draft_plan("brief", ORDER, COLLECTION, Llm(*[raw] * (MAX_RETRIES + 1)))
+    assert caught.value.attempts == MAX_RETRIES + 1
+    assert isinstance(caught.value.last, wp.PlanError) and reason in str(caught.value.last)
+    assert str(caught.value).startswith(f"the Writer's plan failed its checks {MAX_RETRIES + 1} times; last reason:")
