@@ -12,8 +12,9 @@ Any other key is refused: no seed and no QA item text can be carried here
 (the Blind Rule).
 
 The step calls join this module as each step lands on master. Step 5
-(``plan_review.review_plan``) is called by ``run_step5``; steps 6 to 9 join
-when they are on master.
+(``plan_review.review_plan``) is called by ``run_step5`` and step 6
+(``qa_brief.write_qa_brief``) by ``run_step6``; steps 7 to 9 join when their
+entries are on master.
 """
 from __future__ import annotations
 
@@ -126,6 +127,32 @@ def run_step5(product_root: Path, *, reviewer: Any, writer_revise: Any) -> Dict[
     }
     outcome = "running" if review.decision == "approved" else "plan_blocked"
     updated = flow_run_record(record["build_id"], outcome, record["steps"] + [entry])
+    write_flow_run(product_root, updated)
+    return updated
+
+
+def run_step6(product_root: Path, qa_root: Path, *, llm: Any) -> Dict[str, Any]:
+    """Run step 6 under this run's build id: the sealed QA brief, written once,
+    right after an approved step 5.
+
+    The entry names only the file (``QA_BRIEF.json``) and its sha256, never the
+    sealed folder or any list text: the record lives where the Writer can read
+    it. When step 6 writes nothing (no LLM, a refused reply, a QA root inside
+    the product), its error goes up and the record is left as it was."""
+    record = load_flow_run(product_root)
+    ran = [entry["step"] for entry in record["steps"]]
+    if record["outcome"] != "running" or ran != [FIRST_STEP]:
+        raise FlowRunInvalid(
+            f"step 6 runs once, right after an approved step 5; the run is {record['outcome']} with steps {ran}")
+    path = qa_brief.write_qa_brief(
+        product_root,
+        qa_root,
+        llm,
+        build_id=record["build_id"],
+        reply_returns=REPLY_RETURNS,
+    )
+    entry = {"step": 6, "status": "written", "file": qa_brief.QA_BRIEF_NAME, "sha256": plan_review.sha256_of(path)}
+    updated = flow_run_record(record["build_id"], "running", record["steps"] + [entry])
     write_flow_run(product_root, updated)
     return updated
 
