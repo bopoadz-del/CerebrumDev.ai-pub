@@ -21,9 +21,9 @@ from typing import Any, Dict, Iterator, List, Optional
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from app.factory.flow.architect_draft import MAX_RETRIES, LlmCall, Messages
-from app.factory.flow.architect_order import ArchitectOrder, load_order
+from app.factory.flow.architect_order import ArchitectOrder, Usage, load_order
 from app.factory.flow.brief_compiler import BRIEF_RELPATH
-from app.factory.flow.collector import VENDOR_RELPATH, Collection, load_collection
+from app.factory.flow.collector import VENDOR_RELPATH, Collection, block_uses, load_collection
 from app.factory.flow.paths import inside_root
 
 PLAN_JSON_RELPATH = Path("docs") / "WORK_PLAN.json"
@@ -42,7 +42,8 @@ you use it whole, use part of it, or do not use it. A block on the Build from \
 Scratch list named by a block id does not exist yet: you build it new or \
 leave it out. A Build from Scratch line named by a capability is not a block: \
 it is ordinary product code mapped under that capability, with no block \
-decision and no block.json.
+decision and no block.json. A block the brief marks "Usage: none" was not \
+pulled: give it no line in "blocks".
 
 Return ONLY a JSON object with this shape:
 {
@@ -212,12 +213,44 @@ def _check_capabilities(plan: WorkPlan, order: ArchitectOrder) -> Iterator[str]:
             )
 
 
-def _check_blocks(plan: WorkPlan, collection: Collection) -> Iterator[str]:
+def _listed(ids: set) -> str:
+    return ", ".join(sorted(ids)) or "none"
+
+
+def unknown_blocks_reason(unknown: List[str], order: ArchitectOrder, collection: Collection) -> str:
+    """The return for block lines on ids that are neither pulled nor listed to
+    build: what each id is, read from the order (a capability's own Scratch
+    line, or a block the brief marks none), and the ids a block line is
+    accepted for."""
+    pulled, scratch = set(collection.pulled), set(collection.from_scratch)
+    capabilities = {c.id for c in order.capabilities}
+    marked_none = {u.block_id for u in block_uses(order) if u.usage is Usage.none}
+    by_capability = [i for i in unknown if i in capabilities]
+    by_none = [i for i in unknown if i in marked_none and i not in capabilities]
+    parts = [f"these blocks were neither pulled nor listed to build: {', '.join(unknown)}"]
+    if by_capability:
+        parts.append(
+            f"{', '.join(by_capability)}: a Build from Scratch line named by a capability is product code "
+            f'under that capability, not a block; plan its files and routes there and give it no line in "blocks"'
+        )
+    if by_none:
+        parts.append(
+            f'{", ".join(by_none)}: the brief marks it "Usage: none", so it was not pulled; '
+            f'give it no line in "blocks"'
+        )
+    parts.append(
+        f'"blocks" takes a line only for a pulled block ({_listed(pulled)}) or a Build from Scratch '
+        f"line named by a block id ({_listed(scratch)})"
+    )
+    return ". ".join(parts)
+
+
+def _check_blocks(plan: WorkPlan, collection: Collection, order: ArchitectOrder) -> Iterator[str]:
     pulled, scratch = set(collection.pulled), set(collection.from_scratch)
     decided = [b.block_id for b in plan.blocks]
     unknown = sorted(set(decided) - pulled - scratch)
     if unknown:
-        yield f"these blocks were neither pulled nor listed to build: {', '.join(unknown)}"
+        yield unknown_blocks_reason(unknown, order, collection)
     missing = sorted((pulled | scratch) - set(decided))
     if missing:
         yield f"these blocks have no decision: {', '.join(missing)}"
@@ -284,7 +317,7 @@ def numbered(faults: List[str]) -> str:
 
 def check_plan(plan: WorkPlan, order: ArchitectOrder, collection: Collection) -> None:
     """Run every check; the plan comes back once with every fault found, numbered."""
-    faults = [*_check_files(plan), *_check_capabilities(plan, order), *_check_blocks(plan, collection)]
+    faults = [*_check_files(plan), *_check_capabilities(plan, order), *_check_blocks(plan, collection, order)]
     if faults:
         raise PlanError(numbered(faults))
 

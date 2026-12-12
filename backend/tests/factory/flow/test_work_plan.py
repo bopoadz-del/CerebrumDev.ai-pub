@@ -210,3 +210,82 @@ def test_a_refusal_carries_the_attempts_and_the_last_reason(raw, reason):
 def test_the_writers_teaching_keeps_block_json_to_blocks_built_new(words):
     system = wp.plan_messages("brief", COLLECTION)[0]["content"]
     assert words in " ".join(system.split())
+
+
+# ---- real-model run of 12 Dec, R1 and R2: the return says what each refused block line is ----
+
+REAL_ORDER = validate_order({
+    "level": "prototype", "product_name": "P",
+    "capabilities": [
+        {"id": "tool_catalog", "description": "d", "origin": "architect"},
+        {"id": "return_tool", "description": "d", "origin": "architect"},
+        {"id": "accounts", "description": "d", "origin": "architect",
+         "blocks": [{"block_id": "user_auth", "usage": "partial"}, {"block_id": "database", "usage": "none"}]},
+    ],
+})
+REAL_COLLECTION = Collection(uses=[], pulled={"user_auth": {"block": {"id": "user_auth"}, "path": "vendor/blocks/user_auth"}},
+                             from_scratch=[])
+SCRATCH_ORDER = validate_order({
+    "level": "prototype", "product_name": "P",
+    "capabilities": [
+        {"id": "visits", "description": "d", "origin": "architect"},
+        {"id": "notes", "description": "d", "origin": "architect", "blocks": [{"block_id": "ghost", "usage": "whole"}]},
+    ],
+})
+SCRATCH_COLLECTION = Collection(uses=[], pulled={}, from_scratch=["ghost"])
+
+
+def _real_plan(caps, blocks, extra_files=()):
+    files = [{"path": f"app/{c}.py", "purpose": c} for c in caps] + list(extra_files)
+    return {
+        "files": files,
+        "routes": [],
+        "capabilities": [{"capability_id": c, "files": [f"app/{c}.py"], "approach": "a"} for c in caps],
+        "blocks": blocks,
+    }
+
+
+@pytest.mark.parametrize(
+    "order, collection, bad_blocks, good_blocks, extra, says, not_says",
+    [
+        # R1 + R2 as the real Writer sent them: build_new on each capability's own Scratch line,
+        # not_used on the block the brief marks none.
+        (REAL_ORDER, REAL_COLLECTION,
+         [{"block_id": "user_auth", "decision": "use_part", "how": "h"},
+          {"block_id": "tool_catalog", "decision": "build_new", "how": "h"},
+          {"block_id": "return_tool", "decision": "build_new", "how": "h"},
+          {"block_id": "database", "decision": "not_used", "how": "h"}],
+         [{"block_id": "user_auth", "decision": "use_part", "how": "h"}],
+         [],
+         ["neither pulled nor listed to build: database, return_tool, tool_catalog",
+          'return_tool, tool_catalog: a Build from Scratch line named by a capability is product code under that '
+          'capability, not a block; plan its files and routes there and give it no line in "blocks"',
+          'database: the brief marks it "Usage: none", so it was not pulled; give it no line in "blocks"',
+          '"blocks" takes a line only for a pulled block (user_auth) or a Build from Scratch line named by a block id (none)'],
+         []),
+        # R1 alone, beside a real Scratch block: no none sentence, and the listed-to-build block is named.
+        (SCRATCH_ORDER, SCRATCH_COLLECTION,
+         [{"block_id": "ghost", "decision": "build_new", "how": "h"},
+          {"block_id": "visits", "decision": "build_new", "how": "h"}],
+         [{"block_id": "ghost", "decision": "build_new", "how": "h"}],
+         [{"path": "scratch_blocks/ghost/block.json", "purpose": "spec"}],
+         ["neither pulled nor listed to build: visits",
+          "visits: a Build from Scratch line named by a capability is product code",
+          '"blocks" takes a line only for a pulled block (none) or a Build from Scratch line named by a block id (ghost)'],
+         ["Usage: none"]),
+    ],
+)
+def test_a_block_line_on_a_capability_or_a_none_block_comes_back_saying_what_it_is(
+        order, collection, bad_blocks, good_blocks, extra, says, not_says):
+    caps = [c.id for c in order.capabilities]
+    llm = Llm(_real_plan(caps, bad_blocks, extra), _real_plan(caps, good_blocks, extra))
+    got = wp.draft_plan("brief", order, collection, llm)
+    assert [b.block_id for b in got.blocks] == [b["block_id"] for b in good_blocks]
+    returned = llm.seen[1][-1]["content"]
+    assert all(s in returned for s in says) and not any(s in returned for s in not_says)
+
+
+@pytest.mark.parametrize("pulled", [{}, {"alpha": {"block": {"id": "alpha"}, "path": "vendor/blocks/alpha"}}])
+def test_the_writer_is_taught_a_none_block_gets_no_line(pulled):
+    system = wp.plan_messages("brief", Collection(uses=[], pulled=pulled, from_scratch=[]))[0]["content"]
+    assert 'A block the brief marks "Usage: none" was not pulled: give it no line in "blocks".' in system
