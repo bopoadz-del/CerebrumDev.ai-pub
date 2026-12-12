@@ -1,0 +1,7 @@
+{
+  "schema": "scratch_block_form.v1",
+  "note": "The form a block built from scratch must follow: every key the Store's own block.json files all carry, minus the keys the Store issues itself, plus the keys named here.",
+  "store_issued": ["digests", "signature"],
+  "required": ["id", "inputs", "outputs", "acceptance"],
+  "non_empty": ["acceptance"]
+}
