@@ -128,7 +128,7 @@ def _check_reply(raw: Any, ids: List[str], files: Mapping[str, str]) -> str:
     for v in verdicts_raw:
         if v.get("verdict") not in ("met", "not_met"):
             faults.append(f"the verdict for {v.get('item_id')} must be \"met\" or \"not_met\"")
-        elif v.get("verdict") == "met":
+        if v.get("verdict") == "met":
             quote = _squash(str(v.get("evidence", "")))
             if not quote or not any(quote in text for text in corpus):
                 faults.append(f"the evidence for {v.get('item_id')} is not an excerpt of any product file")
