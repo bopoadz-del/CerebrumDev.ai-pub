@@ -27,6 +27,7 @@ from app.factory.flow.collector import VENDOR_RELPATH, Collection, load_collecti
 
 PLAN_JSON_RELPATH = Path("docs") / "WORK_PLAN.json"
 PLAN_RELPATH = Path("docs") / "WORK_PLAN.md"
+SCRATCH_DIR = "scratch_blocks"
 
 _TEACHING = """You are the Writer of a software Factory. Before any code is \
 written you plan the build. Write no production code in the plan.
@@ -54,6 +55,9 @@ Return ONLY a JSON object with this shape:
               "how": "<how it is called or built, or why it is not used>",
               "adapter": "<path from files that adapts a used block> | null"}]
 }
+A block you build new ships scratch_blocks/<block id>/block.json in the Store's \
+block.json form (inputs, outputs, reads, writes, never, acceptance); list it \
+in "files".
 A used block stays as the Store gave it, in its own folder; any adapter lives \
 outside that folder. Only a block you use whole or in part may name an adapter.
 Map every capability in the brief exactly once. Give every pulled block and \
@@ -213,6 +217,19 @@ def _check_blocks(plan: WorkPlan, collection: Collection) -> None:
         if block.block_id in pulled and block.decision is Decision.build_new:
             raise PlanError(f"block {block.block_id!r} was pulled from the Store: use it, use part of it, or leave it out")
         _check_adapter(plan, block)
+        _check_scratch_manifest(plan, block)
+
+
+def scratch_manifest_path(block_id: str) -> str:
+    return f"{SCRATCH_DIR}/{block_id}/block.json"
+
+
+def _check_scratch_manifest(plan: WorkPlan, block: BlockPlan) -> None:
+    if block.decision is not Decision.build_new:
+        return
+    wanted = scratch_manifest_path(block.block_id)
+    if wanted not in {f.path for f in plan.files}:
+        raise PlanError(f"block {block.block_id!r} is built new but the file manifest does not list {wanted}")
 
 
 def _check_adapter(plan: WorkPlan, block: BlockPlan) -> None:

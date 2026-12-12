@@ -67,7 +67,8 @@ def _order(level_id):
 
 
 PLAN = {
-    "files": [{"path": "app/visits.py", "purpose": "visit records"}, {"path": "app/pdf.py", "purpose": "PDF out"}],
+    "files": [{"path": "app/visits.py", "purpose": "visit records"}, {"path": "app/pdf.py", "purpose": "PDF out"},
+              {"path": "scratch_blocks/pdf_writer/block.json", "purpose": "pdf_writer spec"}],
     "routes": [{"method": "POST", "path": "/visits", "file": "app/visits.py", "purpose": "log a visit"},
                {"method": "GET", "path": "/export.pdf", "file": "app/pdf.py", "purpose": "the PDF"}],
     "capabilities": [
