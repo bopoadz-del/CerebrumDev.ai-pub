@@ -11,6 +11,8 @@ import pytest
 import app.factory.flow.levels as levels
 from app.factory.flow import qa_brief, qa_receipts
 from app.factory.flow.architect_order import ArchitectOrder, OrderBlock, OrderCapability, write_order
+from app.factory.flow.build_receipt import make_receipt, write_receipt
+from app.factory.flow.build_selftest import SelfTestResult
 from app.factory.flow.collector import collect
 from app.factory.flow.store import MANIFEST, REGISTRY
 from app.factory.flow.work_plan import BlockPlan, CapabilityPlan, Decision, PlannedFile, WorkPlan, write_plan
@@ -51,29 +53,35 @@ def _scratch(product, name, drop=None):
     (folder / "block.json").write_text(json.dumps(data), encoding="utf-8")
 
 
-def _qa(qa_root, *, split=False, tester="PASS", grader="PASS", unlisted=False, build=BUILD, boot=True, dockerfile=None, argv=ARGV):
+def _qa(qa_root, *, env=(), env_unmet=(), split=False, tester="PASS", grader="PASS", unlisted=False, build=BUILD, boot=True, dockerfile=None, argv=ARGV):
     qa_root.mkdir(parents=True, exist_ok=True)
+    extra = [qa_brief.GradingItem(id=f"g_{i}", covers=[qa_brief.Cover(environment=i)], criterion="c", evidence="e")
+             for i in env]
+    grading = [*GRADING, *extra]
+    fp = qa_brief.fingerprint(TESTING, grading)
     brief = qa_brief.QaBrief(schema="qa_brief.v1", build_id=BUILD, level="x", seed="s", approved_plan_sha256="p",
-                             fingerprint=FP, testing=TESTING, grading=GRADING)
+                             fingerprint=fp, testing=TESTING, grading=grading)
     (qa_root / qa_brief.QA_BRIEF_NAME).write_text(brief.model_dump_json(by_alias=True), encoding="utf-8")
     failed = "gX" if unlisted else "g1"
     ok = tester == "PASS"
     qa_receipts.write_tester_receipt(qa_root, qa_receipts.TesterReceipt(
-        build_id=build, fingerprint=FP, status=tester, reason="" if ok else "a probe missed",
+        build_id=build, fingerprint=fp, status=tester, reason="" if ok else "a probe missed",
         results=[qa_receipts.ProbeResult(item_id="t1", ran=True, observation="seen", unmet=[] if ok else ["status"])]))
     good = grader == "PASS"
     qa_receipts.write_grader_receipt(qa_root, qa_receipts.GraderReceipt(
-        build_id=BUILD if split else build, fingerprint=FP, level="x", status=grader, reason="" if good else "an item missed",
+        build_id=BUILD if split else build, fingerprint=fp, level="x", status=grader if not env_unmet else "FAIL", reason="" if good and not env_unmet else "an item missed",
         verdicts=[qa_receipts.ItemVerdict(item_id=failed, verdict="met" if good else "not_met",
-                                          evidence="seen" if good else "")]))
+                                          evidence="seen" if good else ""),
+                  *(qa_receipts.ItemVerdict(item_id=f"g_{i}", verdict="not_met" if i in env_unmet else "met",
+                                            evidence="" if i in env_unmet else "seen") for i in env)]))
     qa_receipts.write_boot_receipt(qa_root, qa_receipts.BootReceipt(
         build_id=BUILD, booted=boot, start_argv=argv, dockerfile_sha256=dockerfile, health="/h", output_tail=""))
 
 
-def _plan(product, order, fetched, built, left_out):
+def _plan(product, order, fetched, built, left_out, extra=()):
     """Step 4's real writer: fetched blocks used whole, ``built`` built new
     (their block.json is in the manifest), ``left_out`` decided not_used."""
-    manifest = [f"scratch_blocks/{n}/block.json" for n in built] + ["app.py"]
+    manifest = [f"scratch_blocks/{n}/block.json" for n in built] + ["app.py", *extra]
     plan = WorkPlan(
         files=[PlannedFile(path=p, purpose="x") for p in manifest],
         capabilities=[CapabilityPlan(capability_id="c1", files=["app.py"], approach="build it")],
@@ -83,12 +91,13 @@ def _plan(product, order, fetched, built, left_out):
     write_plan(product, plan, order)
 
 
-def _product(tmp, level_id, *, store, fetched=("blk_a",), scratch=("made_x",), dockerfile=True, left_out=()):
+def _product(tmp, level_id, *, store, fetched=("blk_a",), scratch=("made_x",), dockerfile=True, left_out=(), extra=()):
     product = tmp / "product"
     order = _order(level_id, list(fetched) + list(scratch) + list(left_out))
     write_order(product, order)
     collect(order, store, product)
-    _plan(product, order, fetched, scratch, left_out)
+    _plan(product, order, fetched, scratch, left_out, extra)
+    (product / "docs" / "BUILD_BRIEF.md").write_text("brief", encoding="utf-8")
     for name in scratch:
         _scratch(product, name)
     text = f'FROM scratch\nCMD {json.dumps(ARGV)}\n'
@@ -113,29 +122,134 @@ def _states(outcome):
     return {c.check: c for c in outcome.checks}
 
 
+def _declared_ids(level_id):
+    """The level's environment items the Writer declares: those with no proof."""
+    return [i["id"] for i in levels.environment_items(level_id) if "proof" not in i]
+
+
+def _env_files(ids):
+    return {i: [f"env/{i}.txt"] for i in ids}
+
+
+def _write_env(product, ids, paths=None):
+    """Write the declared files and step 7's real receipt that names them."""
+    declared = paths or _env_files(ids)
+    for rels in declared.values():
+        for rel in rels:
+            (product / rel).parent.mkdir(parents=True, exist_ok=True)
+            (product / rel).write_text("x\n", encoding="utf-8")
+    selftest = SelfTestResult(argv=["t"], exit_code=0, timed_out=False, output_tail="", seconds=0.1)
+    receipt = make_receipt(product, build_id=BUILD, round=1, selftest=selftest,
+                           start={"argv": ARGV, "port": 8000, "health": "/h"},
+                           environment=[{"id": i, "paths": p} for i, p in declared.items()])
+    write_receipt(product, receipt)
+
+
+def _env_build(tmp, level_id, **qa):
+    """A build whose declared environment items are present and judged."""
+    ids = _declared_ids(level_id)
+    store = _store(tmp, ["blk_a", "blk_b"])
+    product, text = _product(tmp, level_id, store=store, extra=[p for ps in _env_files(ids).values() for p in ps])
+    _write_env(product, ids)
+    _qa(tmp / "qa", dockerfile=_sha(text), env=ids, **qa)
+    return product, tmp / "qa", store, ids
+
+
+def _environment(product, qa, store):
+    return _states(run_store_gate(product, qa, store))["environment"]
+
+
 @pytest.mark.parametrize("level_id", LEVELS)
-def test_a_fully_good_build_is_green_or_names_the_environment_item_it_cannot_check(tmp_path, level_id):
-    product, qa, store = _green_env(tmp_path, level_id)
+def test_a_fully_good_build_is_store_green_at_every_level(tmp_path, level_id):
+    product, qa, store, ids = _env_build(tmp_path, level_id)
     outcome = run_store_gate(product, qa, store)
     states = _states(outcome)
-    assert [states[c].state for c in ("qa_receipts", "block_certificate", "store_recommendations")] == ["passed"] * 3
     on_disk = json.loads((product / "docs" / "STORE_GATE.json").read_text())
+    assert outcome.status == "STORE_GREEN" and on_disk["status"] == "STORE_GREEN"
     assert on_disk["build_id"] == BUILD and on_disk["level"] == level_id
-    pending = [i["id"] for i in levels.environment_items(level_id) if i["id"] != "docker_boot"]
-    assert on_disk["status"] == outcome.status
     assert [(c["check"], c["state"]) for c in on_disk["checks"]] == [
         ("qa_receipts", "passed"), ("block_certificate", "passed"), ("store_recommendations", "passed"),
-        ("environment", states["environment"].state)]
+        ("environment", "passed")]
     assert on_disk["checks"][0] == {"check": "qa_receipts", "state": "passed", "reasons": [], "advisory": []}
-    if pending:
-        assert outcome.status == "NOT_READY" and states["environment"].reasons == [
-            f"environment item {i} has no checker in the dock yet" for i in pending]
-    else:
-        assert outcome.status == "STORE_GREEN" and states["environment"].reasons == []
+    assert states["environment"].reasons == []
     recs = json.loads((product / "docs" / "STORE_RECOMMENDATIONS.json").read_text())
     assert [b["block_id"] for b in recs["blocks"]] == ["made_x"] and len(recs["blocks"][0]["receipts"]) == 2
     cert = json.loads((product / "docs" / "BLOCK_CERTIFICATE.json").read_text())
     assert cert["fetched"][0]["identical"] is True and cert["fetched"][0]["pristine_sha256"]
+
+
+def test_the_levels_differ_in_how_many_environment_items_the_dock_asks_for():
+    counts = {level_id: len(_declared_ids(level_id)) for level_id in LEVELS}
+    assert counts[LEVELS[0]] == 0 and max(counts.values()) == 2
+
+
+@pytest.fixture
+def pilot():
+    return next(level_id for level_id in LEVELS if len(_declared_ids(level_id)) == 2)
+
+
+def test_a_declared_file_that_is_gone_is_named(tmp_path, pilot):
+    product, qa, store, ids = _env_build(tmp_path, pilot)
+    (product / "env" / f"{ids[0]}.txt").unlink()
+    res = _environment(product, qa, store)
+    assert res.state == "failed"
+    assert res.reasons == [f"{ids[0]}: env/{ids[0]}.txt is not on disk"]
+
+
+def test_a_declared_file_outside_the_manifest_is_named(tmp_path, pilot):
+    ids = _declared_ids(pilot)
+    store = _store(tmp_path, ["blk_a", "blk_b"])
+    product, text = _product(tmp_path, pilot, store=store, extra=[f"env/{ids[1]}.txt"])
+    _write_env(product, ids)
+    _qa(tmp_path / "qa", dockerfile=_sha(text), env=ids)
+    res = _environment(product, tmp_path / "qa", store)
+    assert res.reasons == [f"{ids[0]}: env/{ids[0]}.txt is not in the work plan's file manifest"]
+
+
+def test_an_item_the_receipt_does_not_declare_is_named(tmp_path, pilot):
+    ids = _declared_ids(pilot)
+    store = _store(tmp_path, ["blk_a", "blk_b"])
+    product, text = _product(tmp_path, pilot, store=store, extra=[f"env/{ids[0]}.txt"])
+    _write_env(product, ids[:1])
+    _qa(tmp_path / "qa", dockerfile=_sha(text), env=ids)
+    res = _environment(product, tmp_path / "qa", store)
+    assert res.state == "failed"
+    assert res.reasons == [f"{ids[1]}: the build receipt declares it 0 times, it needs exactly one entry"]
+
+
+@pytest.mark.parametrize("which", [0, 1])
+def test_a_covering_item_the_grader_did_not_meet_is_named(tmp_path, pilot, which):
+    ids = _declared_ids(pilot)
+    store = _store(tmp_path, ["blk_a", "blk_b"])
+    product, text = _product(tmp_path, pilot, store=store, extra=[p for ps in _env_files(ids).values() for p in ps])
+    _write_env(product, ids)
+    _qa(tmp_path / "qa", dockerfile=_sha(text), env=ids, env_unmet=[ids[which]])
+    res = _environment(product, tmp_path / "qa", store)
+    assert res.state == "failed"
+    assert res.reasons == [f"{ids[which]}: grading item g_{ids[which]} covering environment:{ids[which]} is not_met, not met"]
+
+
+def test_an_item_no_grading_item_covers_is_named(tmp_path, pilot):
+    ids = _declared_ids(pilot)
+    store = _store(tmp_path, ["blk_a", "blk_b"])
+    product, text = _product(tmp_path, pilot, store=store, extra=[p for ps in _env_files(ids).values() for p in ps])
+    _write_env(product, ids)
+    _qa(tmp_path / "qa", dockerfile=_sha(text), env=ids[:1])
+    res = _environment(product, tmp_path / "qa", store)
+    assert res.reasons == [f"{ids[1]}: no grading item covers environment:{ids[1]}"]
+
+
+def test_a_missing_build_receipt_names_the_cause_for_every_declared_item(tmp_path, pilot):
+    product, qa, store, ids = _env_build(tmp_path, pilot)
+    (product / "docs" / "BUILD_RECEIPT.json").unlink()
+    res = _environment(product, qa, store)
+    assert res.state == "failed" and len(res.reasons) == 2
+    assert all(r.startswith(f"{i}: its facts cannot be read") for r, i in zip(res.reasons, ids))
+
+
+def test_the_prototype_asks_for_no_declared_item(tmp_path):
+    product, qa, store, ids = _env_build(tmp_path, LEVELS[0])
+    assert ids == [] and _environment(product, qa, store).state == "passed"
 
 
 @pytest.mark.parametrize("kind", ["tester", "grader"])

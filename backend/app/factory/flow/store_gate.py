@@ -6,8 +6,10 @@
    ``block.json`` that follows the Store's form.
 3. ``STORE_RECOMMENDATIONS.json``: the scratch blocks of a build that passed,
    each with its receipts. It never blocks.
-4. Environment readiness, one fact per environment item of the level, matched
-   by the item's id and never by its wording.
+4. Environment readiness, one fact per environment item of the level. An item
+   whose level data names a proof (the boot receipt) is read from that proof.
+   Every other item is present (declared in the build receipt, its paths
+   re-checked as facts) and valid (every grading item that covers it is met).
 
 All four pass: STORE_GREEN. Otherwise each failed check names its reasons. A
 failure the QA brief never defined is advisory. The dock tests no behaviour;
@@ -24,9 +26,11 @@ from typing import Any, Dict, List, Optional
 
 from app.factory.flow import levels
 from app.factory.flow.architect_order import load_order
-from app.factory.flow.build_facts import PLAN_JSON_RELPATH, FactsError, plan_files
+from app.factory.flow.build_facts import PLAN_JSON_RELPATH, FactsError, derive_facts, on_disk, plan_files
+from app.factory.flow.build_receipt import ReceiptError, load_receipt
+from app.factory.flow.paths import inside_root
 from app.factory.flow.collector import COLLECTION_RELPATH, VENDOR_RELPATH, tree_sha256
-from app.factory.flow.qa_brief import load_qa_brief
+from app.factory.flow.qa_brief import BOOT_RECEIPT_PROOF, cover_key, environment_key, load_qa_brief
 from app.factory.flow.qa_receipts import ReceiptMalformed, ReceiptMissing, load_receipts
 from app.factory.flow.store import read_blocks
 
@@ -303,19 +307,72 @@ def _docker_boot(product_root: Path, qa_root: Path) -> List[str]:
     return reasons
 
 
-#: One fact checker per environment item id. An id with no checker here fails
-#: with that reason; the dock never passes an item it cannot check.
-ENVIRONMENT_CHECKS = {"docker_boot": _docker_boot}
+def _declared_paths(product_root: Path, facts: Any, entry: Any) -> List[str]:
+    """Why an environment declaration does not hold, re-checked as facts: each
+    path inside the root, on disk and in the work plan's file manifest."""
+    reasons: List[str] = []
+    if not entry.paths:
+        reasons.append("declares no path")
+    for rel in entry.paths:
+        if not inside_root(rel):
+            reasons.append(f"{rel} is not a path inside the product root")
+        elif not on_disk(product_root, rel):
+            reasons.append(f"{rel} is not on disk")
+        elif rel not in facts.manifest:
+            reasons.append(f"{rel} is not in the work plan's file manifest")
+    return reasons
+
+
+def _present(product_root: Path, item_id: str, receipt: Any, facts: Any) -> List[str]:
+    """(a) The build receipt declares the item and its paths hold."""
+    entries = [e for e in receipt.environment if e.id == item_id]
+    if len(entries) != 1:
+        return [f"the build receipt declares it {len(entries)} times, it needs exactly one entry"]
+    return _declared_paths(product_root, facts, entries[0])
+
+
+def _judged(brief: Any, grader: Any, item_id: str) -> List[str]:
+    """(b) Every grading item that covers the item is ``met`` in the Grader's receipt."""
+    key = environment_key(item_id)
+    covering = [g.id for g in brief.grading if any(cover_key(c) == key for c in g.covers)]
+    if not covering:
+        return [f"no grading item covers {key}"]
+    verdicts = {v.item_id: v.verdict for v in grader.verdicts}
+    return [f"grading item {i} covering {key} is {verdicts.get(i, 'not judged')}, not met"
+            for i in covering if verdicts.get(i) != "met"]
+
+
+#: How the dock reads an item whose level data names a ``proof``. An item with
+#: no proof is declared by the Writer and judged by the Grader.
+PROOF_CHECKS = {BOOT_RECEIPT_PROOF: _docker_boot}
 
 
 def check_environment(product_root: Path, qa_root: Path, level_id: str) -> CheckResult:
+    """One fact per environment item of the level. The item's ``proof`` (level
+    data) says which fact; an item without one must be declared in the build
+    receipt (present) and judged ``met`` by the Grader (valid)."""
+    product_root, qa_root = Path(product_root), Path(qa_root)
     result = CheckResult("environment", PASSED)
+    declared: List[Dict[str, str]] = []
     for item in levels.environment_items(level_id):
-        checker = ENVIRONMENT_CHECKS.get(item["id"])
-        if checker is None:
-            result.reasons.append(f"environment item {item['id']} has no checker in the dock yet")
-            continue
-        result.reasons += [f"{item['id']}: {r}" for r in checker(Path(product_root), Path(qa_root))]
+        proof = item.get("proof")
+        if proof is None:
+            declared.append(item)
+        elif proof in PROOF_CHECKS:
+            result.reasons += [f"{item['id']}: {r}" for r in PROOF_CHECKS[proof](product_root, qa_root)]
+        else:
+            result.reasons.append(f"{item['id']}: its proof {proof!r} is not one the dock can read")
+    if declared:
+        try:
+            receipt, facts = load_receipt(product_root), derive_facts(product_root)
+            brief = load_qa_brief(qa_root)
+            grader = load_receipts(qa_root)[1]
+        except (ReceiptError, FactsError, ReceiptMissing, ReceiptMalformed) as exc:
+            result.reasons += [f"{i['id']}: its facts cannot be read: {exc}" for i in declared]
+        else:
+            for item in declared:
+                result.reasons += [f"{item['id']}: {r}" for r in _present(product_root, item["id"], receipt, facts)]
+                result.reasons += [f"{item['id']}: {r}" for r in _judged(brief, grader, item["id"])]
     result.state = FAILED if result.reasons else PASSED
     return result
 
