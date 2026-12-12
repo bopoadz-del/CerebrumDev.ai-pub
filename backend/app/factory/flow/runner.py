@@ -1,20 +1,25 @@
 """The flow's runner: takes the chat brief (step 1's output) and runs the
-steps in order, recording each one in the ledger.
+steps in order, recording each one in the ledger. Each step starts from the
+file the step before it wrote, so no step can start before the one before
+it has finished.
 
 Step 2, the Architect: the LLM drafts the capabilities against the Store's
 blocks and the order is written to ``docs/ARCHITECT_ORDER.json``.
 Step 3, the Collector and Cloner: from that file, the suggested blocks the
 Store has are pulled into the workspace, the rest go on the Build from Scratch
-list, and the brief compiler writes ``docs/BUILD_BRIEF.md``. A step that
-is refused records ``STEP_REFUSED`` with the reason, writes no file and raises
-its own typed error; nothing after it runs.
+list, and the brief compiler writes ``docs/BUILD_BRIEF.md``.
+Step 4, the Writer's work plan: from the brief and the pulled blocks' specs,
+the Writer LLM plans the build; ``docs/WORK_PLAN.md``. No production code.
+
+A step that is refused records ``STEP_REFUSED`` with the reason, writes no
+file and raises its own typed error; nothing after it runs.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Callable, Dict, List, Optional, Tuple, Type, TypeVar
 
 from app.core.model_ladder import ModelUnavailable
 from app.factory.flow.architect_draft import (
@@ -26,37 +31,71 @@ from app.factory.flow.architect_draft import (
     draft_order,
 )
 from app.factory.flow.architect_order import ArchitectOrder, OrderError, load_order, write_order
-from app.factory.flow.brief_compiler import write_brief
-from app.factory.flow.collector import CollectError, Collection, collect
+from app.factory.flow.brief_compiler import BRIEF_RELPATH, write_brief
+from app.factory.flow.collector import CollectError, Collection, collect, load_collection
 from app.factory.flow.ledger import Ledger, StepEvent
 from app.factory.flow.llm import CallStopped, CallTimedOut, NoJsonObject
 from app.factory.flow.store import StoreReadError, block_lines
+from app.factory.flow.work_plan import (
+    BriefMissing,
+    FeedbackEmpty,
+    PlanError,
+    PlanMissing,
+    WorkPlan,
+    WriterProviderFailure,
+    WriterUnavailable,
+    PLAN_RELPATH,
+    draft_plan,
+    revise_plan,
+    write_plan,
+)
 
 ARCHITECT_STEP = 2
 COLLECT_STEP = 3
+WRITER_STEP = 4
+STEPS = (ARCHITECT_STEP, COLLECT_STEP, WRITER_STEP)
 
-# Errors that refuse a step: recorded in the ledger, then raised unchanged.
-_REFUSALS = (
-    ArchitectUnavailable,
-    ArchitectProviderFailure,
-    ChatBriefMalformed,
-    UnknownBuildLevel,
-    OrderError,
-    StoreReadError,
-    ModelUnavailable,
-    CallTimedOut,
-    CallStopped,
-)
-# Errors that refuse step 3.
-_COLLECT_REFUSALS = (OrderError, StoreReadError, CollectError)
+_PROVIDER_REFUSALS: Tuple[Type[BaseException], ...] = (ModelUnavailable, CallTimedOut, CallStopped)
+# Errors that refuse each step: recorded in the ledger, then raised unchanged.
+_REFUSALS: Dict[int, Tuple[Type[BaseException], ...]] = {
+    ARCHITECT_STEP: (
+        ArchitectUnavailable,
+        ArchitectProviderFailure,
+        ChatBriefMalformed,
+        UnknownBuildLevel,
+        OrderError,
+        StoreReadError,
+        *_PROVIDER_REFUSALS,
+    ),
+    COLLECT_STEP: (OrderError, StoreReadError, CollectError),
+    WRITER_STEP: (
+        OrderError,
+        CollectError,
+        BriefMissing,
+        WriterUnavailable,
+        WriterProviderFailure,
+        PlanError,
+        PlanMissing,
+        FeedbackEmpty,
+        *_PROVIDER_REFUSALS,
+    ),
+}
+
+T = TypeVar("T")
+
+
+class UnknownStep(ValueError):
+    """The flow has no such step to run through."""
 
 
 @dataclass
 class FlowResult:
     order: ArchitectOrder
     order_path: Path
-    collection: Collection
-    brief_path: Path
+    collection: Optional[Collection] = None
+    brief_path: Optional[Path] = None
+    plan: Optional[WorkPlan] = None
+    plan_path: Optional[Path] = None
     ledger: List[Dict[str, Any]] = field(default_factory=list)
 
 
@@ -67,13 +106,42 @@ def _level(chat_brief: Dict[str, Any]) -> str:
     return level
 
 
-def _draft(chat_brief: Dict[str, Any], level: str, store_lines: List[str], llm: LlmCall | None) -> ArchitectOrder:
-    """A reply that holds no JSON object is the provider's failure, typed
-    (ruling 6.9 Q5); the provider ladder's own refusals stay as they are."""
+def _step(ledger: Ledger, step: int, work: Callable[[], T]) -> T:
+    """Run one step's work after STEP_STARTED; a refusal records STEP_REFUSED."""
+    ledger.append(step, StepEvent.started)
     try:
-        return draft_order(chat_brief, level, store_lines, llm)
+        return work()
+    except _REFUSALS[step] as exc:
+        ledger.append(step, StepEvent.refused, f"{type(exc).__name__}: {exc}")
+        raise
+
+
+def _architect(chat_brief: Dict[str, Any], store_root: Path, workspace: Path, llm: LlmCall | None) -> Path:
+    try:
+        order = draft_order(chat_brief, _level(chat_brief), block_lines(store_root), llm)
     except NoJsonObject as err:
+        # Ruling 6.9 Q5: a reply with no JSON object is the provider's failure, typed.
         raise ArchitectProviderFailure(f"the Architect's provider sent no JSON object: {err}") from err
+    return write_order(workspace, order)
+
+
+def _collect(store_root: Path, workspace: Path) -> Tuple[ArchitectOrder, Collection, Path]:
+    order = load_order(workspace)
+    collection = collect(order, store_root, workspace)
+    return order, collection, write_brief(workspace, order, collection)
+
+
+def _writer(workspace: Path, llm: LlmCall | None) -> Tuple[WorkPlan, Path]:
+    brief_file = workspace / BRIEF_RELPATH
+    if not brief_file.is_file():
+        raise BriefMissing(f"step 3 has not written {BRIEF_RELPATH}; the Writer cannot plan")
+    order = load_order(workspace)
+    collection = load_collection(workspace)
+    try:
+        plan = draft_plan(brief_file.read_text(encoding="utf-8"), order, collection, llm)
+    except NoJsonObject as err:
+        raise WriterProviderFailure(f"the Writer's provider sent no JSON object: {err}") from err
+    return plan, write_plan(workspace, plan, order)
 
 
 def run(
@@ -82,33 +150,57 @@ def run(
     workspace: Path,
     store_root: Path,
     llm: LlmCall | None,
+    writer_llm: LlmCall | None = None,
+    through: int = WRITER_STEP,
 ) -> FlowResult:
-    """Run the flow's steps from the chat brief. Steps after 2 are added by
-    their own changes; each one starts from the file the step before wrote."""
-    ledger = Ledger(Path(workspace))
-    ledger.append(ARCHITECT_STEP, StepEvent.started)
-    try:
-        level = _level(chat_brief)
-        order = _draft(chat_brief, level, block_lines(Path(store_root)), llm)
-    except _REFUSALS as exc:
-        ledger.append(ARCHITECT_STEP, StepEvent.refused, f"{type(exc).__name__}: {exc}")
-        raise
-    order_path = write_order(workspace, order)
-    ledger.append(ARCHITECT_STEP, StepEvent.done, str(order_path.relative_to(workspace)))
+    """Run steps 2 to *through* from the chat brief."""
+    if through not in STEPS:
+        raise UnknownStep(f"the flow runs through steps {STEPS}, not {through!r}")
+    workspace, store_root = Path(workspace), Path(store_root)
+    ledger = Ledger(workspace)
 
-    ledger.append(COLLECT_STEP, StepEvent.started)
+    order_path = _step(ledger, ARCHITECT_STEP, lambda: _architect(chat_brief, store_root, workspace, llm))
+    ledger.append(ARCHITECT_STEP, StepEvent.done, str(order_path.relative_to(workspace)))
+    result = FlowResult(order=load_order(workspace), order_path=order_path)
+
+    if through >= COLLECT_STEP:
+        result.order, result.collection, result.brief_path = _step(
+            ledger, COLLECT_STEP, lambda: _collect(store_root, workspace)
+        )
+        ledger.append(COLLECT_STEP, StepEvent.done, str(result.brief_path.relative_to(workspace)))
+
+    if through >= WRITER_STEP:
+        result.plan, result.plan_path = _step(ledger, WRITER_STEP, lambda: _writer(workspace, writer_llm))
+        ledger.append(WRITER_STEP, StepEvent.done, str(result.plan_path.relative_to(workspace)))
+
+    result.ledger = ledger.read()
+    return result
+
+
+def _revise(workspace: Path, feedback: str, llm: LlmCall | None) -> Tuple[WorkPlan, Path]:
     try:
-        collected = load_order(workspace)
-        collection = collect(collected, Path(store_root), Path(workspace))
-    except _COLLECT_REFUSALS as exc:
-        ledger.append(COLLECT_STEP, StepEvent.refused, f"{type(exc).__name__}: {exc}")
-        raise
-    brief_path = write_brief(Path(workspace), collected, collection)
-    ledger.append(COLLECT_STEP, StepEvent.done, str(brief_path.relative_to(workspace)))
-    return FlowResult(
-        order=collected,
-        order_path=order_path,
-        collection=collection,
-        brief_path=brief_path,
-        ledger=ledger.read(),
-    )
+        plan = revise_plan(workspace, feedback, llm)
+    except NoJsonObject as err:
+        raise WriterProviderFailure(f"the Writer's provider sent no JSON object: {err}") from err
+    return plan, workspace / PLAN_RELPATH
+
+
+def revise(workspace: Path, feedback: str, *, writer_llm: LlmCall | None) -> WorkPlan:
+    """Step 4 again after a plan-review round: the Writer revises
+    ``docs/WORK_PLAN.md`` against *feedback*. Recorded in the ledger as a
+    step 4 run (``revise`` in the detail); a refusal leaves the old plan."""
+    workspace = Path(workspace)
+    ledger = Ledger(workspace)
+    plan, path = _step(ledger, WRITER_STEP, lambda: _revise(workspace, feedback, writer_llm))
+    ledger.append(WRITER_STEP, StepEvent.done, f"revise: {path.relative_to(workspace)}")
+    return plan
+
+
+def writer_reviser(workspace: Path, writer_llm: LlmCall | None) -> Callable[[str], None]:
+    """The step 4 Writer's revise entry for the plan reviewer, in the shape
+    ``writer_revise(feedback: str) -> None``."""
+
+    def writer_revise(feedback: str) -> None:
+        revise(workspace, feedback, writer_llm=writer_llm)
+
+    return writer_revise

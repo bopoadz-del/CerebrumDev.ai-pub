@@ -110,3 +110,21 @@ def test_tree_hash_changes_with_any_file(tmp_path, first, second):
             (folder / name).write_text(body, encoding="utf-8")
         hashes.append(collector.tree_sha256(folder))
     assert hashes[0] != hashes[1]
+
+
+@pytest.mark.parametrize("caps", [[("c1", [("alpha", "whole", ""), ("ghost", "whole", "")])], [("c1", [])]])
+def test_load_collection_reads_back_what_collect_wrote(tmp_path, caps):
+    store = _store(tmp_path / "store", {"alpha": {}})
+    wrote = collector.collect(_order(caps), store, tmp_path / "ws")
+    read = collector.load_collection(tmp_path / "ws")
+    assert (read.pulled, read.from_scratch) == (wrote.pulled, wrote.from_scratch)
+
+
+@pytest.mark.parametrize("body, reason", [(None, "cannot be read"), ("{bad", "cannot be read"), ("[1]", "not a JSON object")])
+def test_load_collection_refuses_a_missing_or_bad_file(tmp_path, body, reason):
+    if body is not None:
+        path = tmp_path / collector.COLLECTION_RELPATH
+        path.parent.mkdir(parents=True)
+        path.write_text(body, encoding="utf-8")
+    with pytest.raises(collector.CollectError, match=reason):
+        collector.load_collection(tmp_path)

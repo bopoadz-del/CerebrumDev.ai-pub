@@ -80,7 +80,7 @@ def _events(workspace, step=ARCHITECT_STEP):
 def test_step2_writes_the_order_with_the_users_words(tmp_path, store_root, level_id):
     workspace = tmp_path / "ws"
     llm = ScriptedLlm(_draft(level_id, 3, [{"block_id": "neutral_alpha", "usage": "whole"}]))
-    result = run(_chat_brief(level_id), workspace=workspace, store_root=store_root, llm=llm)
+    result = run(_chat_brief(level_id), workspace=workspace, store_root=store_root, llm=llm, through=ARCHITECT_STEP)
 
     assert result.order_path == workspace / ORDER_RELPATH
     order = load_order(workspace)
@@ -94,7 +94,7 @@ def test_step2_writes_the_order_with_the_users_words(tmp_path, store_root, level
 @pytest.mark.parametrize("level_id", LEVELS)
 def test_step2_messages_carry_the_level_and_the_store(tmp_path, store_root, level_id):
     llm = ScriptedLlm(_draft(level_id, 1))
-    run(_chat_brief(level_id), workspace=tmp_path / "ws", store_root=store_root, llm=llm)
+    run(_chat_brief(level_id), workspace=tmp_path / "ws", store_root=store_root, llm=llm, through=ARCHITECT_STEP)
     system, user = llm.seen[0][0]["content"], llm.seen[0][1]["content"]
 
     assert levels.specs_text(level_id) in system
@@ -111,7 +111,7 @@ def test_step2_messages_carry_the_level_and_the_store(tmp_path, store_root, leve
 def test_an_over_limit_draft_goes_back_to_the_llm(tmp_path, store_root, level_id):
     over = levels.max_capabilities(level_id) + 1
     llm = ScriptedLlm(_draft(level_id, over), _draft(level_id, 2))
-    result = run(_chat_brief(level_id), workspace=tmp_path / "ws", store_root=store_root, llm=llm)
+    result = run(_chat_brief(level_id), workspace=tmp_path / "ws", store_root=store_root, llm=llm, through=ARCHITECT_STEP)
 
     assert len(result.order.capabilities) == 2
     assert len(llm.seen) == 2
@@ -124,7 +124,7 @@ def test_a_draft_that_stays_over_the_limit_writes_nothing(tmp_path, store_root, 
     llm = ScriptedLlm(*[_draft(level_id, over)] * (MAX_RETRIES + 1))
     workspace = tmp_path / "ws"
     with pytest.raises(DraftRefused) as refused:
-        run(_chat_brief(level_id), workspace=workspace, store_root=store_root, llm=llm)
+        run(_chat_brief(level_id), workspace=workspace, store_root=store_root, llm=llm, through=ARCHITECT_STEP)
 
     assert isinstance(refused.value.__cause__, DraftOverLimit)
     assert len(llm.seen) == MAX_RETRIES + 1 == 3
@@ -136,7 +136,7 @@ def test_a_draft_that_stays_over_the_limit_writes_nothing(tmp_path, store_root, 
 def test_no_llm_is_architect_unavailable_and_no_file(tmp_path, store_root, level_id):
     workspace = tmp_path / "ws"
     with pytest.raises(ArchitectUnavailable):
-        run(_chat_brief(level_id), workspace=workspace, store_root=store_root, llm=None)
+        run(_chat_brief(level_id), workspace=workspace, store_root=store_root, llm=None, through=ARCHITECT_STEP)
     assert not (workspace / ORDER_RELPATH).exists()
     assert Ledger(workspace).read()[-1]["detail"].startswith("ArchitectUnavailable")
 
@@ -145,7 +145,7 @@ def test_no_llm_is_architect_unavailable_and_no_file(tmp_path, store_root, level
 def test_an_unknown_block_id_stays_in_the_order(tmp_path, store_root, level_id):
     blocks = [{"block_id": "not_in_store", "usage": "none", "suggestion": "build it"}]
     result = run(_chat_brief(level_id), workspace=tmp_path / "ws", store_root=store_root,
-                 llm=ScriptedLlm(_draft(level_id, 1, blocks)))
+                 llm=ScriptedLlm(_draft(level_id, 1, blocks)), through=ARCHITECT_STEP)
     assert [b.block_id for b in result.order.capabilities[0].blocks] == ["not_in_store"]
 
 
@@ -153,7 +153,7 @@ def test_an_unknown_block_id_stays_in_the_order(tmp_path, store_root, level_id):
 def test_a_brief_without_a_saved_level_is_refused(tmp_path, store_root, brief):
     workspace = tmp_path / "ws"
     with pytest.raises(ChatBriefMalformed):
-        run(brief, workspace=workspace, store_root=store_root, llm=ScriptedLlm())
+        run(brief, workspace=workspace, store_root=store_root, llm=ScriptedLlm(), through=ARCHITECT_STEP)
     assert _events(workspace) == [(ARCHITECT_STEP, "STEP_STARTED"), (ARCHITECT_STEP, "STEP_REFUSED")]
 
 
@@ -172,7 +172,7 @@ def test_a_reply_without_json_is_a_typed_provider_failure(tmp_path, store_root, 
 
     workspace = tmp_path / "ws"
     with pytest.raises(ArchitectProviderFailure, match=reason):
-        run(_chat_brief(LEVELS[0]), workspace=workspace, store_root=store_root, llm=RaisingLlm(NoJsonObject(reason)))
+        run(_chat_brief(LEVELS[0]), workspace=workspace, store_root=store_root, llm=RaisingLlm(NoJsonObject(reason)), through=ARCHITECT_STEP)
     assert not (workspace / ORDER_RELPATH).exists()
     assert Ledger(workspace).read()[-1]["detail"].startswith("ArchitectProviderFailure")
 
@@ -184,5 +184,5 @@ def test_a_provider_refusal_stays_the_ladders_own_type_and_is_recorded(tmp_path,
     workspace = tmp_path / "ws"
     with pytest.raises(ModelUnavailable):
         run(_chat_brief(LEVELS[1]), workspace=workspace, store_root=store_root,
-            llm=RaisingLlm(ModelUnavailable(kind, "refused")))
+            llm=RaisingLlm(ModelUnavailable(kind, "refused")), through=ARCHITECT_STEP)
     assert Ledger(workspace).read()[-1]["detail"].startswith("ModelUnavailable")
