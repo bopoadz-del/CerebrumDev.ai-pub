@@ -34,7 +34,8 @@ RENDER_ORDER = validate_order({
 
 def plan(**change):
     base = {
-        "files": [{"path": "app/main.py", "purpose": "the app"}, {"path": "app/visits.py", "purpose": "visits"}],
+        "files": [{"path": "app/main.py", "purpose": "the app"}, {"path": "app/visits.py", "purpose": "visits"},
+                  {"path": "scratch_blocks/ghost/block.json", "purpose": "ghost spec"}],
         "routes": [{"method": "GET", "path": "/visits", "file": "app/visits.py", "purpose": "list"}],
         "capabilities": [
             {"capability_id": "c1", "files": ["app/visits.py"], "routes": ["GET /visits"], "approach": "a"},
@@ -79,12 +80,14 @@ def test_a_good_plan_passes(raw):
         (plan(routes=[{"method": "GET", "path": "/visits", "file": "app/visits.py", "purpose": "a"},
                       {"method": "GET", "path": "/visits", "file": "app/main.py", "purpose": "b"}]),
          "routes are planned more than once: GET /visits"),
+        (plan(files=[{"path": "app/main.py", "purpose": "m"}, {"path": "app/visits.py", "purpose": "v"}]),
+         "built new but the file manifest does not list scratch_blocks/ghost/block.json"),
         (plan(blocks=[{"block_id": "alpha", "decision": "not_used", "how": "h", "adapter": "app/main.py"},
                       {"block_id": "ghost", "decision": "build_new", "how": "h"}]), "names an adapter but is not used"),
         (plan(blocks=[{"block_id": "alpha", "decision": "use_part", "how": "h", "adapter": "app/none.py"},
                       {"block_id": "ghost", "decision": "build_new", "how": "h"}]), "the file manifest does not hold"),
         (plan(files=[{"path": "vendor/blocks/alpha/glue.py", "purpose": "g"}, {"path": "app/main.py", "purpose": "m"},
-                     {"path": "app/visits.py", "purpose": "v"}],
+                     {"path": "app/visits.py", "purpose": "v"}, {"path": "scratch_blocks/ghost/block.json", "purpose": "s"}],
               blocks=[{"block_id": "alpha", "decision": "use_part", "how": "h", "adapter": "vendor/blocks/alpha/glue.py"},
                       {"block_id": "ghost", "decision": "build_new", "how": "h"}]), "sits inside its block folder"),
         (plan(files=[{"path": "a.py", "purpose": "p"}, {"path": "a.py", "purpose": "q"}]), "planned more than once"),
@@ -122,7 +125,7 @@ def test_a_plan_that_fails_a_check_goes_back_then_is_refused(raw, reason):
 @pytest.mark.parametrize("bad", ["{not json", plan(capabilities=[])])
 def test_a_returned_plan_can_be_corrected(bad):
     llm = Llm(bad, plan())
-    assert len(wp.draft_plan("brief", ORDER, COLLECTION, llm).files) == 2
+    assert len(wp.draft_plan("brief", ORDER, COLLECTION, llm).files) == len(plan()["files"])
     assert llm.seen[1][-2]["role"] == "assistant"
 
 
