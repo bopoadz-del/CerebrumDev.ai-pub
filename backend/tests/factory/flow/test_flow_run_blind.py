@@ -42,16 +42,17 @@ def _seal(qa, build_id, path, criterion):
     (qa / qa_brief.QA_BRIEF_NAME).write_text(brief.model_dump_json(by_alias=True), encoding="utf-8")
 
 
-def test_a_route_the_writer_planned_is_not_a_leak(tmp_path):
+@pytest.mark.parametrize("planned", [PLANNED_ONLY, "/cap_a"])
+def test_a_route_the_writer_planned_is_not_a_leak(tmp_path, planned):
     product, qa, build_id = _approved_product(tmp_path)
-    _seal(qa, build_id, PLANNED_ONLY, HIDDEN)
-    assert PLANNED_ONLY in (product / "docs" / "WORK_PLAN.md").read_text(encoding="utf-8")
-    assert PLANNED_ONLY not in BRIEF
+    _seal(qa, build_id, planned, HIDDEN)
+    assert planned in (product / "docs" / "WORK_PLAN.md").read_text(encoding="utf-8")
+    assert planned not in BRIEF
     compile_blind = flow_run.blind_compiler(compile_writer_prompt, qa, product)
-    fact = f"GET {PLANNED_ONLY} did not answer"
+    fact = f"GET {planned} did not answer"
     prompt = compile_blind(BRIEF, system_alerts=[], facts=[fact])
     assert prompt == compile_writer_prompt(BRIEF, system_alerts=[], facts=[fact])
-    assert BLIND_SENTENCE in prompt and PLANNED_ONLY in prompt
+    assert BLIND_SENTENCE in prompt and planned in prompt
 
 
 def test_a_criterion_in_no_writer_input_is_a_leak_and_the_prompt_is_refused(tmp_path):
