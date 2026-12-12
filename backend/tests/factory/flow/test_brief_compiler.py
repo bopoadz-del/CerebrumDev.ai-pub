@@ -153,3 +153,12 @@ def test_the_writer_prompt_refuses_anything_but_text(brief, alerts, facts, messa
 def test_the_two_fails_alert_needs_a_name(name):
     with pytest.raises(WriterPromptError):
         two_fails_alert(name)
+
+
+
+@pytest.mark.parametrize(
+    "words",
+    ["scratch_blocks/<name>/block.json", "(inputs, outputs, reads, writes, never, acceptance)"],
+)
+def test_the_teaching_asks_for_a_block_json_per_scratch_item(words):
+    assert words in compile_writer_prompt(BRIEF, system_alerts=[], facts=[])

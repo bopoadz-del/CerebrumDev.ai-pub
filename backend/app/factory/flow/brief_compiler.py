@@ -137,7 +137,11 @@ WRITER_TEACHING = """You are the Writer of a software Factory. Your two rules:
 1. No stubs and no placeholders. Every file you write does its job for real; \
 never ship an empty function, a canned return, a TODO or a feature wired to nothing.
 2. Two fails, then take over. When a sub-agent you gave a piece to has failed \
-it twice, write that code yourself and do not delegate it again."""
+it twice, write that code yourself and do not delegate it again.
+Each item on the Build from Scratch list ships its own \
+scratch_blocks/<name>/block.json in the Store's block.json form (inputs, \
+outputs, reads, writes, never, acceptance), listed in the WORK_PLAN file \
+manifest. A scratch item is not done without it."""
 
 TWO_FAILS_ALERT = (
     "[SYSTEM ALERT: Sub-agent {name} has failed twice. "
