@@ -36,7 +36,7 @@ def test_an_edit_after_approval_is_refused(tmp_path):
     plan.write_text(plan.read_text(encoding="utf-8") + "\n", encoding="utf-8")
     with pytest.raises(plan_review.PlanNotApproved) as err:
         plan_review.require_approved(tmp_path)
-    assert "not the plan that was approved" in str(err.value)
+    assert "not the one that was approved" in str(err.value)
     plan.unlink()
     with pytest.raises(plan_review.PlanNotApproved):
         plan_review.require_approved(tmp_path)
@@ -73,3 +73,39 @@ def test_write_review_round_trips(tmp_path, level):
     assert path == tmp_path / "docs" / "PLAN_REVIEW.json"
     assert json.loads(path.read_text(encoding="utf-8"))["schema"] == "plan_review.v1"
     assert plan_review.load_review(tmp_path) == review
+
+
+def test_an_order_changed_after_approval_is_refused(tmp_path):
+    write_inputs(tmp_path, "pilot")
+    approve(tmp_path)
+    path = tmp_path / "docs" / "ARCHITECT_ORDER.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["level"] = "prototype"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(plan_review.PlanNotApproved) as err:
+        plan_review.require_approved(tmp_path)
+    assert "ARCHITECT_ORDER.json" in str(err.value)
+
+
+def test_a_brief_changed_after_approval_is_refused(tmp_path):
+    write_inputs(tmp_path)
+    approve(tmp_path)
+    brief = tmp_path / "docs" / "BUILD_BRIEF.md"
+    brief.write_text(brief.read_text(encoding="utf-8") + " ", encoding="utf-8")
+    with pytest.raises(plan_review.PlanNotApproved) as err:
+        plan_review.require_approved(tmp_path)
+    assert "BUILD_BRIEF.md" in str(err.value)
+
+
+@pytest.mark.parametrize("lost", ["docs/BUILD_BRIEF.md", "docs/ARCHITECT_ORDER.json"])
+def test_a_rerun_that_cannot_read_its_inputs_leaves_no_approval(tmp_path, lost):
+    write_inputs(tmp_path)
+    approve(tmp_path)
+    if lost.endswith("json"):
+        (tmp_path / lost).unlink()
+    else:
+        (tmp_path / lost).write_text("## Block manifest" + chr(10) + "Block: x. Usage: sometimes." + chr(10), encoding="utf-8")
+    with pytest.raises(Exception):
+        plan_review.review_plan(tmp_path, build_id="b9", reviewer=Scripted([]), writer_revise=Reviser(tmp_path, []), reply_returns=1)
+    with pytest.raises(plan_review.PlanNotApproved):
+        plan_review.require_approved(tmp_path)

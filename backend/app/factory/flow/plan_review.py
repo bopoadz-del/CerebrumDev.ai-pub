@@ -28,7 +28,7 @@ from typing import Any, Callable, Dict, List, Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from app.factory.flow import levels
-from app.factory.flow.architect_order import ArchitectOrder, load_order
+from app.factory.flow.architect_order import ORDER_RELPATH, ArchitectOrder, load_order
 from app.factory.flow.ledger import Ledger
 from app.factory.flow.llm import NoJsonObject, extract_json
 
@@ -470,6 +470,8 @@ class PlanReview(BaseModel):
     decision: Literal["approved", "plan_blocked"]
     blocked_reason: Optional[Literal["round2_fail", "off_track"]] = None
     approved_plan_sha256: Optional[str] = None
+    approved_order_sha256: Optional[str] = None
+    approved_brief_sha256: Optional[str] = None
     restart_suggestion: Optional[str] = None
     coder_trace: Literal["present", "absent"]
     rounds: List[RoundRecord]
@@ -502,9 +504,14 @@ def require_approved(root: str | Path) -> PlanReview:
     review = load_review(root)
     if review.decision != "approved":
         raise PlanNotApproved(f"the plan review is {review.decision} ({review.blocked_reason}): nothing may be coded")
-    plan = Path(root) / PLAN_RELPATH
-    if not plan.is_file() or sha256_of(plan) != review.approved_plan_sha256:
-        raise PlanNotApproved(f"{PLAN_RELPATH} is not the plan that was approved: review it again")
+    for relpath, approved in (
+        (PLAN_RELPATH, review.approved_plan_sha256),
+        (ORDER_RELPATH, review.approved_order_sha256),
+        (BRIEF_RELPATH, review.approved_brief_sha256),
+    ):
+        path = Path(root) / relpath
+        if approved is None or not path.is_file() or sha256_of(path) != approved:
+            raise PlanNotApproved(f"{relpath} is not the one that was approved: review it again")
     return review
 
 
@@ -530,11 +537,11 @@ def review_plan(
     ``fail`` or ``off_track`` blocks. A WORK_PLAN.md that cannot be read counts
     as a round. Nothing is written when the reviewer is missing or refused."""
     base = Path(root)
+    (base / REVIEW_RELPATH).unlink(missing_ok=True)
     order = load_order(base)
     brief_text = (base / BRIEF_RELPATH).read_text(encoding="utf-8")
     manifest = read_brief_manifest(brief_text)
     trace = coder_trace_text(base)
-    (base / REVIEW_RELPATH).unlink(missing_ok=True)
     rounds: List[RoundRecord] = []
     outcome: Dict[str, Any] = {}
     for round_no in range(1, MAX_ROUNDS + 1):
@@ -564,7 +571,12 @@ def review_plan(
             writer_revise(str(verdict.feedback_to_writer))
             continue
         if verdict.decision == "pass":
-            outcome = {"decision": "approved", "approved_plan_sha256": rounds[-1].plan_sha256}
+            outcome = {
+                "decision": "approved",
+                "approved_plan_sha256": rounds[-1].plan_sha256,
+                "approved_order_sha256": sha256_of(base / ORDER_RELPATH),
+                "approved_brief_sha256": sha256_of(base / BRIEF_RELPATH),
+            }
         else:
             outcome = _blocked("off_track" if verdict.decision == "off_track" else "round2_fail", verdict)
         break
