@@ -35,6 +35,11 @@ class MaxRoundsInvalid(ValueError):
     """``max_rounds`` is not a positive whole number."""
 
 
+class CoverNotATarget(ValueError):
+    """A list item covers a key that is not among the order's and the level's targets,
+    so there is no text of the user's own to tell the Writer."""
+
+
 @dataclass(frozen=True)
 class RoundOutcome:
     """``feedback`` is for the Writer: failed behaviour only. ``reasons`` is for
@@ -50,7 +55,11 @@ class RoundOutcome:
 
 def _covered_texts(item: Union[TestingItem, GradingItem], targets: Mapping[str, str]) -> List[str]:
     """What ``item`` covers, as the order's and the level's own texts; never list text."""
-    return [targets[cover_key(cover)] for cover in item.covers]
+    keys = [cover_key(cover) for cover in item.covers]
+    unknown = [key for key in keys if key not in targets]
+    if unknown:
+        raise CoverNotATarget(f"item {item.id!r} covers {unknown} that are not targets of this order and level")
+    return [targets[key] for key in keys]
 
 
 def _failed_behaviour(

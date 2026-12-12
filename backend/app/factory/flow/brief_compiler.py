@@ -2,8 +2,9 @@
 architect order (the Architect's JSON payload) and the Collector's work.
 
 The order drives the frame. What the brief carries, from the locked spec:
-the golden rules; the level's specs and its "not at this level" list in both
-the target and the build sections; every capability with the user's words
+the golden rules; the level's specs, its environment readiness items and its
+"not at this level" list in both the target and the build sections (an empty
+list reads "- (none)"); every capability with the user's words
 exactly as they said them; the two lists (Store blocks pulled, with their
 fresh specs from the Store's own records, and the blocks to build from
 scratch); the block manifest. It never forces a block: the Writer receives
@@ -31,9 +32,13 @@ def quoted(text: str) -> str:
 
 def _level_lines(level_id: str) -> List[str]:
     outside = [f"- {item}" for item in levels.not_at_this_level(level_id)] or [NONE_LINE]
+    ready = [f"- {text}" for text in levels.environment_for(level_id)] or [NONE_LINE]
     return [
         f"Build level: {level_id}",
         levels.specs_text(level_id),
+        "",
+        "Environment readiness (the product ships with all of it):",
+        *ready,
         "",
         "Not at this level (do not build any of it):",
         *outside,
