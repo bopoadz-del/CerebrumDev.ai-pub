@@ -87,6 +87,17 @@ def test_every_shape_fault_is_named_in_one_return(raw, reasons):
     assert len(chat.read_decision(raw)[1]) == len(reasons)
 
 
+@pytest.mark.parametrize("saved,proposed", [(LEVELS[0], LEVELS[1]), (LEVELS[1], LEVELS[2])])
+def test_a_refusal_with_several_reasons_names_them_all_numbered(saved, proposed):
+    session = _session(saved, "x")
+    session.blueprint_approved = True
+    decision = chat.Decision(chat.Action.draft_platform, level=proposed)
+    assert chat.decision_refusal(session, decision) == (
+        "1) the blueprint is approved: the build level is frozen; propose no level. "
+        "2) the blueprint is approved: the brief is frozen and nothing is drafted."
+    )
+
+
 @pytest.mark.parametrize("level_id,before", [(LEVELS[0], 0), (LEVELS[1], 2)])
 def test_the_chat_brief_collects_every_citation_fault(level_id, before):
     turns = [f"early {i}" for i in range(before)] + ["an answer", "another"]
