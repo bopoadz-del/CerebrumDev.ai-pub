@@ -16,6 +16,8 @@ import pytest
 
 import app.factory.flow.qa_receipts as qa_receipts
 import app.factory.flow.tester as tester
+from app.factory.flow.qa_brief import Cover, Expect, HttpProbe, QaReply, TestingItem
+from pydantic import ValidationError
 
 SERVER = textwrap.dedent(
     """
@@ -84,11 +86,12 @@ def _run(build, product, qa, items, round_=1):
 
 
 def _http(item_id, path, status):
-    return {
-        "id": item_id,
-        "probe": {"kind": "http", "method": "GET", "path": path},
-        "expect": {"status": status},
-    }
+    return TestingItem(
+        id=item_id,
+        covers=[Cover(unassigned=0)],
+        probe=HttpProbe(kind="http", method="GET", path=path),
+        expect=Expect(status=status),
+    )
 
 
 def _on_disk(qa: Path) -> qa_receipts.TesterReceipt:
@@ -134,19 +137,32 @@ def test_the_tester_cannot_run_before_step_7_ended(tmp_path, changes, message):
     assert not qa.exists(), "nothing may be written, nothing started"
 
 
+@pytest.mark.parametrize("build_id", ["b1", "b2"])
+def test_an_empty_list_is_refused_before_the_product_starts(tmp_path, build_id):
+    build, product, qa, _ = _world(tmp_path, build_id=build_id)
+    with pytest.raises(tester.TestingListMalformed, match="no probe"):
+        _run(build, product, qa, [])
+    assert not qa.exists()
+
+
+_GET = {"kind": "http", "method": "GET", "path": "/ping"}
+
+
 @pytest.mark.parametrize(
-    "items, message",
+    "testing",
     [
-        ([], "no probe"),
-        ([{"probe": {"kind": "http", "path": "/ping"}, "expect": {"status": 200}}], "no id"),
-        ([_http("p1", "/ping", 200), _http("p1", "/health", 200)], "share the id"),
+        [{"covers": [{"unassigned": 0}], "probe": _GET, "expect": {"status": 200}}],
+        [
+            {"id": "p1", "covers": [{"unassigned": 0}], "probe": _GET, "expect": {"status": 200}},
+            {"id": "p1", "covers": [{"unassigned": 1}], "probe": _GET, "expect": {"status": 404}},
+        ],
     ],
 )
-def test_a_list_that_cannot_be_run_is_refused_before_the_product_starts(tmp_path, items, message):
-    build, product, qa, _ = _world(tmp_path)
-    with pytest.raises(tester.TestingListMalformed, match=message):
-        _run(build, product, qa, items)
-    assert not qa.exists()
+def test_the_tester_never_sees_a_list_step_6_refuses(testing):
+    """The id and duplicate checks step 8 dropped are step 6's: NQA's QaReply refuses these."""
+    grading = [{"id": "g1", "covers": [{"unassigned": 0}], "criterion": "c", "evidence": "e"}]
+    with pytest.raises(ValidationError):
+        QaReply.model_validate({"testing": testing, "grading": grading})
 
 
 @pytest.mark.parametrize(

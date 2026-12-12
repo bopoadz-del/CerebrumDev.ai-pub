@@ -1,6 +1,8 @@
-"""Chain tests for step 8's round (qa_round.py): a real product booted by the
-Tester, a scripted reply for the Grader, the outcome read as the Writer and
-the user would. ``run_qa_round`` and ``_failed_behaviour`` are named here."""
+"""Chain tests for step 8's round (qa_round.py): a real ``QA_BRIEF.json``
+written in step 6's form and read back with ``load_testing_list`` /
+``load_grading_list``, a real product booted by the Tester, a scripted reply
+for the Grader, the outcome read as the Writer and the user would.
+``run_qa_round`` and ``_failed_behaviour`` are named here."""
 
 from __future__ import annotations
 
@@ -14,7 +16,10 @@ from typing import Optional
 import pytest
 
 import app.factory.flow.levels as levels
+import app.factory.flow.qa_brief as qa_brief
 import app.factory.flow.qa_round as qa_round
+from app.factory.flow.architect_order import ArchitectOrder
+from app.factory.flow.brief_compiler import BLIND_SENTENCE
 
 SERVER = textwrap.dedent(
     """
@@ -31,7 +36,53 @@ SERVER = textwrap.dedent(
     """
 )
 LEVEL = levels.level_ids()[0]
-GRADING = [{"id": "g1", "text": "the screen lists orders"}]
+REQUIREMENTS = ["first requirement of cap one", "second requirement of cap one"]
+LOOSE = "a loose requirement line"
+CRITERION = "criterion text of the grading item"
+EVIDENCE = "evidence text of the grading item"
+
+
+def _order() -> ArchitectOrder:
+    return ArchitectOrder.model_validate(
+        {
+            "level": LEVEL,
+            "product_name": "unit",
+            "capabilities": [
+                {"id": "cap1", "description": "d", "requirements": REQUIREMENTS, "origin": "user"}
+            ],
+            "unassigned_requirements": [LOOSE],
+        }
+    )
+
+
+def _probe(item_id, path, cover):
+    return {
+        "id": item_id,
+        "covers": [cover],
+        "probe": {"kind": "http", "method": "GET", "path": path},
+        "expect": {"status": 200, "body_contains": "{}"},
+    }
+
+
+def _grading(cover):
+    return {"id": "g1", "covers": [cover], "criterion": CRITERION, "evidence": EVIDENCE}
+
+
+REQ0 = {"capability_id": "cap1", "requirement": 0}
+REQ1 = {"capability_id": "cap1", "requirement": 1}
+
+
+def _brief(qa: Path, testing, grading):
+    """Write QA_BRIEF.json exactly as step 6's writer does, then load the lists back."""
+    reply = qa_brief.QaReply.model_validate({"testing": testing, "grading": grading})
+    brief = qa_brief.QaBrief(
+        schema=qa_brief.QA_BRIEF_SCHEMA, build_id="b1", level=LEVEL, seed="s",
+        approved_plan_sha256="h", fingerprint=qa_brief.fingerprint(reply.testing, reply.grading),
+        testing=reply.testing, grading=reply.grading,
+    )
+    qa.mkdir(parents=True, exist_ok=True)
+    (qa / qa_brief.QA_BRIEF_NAME).write_text(brief.model_dump_json(by_alias=True, indent=2), encoding="utf-8")
+    return qa_brief.load_testing_list(qa), qa_brief.load_grading_list(qa)
 
 
 @dataclass
@@ -60,17 +111,6 @@ def _world(tmp_path: Path, round_=1, argv_tail=None):
     return Build("b1", round_, "BUILT", Start(argv, port, "/health")), product, tmp_path / "qa"
 
 
-def _probe(item_id, path, behaviour=None):
-    item = {
-        "id": item_id,
-        "probe": {"kind": "http", "method": "GET", "path": path},
-        "expect": {"status": 200},
-    }
-    if behaviour:
-        item["behaviour"] = behaviour
-    return item
-
-
 def _llm(verdict="met"):
     evidence = "alpha" if verdict == "met" else ""
     return lambda messages: {
@@ -78,46 +118,55 @@ def _llm(verdict="met"):
     }
 
 
-def _round(tmp_path, tests, llm, round_=1, max_rounds=2, **world):
+def _round(tmp_path, tests, llm, round_=1, max_rounds=2, grading_cover=None, **world):
     build, product, qa = _world(tmp_path, round_, **world)
+    testing, grading = _brief(qa, tests, [_grading(grading_cover or {"unassigned": 0})])
     return qa_round.run_qa_round(
-        build, round_, product, qa, tests, GRADING, {"f.txt": "alpha"},
-        fingerprint="fp1", level_id=LEVEL, llm=llm, reply_returns=1,
+        build, round_, product, qa, testing, grading, {"f.txt": "alpha"},
+        order=_order(), fingerprint="fp1", level_id=LEVEL, llm=llm, reply_returns=1,
         max_rounds=max_rounds, boot_timeout_s=3 if world else 20, http_timeout_s=5,
-    )
+    ), qa
 
 
 @pytest.mark.parametrize("probes", [["p1"], ["p1", "p2"]])
 def test_run_qa_round_passes_when_tester_and_grader_both_pass(tmp_path, probes):
-    out = _round(tmp_path, [_probe(i, "/ping") for i in probes], _llm())
+    out, _ = _round(tmp_path, [_probe(i, "/ping", REQ0) for i in probes], _llm())
     assert (out.status, out.feedback, out.reasons) == ("PASS", [], [])
 
 
 @pytest.mark.parametrize("verdict, probe_path", [("met", "/missing"), ("not_met", "/ping")])
-def test_run_qa_round_either_failing_gives_retry_with_failed_behaviour_only(tmp_path, verdict, probe_path):
-    tests = [_probe("p1", probe_path, "orders can be fetched")]
-    out = _round(tmp_path, tests, _llm(verdict))
+def test_failed_behaviour_sends_the_covered_order_text_and_never_list_text(tmp_path, verdict, probe_path):
+    """The Blind Rule: one item of each kind fails in turn; the Writer's feedback holds the
+    order's own covered text and no probe path, expectation, criterion or evidence."""
+    tests = [_probe("p1", probe_path, REQ0), _probe("p2", "/ping", REQ1)]
+    out, qa = _round(tmp_path, tests, _llm(verdict), grading_cover={"unassigned": 0})
     assert out.status == "RETRY"
-    sent = " ".join(out.feedback)
-    assert probe_path not in sent and "200" not in sent and "status" not in sent
-    assert ("orders can be fetched" in out.feedback) == (probe_path == "/missing")
-    assert ("the screen lists orders" in out.feedback) == (verdict == "not_met")
+    sent = "\n".join(out.feedback)
+    for list_text in (probe_path, "/ping", "200", "status", "{}", CRITERION, EVIDENCE, "p1", "g1"):
+        assert list_text not in sent
+    assert (REQUIREMENTS[0] in out.feedback) == (probe_path == "/missing")
+    assert REQUIREMENTS[1] not in out.feedback
+    assert (LOOSE in out.feedback) == (verdict == "not_met")
+    assert qa_brief.blind_leaks(sent + "\n" + BLIND_SENTENCE, qa) == []
 
 
 @pytest.mark.parametrize(
-    ("probe_id", "behaviour"), [("p1", "orders can be fetched"), ("q7", "a total is shown")]
+    ("probe_id", "cover", "text"),
+    [("p1", REQ0, REQUIREMENTS[0]), ("q7", {"unassigned": 0}, LOOSE)],
 )
-def test_run_qa_round_the_last_round_holds_with_the_specific_reasons(tmp_path, probe_id, behaviour):
-    out = _round(tmp_path, [_probe(probe_id, "/missing", behaviour)], _llm("not_met"), round_=2)
+def test_run_qa_round_the_last_round_holds_with_the_specific_reasons(tmp_path, probe_id, cover, text):
+    tests = [_probe(probe_id, "/missing", cover), _probe("p9", "/ping", REQ1)]
+    out, _ = _round(tmp_path, tests, _llm("not_met"), round_=2, grading_cover=REQ0)
     assert out.status == "HOLD"
     assert "g1: absent" in out.reasons and any(probe_id in r for r in out.reasons)
-    assert behaviour in out.feedback
+    assert text in out.feedback and REQUIREMENTS[0] in out.feedback
+    assert CRITERION not in out.feedback
 
 
 @pytest.mark.parametrize("count", [2, 3])
 def test_failed_behaviour_a_product_that_does_not_boot_is_named_once_not_per_probe(tmp_path, count):
-    tests = [_probe(f"p{i}", "/ping", f"b{i}") for i in range(count)]
-    out = _round(tmp_path, tests, _llm(), argv_tail=["-c", "raise SystemExit(3)"])
+    tests = [_probe(f"p{i}", "/ping", REQ0) for i in range(count)] + [_probe("px", "/ping", REQ1)]
+    out, _ = _round(tmp_path, tests, _llm(), argv_tail=["-c", "raise SystemExit(3)"])
     assert out.status == "RETRY"
     assert out.feedback == [qa_round.BOOT_FAILURE_BEHAVIOUR]
 
@@ -125,16 +174,20 @@ def test_failed_behaviour_a_product_that_does_not_boot_is_named_once_not_per_pro
 @pytest.mark.parametrize("bad", [0, -1, True, 1.5, "2"])
 def test_run_qa_round_refuses_an_invalid_max_rounds_before_anything_runs(tmp_path, bad):
     build, product, qa = _world(tmp_path)
+    testing, grading = _brief(qa, [_probe("p1", "/ping", REQ0), _probe("p2", "/ping", REQ1)], [_grading({"unassigned": 0})])
     with pytest.raises(qa_round.MaxRoundsInvalid):
         qa_round.run_qa_round(
-            build, 1, product, qa, [_probe("p1", "/ping")], GRADING, {}, fingerprint="f",
+            build, 1, product, qa, testing, grading, {}, order=_order(), fingerprint="f",
             level_id=LEVEL, llm=_llm(), reply_returns=1, max_rounds=bad,
             boot_timeout_s=1, http_timeout_s=1,
         )
-    assert not qa.exists()
+    assert sorted(p.name for p in qa.iterdir()) == [qa_brief.QA_BRIEF_NAME]
 
 
-@pytest.mark.parametrize("item_id", ["p9", "z3"])
-def test_failed_behaviour_falls_back_to_the_item_id_when_a_probe_states_no_behaviour(tmp_path, item_id):
-    out = _round(tmp_path, [_probe(item_id, "/missing")], _llm())
-    assert out.feedback == [f"the behaviour checked by {item_id} does not hold"]
+@pytest.mark.parametrize("index", [0, 1])
+def test_failed_behaviour_a_level_item_is_told_as_the_level_own_text(tmp_path, index):
+    entries = levels.not_at_this_level(LEVEL)
+    assert len(entries) > index, "the level data must list the item this test covers"
+    tests = [_probe("p1", "/missing", {"level_item": index}), _probe("p2", "/ping", REQ0), _probe("p3", "/ping", REQ1)]
+    out, _ = _round(tmp_path, tests, _llm())
+    assert out.feedback == [entries[index]]

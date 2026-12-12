@@ -14,9 +14,14 @@ import pytest
 import app.factory.flow.grader as grader
 import app.factory.flow.levels as levels
 import app.factory.flow.qa_receipts as qa_receipts
+from app.factory.flow.qa_brief import Cover, GradingItem, QaReply, TestingItem
+from pydantic import ValidationError
 
 LEVEL = levels.level_ids()[0]
-ITEMS = [{"id": "g1", "text": "orders are listed"}, {"id": "g2", "text": "a total is shown"}]
+ITEMS = [
+    GradingItem(id="g1", covers=[Cover(unassigned=0)], criterion="first is listed", evidence="read app.py"),
+    GradingItem(id="g2", covers=[Cover(unassigned=1)], criterion="a total is shown", evidence="read ui.py"),
+]
 FILES = {"app.py": "def orders():\n    return list_all()\n", "ui.py": "show(total)\n"}
 
 
@@ -122,18 +127,42 @@ def test_check_reply_accepts_whitespace_differences_in_a_quote_and_a_good_reply_
     assert receipt.status == "PASS"
 
 
-@pytest.mark.parametrize(
-    "items",
-    [[], [{"id": "g1"}], [{"id": "", "text": "x"}], [{"id": "a", "text": "x"}, {"id": "a", "text": "y"}]],
-)
-def test_run_grading_refuses_a_malformed_grading_list(tmp_path, items):
+@pytest.mark.parametrize("build_id", ["b1", "b2"])
+def test_run_grading_refuses_an_empty_grading_list(tmp_path, build_id):
     with pytest.raises(grader.GradingListMalformed):
-        _grade(tmp_path, Scripted(), items=items)
+        _grade(tmp_path, Scripted(), items=[], build=Build(build_id=build_id))
+    assert not (tmp_path / "qa").exists()
 
 
-def test_grading_messages_carry_the_items_the_level_and_the_files():
+_PROBE = {"kind": "command", "argv": ["x"], "timeout_s": 1}
+
+
+@pytest.mark.parametrize(
+    "grading",
+    [
+        [{"id": "g1", "covers": [{"unassigned": 0}], "criterion": "c"}],
+        [{"id": "", "covers": [{"unassigned": 0}], "criterion": "c", "evidence": "e"}],
+        [{"id": "g1", "covers": [{"unassigned": 0}], "text": "c", "evidence": "e"}],
+        [
+            {"id": "a", "covers": [{"unassigned": 0}], "criterion": "c", "evidence": "e"},
+            {"id": "a", "covers": [{"unassigned": 1}], "criterion": "d", "evidence": "f"},
+        ],
+    ],
+)
+def test_run_grading_never_sees_a_grading_list_step_6_refuses(grading):
+    """The id and duplicate checks step 8 dropped are step 6's: NQA's QaReply refuses these."""
+    testing = [{"id": "t1", "covers": [{"unassigned": 0}], "probe": _PROBE, "expect": {"exit_code": 0}}]
+    with pytest.raises(ValidationError):
+        QaReply.model_validate({"testing": testing, "grading": grading})
+    assert TestingItem.model_validate(testing[0]).id == "t1"
+
+
+@pytest.mark.parametrize("index", [0, 1])
+def test_grading_messages_carry_criterion_and_evidence_the_level_and_the_files(index):
     text = "\n".join(m["content"] for m in grader.grading_messages(LEVEL, ITEMS, FILES))
-    assert "g2: a total is shown" in text and "=== ui.py ===" in text
+    item = ITEMS[index]
+    assert f"- {item.id}: {item.criterion} (check: {item.evidence})" in text
+    assert "=== ui.py ===" in text and "text" not in item.model_dump()
     assert levels.specs_text(LEVEL) in text
     assert all(entry in text for entry in levels.not_at_this_level(LEVEL))
 

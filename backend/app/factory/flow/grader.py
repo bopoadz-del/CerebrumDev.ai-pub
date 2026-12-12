@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Sequence
 
 from app.factory.flow import levels
+from app.factory.flow.qa_brief import GradingItem
 from app.factory.flow.qa_receipts import GraderReceipt, ItemVerdict, write_grader_receipt
 from app.factory.flow.tester import BuiltProduct, require_build_ended
 
@@ -31,7 +32,7 @@ LlmCall = Callable[[Messages], Any]
 
 
 class GradingListMalformed(ValueError):
-    """The Grading List has no item, an item without an id or text, or a repeated id."""
+    """The Grading List has no item."""
 
 
 class EvidenceTooLarge(RuntimeError):
@@ -67,30 +68,25 @@ def collect_evidence(product_root: Path, *, max_bytes: int, skip_dirs: Sequence[
     return files
 
 
-def _item_ids(items: Sequence[Mapping[str, Any]]) -> List[str]:
+def _item_ids(items: Sequence[GradingItem]) -> List[str]:
+    """The ids, in order. Step 6's ``QaReply`` already refuses a missing or repeated
+    id or an empty criterion; an empty list is refused here, because a PASS on no
+    item is no pass."""
     if not items:
         raise GradingListMalformed("the Grading List has no item")
-    ids: List[str] = []
-    for item in items:
-        item_id, text = item.get("id"), item.get("text")
-        if not (isinstance(item_id, str) and item_id and isinstance(text, str) and text.strip()):
-            raise GradingListMalformed(f"a grading item has no id or text: {dict(item)!r}")
-        if item_id in ids:
-            raise GradingListMalformed(f"two grading items share the id {item_id!r}")
-        ids.append(item_id)
-    return ids
+    return [item.id for item in items]
 
 
 def _squash(text: str) -> str:
     return " ".join(text.split())
 
 
-def grading_messages(level_id: str, items: Sequence[Mapping[str, Any]], files: Mapping[str, str]) -> Messages:
-    listing = "\n".join(f"- {item['id']}: {item['text']}" for item in items)
+def grading_messages(level_id: str, items: Sequence[GradingItem], files: Mapping[str, str]) -> Messages:
+    listing = "\n".join(f"- {item.id}: {item.criterion} (check: {item.evidence})" for item in items)
     product = "\n".join(f"=== {path} ===\n{text}" for path, text in files.items())
     system = (
-        "You are the Grader of a built product. Judge each Grading List item from the "
-        "product's files only. Reply with one JSON object: "
+        "You are the Grader of a built product. Judge each Grading List item's criterion "
+        "from the product's files only; the check after it is the stated way to check it. Reply with one JSON object: "
         '{"verdicts": [{"item_id", "verdict": "met" | "not_met", "evidence", "why"}], '
         '"level_breaches": [...], "advisory": [...]}. '
         "Give exactly one verdict per item. For \"met\", evidence is a verbatim excerpt "
@@ -141,7 +137,7 @@ def run_grading(
     build: BuiltProduct,
     round_: int,
     qa_root: Path,
-    items: Sequence[Mapping[str, Any]],
+    items: Sequence[GradingItem],
     files: Mapping[str, str],
     *,
     fingerprint: str,

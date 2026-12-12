@@ -15,15 +15,17 @@ import pytest
 import app.factory.flow.probe_run as probe_run
 import app.factory.flow.qa_receipts as qa_receipts
 from app.factory.flow.probe_run import Observation
+from app.factory.flow.qa_brief import CommandProbe, HttpProbe, JsonPathEquals, TestingItem
+from pydantic import ValidationError
+
 
 def as_item(flat, item_id="p1"):
-    """A flat probe literal as the QA brief's testing item: probe and expect apart."""
+    """A flat probe literal as NQA's real ``TestingItem``: probe and expect apart."""
     flat = dict(flat)
     expect = flat.pop("expect", None)
-    item = {"id": item_id, "probe": flat}
-    if expect is not None:
-        item["expect"] = expect
-    return item
+    return TestingItem.model_validate(
+        {"id": item_id, "covers": [{"unassigned": 0}], "probe": flat, "expect": expect or {}}
+    )
 
 
 SERVER = textwrap.dedent(
@@ -191,16 +193,11 @@ def test_boot_receipt_states_the_dockerfile_hash_or_none(tmp_path, dockerfile):
 @pytest.mark.parametrize(
     "probe, obs_kind",
     [
-        ({"kind": "grpc", "expect": {"status": 1}}, "unknown probe kind"),
-        (
-            {"kind": "command", "argv": [sys.executable, "-c", "pass"], "expect": {"exit_code": 0}},
-            "no positive timeout_s",
-        ),
         (
             {
                 "kind": "command",
                 "argv": [sys.executable, "-c", "import time; time.sleep(30)"],
-                "timeout_s": 0.5,
+                "timeout_s": 1,
                 "expect": {"exit_code": 0},
             },
             "did not finish",
@@ -213,10 +210,6 @@ def test_boot_receipt_states_the_dockerfile_hash_or_none(tmp_path, dockerfile):
                 "expect": {"exit_code": 0},
             },
             "could not be launched",
-        ),
-        (
-            {"kind": "command", "argv": "echo", "timeout_s": 5, "expect": {"exit_code": 0}},
-            "no argv",
         ),
     ],
 )
@@ -247,62 +240,70 @@ def test_http_probe_with_dead_product_does_not_run(tmp_path):
 @pytest.mark.parametrize(
     "probe, obs, expected",
     [
-        ({"kind": "http", "expect": {"status": 200}}, Observation(True, status=200), []),
+        ({"kind": "http", "method": "GET", "path": "/x", "expect": {"status": 200}}, Observation(True, status=200), []),
         (
-            {"kind": "http", "expect": {"status": 200}},
+            {"kind": "http", "method": "GET", "path": "/x", "expect": {"status": 200}},
             Observation(True, status=500),
             ["status was 500, expected 200"],
         ),
         (
-            {"kind": "http", "expect": {}},
-            Observation(True, status=200),
-            ["the probe states no expectation"],
-        ),
-        ({"kind": "http"}, Observation(True, status=200), ["the probe states no expectation"]),
-        (
-            {"kind": "http", "expect": {"exit_code": 0}},
-            Observation(True, status=200),
-            ["expectation 'exit_code' does not apply to a 'http' probe"],
-        ),
-        (
-            {"kind": "http", "expect": {"colour": "red"}},
-            Observation(True, status=200),
-            ["expectation 'colour' does not apply to a 'http' probe"],
-        ),
-        (
-            {"kind": "http", "expect": {"body_contains": "x"}},
+            {"kind": "http", "method": "GET", "path": "/x", "expect": {"body_contains": "x"}},
             Observation(True, status=200, body="abc"),
             ["the output does not contain 'x'"],
         ),
         (
-            {"kind": "http", "expect": {"json_path_equals": {"path": ["a"], "value": 1}}},
+            {"kind": "http", "method": "GET", "path": "/x", "expect": {"json_path_equals": {"path": ["a"], "value": 1}}},
             Observation(True, status=200, body="nope"),
             ["the body is not JSON"],
         ),
         (
-            {"kind": "http", "expect": {"json_path_equals": {"path": ["a", 9], "value": 1}}},
+            {"kind": "http", "method": "GET", "path": "/x", "expect": {"json_path_equals": {"path": ["a", 9], "value": 1}}},
             Observation(True, status=200, body='{"a": [1]}'),
             ["['a', 9] is not in the body"],
         ),
         (
-            {"kind": "http", "expect": {"json_path_equals": {"path": ["a", 0], "value": 2}}},
+            {"kind": "http", "method": "GET", "path": "/x", "expect": {"json_path_equals": {"path": ["a", 0], "value": 2}}},
             Observation(True, status=200, body='{"a": [1]}'),
             ["['a', 0] was 1, expected 2"],
         ),
         (
-            {"kind": "http", "expect": {"json_path_equals": ["a"]}},
-            Observation(True, status=200, body="{}"),
-            ["json_path_equals is not {path: [keys or indexes], value}"],
+            {"kind": "http", "method": "GET", "path": "/x", "expect": {"json_path_equals": {"path": ["a"], "value": None}}},
+            Observation(True, status=200, body='{"a": null}'),
+            [],
         ),
         (
-            {"kind": "command", "expect": {"exit_code": 0}},
+            {"kind": "http", "method": "GET", "path": "/x", "expect": {"json_path_equals": {"path": ["a"], "value": None}}},
+            Observation(True, status=200, body='{"a": 1}'),
+            ["['a'] was 1, expected None"],
+        ),
+        (
+            {"kind": "command", "argv": ["x"], "timeout_s": 1, "expect": {"exit_code": 0}},
             Observation(True, exit_code=2),
             ["exit code was 2, expected 0"],
         ),
+        ({"kind": "command", "argv": ["x"], "timeout_s": 1, "expect": {"exit_code": 0}}, Observation(True, exit_code=0), []),
     ],
 )
 def test_check_expectations_names_each_unmet_expectation(probe, obs, expected):
     assert probe_run.check_expectations(as_item(probe), obs) == expected
+
+
+@pytest.mark.parametrize(
+    "probe",
+    [
+        {"kind": "grpc", "expect": {"status": 1}},
+        {"kind": "http", "method": "GET", "path": "/x", "expect": {}},
+        {"kind": "http", "method": "GET", "path": "/x", "expect": {"exit_code": 0}},
+        {"kind": "http", "method": "GET", "path": "/x", "expect": {"colour": "red"}},
+        {"kind": "http", "method": "GET", "path": "/x", "expect": {"json_path_equals": ["a"]}},
+        {"kind": "command", "argv": "echo", "timeout_s": 5, "expect": {"exit_code": 0}},
+        {"kind": "command", "argv": ["x"], "expect": {"exit_code": 0}},
+    ],
+)
+def test_check_expectations_never_sees_an_item_step_6_refuses(probe):
+    """The checks step 8 dropped are step 6's: NQA's TestingItem refuses these forms."""
+    with pytest.raises(ValidationError):
+        as_item(probe)
 
 
 @pytest.mark.parametrize("level, item", [("prototype", "g1"), ("production", "g2")])
@@ -451,26 +452,25 @@ def test_json_path_walks_maps_and_lists(document, path, want):
         ({"path": ["a"], "value": 1}, '{"a": 1}', []),
         ({"path": ["a"], "value": 2}, '{"a": 1}', ["['a'] was 1, expected 2"]),
         ({"path": ["a", 3], "value": 2}, '{"a": [1]}', ["['a', 3] is not in the body"]),
-        ("a", "{}", ["json_path_equals is not {path: [keys or indexes], value}"]),
         ({"path": ["a"], "value": 1}, "x", ["the body is not JSON"]),
     ],
 )
 def test_json_unmet_names_the_unmet_path(wanted, body, expected):
-    assert probe_run._json_unmet(wanted, body) == expected
+    assert probe_run._json_unmet(JsonPathEquals.model_validate(wanted), body) == expected
 
 
 @pytest.mark.parametrize(
     "probe, status, text",
     [
         ({"kind": "http", "method": "POST", "path": "/items", "body": {"n": 1}}, 201, "count"),
-        ({"kind": "http", "method": "get", "path": "/missing"}, 404, "error"),
+        ({"kind": "http", "method": "GET", "path": "/missing"}, 404, "error"),
     ],
 )
 def test_http_makes_the_request_as_written(tmp_path, probe, status, text):
     product, qa, start = _product(tmp_path)
     running = _boot(product, qa, start)
     try:
-        obs = probe_run._http(probe, running)
+        obs = probe_run._http(HttpProbe.model_validate(probe), running)
     finally:
         probe_run.stop_product(running)
     assert (obs.ran, obs.status) == (True, status) and text in obs.body
@@ -484,7 +484,9 @@ def test_command_reports_exit_code_and_output(tmp_path, code, exit_code):
     product, qa, start = _product(tmp_path)
     running = _boot(product, qa, start)
     try:
-        obs = probe_run._command({"argv": [sys.executable, "-c", code], "timeout_s": 10}, running)
+        obs = probe_run._command(
+            CommandProbe(kind="command", argv=[sys.executable, "-c", code], timeout_s=10), running
+        )
     finally:
         probe_run.stop_product(running)
     assert (obs.ran, obs.exit_code) == (True, exit_code)

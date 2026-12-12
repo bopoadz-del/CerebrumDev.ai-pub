@@ -13,8 +13,9 @@ expectation, and a product that did not boot is a FAIL with the reason.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, List, Mapping, Optional, Protocol, Sequence
+from typing import List, Optional, Protocol, Sequence
 
+from app.factory.flow.qa_brief import TestingItem
 from app.factory.flow.probe_run import (
     ProductDidNotStart,
     check_expectations,
@@ -59,18 +60,12 @@ def require_build_ended(build: BuiltProduct, round_: int) -> _Start:
     return build.start
 
 
-def _item_ids(items: Sequence[Mapping[str, Any]]) -> List[str]:
+def _item_ids(items: Sequence[TestingItem]) -> List[str]:
+    """The ids, in order. Step 6's ``QaReply`` already refuses a missing or repeated
+    id; an empty list is refused here, because a PASS on no probe is no pass."""
     if not items:
         raise TestingListMalformed("the Testing List has no probe")
-    ids: List[str] = []
-    for item in items:
-        item_id = item.get("id")
-        if not (isinstance(item_id, str) and item_id):
-            raise TestingListMalformed(f"a probe has no id: {dict(item)!r}")
-        if item_id in ids:
-            raise TestingListMalformed(f"two probes share the id {item_id!r}")
-        ids.append(item_id)
-    return ids
+    return [item.id for item in items]
 
 
 def run_testing_list(
@@ -78,7 +73,7 @@ def run_testing_list(
     round_: int,
     product_root: Path,
     qa_root: Path,
-    items: Sequence[Mapping[str, Any]],
+    items: Sequence[TestingItem],
     *,
     fingerprint: str,
     boot_timeout_s: float,
