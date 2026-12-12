@@ -534,3 +534,65 @@ def test_only_a_2xx_health_answer_counts_as_booted(tmp_path, code, boots):
         with pytest.raises(probe_run.ProductDidNotStart, match="no 2xx answer"):
             probe_run.start_product(product, qa, start, "b", boot_timeout_s=1.5, http_timeout_s=0.5)
     assert qa_receipts.load_boot_receipt(qa).booted is boots
+
+
+ENV_SERVER = textwrap.dedent(
+    """
+    import json, os, sys
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    NAME = sys.argv[2]
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a): pass
+        def do_GET(self):
+            raw = json.dumps({"ok": True, "seen": NAME in os.environ}).encode()
+            self.send_response(200); self.send_header("Content-Length", str(len(raw))); self.end_headers(); self.wfile.write(raw)
+    HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
+    """
+)
+
+
+@pytest.mark.parametrize(
+    "name, value, seen",
+    [
+        ("FACTORY_TEST_PROVIDER_API_KEY", "sk-not-for-the-product", False),
+        ("FACTORY_TEST_DB_PASSWORD", "pw-2", False),
+        ("PATH", None, True),
+    ],
+)
+def test_start_product_and_command_probe_get_only_the_minimal_env(
+    tmp_path, monkeypatch, name, value, seen
+):
+    """probe_run.start_product and probe_run._command (module
+    app.factory.flow.probe_run): a variable set in the Factory process never
+    reaches the product or a command probe; a passthrough one (PATH) does."""
+    if value is not None:
+        monkeypatch.setenv(name, value)
+    product = tmp_path / "product"
+    product.mkdir()
+    (product / "server.py").write_text(ENV_SERVER, encoding="utf-8")
+    port = _free_port()
+    start = {"argv": [sys.executable, "server.py", str(port), name], "port": port, "health": "/health"}
+    running = _boot(product, tmp_path / "qa", start)
+    try:
+        http = probe_run.run_probe(
+            as_item({"kind": "http", "method": "GET", "path": "/health", "expect": {"status": 200}}),
+            running,
+        )
+        cmd = probe_run.run_probe(
+            as_item(
+                {
+                    "kind": "command",
+                    "argv": [sys.executable, "-c", f"import os; print({name!r} in os.environ)"],
+                    "timeout_s": 20,
+                    "expect": {"exit_code": 0},
+                }
+            ),
+            running,
+        )
+    finally:
+        probe_run.stop_product(running)
+    assert json.loads(http.body) == {"ok": True, "seen": seen}
+    assert cmd.ran and cmd.exit_code == 0
+    assert cmd.body.strip() == str(seen)
+    if value is not None:
+        assert value not in http.body + cmd.body
