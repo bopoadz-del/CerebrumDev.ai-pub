@@ -1,0 +1,129 @@
+"""Step 8 as one round: the Tester, then the Grader, then the round's outcome.
+
+The rule (owner, 12 Dec): the build PASSES when every probe ran and met its
+expectation and every grading item was judged met with nothing from a higher
+level. Otherwise the Writer gets only the failed behaviour, never the tests,
+the build goes back to step 7, and step 8 runs again on the SAME lists. At
+most ``max_rounds`` rounds; a failing last round HOLDS the build, with the
+specific reasons for the user.
+
+The lists are passed in; this module loads nothing and the caller owns them.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, List, Literal, Mapping, Sequence
+
+from app.factory.flow import grader as grader_mod
+from app.factory.flow import tester as tester_mod
+from app.factory.flow.qa_receipts import GraderReceipt, TesterReceipt, load_boot_receipt
+from app.factory.flow.tester import BuiltProduct
+
+BOOT_FAILURE_BEHAVIOUR = "the product does not start with its declared start command"
+
+
+class MaxRoundsInvalid(ValueError):
+    """``max_rounds`` is not a positive whole number."""
+
+
+@dataclass(frozen=True)
+class RoundOutcome:
+    """``feedback`` is for the Writer: failed behaviour only. ``reasons`` is for
+    the user on HOLD: the specific failures, tests included."""
+
+    status: Literal["PASS", "RETRY", "HOLD"]
+    round: int
+    tester: TesterReceipt
+    grader: GraderReceipt
+    feedback: List[str] = field(default_factory=list)
+    reasons: List[str] = field(default_factory=list)
+
+
+def _behaviour(item: Mapping[str, Any]) -> str:
+    """What the product should do, as the list item states it; never the probe."""
+    text = item.get("behaviour")
+    if isinstance(text, str) and text.strip():
+        return text.strip()
+    return f"the behaviour checked by {item['id']} does not hold"
+
+
+def _failed_behaviour(
+    tester: TesterReceipt,
+    grader: GraderReceipt,
+    testing_items: Sequence[Mapping[str, Any]],
+    grading_items: Sequence[Mapping[str, Any]],
+    booted: bool,
+) -> List[str]:
+    by_test = {item["id"]: item for item in testing_items}
+    by_grade = {item["id"]: item for item in grading_items}
+    lines: List[str] = []
+    if not booted:
+        lines.append(BOOT_FAILURE_BEHAVIOUR)
+    else:
+        for result in tester.results:
+            if not result.ran or result.unmet:
+                lines.append(_behaviour(by_test[result.item_id]))
+    for verdict in grader.verdicts:
+        if verdict.verdict != "met":
+            lines.append(by_grade[verdict.item_id]["text"].strip())
+    lines += list(grader.level_breaches)
+    return list(dict.fromkeys(lines))
+
+
+def run_qa_round(
+    build: BuiltProduct,
+    round_: int,
+    product_root: Path,
+    qa_root: Path,
+    testing_items: Sequence[Mapping[str, Any]],
+    grading_items: Sequence[Mapping[str, Any]],
+    files: Mapping[str, str],
+    *,
+    fingerprint: str,
+    level_id: str,
+    llm: grader_mod.LlmCall,
+    reply_returns: int,
+    max_rounds: int,
+    boot_timeout_s: float,
+    http_timeout_s: float,
+) -> RoundOutcome:
+    """Run the Tester and the Grader on the built product and decide the round."""
+    if not (isinstance(max_rounds, int) and not isinstance(max_rounds, bool) and max_rounds >= 1):
+        raise MaxRoundsInvalid(f"max_rounds must be a whole number of 1 or more, not {max_rounds!r}")
+    tester = tester_mod.run_testing_list(
+        build,
+        round_,
+        product_root,
+        qa_root,
+        testing_items,
+        fingerprint=fingerprint,
+        boot_timeout_s=boot_timeout_s,
+        http_timeout_s=http_timeout_s,
+    )
+    grader = grader_mod.run_grading(
+        build,
+        round_,
+        qa_root,
+        grading_items,
+        files,
+        fingerprint=fingerprint,
+        level_id=level_id,
+        llm=llm,
+        reply_returns=reply_returns,
+    )
+    if tester.status == "PASS" and grader.status == "PASS":
+        return RoundOutcome("PASS", round_, tester, grader)
+    feedback = _failed_behaviour(
+        tester, grader, testing_items, grading_items, load_boot_receipt(qa_root).booted
+    )
+    if round_ >= max_rounds:
+        reasons = [tester.reason, grader.reason]
+        reasons += [u for r in tester.results for u in r.unmet]
+        reasons += [f"{v.item_id}: {v.why}" for v in grader.verdicts if v.verdict != "met"]
+        reasons += grader.level_breaches
+        return RoundOutcome(
+            "HOLD", round_, tester, grader, feedback, [r for r in dict.fromkeys(reasons) if r]
+        )
+    return RoundOutcome("RETRY", round_, tester, grader, feedback)
