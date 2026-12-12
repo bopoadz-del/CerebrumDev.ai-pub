@@ -38,11 +38,15 @@ from app.factory.flow.llm import CallStopped, CallTimedOut, NoJsonObject
 from app.factory.flow.store import StoreReadError, block_lines
 from app.factory.flow.work_plan import (
     BriefMissing,
+    FeedbackEmpty,
     PlanError,
+    PlanMissing,
     WorkPlan,
     WriterProviderFailure,
     WriterUnavailable,
+    PLAN_RELPATH,
     draft_plan,
+    revise_plan,
     write_plan,
 )
 
@@ -71,6 +75,8 @@ _REFUSALS: Dict[int, Tuple[Type[BaseException], ...]] = {
         WriterUnavailable,
         WriterProviderFailure,
         PlanError,
+        PlanMissing,
+        FeedbackEmpty,
         *_PROVIDER_REFUSALS,
     ),
 }
@@ -135,7 +141,7 @@ def _writer(workspace: Path, llm: LlmCall | None) -> Tuple[WorkPlan, Path]:
         plan = draft_plan(brief_file.read_text(encoding="utf-8"), order, collection, llm)
     except NoJsonObject as err:
         raise WriterProviderFailure(f"the Writer's provider sent no JSON object: {err}") from err
-    return plan, write_plan(workspace, plan)
+    return plan, write_plan(workspace, plan, order)
 
 
 def run(
@@ -169,3 +175,32 @@ def run(
 
     result.ledger = ledger.read()
     return result
+
+
+def _revise(workspace: Path, feedback: str, llm: LlmCall | None) -> Tuple[WorkPlan, Path]:
+    try:
+        plan = revise_plan(workspace, feedback, llm)
+    except NoJsonObject as err:
+        raise WriterProviderFailure(f"the Writer's provider sent no JSON object: {err}") from err
+    return plan, workspace / PLAN_RELPATH
+
+
+def revise(workspace: Path, feedback: str, *, writer_llm: LlmCall | None) -> WorkPlan:
+    """Step 4 again after a plan-review round: the Writer revises
+    ``docs/WORK_PLAN.md`` against *feedback*. Recorded in the ledger as a
+    step 4 run (``revise`` in the detail); a refusal leaves the old plan."""
+    workspace = Path(workspace)
+    ledger = Ledger(workspace)
+    plan, path = _step(ledger, WRITER_STEP, lambda: _revise(workspace, feedback, writer_llm))
+    ledger.append(WRITER_STEP, StepEvent.done, f"revise: {path.relative_to(workspace)}")
+    return plan
+
+
+def writer_reviser(workspace: Path, writer_llm: LlmCall | None) -> Callable[[str], None]:
+    """The step 4 Writer's revise entry for the plan reviewer, in the shape
+    ``writer_revise(feedback: str) -> None``."""
+
+    def writer_revise(feedback: str) -> None:
+        revise(workspace, feedback, writer_llm=writer_llm)
+
+    return writer_revise
