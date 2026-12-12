@@ -292,9 +292,9 @@ def _boot_proved(level):
     return [e["id"] for e in levels.environment_items(level) if e.get("proof") == qa_brief.BOOT_RECEIPT_PROOF]
 
 
-def test_every_level_has_an_environment_item_the_boot_receipt_proves():
-    for level in levels.level_ids():
-        assert len(_boot_proved(level)) == 1
+@pytest.mark.parametrize("level", levels.level_ids())
+def test_every_level_has_an_environment_item_the_boot_receipt_proves(level):
+    assert len(_boot_proved(level)) == 1
 
 
 @pytest.mark.parametrize(
