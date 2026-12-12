@@ -170,3 +170,38 @@ def test_run_step8_records_the_round_on_the_sealed_lists(tmp_path, probe_path, r
         flow_run.check_blind(on_disk, qa, product)
     with pytest.raises(flow_run.BlindRuleBroken, match=r"p1: path appears in the Writer prompt"):
         flow_run.check_blind(on_disk + probe_path, qa, product)
+
+
+# --- step 9 as a chain: step 9's own real world (Store, Collector, plan, receipts), the record out ---
+
+STEP9 = [("as_built", "STORE_GREEN", "store_green"), ("no_dockerfile", "NOT_READY", "not_ready")]
+
+
+@pytest.mark.parametrize("change,status,outcome", STEP9)
+def test_run_step9_records_the_gate_and_ends_the_run(tmp_path, change, status, outcome):
+    from tests.factory.flow.test_store_gate_chain import LEVELS, _env_build
+    product, qa, store, _ids = _env_build(tmp_path, LEVELS[0])
+    if change == "no_dockerfile":
+        (product / "Dockerfile").unlink()
+    _run(product, [(5, "approved"), (6, "written"), (7, "BUILT"), (8, "PASS")])
+    record, result = flow_run.run_step9(product, qa, store)
+    gate = product / "docs" / "STORE_GATE.json"
+    assert (result.status, record["outcome"]) == (status, outcome)
+    assert record["steps"][-1] == {"step": 9, "status": status, "files": [
+        {"file": "docs/STORE_GATE.json", "sha256": flow_run.plan_review.sha256_of(gate)}]}
+    assert flow_run.load_flow_run(product) == record
+    with pytest.raises(flow_run.RunNotRunning, match=f"the run is {outcome}: step 9 does not run"):
+        flow_run.run_step9(product, qa, store)
+
+
+def test_run_step9_refuses_a_gate_for_another_build(tmp_path):
+    from tests.factory.flow.test_store_gate_chain import LEVELS, _env_build
+    product, qa, store, _ids = _env_build(tmp_path, LEVELS[0])
+    record = {"build_id": "e" * 32, "outcome": "running",
+              "steps": [_entry(s, st) for s, st in [(5, "approved"), (6, "written"), (7, "BUILT"), (8, "PASS")]]}
+    flow_run.write_flow_run(product, record)
+    before = (product / flow_run.FLOW_RUN_RELPATH).read_bytes()
+    with pytest.raises(flow_run.StepOutOfTurn, match=f"the QA brief is for build {'b' * 32}, not this run's build"):
+        flow_run.run_step9(product, qa, store)
+    assert (product / flow_run.FLOW_RUN_RELPATH).read_bytes() == before
+    assert not (product / "docs" / "STORE_GATE.json").exists()

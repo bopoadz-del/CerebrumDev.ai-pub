@@ -325,13 +325,16 @@ def run_step8(
 def run_step9(product_root: Path, qa_root: Path, store_root: Path) -> Tuple[Dict[str, Any], store_gate.StoreGateResult]:
     """Run step 9, the Store gate, right after a step 8 that passed. STORE_GREEN
     ends the run as store_green; any failed check ends it as not_ready, and the
-    gate's result carries each check's reasons. The entry's ``files`` name
+    gate's result carries each check's reasons. The QA brief must be this run's build
+    before the gate runs, so a gate for another build writes nothing. The entry's ``files`` name
     ``docs/STORE_GATE.json`` and its sha256."""
     root = Path(product_root)
     record = load_flow_run(root)
     require_next(record, 9, max_rounds=MAX_ROUNDS)
     if _last_status(record, 8) != "PASS":
         raise StepOutOfTurn(f"step 8 ended {_last_status(record, 8)}: step 9 runs only after a PASS")
+    brief = qa_brief.load_qa_brief(qa_brief.sealed_root(root, Path(qa_root)))
+    _same_build(record, brief.build_id, "the QA brief")
     result = store_gate.run_store_gate(root, Path(qa_root), Path(store_root))
     _same_build(record, result.build_id, "the Store gate")
     entry = {
