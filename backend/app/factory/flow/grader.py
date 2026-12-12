@@ -92,6 +92,8 @@ def grading_messages(level_id: str, items: Sequence[GradingItem], files: Mapping
         "Give exactly one verdict per item. For \"met\", evidence is a verbatim excerpt "
         "copied from a product file. For a criterion about an absence (something the product must not have), "
         "quote the file that would hold it if it were there, and say in \"why\" what you searched. "
+        "For a file that is not there, name it in \"why\"; the \"=== path ===\" lines are the frame "
+        "around each file, not product text. "
         "List in level_breaches anything the product has that "
         "the level does not allow; list other findings that no item names in advisory."
     )
@@ -131,7 +133,10 @@ def _check_reply(raw: Any, ids: List[str], files: Mapping[str, str]) -> str:
         if v.get("verdict") == "met":
             quote = _squash(str(v.get("evidence", "")))
             if not quote or not any(quote in text for text in corpus):
-                faults.append(f"the evidence for {v.get('item_id')} is not an excerpt of any product file")
+                faults.append(
+                    f"the evidence for {v.get('item_id')} is not an excerpt of any product file; "
+                    "copy it character for character (case counts) from one file"
+                )
     for key in ("level_breaches", "advisory"):
         value = raw.get(key, [])
         if not (isinstance(value, list) and all(isinstance(entry, str) for entry in value)):

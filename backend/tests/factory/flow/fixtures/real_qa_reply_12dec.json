@@ -1,0 +1,353 @@
+{
+ "testing": [
+  {
+   "id": "T-01",
+   "covers": [
+    {
+     "capability_id": "staff_sign_in",
+     "requirement": 0
+    }
+   ],
+   "probe": {
+    "kind": "http",
+    "method": "POST",
+    "path": "/api/sign-in",
+    "body": {
+     "name": "foreman",
+     "password": "wrong-password"
+    }
+   },
+   "expect": {
+    "status": 401
+   }
+  },
+  {
+   "id": "T-02",
+   "covers": [
+    {
+     "capability_id": "tool_list",
+     "requirement": 0
+    }
+   ],
+   "probe": {
+    "kind": "http",
+    "method": "GET",
+    "path": "/api/tools"
+   },
+   "expect": {
+    "status": 401
+   }
+  },
+  {
+   "id": "T-03",
+   "covers": [
+    {
+     "capability_id": "today_board",
+     "requirement": 0
+    }
+   ],
+   "probe": {
+    "kind": "http",
+    "method": "GET",
+    "path": "/api/today"
+   },
+   "expect": {
+    "status": 401
+   }
+  },
+  {
+   "id": "T-04",
+   "covers": [
+    {
+     "capability_id": "book_tool_for_day",
+     "requirement": 0
+    }
+   ],
+   "probe": {
+    "kind": "http",
+    "method": "POST",
+    "path": "/api/bookings",
+    "body": {
+     "tool_id": "nonexistent",
+     "day": "2030-01-02"
+    }
+   },
+   "expect": {
+    "status": 401
+   }
+  },
+  {
+   "id": "T-05",
+   "covers": [
+    {
+     "capability_id": "return_tool",
+     "requirement": 0
+    }
+   ],
+   "probe": {
+    "kind": "http",
+    "method": "POST",
+    "path": "/api/bookings/return",
+    "body": {
+     "booking_id": "nonexistent"
+    }
+   },
+   "expect": {
+    "status": 401
+   }
+  },
+  {
+   "id": "T-06",
+   "covers": [
+    {
+     "unassigned": 2
+    },
+    {
+     "capability_id": "book_tool_for_day",
+     "requirement": 1
+    }
+   ],
+   "probe": {
+    "kind": "http",
+    "method": "GET",
+    "path": "/api/tools"
+   },
+   "expect": {
+    "status": 401
+   }
+  },
+  {
+   "id": "T-07",
+   "covers": [
+    {
+     "level_item": 0
+    },
+    {
+     "level_item": 1
+    },
+    {
+     "level_item": 2
+    },
+    {
+     "level_item": 3
+    },
+    {
+     "level_item": 4
+    },
+    {
+     "level_item": 5
+    },
+    {
+     "level_item": 6
+    },
+    {
+     "level_item": 7
+    }
+   ],
+   "probe": {
+    "kind": "command",
+    "argv": [
+     "python",
+     "-c",
+     "import pathlib,sys; sys.exit(0 if any(p.name in ('requirements.txt',) for p in pathlib.Path('.').rglob('requirements.txt')) else 1)"
+    ],
+    "timeout_s": 30
+   },
+   "expect": {
+    "exit_code": 0
+   }
+  },
+  {
+   "id": "T-08",
+   "covers": [
+    {
+     "unassigned": 2
+    },
+    {
+     "level_item": 3
+    }
+   ],
+   "probe": {
+    "kind": "command",
+    "argv": [
+     "grep",
+     "-rLi",
+     "stripe",
+     "."
+    ],
+    "timeout_s": 30
+   },
+   "expect": {
+    "exit_code": 0
+   }
+  },
+  {
+   "id": "T-09",
+   "covers": [
+    {
+     "capability_id": "staff_sign_in",
+     "requirement": 0
+    }
+   ],
+   "probe": {
+    "kind": "http",
+    "method": "POST",
+    "path": "/api/sign-in",
+    "body": {
+     "name": "foreman",
+     "password": ""
+    }
+   },
+   "expect": {
+    "status": 401
+   }
+  }
+ ],
+ "grading": [
+  {
+   "id": "G-01",
+   "covers": [
+    {
+     "capability_id": "staff_sign_in",
+     "requirement": 0
+    }
+   ],
+   "criterion": "The page shows a simple sign-in form (name plus password) that signs the one workshop's staff in with no role or permission choices anywhere.",
+   "evidence": "app/static/index.html sign-in form; app/auth.py session handling; no role fields in app/store.py or the page."
+  },
+  {
+   "id": "G-02",
+   "covers": [
+    {
+     "capability_id": "tool_list",
+     "requirement": 0
+    },
+    {
+     "capability_id": "tool_list",
+     "requirement": 1
+    }
+   ],
+   "criterion": "The one screen lists the workshop's tools from the real page, tools go through the estate_registry adapter, and the seed fills real tools on first boot so the list is not empty.",
+   "evidence": "app/tool_registry.py calls the block for list; app/seed.py seeds tools; the index.html tool list rendering."
+  },
+  {
+   "id": "G-03",
+   "covers": [
+    {
+     "capability_id": "book_tool_for_day",
+     "requirement": 0
+    },
+    {
+     "capability_id": "book_tool_for_day",
+     "requirement": 1
+    }
+   ],
+   "criterion": "A signed-in staff member books a free tool for one day, and booking the same tool for the same day is refused while another day is allowed; bookings survive a reload.",
+   "evidence": "app/bookings.py double-booking refusal and saved record; app/store.py JSON persistence; the page's book action."
+  },
+  {
+   "id": "G-04",
+   "covers": [
+    {
+     "capability_id": "return_tool",
+     "requirement": 0
+    }
+   ],
+   "criterion": "The holder marks the booking returned and the tool is free again, with the returned state saved after a reload.",
+   "evidence": "app/bookings.py return path; store persistence; the page's return button."
+  },
+  {
+   "id": "G-05",
+   "covers": [
+    {
+     "capability_id": "today_board",
+     "requirement": 0
+    }
+   ],
+   "criterion": "Today's board shows which tools are free today and, for each booked tool, who has it.",
+   "evidence": "app/bookings.py today's board computation and app/static/index.html board rendering."
+  },
+  {
+   "id": "G-06",
+   "covers": [
+    {
+     "unassigned": 0
+    }
+   ],
+   "criterion": "The product is called ToolShed everywhere it names itself.",
+   "evidence": "Page title, app/main.py, Dockerfile and README naming ToolShed."
+  },
+  {
+   "id": "G-07",
+   "covers": [
+    {
+     "unassigned": 1
+    },
+    {
+     "capability_id": "staff_sign_in",
+     "requirement": 0
+    }
+   ],
+   "criterion": "The foreman can sign in on first boot with the seeded sign-in, which is how the workshop foreman tests it.",
+   "evidence": "app/seed.py seeded foreman account; app/auth.py password check against salted hashes."
+  },
+  {
+   "id": "G-08",
+   "covers": [
+    {
+     "unassigned": 2
+    }
+   ],
+   "criterion": "There are no payment or email-reminder features anywhere in the product.",
+   "evidence": "No payment or email code in app/, requirements.txt or the page."
+  },
+  {
+   "id": "G-09",
+   "covers": [
+    {
+     "unassigned": 3
+    },
+    {
+     "level_item": 0
+    }
+   ],
+   "criterion": "The build runs as a real page without outside system integrations, and no stubs or placeholders remain on the main path.",
+   "evidence": "Dockerfile and app/main.py serve the page; routes are wired to real store calls, not TODO or stub responses."
+  },
+  {
+   "id": "G-10",
+   "covers": [
+    {
+     "level_item": 1
+    },
+    {
+     "level_item": 2
+    },
+    {
+     "level_item": 3
+    },
+    {
+     "level_item": 4
+    }
+   ],
+   "criterion": "The product carries no country, currency, money or operation-size settings or figures; it is a free, single-workshop tool.",
+   "evidence": "No currency or money fields in app/store.py; no size or country configuration; requirements and config free of payment tiers."
+  },
+  {
+   "id": "G-11",
+   "covers": [
+    {
+     "level_item": 5
+    },
+    {
+     "level_item": 6
+    },
+    {
+     "level_item": 7
+    }
+   ],
+   "criterion": "There are no custom formulas, automations or specialist assistants; the app only lists, books, returns and shows today's board.",
+   "evidence": "app/bookings.py and app/main.py contain only the core feature logic; no automation or assistant code or screens."
+  }
+ ]
+}
