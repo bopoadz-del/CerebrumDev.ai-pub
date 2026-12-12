@@ -1,0 +1,187 @@
+"""Chain tests for step 8's Grader (grader.py): files read from a real product
+folder, a scripted reply standing in for the model, the receipt read back from
+disk. ``collect_evidence``, ``grading_messages``, ``_check_reply`` and
+``run_grading`` are each named here."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from typing import Optional
+
+import pytest
+
+import app.factory.flow.grader as grader
+import app.factory.flow.levels as levels
+import app.factory.flow.qa_receipts as qa_receipts
+from app.factory.flow.qa_brief import Cover, GradingItem, QaReply, TestingItem
+from pydantic import ValidationError
+
+LEVEL = levels.level_ids()[0]
+ITEMS = [
+    GradingItem(id="g1", covers=[Cover(unassigned=0)], criterion="first is listed", evidence="read app.py"),
+    GradingItem(id="g2", covers=[Cover(unassigned=1)], criterion="a total is shown", evidence="read ui.py"),
+]
+FILES = {"app.py": "def orders():\n    return list_all()\n", "ui.py": "show(total)\n"}
+
+
+@dataclass
+class Build:
+    build_id: str = "b1"
+    round: int = 1
+    status: str = "BUILT"
+    start: Optional[object] = object()
+
+
+def _v(item_id, verdict="met", evidence="return list_all()", why=""):
+    return {"item_id": item_id, "verdict": verdict, "evidence": evidence, "why": why}
+
+
+def _reply(*verdicts, **extra):
+    return {"verdicts": list(verdicts), **extra}
+
+
+class Scripted:
+    def __init__(self, *replies):
+        self.replies, self.seen = list(replies), []
+
+    def __call__(self, messages):
+        self.seen.append(messages)
+        return self.replies.pop(0)
+
+
+def _grade(tmp_path, llm, items=ITEMS, build=None, returns=1, round_=1, fingerprint="fp1"):
+    return grader.run_grading(
+        build or Build(), round_, tmp_path / "qa", items, FILES,
+        fingerprint=fingerprint, level_id=LEVEL, llm=llm, reply_returns=returns,
+    )
+
+
+@pytest.mark.parametrize(
+    ("build_id", "fingerprint"), [("b1", "fp1"), ("b9", "fp9")]
+)
+def test_run_grading_passes_only_when_every_item_is_met_with_real_evidence(
+    tmp_path, build_id, fingerprint
+):
+    llm = Scripted(_reply(_v("g1"), _v("g2", evidence="show(total)")))
+    receipt = _grade(tmp_path, llm, build=Build(build_id=build_id), fingerprint=fingerprint)
+    disk = qa_receipts.GraderReceipt.model_validate(
+        json.loads((tmp_path / "qa" / "GRADER_RECEIPT.json").read_text(encoding="utf-8"))
+    )
+    assert receipt.status == disk.status == "PASS"
+    assert (disk.build_id, disk.fingerprint, disk.level) == (build_id, fingerprint, LEVEL)
+
+
+@pytest.mark.parametrize(
+    "reply, status",
+    [
+        (_reply(_v("g1"), _v("g2", "not_met", "", "no total")), "FAIL"),
+        (_reply(_v("g1"), _v("g2", evidence="show(total)"), level_breaches=["a role screen"]), "FAIL"),
+        (_reply(_v("g1"), _v("g2", evidence="show(total)"), advisory=["slow"]), "PASS"),
+    ],
+)
+def test_run_grading_a_breach_fails_even_when_unlisted_and_advisory_does_not(tmp_path, reply, status):
+    receipt = _grade(tmp_path, Scripted(reply))
+    assert receipt.status == status
+
+
+@pytest.mark.parametrize("status", ["NOT_BUILT", "FAILED"])
+def test_run_grading_refuses_before_step_7_ended_and_writes_nothing(tmp_path, status):
+    llm = Scripted(_reply(_v("g1"), _v("g2")))
+    with pytest.raises(Exception, match=status):
+        _grade(tmp_path, llm, build=Build(status=status))
+    assert llm.seen == [] and not (tmp_path / "qa").exists()
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "prose",
+        _reply(_v("g1")),
+        _reply(_v("g1"), _v("g2"), _v("g2")),
+        _reply(_v("g1"), _v("g2"), _v("zz")),
+        _reply(_v("g1"), _v("g2", "maybe")),
+        _reply(_v("g1"), _v("g2", evidence="text no file holds")),
+        _reply(_v("g1"), _v("g2", evidence="show(total)"), advisory="x"),
+    ],
+)
+def test_check_reply_returns_a_reply_that_fails_a_check_then_refuses(tmp_path, bad):
+    ids = ["g1", "g2"]
+    assert grader._check_reply(bad, ids, FILES)
+    llm = Scripted(bad, bad)
+    with pytest.raises(grader.GraderRefused):
+        _grade(tmp_path, llm, returns=1)
+    assert len(llm.seen) == 2 and "returned" in llm.seen[1][-1]["content"]
+    assert not (tmp_path / "qa").exists(), "a refused reply is never a receipt"
+
+
+@pytest.mark.parametrize(
+    "quote", ["def orders():  return   list_all()", "def  orders():" + chr(10) * 2 + "    return list_all()"]
+)
+def test_check_reply_accepts_whitespace_differences_in_a_quote_and_a_good_reply_after_a_return(
+    tmp_path, quote
+):
+    good = _reply(_v("g1", evidence=quote), _v("g2", evidence="show(total)"))
+    assert grader._check_reply(good, ["g1", "g2"], FILES) == ""
+    receipt = _grade(tmp_path, Scripted("prose", good), returns=1)
+    assert receipt.status == "PASS"
+
+
+@pytest.mark.parametrize("build_id", ["b1", "b2"])
+def test_run_grading_refuses_an_empty_grading_list(tmp_path, build_id):
+    with pytest.raises(grader.GradingListMalformed):
+        _grade(tmp_path, Scripted(), items=[], build=Build(build_id=build_id))
+    assert not (tmp_path / "qa").exists()
+
+
+_PROBE = {"kind": "command", "argv": ["x"], "timeout_s": 1}
+
+
+@pytest.mark.parametrize(
+    "grading",
+    [
+        [{"id": "g1", "covers": [{"unassigned": 0}], "criterion": "c"}],
+        [{"id": "", "covers": [{"unassigned": 0}], "criterion": "c", "evidence": "e"}],
+        [{"id": "g1", "covers": [{"unassigned": 0}], "text": "c", "evidence": "e"}],
+        [
+            {"id": "a", "covers": [{"unassigned": 0}], "criterion": "c", "evidence": "e"},
+            {"id": "a", "covers": [{"unassigned": 1}], "criterion": "d", "evidence": "f"},
+        ],
+    ],
+)
+def test_run_grading_never_sees_a_grading_list_step_6_refuses(grading):
+    """The id and duplicate checks step 8 dropped are step 6's: NQA's QaReply refuses these."""
+    testing = [{"id": "t1", "covers": [{"unassigned": 0}], "probe": _PROBE, "expect": {"exit_code": 0}}]
+    with pytest.raises(ValidationError):
+        QaReply.model_validate({"testing": testing, "grading": grading})
+    assert TestingItem.model_validate(testing[0]).id == "t1"
+
+
+@pytest.mark.parametrize("index", [0, 1])
+def test_grading_messages_carry_criterion_and_evidence_the_level_and_the_files(index):
+    text = "\n".join(m["content"] for m in grader.grading_messages(LEVEL, ITEMS, FILES))
+    item = ITEMS[index]
+    assert f"- {item.id}: {item.criterion} (check: {item.evidence})" in text
+    assert "=== ui.py ===" in text and "text" not in item.model_dump()
+    assert levels.specs_text(LEVEL) in text
+    assert all(entry in text for entry in levels.not_at_this_level(LEVEL))
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "total"), [("alpha", "beta", 9), ("one", "twelve", 9)]
+)
+def test_collect_evidence_reads_text_files_skips_binary_and_refuses_rather_than_cut(
+    tmp_path, first, second, total
+):
+    assert len(first) + len(second) == total
+    (tmp_path / "a.txt").write_text(first, encoding="utf-8")
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "b.txt").write_text(second, encoding="utf-8")
+    (tmp_path / "bin.dat").write_bytes(b"\xff\xfe\x00\x80")
+    (tmp_path / "skipme").mkdir()
+    (tmp_path / "skipme" / "c.txt").write_text("gamma", encoding="utf-8")
+    got = grader.collect_evidence(tmp_path, max_bytes=100, skip_dirs=["skipme"])
+    assert got == {"a.txt": first, "sub/b.txt": second}
+    with pytest.raises(grader.EvidenceTooLarge):
+        grader.collect_evidence(tmp_path, max_bytes=8, skip_dirs=["skipme"])
+    assert grader.collect_evidence(tmp_path, max_bytes=9, skip_dirs=["skipme"]) == got
