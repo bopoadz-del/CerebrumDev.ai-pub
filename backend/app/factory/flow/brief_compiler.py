@@ -31,9 +31,13 @@ def quoted(text: str) -> str:
 
 def _level_lines(level_id: str) -> List[str]:
     outside = [f"- {item}" for item in levels.not_at_this_level(level_id)] or [NONE_LINE]
+    ready = [f"- {text}" for text in levels.environment_for(level_id)] or [NONE_LINE]
     return [
         f"Build level: {level_id}",
         levels.specs_text(level_id),
+        "",
+        "Environment readiness (the product ships with all of it):",
+        *ready,
         "",
         "Not at this level (do not build any of it):",
         *outside,

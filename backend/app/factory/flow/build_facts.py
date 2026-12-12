@@ -60,7 +60,7 @@ def plan_files(plan_json: bytes) -> tuple[list[str], list[str]]:
     return [f.path for f in plan.files], scratch
 
 
-def _on_disk(root: Path, rel: str) -> bool:
+def on_disk(root: Path, rel: str) -> bool:
     if not inside_root(rel):
         return False
     return (root / Path(*PurePosixPath(rel.replace("\\", "/")).parts)).is_file()
@@ -73,7 +73,7 @@ def derive_facts(root: Path | str) -> RootFacts:
     brief = _read(root, BRIEF_RELPATH)
     manifest, scratch = plan_files(_read(root, PLAN_JSON_RELPATH))
     required = manifest + [rel for rel in scratch if rel not in manifest]
-    written = [p for p in required if _on_disk(root, p)]
+    written = [p for p in required if on_disk(root, p)]
     missing = [p for p in required if p not in written]
     return RootFacts(
         level=level,

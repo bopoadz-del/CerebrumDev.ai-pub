@@ -50,6 +50,8 @@ def test_the_level_reaches_the_target_and_the_build_sections(level_id):
         assert levels.specs_text(level_id) in section
         for item in levels.not_at_this_level(level_id):
             assert f"- {item}" in section
+        ready = section.split("Environment readiness (the product ships with all of it):\n")[1].split("\n\n")[0]
+        assert ready.split("\n") == [f"- {text}" for text in levels.environment_for(level_id)]
 
 
 @pytest.mark.parametrize("cap, words", [(CAP_USER, True), (CAP_MINE, False)])

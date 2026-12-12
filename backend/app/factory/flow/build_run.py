@@ -1,0 +1,80 @@
+"""Step 7 actions: what the Writer's loop calls, built on the referee, the
+self-test, the receipt and the brief compiler. Every fact comes from the files
+at the product root; nothing here asks a model.
+
+- ``open_ledger``: the fail ledger of the product, its manifest read from
+  ``docs/WORK_PLAN.json`` (never from the caller), loaded when saved before.
+- ``writer_prompt``: the Writer's next prompt. The brief is read from
+  ``docs/BUILD_BRIEF.md``; one two-fails alert (the compiler's own text) per
+  agent that holds a closed work item; ``facts`` are passed through.
+- ``close_build``: the Writer says the round is done. The self-test is run
+  HERE (the caller cannot hand in a result), the receipt is made from the
+  files and written. The plan must be approved (``require_approved``) or
+  nothing is run and nothing is written. ``environment`` is the Writer's
+  declaration for the level's environment items other than the boot item. ``NOT_BUILT`` is the refusal: it names what is missing.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from app.factory.flow.brief_compiler import compile_writer_prompt, two_fails_alert
+from app.factory.flow.build_facts import BRIEF_RELPATH, PLAN_JSON_RELPATH, plan_files
+from app.factory.flow.build_receipt import BuildReceipt, EnvironmentEntry, StartSpec, make_receipt, write_receipt
+from app.factory.flow.build_referee import LEDGER_RELPATH, FailLedger
+from app.factory.flow.build_selftest import run_selftest
+from app.factory.flow.plan_review import require_approved
+
+
+def open_ledger(root: Path | str) -> FailLedger:
+    root = Path(root)
+    manifest, _scratch = plan_files((root / PLAN_JSON_RELPATH).read_bytes())
+    if (root / LEDGER_RELPATH).is_file():
+        return FailLedger.load(root, manifest)
+    return FailLedger(manifest)
+
+
+def writer_prompt(root: Path | str, *, facts: list[str]) -> str:
+    root = Path(root)
+    brief = (root / BRIEF_RELPATH).read_text(encoding="utf-8")
+    agents: list[str] = []
+    for item in open_ledger(root).takeovers():
+        if item["agent"] not in agents:
+            agents.append(item["agent"])
+    return compile_writer_prompt(brief, system_alerts=[two_fails_alert(a) for a in agents], facts=facts)
+
+
+def close_build(
+    root: Path | str,
+    *,
+    build_id: str,
+    round: int,
+    start: StartSpec | dict | None,
+    environment: list[EnvironmentEntry | dict] | None = None,
+    selftest_argv: list[str],
+    timeout_s: float,
+) -> BuildReceipt:
+    root = Path(root)
+    require_approved(root)
+    ledger = open_ledger(root)
+    result = run_selftest(root, selftest_argv, timeout_s)
+    receipt = make_receipt(
+        root,
+        build_id=build_id,
+        round=round,
+        selftest=result,
+        start=start,
+        environment=environment,
+        dispatches=ledger.dispatches,
+        takeovers=ledger.takeovers(),
+    )
+    write_receipt(root, receipt)
+    return receipt
+
+
+def run_build(root: Path | str, *, facts: list[str]) -> str:
+    """The entry of step 7: the Writer's first prompt. The plan must be
+    approved (``plan_review.require_approved``, the one gate) or nothing is
+    returned and ``PlanNotApproved`` is raised."""
+    require_approved(root)
+    return writer_prompt(root, facts=facts)
