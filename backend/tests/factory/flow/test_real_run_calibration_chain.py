@@ -48,11 +48,15 @@ def _carry(source: str) -> dict:
 # ---- step 6: the real reply, with and without a carry ----------------------
 
 
-def test_the_real_qa_reply_still_parses_and_a_carry_from_an_earlier_http_probe_is_kept():
+@pytest.mark.parametrize("source, holder", [(0, 1), (2, -1)])
+def test_the_real_qa_reply_still_parses_and_a_carry_from_an_earlier_http_probe_is_kept(
+    source, holder
+):
+    """Pins ``QaReply._carries_point_back`` on the real reply: a carry backwards is kept."""
     reply = _real_qa()
     plain = QaReply.model_validate(reply)
     assert all(getattr(t.probe, "carry", []) == [] for t in plain.testing)
-    first, later = _http_ids(reply)[0], _http_ids(reply)[1]
+    first, later = _http_ids(reply)[source], _http_ids(reply)[holder]
     target = next(t for t in reply["testing"] if t["id"] == later)
     target["probe"]["carry"] = [_carry(first)]
     carried = QaReply.model_validate(reply)
@@ -62,6 +66,7 @@ def test_the_real_qa_reply_still_parses_and_a_carry_from_an_earlier_http_probe_i
 
 @pytest.mark.parametrize("pick", ["later", "command", "unknown", "self"])
 def test_a_carry_that_does_not_point_back_to_an_earlier_http_probe_is_refused(pick):
+    """``QaReply._carries_point_back`` refuses each way a carry can fail to point back."""
     reply = _real_qa()
     ids = _http_ids(reply)
     holder, source = {
@@ -87,6 +92,7 @@ def test_a_carry_that_does_not_point_back_to_an_earlier_http_probe_is_refused(pi
     ],
 )
 def test_a_carry_names_exactly_one_reply_source(carry):
+    """``Carry._one_source``: neither source, or both, is refused."""
     reply = _real_qa()
     reply["testing"][1]["probe"]["carry"] = [carry]
     with pytest.raises(ValidationError) as exc:
@@ -225,15 +231,29 @@ def test_a_carry_from_a_probe_that_did_not_run_does_not_run(ran_first):
         probe_run.carried_headers(item.probe, {})
 
 
-def test_cookies_from_two_carries_go_in_one_header():
-    item = _items(
-        [
-            {"from_probe": "in", "reply_header": "a", "into": "cookie", "name": "p"},
-            {"from_probe": "in", "reply_json_path": ["b", 0], "into": "cookie", "name": "q", "prefix": "z"},
-        ]
-    )[1]
+@pytest.mark.parametrize(
+    "carry, expected",
+    [
+        (
+            [
+                {"from_probe": "in", "reply_header": "a", "into": "cookie", "name": "p"},
+                {"from_probe": "in", "reply_json_path": ["b", 0], "into": "cookie", "name": "q", "prefix": "z"},
+            ],
+            {"Cookie": "p=1; q=z7"},
+        ),
+        (
+            [
+                {"from_probe": "in", "reply_header": "A", "into": "header", "name": "H"},
+                {"from_probe": "in", "reply_json_path": ["b", 0], "into": "cookie", "name": "q"},
+            ],
+            {"H": "1", "Cookie": "q=7"},
+        ),
+    ],
+)
+def test_carried_values_go_where_the_probe_declares(carry, expected):
+    item = _items(carry)[1]
     earlier = {"in": probe_run.Observation(True, body='{"b": [7]}', headers={"a": "1"})}
-    assert probe_run.carried_headers(item.probe, earlier) == {"Cookie": "p=1; q=z7"}
+    assert probe_run.carried_headers(item.probe, earlier) == expected
 
 
 # ---- step 8: the Grader's return and teaching, on the real reply -----------
