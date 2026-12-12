@@ -112,3 +112,20 @@ def collect(order: ArchitectOrder, store_root: Path, workspace: Path) -> Collect
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(collection.as_json(), indent=2, sort_keys=True) + "\n", encoding="utf-8")
     return collection
+
+
+def load_collection(workspace: Path) -> Collection:
+    """The collection as step 3 wrote it. A missing or unreadable file means
+    step 3 has not finished: ``CollectError``."""
+    path = Path(workspace) / COLLECTION_RELPATH
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise CollectError(f"step 3's collection at {COLLECTION_RELPATH} cannot be read: {exc}") from exc
+    if not isinstance(data, dict):
+        raise CollectError(f"step 3's collection at {COLLECTION_RELPATH} is not a JSON object")
+    return Collection(
+        uses=[],
+        pulled=dict(data.get("pulled") or {}),
+        from_scratch=list(data.get("from_scratch") or []),
+    )
