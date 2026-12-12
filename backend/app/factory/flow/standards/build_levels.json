@@ -14,7 +14,7 @@
       "max_capabilities": 10,
       "tier": "Free tier, no document uploads.",
       "chat_uploads": false,
-      "environment": [{"id": "docker_boot", "text": "Dockerized and boots cleanly."}],
+      "environment": [{"id": "docker_boot", "text": "Dockerized and boots cleanly.", "proof": "boot_receipt"}],
       "specs": [
         {"topic": "Features", "text": "the core ones the user named, on their main path."},
         {"topic": "People", "text": "one organisation, simple sign-in. No roles or permissions."},
@@ -45,7 +45,7 @@
       "max_capabilities": 20,
       "tier": "Standard tier.",
       "chat_uploads": false,
-      "environment": [{"id": "docker_boot", "text": "Dockerized and boots cleanly."}, {"id": "deploy_scripts", "text": "Deployment scripts present and valid."}, {"id": "env_settings", "text": "Environment settings present and valid."}],
+      "environment": [{"id": "docker_boot", "text": "Dockerized and boots cleanly.", "proof": "boot_receipt"}, {"id": "deploy_scripts", "text": "Deployment scripts present and valid."}, {"id": "env_settings", "text": "Environment settings present and valid."}],
       "specs": [
         {"topic": "Features", "text": "everything in Prototype, plus the full life of every record (create, change, close, remove)."},
         {"topic": "People", "text": "roles and permissions; two customers kept apart."},
@@ -78,7 +78,7 @@
       "max_capabilities": 40,
       "tier": "Paid tier, which unlocks documents and formulas.",
       "chat_uploads": true,
-      "environment": [{"id": "docker_boot", "text": "Dockerized and boots cleanly."}, {"id": "deploy_scripts", "text": "Deployment scripts present and valid."}, {"id": "env_settings", "text": "Environment settings present and valid."}],
+      "environment": [{"id": "docker_boot", "text": "Dockerized and boots cleanly.", "proof": "boot_receipt"}, {"id": "deploy_scripts", "text": "Deployment scripts present and valid."}, {"id": "env_settings", "text": "Environment settings present and valid."}],
       "specs": [
         {"topic": "Features", "text": "everything in Pilot, plus enterprise operations."},
         {"topic": "Outside systems", "text": "connectors wired for the exact systems they use today."},

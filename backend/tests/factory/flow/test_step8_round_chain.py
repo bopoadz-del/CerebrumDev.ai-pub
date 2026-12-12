@@ -191,3 +191,23 @@ def test_failed_behaviour_a_level_item_is_told_as_the_level_own_text(tmp_path, i
     tests = [_probe("p1", "/missing", {"level_item": index}), _probe("p2", "/ping", REQ0), _probe("p3", "/ping", REQ1)]
     out, _ = _round(tmp_path, tests, _llm())
     assert out.feedback == [entries[index]]
+
+
+@pytest.mark.parametrize(
+    ("probe_cover", "grading_cover", "verdict", "key"),
+    [
+        ({"unassigned": 7}, {"unassigned": 0}, "met", "unassigned:7"),
+        (REQ0, {"capability_id": "cap9", "requirement": 0}, "not_met", "cap9"),
+    ],
+)
+def test_failed_behaviour_a_cover_that_is_not_a_target_is_a_typed_error(
+    tmp_path, probe_cover, grading_cover, verdict, key
+):
+    """A failed item whose cover is not among the order's and level's targets has no
+    user text to send: the round raises CoverNotATarget naming the item and the key,
+    never a raw KeyError."""
+    tests = [_probe("p1", "/missing", probe_cover), _probe("p2", "/ping", REQ1)]
+    with pytest.raises(qa_round.CoverNotATarget) as err:
+        _round(tmp_path, tests, _llm(verdict), grading_cover=grading_cover)
+    assert key in str(err.value)
+    assert not isinstance(err.value, KeyError)
