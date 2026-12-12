@@ -158,7 +158,14 @@ def test_the_two_fails_alert_needs_a_name(name):
 
 @pytest.mark.parametrize(
     "words",
-    ["scratch_blocks/<name>/block.json", "(inputs, outputs, reads, writes, never, acceptance)"],
+    [
+        "named by a block id (the Store holds no such block) is a block: when you build it new, it ships",
+        "scratch_blocks/<name>/block.json",
+        "(inputs, outputs, reads, writes, never, acceptance)",
+        "An item named by a capability",
+        "is ordinary product code, not a Store block",
+        "ship no block.json for it.",
+    ],
 )
-def test_the_teaching_asks_for_a_block_json_per_scratch_item(words):
+def test_the_teaching_asks_for_a_block_json_only_for_a_block_built_new(words):
     assert words in compile_writer_prompt(BRIEF, system_alerts=[], facts=[])
