@@ -55,6 +55,7 @@ def test_two_fails_reach_the_prompt_and_the_receipt(tmp_path, paths, failing, ag
                                              (["other"], "scratch_blocks/other/block.json")])
 def test_close_refuses_done_when_a_scratch_block_json_is_missing(tmp_path, scratch, missing):
     make_root(tmp_path, ["a/b.py"], scratch=scratch)
+    (tmp_path / missing).unlink()
     receipt = close_build(tmp_path, build_id="b2", round=2, start=START, selftest_argv=GREEN, timeout_s=30)
     assert receipt.status == "NOT_BUILT"
     assert receipt.manifest_missing == [missing]
@@ -67,3 +68,33 @@ def test_close_runs_the_selftest_itself(tmp_path, code):
     argv = [sys.executable, "-c", f"raise SystemExit({code})"]
     receipt = close_build(tmp_path, build_id="b3", round=1, start=START, selftest_argv=argv, timeout_s=30)
     assert receipt.status == "NOT_BUILT" and receipt.selftest.exit_code == code
+
+
+def _approve(root, *, decision="approved"):
+    from app.factory.flow import plan_review as pr
+
+    ok = decision == "approved"
+    pr.write_review(root, pr.PlanReview(
+        build_id="b1", level="prototype", decision=decision,
+        blocked_reason=None if ok else "off_track",
+        approved_plan_sha256=pr.sha256_of(root / pr.PLAN_RELPATH) if ok else None,
+        approved_order_sha256=pr.sha256_of(root / pr.ORDER_RELPATH) if ok else None,
+        approved_brief_sha256=pr.sha256_of(root / pr.BRIEF_RELPATH) if ok else None,
+        coder_trace="absent", rounds=[]))
+
+
+def test_run_build_needs_the_approved_plan(tmp_path):
+    from app.factory.flow.build_run import run_build
+    from app.factory.flow.plan_review import PlanNotApproved
+
+    make_root(tmp_path, ["svc/a.py"])
+    with pytest.raises(PlanNotApproved):
+        run_build(tmp_path, facts=[])
+    _approve(tmp_path, decision="plan_blocked")
+    with pytest.raises(PlanNotApproved):
+        run_build(tmp_path, facts=[])
+    _approve(tmp_path)
+    assert run_build(tmp_path, facts=["a fact"]) == writer_prompt(tmp_path, facts=["a fact"])
+    (tmp_path / "docs" / "BUILD_BRIEF.md").write_text("changed\n", encoding="utf-8")
+    with pytest.raises(PlanNotApproved):
+        run_build(tmp_path, facts=[])

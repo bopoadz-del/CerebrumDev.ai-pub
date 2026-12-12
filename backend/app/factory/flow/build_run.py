@@ -17,15 +17,16 @@ from __future__ import annotations
 from pathlib import Path
 
 from app.factory.flow.brief_compiler import compile_writer_prompt, two_fails_alert
-from app.factory.flow.build_facts import BRIEF_RELPATH, PLAN_JSON_RELPATH, manifest_paths
+from app.factory.flow.build_facts import BRIEF_RELPATH, PLAN_JSON_RELPATH, plan_files
 from app.factory.flow.build_receipt import BuildReceipt, StartSpec, make_receipt, write_receipt
 from app.factory.flow.build_referee import LEDGER_RELPATH, FailLedger
 from app.factory.flow.build_selftest import run_selftest
+from app.factory.flow.plan_review import require_approved
 
 
 def open_ledger(root: Path | str) -> FailLedger:
     root = Path(root)
-    manifest = manifest_paths((root / PLAN_JSON_RELPATH).read_bytes())
+    manifest, _scratch = plan_files((root / PLAN_JSON_RELPATH).read_bytes())
     if (root / LEDGER_RELPATH).is_file():
         return FailLedger.load(root, manifest)
     return FailLedger(manifest)
@@ -64,3 +65,11 @@ def close_build(
     )
     write_receipt(root, receipt)
     return receipt
+
+
+def run_build(root: Path | str, *, facts: list[str]) -> str:
+    """The entry of step 7: the Writer's first prompt. The plan must be
+    approved (``plan_review.require_approved``, the one gate) or nothing is
+    returned and ``PlanNotApproved`` is raised."""
+    require_approved(root)
+    return writer_prompt(root, facts=facts)
