@@ -35,12 +35,65 @@ class QABriefError(ValueError):
     """The QA brief is not a valid ``qa_brief.v1``; the message names why."""
 
 
+class BlindRuleBreach(QABriefError):
+    """The QA root is a place the Writer's confinement may be granted."""
+
+
+def _overlaps(granted: Path, target: Path) -> bool:
+    g = Path(os.path.realpath(granted))
+    return g == target or g in target.parents or target in g.parents
+
+
+def _writer_can_reach(root: Path, workspace: Path) -> Optional[Path]:
+    """The first path the coding agent's spawn may be granted (for any role,
+    in the build of ``workspace``) that equals, contains or sits inside
+    ``root``; ``None`` when the Writer cannot reach ``root`` at all.
+
+    Everything the spawn's confinement grants (``agent_confine.
+    confinement_grants``) is tested, from the same sources the spawn reads:
+    the read-write roots (``runner.agent_rw_roots_for``), the pass's scratch
+    (a fresh ``WRITER_SCRATCH_PREFIX`` directory under
+    ``codewhale_worker.scratch_base``) and the read-execute paths
+    (``agent_confine.system_rx_paths`` of ``coder_session.
+    agent_cli_executable``)."""
+    from app.factory.build.agent_confine import system_rx_paths
+    from app.factory.build.codewhale_worker import WRITER_SCRATCH_PREFIX, scratch_base
+    from app.factory.build.coder_session import agent_cli_executable
+    from app.factory.build.runner import agent_rw_roots_for
+
+    target = Path(os.path.realpath(root))
+    for granted in (*agent_rw_roots_for(workspace), *system_rx_paths(agent_cli_executable())):
+        if _overlaps(Path(granted), target):
+            return Path(granted)
+    base = Path(os.path.realpath(scratch_base()))
+    if target == base or target in base.parents:
+        return base
+    if base in target.parents:
+        first = target.relative_to(base).parts[0]
+        if first.startswith(WRITER_SCRATCH_PREFIX):
+            return base / first
+    return None
+
+
 def qa_root(workspace: Any) -> Path:
-    """Where the QA files live: the grader's scratch root, a sibling of the
-    Writer's workspace and never inside it (the grader vault is proven
-    writer-blind by ``vault.write_vault``)."""
+    """Where the QA files live: the grader's own root
+    (``grader.default_grader_root``), a sibling of the Writer's workspace
+    and never inside it (the grader vault is proven writer-blind by
+    ``vault.write_vault``).
+
+    The Blind Rule is access control: the path is refused with
+    :class:`BlindRuleBreach` when any path the Writer's spawn may be granted
+    equals, contains or sits inside it."""
+    from app.factory.build.grader import default_grader_root
+
     ws = Path(workspace)
-    return ws.parent / (ws.name + ".grader")
+    root = default_grader_root(ws)
+    reached = _writer_can_reach(root, ws)
+    if reached is not None:
+        raise BlindRuleBreach(
+            f"QA root {root} is reachable by the Writer through {reached}"
+        )
+    return root
 
 
 def _norm(value: Any) -> str:
@@ -142,12 +195,20 @@ def defined_ids(brief: Optional[dict]) -> FrozenSet[str]:
 
 def write_receipts(root: Any, tester: dict, grader: Optional[dict] = None) -> Path:
     """``QA_RECEIPTS.json`` (``qa_receipts.v1``): ``{tester: {verdict}, grader:
-    {verdict}}``. A verdict outside PASS, FAIL, ERROR is refused."""
-    body = {"schema": RECEIPTS_SCHEMA, "tester": dict(tester), "grader": dict(grader or {})}
+    {verdict}}``. A record with no verdict, or a verdict outside PASS, FAIL,
+    ERROR, is refused: a receipt with no verdict is not a receipt. ``grader``
+    is ``None`` only before the Grader has run; its key is then absent."""
+    body: dict = {"schema": RECEIPTS_SCHEMA, "tester": tester}
+    if grader is not None:
+        body["grader"] = grader
     for who in ("tester", "grader"):
-        verdict = body[who].get("verdict")
-        if body[who] and verdict not in VERDICTS:
+        if who not in body:
+            continue
+        record = body[who]
+        verdict = record.get("verdict") if isinstance(record, dict) else None
+        if verdict not in VERDICTS:
             raise QABriefError(f"{who} verdict {verdict!r} is not one of {VERDICTS}")
+        body[who] = dict(record)
     root = Path(root)
     root.mkdir(parents=True, exist_ok=True)
     path = root / RECEIPTS_FILE

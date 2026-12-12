@@ -219,6 +219,13 @@ WORKER_CLI_HOME_DIR = ".codewhale-home"
 WRITER_SCRATCH_PREFIX = "writer-scratch-"
 
 
+def scratch_base(root: Optional[str] = None) -> Path:
+    """The directory a writer pass's scratch is made in (``local_scratch``):
+    ``root`` when given, else the system temp root. Each pass's scratch is a
+    fresh ``WRITER_SCRATCH_PREFIX`` directory directly under it."""
+    return Path(root or tempfile.gettempdir())
+
+
 def local_scratch(
     cwd: Path | str,
     root: Optional[str] = None,
@@ -232,7 +239,7 @@ def local_scratch(
     same device as the checkout (moving there would change nothing). The
     caller then keeps the scratch in the CLI home and reports the reason.
     """
-    base = str(root or tempfile.gettempdir())
+    base = str(scratch_base(root))
     try:
         same = device_of(base) == device_of(str(cwd))
     except OSError as exc:
