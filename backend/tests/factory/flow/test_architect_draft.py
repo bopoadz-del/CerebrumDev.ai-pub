@@ -9,7 +9,7 @@ import pytest
 import app.factory.flow.architect_draft as architect_draft
 import app.factory.flow.levels as levels
 from app.factory.flow.architect_order import DraftOverLimit, InvalidRequirementRef
-from app.factory.requirement_provenance import MAX_RETRIES
+from app.factory.flow.architect_draft import MAX_RETRIES
 
 
 def _brief(lines):

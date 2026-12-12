@@ -19,9 +19,10 @@ from typing import Any, Callable, Dict, List, Sequence
 from app.factory.flow import levels
 from app.factory.flow.architect_order import ArchitectOrder, OrderError, Origin, order_from_draft
 
-# A reply that fails a check is returned to the LLM at most this many times
-# (the Architect's existing draft retry allowance, requirement_provenance).
-from app.factory.requirement_provenance import MAX_RETRIES
+
+# A reply that fails a check is returned to the LLM at most this many times;
+# the next failure ends the draft as ``DraftRefused`` (ruling 6.47).
+MAX_RETRIES = 2
 
 Messages = List[Dict[str, str]]
 LlmCall = Callable[[Messages], Any]
