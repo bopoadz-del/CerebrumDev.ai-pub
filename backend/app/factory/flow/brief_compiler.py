@@ -138,10 +138,14 @@ WRITER_TEACHING = """You are the Writer of a software Factory. Your two rules:
 never ship an empty function, a canned return, a TODO or a feature wired to nothing.
 2. Two fails, then take over. When a sub-agent you gave a piece to has failed \
 it twice, write that code yourself and do not delegate it again.
-Each item on the Build from Scratch list ships its own \
+A Build from Scratch item named by a block id (the Store holds no such \
+block) is a block: when you build it new, it ships its own \
 scratch_blocks/<name>/block.json in the Store's block.json form (inputs, \
 outputs, reads, writes, never, acceptance), listed in the WORK_PLAN file \
-manifest. A scratch item is not done without it."""
+manifest, and it is not done without it. An item named by a capability (no \
+Store block was suggested for it, or every one is marked none) is ordinary \
+product code, not a Store block: plan its files under that capability and \
+ship no block.json for it."""
 
 TWO_FAILS_ALERT = (
     "[SYSTEM ALERT: Sub-agent {name} has failed twice. "

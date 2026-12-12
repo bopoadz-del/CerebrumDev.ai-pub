@@ -91,6 +91,14 @@ def test_a_good_plan_passes(raw):
               blocks=[{"block_id": "alpha", "decision": "use_part", "how": "h", "adapter": "vendor/blocks/alpha/glue.py"},
                       {"block_id": "ghost", "decision": "build_new", "how": "h"}]), "sits inside its block folder"),
         (plan(files=[{"path": "a.py", "purpose": "p"}, {"path": "a.py", "purpose": "q"}]), "planned more than once"),
+        (plan(files=plan()["files"] + [{"path": "scratch_blocks/c2/block.json", "purpose": "s"}]),
+         "no block is built new there: scratch_blocks/c2/block.json"),
+        (plan(files=plan()["files"] + [{"path": "scratch_blocks/notes.md", "purpose": "s"}]),
+         "no block is built new there: scratch_blocks/notes.md"),
+        (plan(files=[{"path": "app/main.py", "purpose": "m"}, {"path": "app/visits.py", "purpose": "v"},
+                     {"path": "scratch_blocks/ghost/block.json", "purpose": "s"},
+                     {"path": "scratch_blocks/alpha/block.json", "purpose": "s"}]),
+         "no block is built new there: scratch_blocks/alpha/block.json"),
         (plan(files=[{"path": "../a.py", "purpose": "p"}]), "leave the product folder"),
         (plan(files=[{"path": "/etc/a.py", "purpose": "p"}]), "leave the product folder"),
         (plan(capabilities=[{"capability_id": "c9", "approach": "x"}]), "not in the brief: c9"),
@@ -120,6 +128,15 @@ def test_a_plan_that_fails_a_check_goes_back_then_is_refused(raw, reason):
         wp.draft_plan("brief", ORDER, COLLECTION, llm)
     assert len(llm.seen) == MAX_RETRIES + 1
     assert reason.split(":")[0] in llm.seen[1][-1]["content"]
+
+
+@pytest.mark.parametrize(
+    "extra", ["scratch_blocks/ghost/impl.py", "scratch_blocks\\ghost\\README.md"]
+)
+def test_a_block_built_new_may_hold_more_files_in_its_own_scratch_folder(extra):
+    raw = plan(files=plan()["files"] + [{"path": extra, "purpose": "part of ghost"}])
+    got = wp.draft_plan("brief", ORDER, COLLECTION, Llm(raw))
+    assert extra in [f.path for f in got.files]
 
 
 @pytest.mark.parametrize("bad", ["{not json", plan(capabilities=[])])
@@ -177,3 +194,16 @@ def test_a_refusal_carries_the_attempts_and_the_last_reason(raw, reason):
     assert caught.value.attempts == MAX_RETRIES + 1
     assert isinstance(caught.value.last, wp.PlanError) and reason in str(caught.value.last)
     assert str(caught.value).startswith(f"the Writer's plan failed its checks {MAX_RETRIES + 1} times; last reason:")
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        "A Build from Scratch line named by a capability is not a block",
+        "with no block decision and no block.json.",
+        "Plan no other file under scratch_blocks/.",
+    ],
+)
+def test_the_writers_teaching_keeps_block_json_to_blocks_built_new(words):
+    system = wp.plan_messages("brief", COLLECTION)[0]["content"]
+    assert words in " ".join(system.split())
