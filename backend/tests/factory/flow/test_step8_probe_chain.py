@@ -12,7 +12,8 @@ from pathlib import Path
 
 import pytest
 
-from app.factory.flow import probe_run, qa_receipts
+import app.factory.flow.probe_run as probe_run
+import app.factory.flow.qa_receipts as qa_receipts
 from app.factory.flow.probe_run import Observation
 
 SERVER = textwrap.dedent(
