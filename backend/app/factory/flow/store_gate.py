@@ -1,0 +1,317 @@
+"""Step 9, the Store gate (the shipping dock): four checks, then STORE_GREEN.
+
+1. QA receipts: the Tester and the Grader both passed, for this build.
+2. Block certificate: every fetched block under ``vendor/blocks/<id>/`` is
+   byte-identical to the Store's copy; every block built from scratch ships a
+   ``block.json`` that follows the Store's form.
+3. ``STORE_RECOMMENDATIONS.json``: the scratch blocks of a build that passed,
+   each with its receipts. It never blocks.
+4. Environment readiness, one fact per environment item of the level, matched
+   by the item's id and never by its wording.
+
+All four pass: STORE_GREEN. Otherwise each failed check names its reasons. A
+failure the QA brief never defined is advisory. The dock tests no behaviour;
+it reads facts the earlier steps wrote.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from app.factory.flow import levels
+from app.factory.flow.architect_order import load_order
+from app.factory.flow.collector import COLLECTION_RELPATH, VENDOR_RELPATH, tree_sha256
+from app.factory.flow.qa_brief import load_qa_brief
+from app.factory.flow.qa_receipts import load_receipts
+from app.factory.flow.store import read_blocks
+
+GATE_SCHEMA = "store_gate.v1"
+CERTIFICATE_SCHEMA = "block_certificate.v1"
+RECOMMENDATIONS_SCHEMA = "store_recommendations.v1"
+GATE_RELPATH = Path("docs") / "STORE_GATE.json"
+CERTIFICATE_RELPATH = Path("docs") / "BLOCK_CERTIFICATE.json"
+RECOMMENDATIONS_RELPATH = Path("docs") / "STORE_RECOMMENDATIONS.json"
+SCRATCH_RELPATH = Path("scratch_blocks")
+FORM_PATH = Path(__file__).parent / "standards" / "scratch_block_form.json"
+BOOT_RECEIPT = "BOOT_RECEIPT.json"
+TESTER_RECEIPT = "TESTER_RECEIPT.json"
+GRADER_RECEIPT = "GRADER_RECEIPT.json"
+PASSED = "passed"
+FAILED = "failed"
+
+
+class StoreGateError(RuntimeError):
+    """The dock cannot read an input it needs; the reason names the input."""
+
+
+@dataclass
+class CheckResult:
+    check: str
+    state: str
+    reasons: List[str] = field(default_factory=list)
+    advisory: List[str] = field(default_factory=list)
+
+    def as_json(self) -> Dict[str, Any]:
+        return {"check": self.check, "state": self.state, "reasons": self.reasons, "advisory": self.advisory}
+
+
+@dataclass
+class StoreGateResult:
+    build_id: str
+    level: str
+    checks: List[CheckResult]
+
+    @property
+    def status(self) -> str:
+        return "STORE_GREEN" if all(c.state == PASSED for c in self.checks) else "NOT_READY"
+
+    def as_json(self) -> Dict[str, Any]:
+        return {
+            "schema": GATE_SCHEMA,
+            "build_id": self.build_id,
+            "level": self.level,
+            "status": self.status,
+            "checks": [c.as_json() for c in self.checks],
+        }
+
+
+def _sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _read_json(path: Path, what: str) -> Any:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise StoreGateError(f"{what} ({path.name}) cannot be read: {exc}") from exc
+
+
+def _files(folder: Path) -> Dict[str, Path]:
+    return {p.relative_to(folder).as_posix(): p for p in sorted(folder.rglob("*")) if p.is_file()}
+
+
+def _write_json(path: Path, data: Dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+
+# ---- check 1: QA receipts -------------------------------------------------
+
+
+def _failed_ids(receipt: Any) -> List[str]:
+    """The item ids a receipt says failed (a probe that did not run counts)."""
+    ids = [r.item_id for r in getattr(receipt, "results", []) if (not r.ran) or r.unmet]
+    ids += [v.item_id for v in getattr(receipt, "verdicts", []) if v.verdict != "met"]
+    return ids
+
+
+def check_qa_receipts(qa_root: Path) -> CheckResult:
+    """Both receipts PASS, and each carries this build's id and fingerprint.
+    A failed item the brief never listed is advisory, unless the receipt
+    names a level breach."""
+    brief = load_qa_brief(qa_root)
+    tester, grader = load_receipts(qa_root)
+    listed = {item.id for item in brief.testing} | {item.id for item in brief.grading}
+    result = CheckResult("qa_receipts", PASSED)
+    for role, receipt in (("tester", tester), ("grader", grader)):
+        if receipt.build_id != brief.build_id:
+            result.reasons.append(f"{role} receipt is for build {receipt.build_id}, the brief is for {brief.build_id}")
+        if receipt.fingerprint != brief.fingerprint:
+            result.reasons.append(f"{role} receipt carries a different fingerprint from the QA brief")
+        if receipt.status != "PASS":
+            failed = _failed_ids(receipt)
+            named = [i for i in failed if i in listed]
+            result.advisory += [f"{role} failed {i}, which the QA brief never listed" for i in failed if i not in listed]
+            breaches = list(getattr(receipt, "level_breaches", []))
+            if named or breaches or not failed:
+                reason = f"{role} receipt status is {receipt.status}"
+                reason += f"; failed items: {', '.join(named)}" if named else ""
+                reason += f"; level breaches: {'; '.join(map(str, breaches))}" if breaches else ""
+                result.reasons.append(reason)
+    result.state = FAILED if result.reasons else PASSED
+    return result
+
+
+# ---- check 2: block certificate -------------------------------------------
+
+
+def _compare_fetched(block_id: str, vendored: Path, source: Path) -> Dict[str, Any]:
+    have, want = _files(vendored), _files(source)
+    differs = [f"{name}: changed" for name in sorted(have.keys() & want.keys())
+               if have[name].read_bytes() != want[name].read_bytes()]
+    differs += [f"{name}: missing" for name in sorted(want.keys() - have.keys())]
+    differs += [f"{name}: extra" for name in sorted(have.keys() - want.keys())]
+    return {"block_id": block_id, "pristine_sha256": tree_sha256(source),
+            "vendored_sha256": tree_sha256(vendored), "identical": not differs, "differs": differs}
+
+
+def _store_form() -> Dict[str, List[str]]:
+    form = _read_json(FORM_PATH, "the scratch block form")
+    return {k: list(form[k]) for k in ("store_issued", "required", "non_empty")}
+
+
+def _scratch_form_keys(store_manifests: Dict[str, Dict[str, Any]], form: Dict[str, List[str]]) -> List[str]:
+    common = set.intersection(*(set(m) for m in store_manifests.values())) if store_manifests else set()
+    return sorted((common - set(form["store_issued"])) | set(form["required"]))
+
+
+def check_scratch_block(product_root: Path, name: str, keys: List[str], form: Dict[str, List[str]]) -> Dict[str, Any]:
+    path = Path(product_root) / SCRATCH_RELPATH / name / "block.json"
+    entry: Dict[str, Any] = {"block_id": name, "form_ok": False, "missing": []}
+    if not path.is_file():
+        entry["missing"] = [f"{SCRATCH_RELPATH.as_posix()}/{name}/block.json"]
+        return entry
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        entry["missing"] = [f"block.json cannot be read: {exc}"]
+        return entry
+    if not isinstance(data, dict):
+        entry["missing"] = ["block.json is not a JSON object"]
+        return entry
+    missing = [k for k in keys if k not in data]
+    missing += [f"{k} (empty)" for k in form["non_empty"] if k in data and not data[k]]
+    entry["missing"] = missing
+    entry["form_ok"] = not missing
+    return entry
+
+
+def certify_blocks(product_root: Path, store_root: Path, build_id: str) -> Dict[str, Any]:
+    """Compare every pulled block with the Store, check every scratch block's
+    form, and write ``docs/BLOCK_CERTIFICATE.json``."""
+    product_root = Path(product_root)
+    collected = _read_json(product_root / COLLECTION_RELPATH, "the collected-blocks list")
+    if not isinstance(collected, dict) or not isinstance(collected.get("pulled"), dict) \
+            or not isinstance(collected.get("from_scratch"), list):
+        raise StoreGateError(f"{COLLECTION_RELPATH.as_posix()} has no pulled / from_scratch")
+    store = read_blocks(Path(store_root))
+    fetched: List[Dict[str, Any]] = []
+    for block_id in sorted(collected["pulled"]):
+        if block_id not in store:
+            raise StoreGateError(f"block {block_id} was pulled but the Store has no such block")
+        vendored = product_root / VENDOR_RELPATH / block_id
+        entry = _compare_fetched(block_id, vendored, store[block_id][0]) if vendored.is_dir() else {
+            "block_id": block_id, "pristine_sha256": tree_sha256(store[block_id][0]), "vendored_sha256": None,
+            "identical": False, "differs": [f"{VENDOR_RELPATH.as_posix()}/{block_id}: folder missing"]}
+        entry["recorded_sha256"] = collected["pulled"][block_id].get("sha256")
+        fetched.append(entry)
+    form = _store_form()
+    keys = _scratch_form_keys({bid: manifest for bid, (_, manifest) in store.items()}, form)
+    scratch = [check_scratch_block(product_root, str(n), keys, form) for n in collected["from_scratch"]]
+    certificate = {"schema": CERTIFICATE_SCHEMA, "build_id": build_id, "fetched": fetched, "scratch": scratch}
+    _write_json(product_root / CERTIFICATE_RELPATH, certificate)
+    return certificate
+
+
+def check_block_certificate(certificate: Dict[str, Any]) -> CheckResult:
+    result = CheckResult("block_certificate", PASSED)
+    for entry in certificate["fetched"]:
+        if not entry["identical"]:
+            result.reasons.append(f"fetched block {entry['block_id']} differs from the Store: {'; '.join(entry['differs'])}")
+    for entry in certificate["scratch"]:
+        if not entry["form_ok"]:
+            result.reasons.append(f"scratch block {entry['block_id']} breaks the Store's form: {'; '.join(entry['missing'])}")
+    result.state = FAILED if result.reasons else PASSED
+    return result
+
+
+# ---- check 3: STORE_RECOMMENDATIONS.json ----------------------------------
+
+
+def write_store_recommendations(product_root: Path, qa_root: Path, certificate: Dict[str, Any]) -> CheckResult:
+    """One entry per scratch block that kept the Store's form, each with the
+    receipts. Any error becomes an advisory note; this check never blocks."""
+    result = CheckResult("store_recommendations", PASSED)
+    try:
+        brief = load_qa_brief(qa_root)
+        receipts = [{"path": name, "sha256": _sha256(Path(qa_root) / name)} for name in (TESTER_RECEIPT, GRADER_RECEIPT)]
+        blocks = []
+        for entry in certificate["scratch"]:
+            if entry["form_ok"]:
+                block_json = _read_json(Path(product_root) / SCRATCH_RELPATH / entry["block_id"] / "block.json", "scratch block")
+                blocks.append({"block_id": entry["block_id"], "block_json": block_json, "receipts": receipts})
+        _write_json(Path(product_root) / RECOMMENDATIONS_RELPATH, {
+            "schema": RECOMMENDATIONS_SCHEMA, "build_id": brief.build_id,
+            "fingerprint": brief.fingerprint, "blocks": blocks})
+    except (OSError, StoreGateError) as exc:
+        result.advisory.append(f"STORE_RECOMMENDATIONS.json was not written: {exc}")
+    return result
+
+
+# ---- check 4: environment readiness ---------------------------------------
+
+
+def dockerfile_command(text: str) -> Optional[List[str]]:
+    """The exec-form command a Dockerfile runs: its last ENTRYPOINT followed by
+    its last CMD. ``None`` when either is in shell form or neither exists."""
+    found: Dict[str, Any] = {}
+    for match in re.finditer(r"^\s*(ENTRYPOINT|CMD)\s+(.*)$", text, re.IGNORECASE | re.MULTILINE):
+        word, rest = match.group(1).upper(), match.group(2).strip()
+        try:
+            value = json.loads(rest) if rest.startswith("[") else None
+        except ValueError:
+            value = None
+        found[word] = value if isinstance(value, list) and all(isinstance(a, str) for a in value) else None
+    if not found or any(v is None for v in found.values()):
+        return None
+    return list(found.get("ENTRYPOINT") or []) + list(found.get("CMD") or [])
+
+
+def _docker_boot(product_root: Path, qa_root: Path) -> List[str]:
+    receipt = _read_json(Path(qa_root) / BOOT_RECEIPT, "the boot receipt")
+    reasons: List[str] = []
+    if receipt.get("booted") is not True:
+        reasons.append("the boot receipt does not say booted: true")
+    dockerfile = Path(product_root) / "Dockerfile"
+    if not dockerfile.is_file():
+        return reasons + ["the product has no Dockerfile"]
+    if receipt.get("dockerfile_sha256") != _sha256(dockerfile):
+        reasons.append("the boot receipt's dockerfile_sha256 is not the product's Dockerfile")
+    command = dockerfile_command(dockerfile.read_text(encoding="utf-8"))
+    if command is None:
+        reasons.append("the Dockerfile has no exec-form CMD / ENTRYPOINT")
+    elif receipt.get("start_argv") != command:
+        reasons.append(f"the booted start.argv {receipt.get('start_argv')} is not the Dockerfile's command {command}")
+    return reasons
+
+
+#: One fact checker per environment item id. An id with no checker here fails
+#: with that reason; the dock never passes an item it cannot check.
+ENVIRONMENT_CHECKS = {"docker_boot": _docker_boot}
+
+
+def check_environment(product_root: Path, qa_root: Path, level_id: str) -> CheckResult:
+    result = CheckResult("environment", PASSED)
+    for item in levels.environment_items(level_id):
+        checker = ENVIRONMENT_CHECKS.get(item["id"])
+        if checker is None:
+            result.reasons.append(f"environment item {item['id']} has no checker in the dock yet")
+            continue
+        result.reasons += [f"{item['id']}: {r}" for r in checker(Path(product_root), Path(qa_root))]
+    result.state = FAILED if result.reasons else PASSED
+    return result
+
+
+# ---- the entry -------------------------------------------------------------
+
+
+def run_store_gate(product_root: Path, qa_root: Path, store_root: Path) -> StoreGateResult:
+    """Run the four checks; write ``docs/STORE_GATE.json`` and the certificate."""
+    product_root, qa_root = Path(product_root), Path(qa_root)
+    level_id = load_order(product_root).level
+    build_id = load_qa_brief(qa_root).build_id
+    receipts = check_qa_receipts(qa_root)
+    certificate = certify_blocks(product_root, store_root, build_id)
+    blocks = check_block_certificate(certificate)
+    recommendations = write_store_recommendations(product_root, qa_root, certificate) \
+        if receipts.state == PASSED else CheckResult("store_recommendations", PASSED,
+                                                     advisory=["no recommendations: the QA receipts did not pass"])
+    environment = check_environment(product_root, qa_root, level_id)
+    outcome = StoreGateResult(build_id, level_id, [receipts, blocks, recommendations, environment])
+    _write_json(product_root / GATE_RELPATH, outcome.as_json())
+    return outcome
