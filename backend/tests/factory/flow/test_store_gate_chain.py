@@ -408,6 +408,7 @@ def test_a_collected_list_of_the_wrong_shape_raises(tmp_path, shape):
 
 @pytest.mark.parametrize("breakage,expected", [
     ("missing", "scratch_blocks/made_x/block.json"),
+    ("a_folder", "scratch_blocks/made_x/block.json"),
     ("garbled", "block.json cannot be read"),
     ("list", "block.json is not a JSON object"),
 ])
@@ -416,12 +417,17 @@ def test_a_scratch_block_file_that_is_missing_or_unreadable_is_named(tmp_path, b
     target = product / "scratch_blocks" / "made_x" / "block.json"
     if breakage == "missing":
         target.unlink()
+    elif breakage == "a_folder":
+        target.unlink()
+        target.mkdir()
     else:
         target.write_text("{oops" if breakage == "garbled" else "[]")
     res = _states(run_store_gate(product, qa, store))["block_certificate"]
     cert = json.loads((product / "docs" / "BLOCK_CERTIFICATE.json").read_text())
     assert res.state == "failed" and cert["scratch"][0]["form_ok"] is False
     assert expected in cert["scratch"][0]["missing"][0]
+    if breakage in ("missing", "a_folder"):  # the path itself, not a read error that happens to quote it
+        assert cert["scratch"][0]["missing"] == [expected]
 
 
 @pytest.mark.parametrize("missing", ["TESTER_RECEIPT.json", "GRADER_RECEIPT.json"])
