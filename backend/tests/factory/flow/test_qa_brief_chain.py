@@ -36,8 +36,19 @@ def _make(tmp_path: Path, level: str, n_caps: int, n_lines: int, build_id: str, 
     (product / "docs").mkdir(parents=True, exist_ok=True)
     (product / "docs/WORK_PLAN.md").write_bytes(plan.encode())
     sha = hashlib.sha256(plan.encode()).hexdigest()
+    (product / plan_review.BRIEF_RELPATH).write_text("# BUILD_BRIEF\n", encoding="utf-8")
     plan_review.write_review(
-        product, plan_review.PlanReview(level=level, decision="approved", build_id=build_id, approved_plan_sha256=sha)
+        product,
+        plan_review.PlanReview(
+            level=level,
+            decision="approved",
+            build_id=build_id,
+            approved_plan_sha256=sha,
+            approved_order_sha256=plan_review.sha256_of(product / architect_order.ORDER_RELPATH),
+            approved_brief_sha256=plan_review.sha256_of(product / plan_review.BRIEF_RELPATH),
+            coder_trace="absent",
+            rounds=[],
+        ),
     )
     return product, qa, order, sha
 
