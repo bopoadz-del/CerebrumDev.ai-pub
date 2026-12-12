@@ -121,8 +121,9 @@ def test_a_failed_listed_item_blocks_and_writes_no_recommendations(tmp_path, kin
     assert not (product / "docs" / "STORE_RECOMMENDATIONS.json").exists()
 
 
-def test_a_failure_the_brief_never_listed_is_advisory_only(tmp_path):
-    product, qa, store = _green_env(tmp_path, LEVELS[0], grader="FAIL", unlisted=True)
+@pytest.mark.parametrize("level_id", LEVELS[:2])
+def test_a_failure_the_brief_never_listed_is_advisory_only(tmp_path, level_id):
+    product, qa, store = _green_env(tmp_path, level_id, grader="FAIL", unlisted=True)
     res = _states(run_store_gate(product, qa, store))["qa_receipts"]
     assert res.state == "passed" and res.advisory == ["grader failed gX, which the QA brief never listed"]
 
@@ -163,8 +164,9 @@ def test_a_scratch_block_without_the_stores_form_is_refused_and_not_recommended(
     assert json.loads((product / "docs" / "STORE_RECOMMENDATIONS.json").read_text())["blocks"] == []
 
 
-def test_an_unwritable_recommendations_target_never_blocks(tmp_path):
-    product, qa, store = _green_env(tmp_path, LEVELS[0])
+@pytest.mark.parametrize("level_id", LEVELS[:2])
+def test_an_unwritable_recommendations_target_never_blocks(tmp_path, level_id):
+    product, qa, store = _green_env(tmp_path, level_id)
     (product / "docs" / "STORE_RECOMMENDATIONS.json").mkdir()
     res = _states(run_store_gate(product, qa, store))["store_recommendations"]
     assert res.state == "passed" and "was not written" in res.advisory[0]
