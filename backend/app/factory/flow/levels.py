@@ -75,9 +75,29 @@ def not_at_this_level(level_id: str) -> list[str]:
     return list(level(level_id)["not_at_this_level"])
 
 
+def environment_items(level_id: str) -> list[dict[str, str]]:
+    """The level's environment readiness items (the Store gate's check 4), each
+    an ``{"id", "text"}`` pair, so a checker matches on the id, never the
+    wording. An item without a non-empty id and text, or an id given twice,
+    is malformed data."""
+    items = level(level_id)["environment"]
+    out: list[dict[str, str]] = []
+    for item in items:
+        ok = isinstance(item, dict) and all(
+            isinstance(item.get(key), str) and item[key].strip() for key in ("id", "text")
+        )
+        if not ok:
+            raise LevelDataError(f"build level {level_id!r} has an environment item without an id and text")
+        out.append({"id": item["id"], "text": item["text"]})
+    ids = [item["id"] for item in out]
+    if len(set(ids)) != len(ids):
+        raise LevelDataError(f"build level {level_id!r} repeats an environment item id")
+    return out
+
+
 def environment_for(level_id: str) -> list[str]:
-    """The level's environment readiness items (the Store gate's check 4)."""
-    return list(level(level_id)["environment"])
+    """The text of the level's environment readiness items, in file order."""
+    return [item["text"] for item in environment_items(level_id)]
 
 
 def max_capabilities(level_id: str) -> int:
