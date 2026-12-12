@@ -229,27 +229,34 @@ def test_a_covering_item_the_grader_did_not_meet_is_named(tmp_path, pilot, which
     assert res.reasons == [f"{ids[which]}: grading item g_{ids[which]} covering environment:{ids[which]} is not_met, not met"]
 
 
-def test_an_item_no_grading_item_covers_is_named(tmp_path, pilot):
+@pytest.mark.parametrize("covered", [0, 1])
+def test_an_item_no_grading_item_covers_is_named(tmp_path, pilot, covered):
     ids = _declared_ids(pilot)
     store = _store(tmp_path, ["blk_a", "blk_b"])
     product, text = _product(tmp_path, pilot, store=store, extra=[p for ps in _env_files(ids).values() for p in ps])
     _write_env(product, ids)
-    _qa(tmp_path / "qa", dockerfile=_sha(text), env=ids[:1])
+    _qa(tmp_path / "qa", dockerfile=_sha(text), env=[ids[covered]])
     res = _environment(product, tmp_path / "qa", store)
-    assert res.reasons == [f"{ids[1]}: no grading item covers environment:{ids[1]}"]
+    other = ids[1 - covered]
+    assert res.reasons == [f"{other}: no grading item covers environment:{other}"]
 
 
-def test_a_missing_build_receipt_names_the_cause_for_every_declared_item(tmp_path, pilot):
+@pytest.mark.parametrize("damage", ["missing", "not_json"])
+def test_an_unreadable_build_receipt_names_the_cause_for_every_declared_item(tmp_path, pilot, damage):
     product, qa, store, ids = _env_build(tmp_path, pilot)
-    (product / "docs" / "BUILD_RECEIPT.json").unlink()
+    path = product / "docs" / "BUILD_RECEIPT.json"
+    path.unlink() if damage == "missing" else path.write_text("{", encoding="utf-8")
     res = _environment(product, qa, store)
     assert res.state == "failed" and len(res.reasons) == 2
     assert all(r.startswith(f"{i}: its facts cannot be read") for r, i in zip(res.reasons, ids))
 
 
-def test_the_prototype_asks_for_no_declared_item(tmp_path):
+@pytest.mark.parametrize("damage", ["build_receipt", "work_plan"])
+def test_a_level_with_no_declared_item_reads_neither_the_receipt_nor_the_plan(tmp_path, damage):
     product, qa, store, ids = _env_build(tmp_path, LEVELS[0])
-    assert ids == [] and _environment(product, qa, store).state == "passed"
+    assert ids == []
+    (product / "docs" / ("BUILD_RECEIPT.json" if damage == "build_receipt" else "WORK_PLAN.md")).unlink(missing_ok=True)
+    assert _environment(product, qa, store).state == "passed"
 
 
 @pytest.mark.parametrize("kind", ["tester", "grader"])
