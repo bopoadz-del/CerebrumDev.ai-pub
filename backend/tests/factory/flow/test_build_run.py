@@ -83,18 +83,19 @@ def _approve(root, *, decision="approved"):
         coder_trace="absent", rounds=[]))
 
 
-def test_run_build_needs_the_approved_plan(tmp_path):
+@pytest.mark.parametrize("facts", [[], ["a fact"]])
+def test_run_build_needs_the_approved_plan(tmp_path, facts):
     from app.factory.flow.build_run import run_build
     from app.factory.flow.plan_review import PlanNotApproved
 
     make_root(tmp_path, ["svc/a.py"])
     with pytest.raises(PlanNotApproved):
-        run_build(tmp_path, facts=[])
+        run_build(tmp_path, facts=facts)
     _approve(tmp_path, decision="plan_blocked")
     with pytest.raises(PlanNotApproved):
-        run_build(tmp_path, facts=[])
+        run_build(tmp_path, facts=facts)
     _approve(tmp_path)
-    assert run_build(tmp_path, facts=["a fact"]) == writer_prompt(tmp_path, facts=["a fact"])
+    assert run_build(tmp_path, facts=facts) == writer_prompt(tmp_path, facts=facts)
     (tmp_path / "docs" / "BUILD_BRIEF.md").write_text("changed\n", encoding="utf-8")
     with pytest.raises(PlanNotApproved):
-        run_build(tmp_path, facts=[])
+        run_build(tmp_path, facts=facts)
