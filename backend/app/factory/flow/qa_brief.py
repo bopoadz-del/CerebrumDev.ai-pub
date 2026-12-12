@@ -21,12 +21,12 @@ from typing import Annotated, Any, Callable, Literal, Union
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from app.factory.flow import architect_order, levels, plan_review
+from app.factory.flow.brief_compiler import BLIND_SENTENCE
 from app.factory.flow.llm import NoJsonObject, extract_json
 
 QA_BRIEF_SCHEMA = "qa_brief.v1"
 QA_BRIEF_NAME = "QA_BRIEF.json"
 WORK_PLAN_RELPATH = "docs/WORK_PLAN.md"
-BLIND_SENTENCE = "You do not have access to the test cases. Build the feature as described."
 
 Messages = list[dict[str, str]]
 
@@ -410,8 +410,11 @@ def load_grading_list(qa_root: str | Path) -> list[GradingItem]:
     return load_qa_brief(qa_root).grading
 
 
-def blind_leaks(writer_prompt: str, qa_root: str | Path) -> list[str]:
-    """Facts about a compiled Writer prompt: the blind sentence missing, or brief text inside it."""
+def blind_leaks(writer_prompt: str, qa_root: str | Path, order_text: str = "") -> list[str]:
+    """Facts about a compiled Writer prompt: the blind sentence missing, or list text inside it.
+
+    Text that is already in `order_text` (the user's own order, the Writer's input) is not a leak.
+    """
     leaks: list[str] = []
     if BLIND_SENTENCE not in writer_prompt:
         leaks.append("the blind sentence is missing")
@@ -427,5 +430,5 @@ def blind_leaks(writer_prompt: str, qa_root: str | Path) -> list[str]:
     for graded in brief.grading:
         pieces.append((f"{graded.id}: criterion", graded.criterion))
         pieces.append((f"{graded.id}: evidence", graded.evidence))
-    leaks += [f"{where} appears in the Writer prompt" for where, text in pieces if text and text in writer_prompt]
+    leaks += [f"{where} appears in the Writer prompt" for where, text in pieces if text and text in writer_prompt and text not in order_text]
     return leaks

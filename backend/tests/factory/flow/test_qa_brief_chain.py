@@ -239,6 +239,9 @@ def test_blind_leaks_reports_missing_sentence_and_copied_text(tmp_path, level):
     leaked = blind + "check /r0 and crit 0"
     out = qa_brief.blind_leaks(leaked, qa)
     assert any("t0: path" in x for x in out) and any("g0: criterion" in x for x in out)
+    # text that is already in the user's own order is the Writer's input, not a leak
+    assert qa_brief.blind_leaks(leaked, qa, order_text="check /r0 and crit 0 /r0 crit 0") != out
+    assert qa_brief.blind_leaks(blind + "/r0", qa, order_text="serves /r0") == []
 
 
 @pytest.mark.parametrize("cover", [
