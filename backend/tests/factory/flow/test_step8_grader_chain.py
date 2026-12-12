@@ -185,3 +185,39 @@ def test_collect_evidence_reads_text_files_skips_binary_and_refuses_rather_than_
     with pytest.raises(grader.EvidenceTooLarge):
         grader.collect_evidence(tmp_path, max_bytes=8, skip_dirs=["skipme"])
     assert grader.collect_evidence(tmp_path, max_bytes=9, skip_dirs=["skipme"]) == got
+
+
+# ---- seat calibration points 18 and 19 (seat run of 12 Dec) ------------------------
+
+
+@pytest.mark.parametrize(
+    "bad,faults",
+    [
+        # the seat's wrong move: g2 missing, an invented g6, a paraphrase on g1
+        (_reply(_v("g1", evidence="it lists every order"), _v("g6")),
+         ["1) every Grading List item needs exactly one verdict; missing ['g2'], unknown ['g6']",
+          "2) the evidence for g1 is not an excerpt"]),
+        (_reply(_v("g1", "maybe"), _v("g2", evidence="no file holds this"), advisory="x"),
+         ["1) the verdict for g1 must be", "2) the evidence for g2 is not an excerpt",
+          "3) advisory must be a list of strings"]),
+    ],
+)
+def test_check_reply_names_every_fault_in_one_return(tmp_path, bad, faults):
+    """Point 18: every fault is in the one return, numbered; the corrected reply is taken."""
+    problem = grader._check_reply(bad, ["g1", "g2"], FILES)
+    position = [problem.index(f) for f in faults]
+    assert position == sorted(position) and f"{len(faults) + 1})" not in problem
+    good = _reply(_v("g1"), _v("g2", evidence="show(total)"))
+    llm = Scripted(bad, good)
+    assert _grade(tmp_path, llm, returns=1).status == "PASS"
+    assert llm.seen[1][-1]["content"].startswith("Your reply was returned: 1) ")
+    assert grader._check_reply("prose", ["g1"], FILES) == "the reply is not one JSON object"
+
+
+@pytest.mark.parametrize("index", [0, 1])
+def test_grading_messages_teach_how_to_quote_for_an_absence(index):
+    """Point 19: an absence is quoted from the file that would hold it, with what was searched in why."""
+    system = grader.grading_messages(LEVEL, ITEMS[index:], FILES)[0]["content"]
+    assert "For a criterion about an absence" in system
+    assert "quote the file that would hold it if it were there" in system and 'say in "why" what you searched' in system
+    assert ITEMS[index].criterion not in system

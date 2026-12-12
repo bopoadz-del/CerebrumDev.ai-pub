@@ -90,7 +90,9 @@ def grading_messages(level_id: str, items: Sequence[GradingItem], files: Mapping
         '{"verdicts": [{"item_id", "verdict": "met" | "not_met", "evidence", "why"}], '
         '"level_breaches": [...], "advisory": [...]}. '
         "Give exactly one verdict per item. For \"met\", evidence is a verbatim excerpt "
-        "copied from a product file. List in level_breaches anything the product has that "
+        "copied from a product file. For a criterion about an absence (something the product must not have), "
+        "quote the file that would hold it if it were there, and say in \"why\" what you searched. "
+        "List in level_breaches anything the product has that "
         "the level does not allow; list other findings that no item names in advisory."
     )
     user = (
@@ -103,34 +105,38 @@ def grading_messages(level_id: str, items: Sequence[GradingItem], files: Mapping
 
 
 def _check_reply(raw: Any, ids: List[str], files: Mapping[str, str]) -> str:
-    """The reason the reply is returned, or an empty string when it passes."""
+    """The reason the reply is returned, or an empty string when it passes.
+
+    Every fault found is named in the one return, numbered ``1) ... 2) ...``; a
+    reply that is not in the shape is returned on that alone."""
     if not isinstance(raw, dict):
         return "the reply is not one JSON object"
     verdicts_raw = raw.get("verdicts")
     if not isinstance(verdicts_raw, list) or not all(isinstance(v, dict) for v in verdicts_raw):
         return "verdicts must be a list of objects"
+    faults: List[str] = []
     seen = [v.get("item_id") for v in verdicts_raw]
     missing = [i for i in ids if i not in seen]
     extra = [i for i in seen if i not in ids]
     repeated = sorted({i for i in seen if seen.count(i) > 1 and i in ids})
     if missing or extra or repeated:
-        return (
+        faults.append(
             f"every Grading List item needs exactly one verdict; missing {missing}, "
             f"unknown {extra}, repeated {repeated}"
         )
     corpus = [_squash(text) for text in files.values()]
     for v in verdicts_raw:
         if v.get("verdict") not in ("met", "not_met"):
-            return f"the verdict for {v.get('item_id')} must be \"met\" or \"not_met\""
+            faults.append(f"the verdict for {v.get('item_id')} must be \"met\" or \"not_met\"")
         if v.get("verdict") == "met":
             quote = _squash(str(v.get("evidence", "")))
             if not quote or not any(quote in text for text in corpus):
-                return f"the evidence for {v.get('item_id')} is not an excerpt of any product file"
+                faults.append(f"the evidence for {v.get('item_id')} is not an excerpt of any product file")
     for key in ("level_breaches", "advisory"):
         value = raw.get(key, [])
         if not (isinstance(value, list) and all(isinstance(entry, str) for entry in value)):
-            return f"{key} must be a list of strings"
-    return ""
+            faults.append(f"{key} must be a list of strings")
+    return " ".join(f"{n}) {fault}" for n, fault in enumerate(faults, 1))
 
 
 def run_grading(

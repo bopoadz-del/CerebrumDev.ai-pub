@@ -155,3 +155,25 @@ def test_writer_turn_prompt_when_the_last_step_is_not_7_is_refused(tmp_path, ran
     _seal(qa, "prototype", "a criterion")
     with pytest.raises(flow_run.StepNotCurrent, match=f"the last step of the run is {ran[-1]}, not 7"):
         flow_run.writer_turn_prompt(product, qa, facts=[])
+
+
+# ---- seat calibration point 14: the approved plan reaches the Writer ----------------
+
+
+@pytest.mark.parametrize("prompt_of", PROMPTS)
+@pytest.mark.parametrize("level,ran", [("prototype", [5, 6]), ("pilot", [5, 6, 7, 8])])
+def test_the_step7_prompt_carries_the_approved_work_plan_and_stays_blind(tmp_path, prompt_of, level, ran):
+    """Right move: the prompt holds the APPROVED plan, its approved sha and the rule, and
+    check_blind still passes (WORK_PLAN.md is held text). Wrong move: a plan edited after
+    approval gives no prompt at all."""
+    product, qa = _product(tmp_path, level, _ran(prompt_of, ran))
+    _seal(qa, level, "a criterion only the QA lists hold")
+    prompt = prompt_of(product, qa, facts=[])
+    plan = (product / plan_review.PLAN_RELPATH).read_text(encoding="utf-8").rstrip("\n")
+    sha = plan_review.load_review(product).approved_plan_sha256
+    assert build_run.APPROVED_PLAN_HEADER in prompt and plan in prompt
+    assert f"sha256 {sha}" in prompt and build_run.APPROVED_PLAN_RULE in prompt
+    assert prompt.index(BLIND_SENTENCE) < prompt.index(build_run.APPROVED_PLAN_HEADER)
+    (product / plan_review.PLAN_RELPATH).write_text(plan + "\n- `svc/extra.py`: late. Capability: cap-a\n", encoding="utf-8")
+    with pytest.raises(plan_review.PlanNotApproved):
+        prompt_of(product, qa, facts=[])

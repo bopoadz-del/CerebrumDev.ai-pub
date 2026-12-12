@@ -299,6 +299,12 @@ _TEACHING = """You are the Architect. The plan is approved. Write the QA brief: 
   {"unassigned"}, {"level_item"} with the index shown on the target's line, or {"environment"} with the id
   shown on the target's line (an environment item is judged from the product's files: a Grading item).
 - MANDATORY: every target listed below is covered by at least one item.
+- Probe the routes with the fields the plan gives: where the WORK_PLAN names a route's request or reply fields,
+  use those names; where it names none, a probe asks only what the route's line states (its method, its path, a
+  status) and leaves the field names to a Grading item.
+- An unassigned line that asks for nothing to build (a go-ahead, or who will try the product) is covered by one
+  Grading item that says so.
+- A block-unchanged check (a fetched block against the Store's copy) is the Store gate's, not a Grading item.
 - Beyond the mandatory coverage, add supplemental probes, chosen with the seed below so that they differ build to
   build. The seed is a fact; you choose.
 - Reply with one JSON object {"testing": [...], "grading": [...]} and nothing else. Each item has a unique "id"."""
@@ -319,7 +325,12 @@ def qa_messages(
             f"Build level: {level_id}\n{levels.specs_text(level_id)}",
         ]
     )
-    target_lines = "\n".join(f"- [{t.key}] {t.text}" for t in targets)
+    statement = {
+        requirement_key(cap.id, index): f"({cap.id}: {cap.description}) "
+        for cap in order.capabilities
+        for index in range(len(cap.requirements))
+    }
+    target_lines = "\n".join(f"- [{t.key}] {statement.get(t.key, '')}{t.text}" for t in targets)
     schema = json.dumps(QaReply.model_json_schema(), sort_keys=True)
     user = (
         f"Product: {order.product_name}\n\nSeed: {seed}\n\n"
@@ -330,7 +341,10 @@ def qa_messages(
 
 
 def check_qa_reply(raw: Any, targets: list[Target]) -> QaReply:
-    """Facts only: the shape, each cover pointing at a real target, no target left uncovered."""
+    """Facts only: the shape, each cover pointing at a real target, no target left uncovered.
+
+    Every fault the checks find is named in one refusal, numbered; a reply that is
+    not in the shape is refused on its own, as nothing else can be read."""
     try:
         body = raw if isinstance(raw, dict) else extract_json(raw)
         reply = QaReply.model_validate(body)
@@ -339,21 +353,31 @@ def check_qa_reply(raw: Any, targets: list[Target]) -> QaReply:
     except ValidationError as exc:
         raise QaError("; ".join(f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in exc.errors())) from exc
     real = {t.key for t in targets}
-    for item in [*reply.testing, *reply.grading]:
-        for cover in item.covers:
-            if cover_key(cover) not in real:
-                raise QaError(f"item {item.id}: covers {cover_key(cover)}, which is not a target")
+    wrong = [
+        f"item {item.id}: covers {cover_key(cover)}, which is not a target"
+        for item in [*reply.testing, *reply.grading]
+        for cover in item.covers
+        if cover_key(cover) not in real
+    ]
+    faults = list(wrong)
     gaps = uncovered(reply, targets)
     if gaps:
-        raise CoverageGap("not covered: " + "; ".join(f"[{t.key}] {t.text}" for t in gaps))
+        faults.append("not covered: " + "; ".join(f"[{t.key}] {t.text}" for t in gaps))
     graded = {cover_key(c) for item in reply.grading for c in item.covers}
     ungraded = [t for t in targets if t.key.startswith(environment_key("")) and t.key not in graded]
     if ungraded:
-        raise CoverageGap(
+        faults.append(
             "an environment item is judged by the Grader; no Grading item covers: "
             + "; ".join(f"[{t.key}] {t.text}" for t in ungraded)
         )
+    if faults:
+        raise (QaError if wrong else CoverageGap)(numbered(faults))
     return reply
+
+
+def numbered(faults: list[str]) -> str:
+    """Every fault in one return: ``1) ... 2) ...``."""
+    return " ".join(f"{n}) {fault}" for n, fault in enumerate(faults, 1))
 
 
 # ---- the chain ------------------------------------------------------------
@@ -394,7 +418,7 @@ def write_qa_brief(
             messages = [
                 *messages,
                 {"role": "assistant", "content": raw if isinstance(raw, str) else json.dumps(raw)},
-                {"role": "user", "content": f"Refused: {reason}\nReply again with the whole corrected JSON object."},
+                {"role": "user", "content": f"Your reply was returned: {reason}\nReply again with the whole corrected JSON object."},
             ]
     if reply is None:
         raise QaRefused(attempts, reason)

@@ -251,6 +251,10 @@ def plan_facts(plan: WorkPlan, manifest: BriefManifest, order: ArchitectOrder) -
     wanted = [cap.id for cap in order.capabilities]
     mapped = [m.id for m in plan.mapping]
     known = set(manifest.blocks) | set(manifest.scratch)
+    # What the Writer's teaching calls a block: a manifest block it may use (usage
+    # not none) and a Build from Scratch line named by a block id. A line named by
+    # a capability is product code mapped under it, with no block decision.
+    owed = {b for b, usage in manifest.blocks.items() if usage != "none"} | (set(manifest.scratch) - set(wanted))
     planned = [b.name for b in plan.blocks]
     planned_usage = {b.name: b.usage for b in plan.blocks if b.kind == "block"}
     adapters = [b.adapter for b in plan.blocks if b.adapter]
@@ -259,7 +263,7 @@ def plan_facts(plan: WorkPlan, manifest: BriefManifest, order: ArchitectOrder) -
         mapping_unknown_capability=sorted(set(mapped) - set(wanted)),
         duplicate_work_items=sorted({m for m in mapped if mapped.count(m) > 1}),
         blocks_unknown=sorted(set(planned) - known),
-        blocks_unplanned=sorted(known - set(planned)),
+        blocks_unplanned=sorted(owed - set(planned)),
         usage_differs=[
             {"block": name, "suggested": suggested, "planned": planned_usage[name]}
             for name, suggested in manifest.blocks.items()
@@ -305,7 +309,7 @@ MALFORMED_DECISIONS = ("fail", "off_track")
 class Finding(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    check: Literal["level", "blocks", "user_ask"]
+    check: Literal["level", "blocks", "user_ask", "writer_rules"]
     section: Literal["File manifest", "Route map", "Capability mapping", "Block execution"]
     says: str = Field(min_length=1)
 
@@ -359,17 +363,19 @@ def validate_verdict(raw: Any, round_no: int, facts: Optional[PlanFacts]) -> Rev
 # ---- the reviewer's prompt and the call --------------------------------------------
 
 _TEACHING = """You are the Architect of a software Factory. The Writer has planned a build \
-(WORK_PLAN.md) and no code may be written until you approve the plan. You review it on three checks:
+(WORK_PLAN.md) and no code may be written until you approve the plan. You review it on four checks:
 1. level adherence: nothing from outside the build level (see the level's specs and its not-at-this-level list);
 2. block usage: whole, partial or none per block. "Partial" means wrapping or configuring a block, never \
 editing the block's source, which stays as the Store gave it;
 3. whether the plan solves what the user asked, in the user's own words (a plan for a monkey sanctuary is not \
-a plan for a bakery).
+a plan for a bakery);
+4. the Writer's own rule: no placeholder, stub or "later" (every planned file does its job for real), and the plan \
+has the files the level's Environment readiness list needs.
 Facts counted by code are given below; you judge what they mean. You have no tools. The coder's behaviour is given \
 as text, read-only, so you can advise.
 Reply with ONLY a JSON object:
 {"decision": "<one of the allowed decisions>",
- "findings": [{"check": "level | blocks | user_ask", "section": "File manifest | Route map | Capability mapping | Block execution", "says": "..."}],
+ "findings": [{"check": "level | blocks | user_ask | writer_rules", "section": "File manifest | Route map | Capability mapping | Block execution", "says": "..."}],
  "feedback_to_writer": "<what the Writer must change, or say no change is needed>" | null,
  "restart_suggestion": "<for the user: what to do next>" | null,
  "advice_on_coder": "<advice on the coder's behaviour>" | null}
@@ -394,8 +400,10 @@ def review_messages(
     facts: Optional[PlanFacts],
     coder_trace: str,
     malformed: Optional[str] = None,
+    earlier: Optional[ReviewVerdict] = None,
 ) -> Messages:
-    """The Architect's prompt for one round."""
+    """The Architect's prompt for one round; ``earlier`` is the previous round's
+    verdict, shown back so the reviewer can check what the Writer did with it."""
     allowed = ROUND_DECISIONS[round_no] if malformed is None else MALFORMED_DECISIONS
     lines = [
         f"Round {round_no} of {MAX_ROUNDS}. Allowed decisions: " + ", ".join(allowed),
@@ -405,6 +413,8 @@ def review_messages(
         "Not at this level:",
         *[f"- {item}" for item in levels.not_at_this_level(order.level)],
         f"At most {levels.max_capabilities(order.level)} capabilities.",
+        "Environment readiness (the plan must have the files these need):",
+        *[f"- {item}" for item in levels.environment_for(order.level)],
         "",
         "The user's own words, per capability (verbatim):",
     ]
@@ -414,6 +424,11 @@ def review_messages(
     loose = [f'  user said: "{r}"' for r in order.unassigned_requirements] or ["  (none)"]
     lines += ["The user's lines no capability carries:", *loose]
     lines += ["", "WORK_PLAN.md:", plan_text, "", "BUILD_BRIEF manifest:", manifest_text]
+    if earlier is not None:
+        lines += ["", f"Round {round_no - 1} feedback sent to the Writer: {earlier.feedback_to_writer or '(none)'}"]
+        lines += [f"Your round {round_no - 1} findings:"]
+        lines += [f"- [{f.check}] {f.section}: {f.says}" for f in earlier.findings] or ["- (none)"]
+        lines += ["The WORK_PLAN.md above is the Writer's revision."]
     if malformed is not None:
         lines += ["", "The plan could not be read, so it cannot pass: " + malformed]
     if facts is not None:
@@ -556,7 +571,8 @@ def review_plan(
         if malformed is not None and round_no < MAX_ROUNDS:
             verdict = ReviewVerdict(decision="feedback", feedback_to_writer=malformed)
         else:
-            messages = review_messages(order, round_no, plan_text, brief_text, facts, trace, malformed)
+            earlier = rounds[-1].verdict if rounds else None
+            messages = review_messages(order, round_no, plan_text, brief_text, facts, trace, malformed, earlier)
             verdict = ask_reviewer(messages, round_no, facts, reviewer, reply_returns)
         rounds.append(
             RoundRecord(

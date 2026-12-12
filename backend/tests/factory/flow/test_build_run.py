@@ -243,3 +243,26 @@ def test_the_item_the_boot_receipt_proves_is_read_from_its_proof_not_its_id(tmp_
                        environment=[{"id": i, "paths": [where[i]]} for i in wanted],
                        selftest_argv=GREEN, timeout_s=30)
     assert good.status == "BUILT" and good.environment_missing == []
+
+
+@pytest.mark.parametrize("paths", [["svc/a.py"], ["pkg/x.py", "pkg/y.py"]])
+def test_approved_plan_section_is_the_approved_work_plan(tmp_path, paths):
+    """Seat point 14: build_run.approved_plan_section gives the header, the approved sha,
+    the rule and WORK_PLAN.md as written; writer_prompt carries it after the brief."""
+    from app.factory.flow import plan_review as pr
+    from app.factory.flow.build_run import APPROVED_PLAN_HEADER, APPROVED_PLAN_RULE, approved_plan_section
+
+    make_root(tmp_path, paths)
+    _approve(tmp_path)
+    review = pr.require_approved(tmp_path)
+    section = approved_plan_section(tmp_path, review)
+    plan = (tmp_path / pr.PLAN_RELPATH).read_text(encoding="utf-8").rstrip("\n")
+    assert section.splitlines()[:3] == [
+        APPROVED_PLAN_HEADER, f"(docs/WORK_PLAN.md, sha256 {review.approved_plan_sha256})", APPROVED_PLAN_RULE]
+    assert section.endswith(plan) and all(p in section for p in paths)
+    prompt = writer_prompt(tmp_path, facts=[])
+    brief = (tmp_path / pr.BRIEF_RELPATH).read_text(encoding="utf-8").rstrip("\n")
+    assert prompt.index(brief) < prompt.index(section)
+    _approve(tmp_path, decision="plan_blocked")
+    with pytest.raises(pr.PlanNotApproved):
+        writer_prompt(tmp_path, facts=[])

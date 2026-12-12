@@ -6,7 +6,8 @@ at the product root; nothing here asks a model.
   ``docs/WORK_PLAN.json`` (never from the caller), loaded when saved before.
 - ``writer_prompt``: the Writer's next prompt, only for an approved plan
   (``require_approved``, the one gate of every coding prompt). The brief is read from
-  ``docs/BUILD_BRIEF.md``; one two-fails alert (the compiler's own text) per
+  ``docs/BUILD_BRIEF.md``, followed by the approved ``docs/WORK_PLAN.md``
+  (``approved_plan_section``); one two-fails alert (the compiler's own text) per
   agent that holds a closed work item; ``facts`` are passed through.
 - ``close_build``: the Writer says the round is done. The self-test is run
   HERE (the caller cannot hand in a result), the receipt is made from the
@@ -24,7 +25,19 @@ from app.factory.flow.build_facts import BRIEF_RELPATH, PLAN_JSON_RELPATH, plan_
 from app.factory.flow.build_receipt import BuildReceipt, EnvironmentEntry, StartSpec, make_receipt, write_receipt
 from app.factory.flow.build_referee import LEDGER_RELPATH, FailLedger
 from app.factory.flow.build_selftest import run_selftest
-from app.factory.flow.plan_review import require_approved
+from app.factory.flow.plan_review import PLAN_RELPATH, PlanReview, require_approved
+
+APPROVED_PLAN_HEADER = "APPROVED WORK PLAN (build these files and routes):"
+APPROVED_PLAN_RULE = "Build the approved plan's files and routes; a change to a route is a change to the plan."
+
+
+def approved_plan_section(root: Path, review: PlanReview) -> str:
+    """The approved WORK_PLAN.md as the Writer's step-7 input, with the sha the
+    review approved. ``require_approved`` has already matched the file to it."""
+    plan = (root / PLAN_RELPATH).read_text(encoding="utf-8").rstrip("\n")
+    return "\n".join(
+        [APPROVED_PLAN_HEADER, f"(docs/WORK_PLAN.md, sha256 {review.approved_plan_sha256})", APPROVED_PLAN_RULE, "", plan]
+    )
 
 
 def open_ledger(root: Path | str) -> FailLedger:
@@ -37,8 +50,9 @@ def open_ledger(root: Path | str) -> FailLedger:
 
 def writer_prompt(root: Path | str, *, facts: list[str]) -> str:
     root = Path(root)
-    require_approved(root)
-    brief = (root / BRIEF_RELPATH).read_text(encoding="utf-8")
+    review = require_approved(root)
+    brief = (root / BRIEF_RELPATH).read_text(encoding="utf-8").rstrip("\n")
+    brief = brief + "\n\n" + approved_plan_section(root, review) + "\n"
     agents: list[str] = []
     for item in open_ledger(root).takeovers():
         if item["agent"] not in agents:
