@@ -22,14 +22,12 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 from app.factory.flow.build_facts import RootFacts, derive_facts, inside_root, on_disk
 from app.factory.flow.build_referee import Dispatch
 from app.factory.flow.build_selftest import SelfTestResult
-from app.factory.flow.levels import environment_items
+from app.factory.flow import levels
+from app.factory.flow.qa_brief import BOOT_RECEIPT_PROOF
 
 RECEIPT_SCHEMA = "build_receipt.v1"
 RECEIPT_RELPATH = "docs/BUILD_RECEIPT.json"
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
-# The level item that BOOT_RECEIPT.json proves (step 9); every other environment
-# item of the level is declared here by the Writer.
-BOOT_ENVIRONMENT_ID = "docker_boot"
 
 
 class ReceiptError(ValueError):
@@ -81,7 +79,7 @@ def environment_gaps(root: Path, facts: RootFacts, environment: list[Environment
     any declared id the level does not ask for. An id is declared when exactly
     one entry names it, with one path or more, each inside the root, on disk
     and in the file manifest of the work plan."""
-    wanted = [i["id"] for i in environment_items(facts.level) if i["id"] != BOOT_ENVIRONMENT_ID]
+    wanted = [i["id"] for i in levels.environment_items(facts.level) if i.get("proof") != BOOT_RECEIPT_PROOF]
     declared = [e.id for e in environment]
     gaps: list[str] = []
     for item_id in wanted:
