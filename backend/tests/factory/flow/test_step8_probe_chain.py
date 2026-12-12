@@ -1,4 +1,4 @@
-﻿"""Chain tests for step 8's Tester half: a real product is booted from its
+"""Chain tests for step 8's Tester half: a real product is booted from its
 declared start command, typed probes are made against it, and the receipts
 are read back from disk. No model, no mock of the product."""
 
@@ -50,14 +50,18 @@ def _product(tmp_path: Path, dockerfile: bool = True) -> tuple[Path, Path, dict]
     product.mkdir()
     (product / "server.py").write_text(SERVER, encoding="utf-8")
     if dockerfile:
-        (product / "Dockerfile").write_text('FROM python:3\nCMD ["python", "server.py"]\n', encoding="utf-8")
+        (product / "Dockerfile").write_text(
+            'FROM python:3\nCMD ["python", "server.py"]\n', encoding="utf-8"
+        )
     port = _free_port()
     start = {"argv": [sys.executable, "server.py", str(port)], "port": port, "health": "/health"}
     return product, tmp_path / "qa", start
 
 
 def _boot(product, qa, start, build_id="b1"):
-    return probe_run.start_product(product, qa, start, build_id, boot_timeout_s=20, http_timeout_s=5)
+    return probe_run.start_product(
+        product, qa, start, build_id, boot_timeout_s=20, http_timeout_s=5
+    )
 
 
 @pytest.mark.parametrize(
@@ -65,18 +69,54 @@ def _boot(product, qa, start, build_id="b1"):
     [
         (
             [
-                {"kind": "http", "method": "POST", "path": "/items", "body": {"name": "a"}, "expect": {"status": 201, "json_path_equals": {"count": 1}}},
-                {"kind": "http", "method": "GET", "path": "/items", "expect": {"status": 200, "json_path_equals": {"items.0.name": "a"}, "body_contains": "items"}},
+                {
+                    "kind": "http",
+                    "method": "POST",
+                    "path": "/items",
+                    "body": {"name": "a"},
+                    "expect": {"status": 201, "json_path_equals": {"count": 1}},
+                },
+                {
+                    "kind": "http",
+                    "method": "GET",
+                    "path": "/items",
+                    "expect": {
+                        "status": 200,
+                        "json_path_equals": {"items.0.name": "a"},
+                        "body_contains": "items",
+                    },
+                },
             ],
             [True, True],
         ),
         (
             [
                 {"kind": "http", "method": "GET", "path": "/items", "expect": {"status": 404}},
-                {"kind": "http", "method": "GET", "path": "/missing", "expect": {"status": 404, "json_path_equals": {"error": "no"}}},
-                {"kind": "http", "method": "POST", "path": "/items", "body": {"name": "b"}, "expect": {"json_path_equals": {"count": 5}}},
-                {"kind": "command", "argv": [sys.executable, "-c", "print('hi')"], "timeout_s": 10, "expect": {"exit_code": 0, "body_contains": "hi"}},
-                {"kind": "command", "argv": [sys.executable, "-c", "import sys; sys.exit(3)"], "timeout_s": 10, "expect": {"exit_code": 0}},
+                {
+                    "kind": "http",
+                    "method": "GET",
+                    "path": "/missing",
+                    "expect": {"status": 404, "json_path_equals": {"error": "no"}},
+                },
+                {
+                    "kind": "http",
+                    "method": "POST",
+                    "path": "/items",
+                    "body": {"name": "b"},
+                    "expect": {"json_path_equals": {"count": 5}},
+                },
+                {
+                    "kind": "command",
+                    "argv": [sys.executable, "-c", "print('hi')"],
+                    "timeout_s": 10,
+                    "expect": {"exit_code": 0, "body_contains": "hi"},
+                },
+                {
+                    "kind": "command",
+                    "argv": [sys.executable, "-c", "import sys; sys.exit(3)"],
+                    "timeout_s": 10,
+                    "expect": {"exit_code": 0},
+                },
             ],
             [False, True, False, True, False],
         ),
@@ -103,7 +143,10 @@ def test_booted_product_probed_and_receipt_read_back(tmp_path, probes, met):
 @pytest.mark.parametrize(
     "start_edit, reason",
     [
-        ({"argv": [sys.executable, "-c", "print('boom'); raise SystemExit(4)"]}, "exited with code 4"),
+        (
+            {"argv": [sys.executable, "-c", "print('boom'); raise SystemExit(4)"]},
+            "exited with code 4",
+        ),
         ({"argv": [sys.executable, "-c", "import time; time.sleep(60)"]}, "no 2xx answer"),
         ({"argv": []}, "not a non-empty list"),
         ({"port": "80"}, "start.port"),
@@ -135,10 +178,32 @@ def test_boot_receipt_states_the_dockerfile_hash_or_none(tmp_path, dockerfile):
     "probe, obs_kind",
     [
         ({"kind": "grpc", "expect": {"status": 1}}, "unknown probe kind"),
-        ({"kind": "command", "argv": [sys.executable, "-c", "pass"], "expect": {"exit_code": 0}}, "no positive timeout_s"),
-        ({"kind": "command", "argv": [sys.executable, "-c", "import time; time.sleep(30)"], "timeout_s": 0.5, "expect": {"exit_code": 0}}, "did not finish"),
-        ({"kind": "command", "argv": ["no-such-program-xyz"], "timeout_s": 5, "expect": {"exit_code": 0}}, "could not be launched"),
-        ({"kind": "command", "argv": "echo", "timeout_s": 5, "expect": {"exit_code": 0}}, "no argv"),
+        (
+            {"kind": "command", "argv": [sys.executable, "-c", "pass"], "expect": {"exit_code": 0}},
+            "no positive timeout_s",
+        ),
+        (
+            {
+                "kind": "command",
+                "argv": [sys.executable, "-c", "import time; time.sleep(30)"],
+                "timeout_s": 0.5,
+                "expect": {"exit_code": 0},
+            },
+            "did not finish",
+        ),
+        (
+            {
+                "kind": "command",
+                "argv": ["no-such-program-xyz"],
+                "timeout_s": 5,
+                "expect": {"exit_code": 0},
+            },
+            "could not be launched",
+        ),
+        (
+            {"kind": "command", "argv": "echo", "timeout_s": 5, "expect": {"exit_code": 0}},
+            "no argv",
+        ),
     ],
 )
 def test_a_probe_that_cannot_run_is_never_met(tmp_path, probe, obs_kind):
@@ -158,7 +223,9 @@ def test_http_probe_with_dead_product_does_not_run(tmp_path):
     product, qa, start = _product(tmp_path)
     running = _boot(product, qa, start)
     probe_run.stop_product(running)
-    obs = probe_run.run_probe({"kind": "http", "method": "GET", "path": "/health", "expect": {"status": 200}}, running)
+    obs = probe_run.run_probe(
+        {"kind": "http", "method": "GET", "path": "/health", "expect": {"status": 200}}, running
+    )
     assert obs.ran is False and "could not be made" in obs.error
 
 
@@ -166,17 +233,57 @@ def test_http_probe_with_dead_product_does_not_run(tmp_path):
     "probe, obs, expected",
     [
         ({"kind": "http", "expect": {"status": 200}}, Observation(True, status=200), []),
-        ({"kind": "http", "expect": {"status": 200}}, Observation(True, status=500), ["status was 500, expected 200"]),
-        ({"kind": "http", "expect": {}}, Observation(True, status=200), ["the probe states no expectation"]),
+        (
+            {"kind": "http", "expect": {"status": 200}},
+            Observation(True, status=500),
+            ["status was 500, expected 200"],
+        ),
+        (
+            {"kind": "http", "expect": {}},
+            Observation(True, status=200),
+            ["the probe states no expectation"],
+        ),
         ({"kind": "http"}, Observation(True, status=200), ["the probe states no expectation"]),
-        ({"kind": "http", "expect": {"exit_code": 0}}, Observation(True, status=200), ["expectation 'exit_code' does not apply to a 'http' probe"]),
-        ({"kind": "http", "expect": {"colour": "red"}}, Observation(True, status=200), ["expectation 'colour' does not apply to a 'http' probe"]),
-        ({"kind": "http", "expect": {"body_contains": "x"}}, Observation(True, status=200, body="abc"), ["the output does not contain 'x'"]),
-        ({"kind": "http", "expect": {"json_path_equals": {"a": 1}}}, Observation(True, status=200, body="nope"), ["the body is not JSON"]),
-        ({"kind": "http", "expect": {"json_path_equals": {"a.9": 1}}}, Observation(True, status=200, body='{"a": [1]}'), ["a.9 is not in the body"]),
-        ({"kind": "http", "expect": {"json_path_equals": {"a.0": 2}}}, Observation(True, status=200, body='{"a": [1]}'), ["a.0 was 1, expected 2"]),
-        ({"kind": "http", "expect": {"json_path_equals": ["a"]}}, Observation(True, status=200, body="{}"), ["json_path_equals is not a map of path to value"]),
-        ({"kind": "command", "expect": {"exit_code": 0}}, Observation(True, exit_code=2), ["exit code was 2, expected 0"]),
+        (
+            {"kind": "http", "expect": {"exit_code": 0}},
+            Observation(True, status=200),
+            ["expectation 'exit_code' does not apply to a 'http' probe"],
+        ),
+        (
+            {"kind": "http", "expect": {"colour": "red"}},
+            Observation(True, status=200),
+            ["expectation 'colour' does not apply to a 'http' probe"],
+        ),
+        (
+            {"kind": "http", "expect": {"body_contains": "x"}},
+            Observation(True, status=200, body="abc"),
+            ["the output does not contain 'x'"],
+        ),
+        (
+            {"kind": "http", "expect": {"json_path_equals": {"a": 1}}},
+            Observation(True, status=200, body="nope"),
+            ["the body is not JSON"],
+        ),
+        (
+            {"kind": "http", "expect": {"json_path_equals": {"a.9": 1}}},
+            Observation(True, status=200, body='{"a": [1]}'),
+            ["a.9 is not in the body"],
+        ),
+        (
+            {"kind": "http", "expect": {"json_path_equals": {"a.0": 2}}},
+            Observation(True, status=200, body='{"a": [1]}'),
+            ["a.0 was 1, expected 2"],
+        ),
+        (
+            {"kind": "http", "expect": {"json_path_equals": ["a"]}},
+            Observation(True, status=200, body="{}"),
+            ["json_path_equals is not a map of path to value"],
+        ),
+        (
+            {"kind": "command", "expect": {"exit_code": 0}},
+            Observation(True, exit_code=2),
+            ["exit code was 2, expected 0"],
+        ),
     ],
 )
 def test_check_expectations_names_each_unmet_expectation(probe, obs, expected):
@@ -187,43 +294,71 @@ def test_check_expectations_names_each_unmet_expectation(probe, obs, expected):
 def test_start_receipt_and_tester_receipt_pair_round_trip(tmp_path, level, item):
     results = [qa_receipts.ProbeResult(item_id="t1", ran=True, observation="status 201")]
     qa = tmp_path / "qa"
-    qa_receipts.write_tester_receipt(qa, qa_receipts.TesterReceipt(build_id="b", fingerprint="f", status="PASS", results=results))
+    qa_receipts.write_tester_receipt(
+        qa, qa_receipts.TesterReceipt(build_id="b", fingerprint="f", status="PASS", results=results)
+    )
     qa_receipts.write_grader_receipt(
         qa,
         qa_receipts.GraderReceipt(
-            build_id="b", fingerprint="f", level=level, status="PASS",
-            verdicts=[qa_receipts.ItemVerdict(item_id=item, verdict="met", evidence="seen at routes.py:3")],
+            build_id="b",
+            fingerprint="f",
+            level=level,
+            status="PASS",
+            verdicts=[
+                qa_receipts.ItemVerdict(item_id=item, verdict="met", evidence="seen at routes.py:3")
+            ],
         ),
     )
     tester, grader = qa_receipts.load_receipts(qa)
-    assert (tester.status, grader.status, grader.level, grader.verdicts[0].item_id) == ("PASS", "PASS", level, item)
+    assert (tester.status, grader.status, grader.level, grader.verdicts[0].item_id) == (
+        "PASS",
+        "PASS",
+        level,
+        item,
+    )
     on_disk = json.loads((qa / qa_receipts.TESTER_FILE).read_text(encoding="utf-8"))
     assert on_disk["schema"] == "qa_receipt.v1" and "code_version" not in on_disk
 
 
 def _tester(status, results, reason=""):
-    return qa_receipts.TesterReceipt(build_id="b", fingerprint="f", status=status, results=results, reason=reason)
+    return qa_receipts.TesterReceipt(
+        build_id="b", fingerprint="f", status=status, results=results, reason=reason
+    )
 
 
 @pytest.mark.parametrize(
     "build",
     [
         lambda: _tester("PASS", []),
-        lambda: _tester("PASS", [qa_receipts.ProbeResult(item_id="t", ran=True, observation="", unmet=["x"])]),
-        lambda: _tester("FAIL", [qa_receipts.ProbeResult(item_id="t", ran=True, observation="")], "reason"),
+        lambda: _tester(
+            "PASS", [qa_receipts.ProbeResult(item_id="t", ran=True, observation="", unmet=["x"])]
+        ),
+        lambda: _tester(
+            "FAIL", [qa_receipts.ProbeResult(item_id="t", ran=True, observation="")], "reason"
+        ),
         lambda: _tester("FAIL", []),
         lambda: qa_receipts.ProbeResult(item_id="t", ran=False, observation=""),
         lambda: qa_receipts.ItemVerdict(item_id="g", verdict="met"),
         lambda: qa_receipts.GraderReceipt(
-            build_id="b", fingerprint="f", level="l", status="PASS",
-            verdicts=[qa_receipts.ItemVerdict(item_id="g", verdict="met", evidence="e")], level_breaches=["higher level item"],
+            build_id="b",
+            fingerprint="f",
+            level="l",
+            status="PASS",
+            verdicts=[qa_receipts.ItemVerdict(item_id="g", verdict="met", evidence="e")],
+            level_breaches=["higher level item"],
         ),
         lambda: qa_receipts.GraderReceipt(
-            build_id="b", fingerprint="f", level="l", status="FAIL",
+            build_id="b",
+            fingerprint="f",
+            level="l",
+            status="FAIL",
             verdicts=[qa_receipts.ItemVerdict(item_id="g", verdict="met", evidence="e")],
         ),
         lambda: qa_receipts.GraderReceipt(
-            build_id="b", fingerprint="f", level="l", status="PASS",
+            build_id="b",
+            fingerprint="f",
+            level="l",
+            status="PASS",
             verdicts=[qa_receipts.ItemVerdict(item_id="g", verdict="not_met", why="w")],
         ),
     ],
@@ -243,11 +378,16 @@ def test_load_receipts_refuses_missing_malformed_and_unpaired(tmp_path):
     with pytest.raises(qa_receipts.ReceiptMalformed):
         qa_receipts.load_receipts(qa)
     good = [qa_receipts.ProbeResult(item_id="t", ran=True, observation="")]
-    qa_receipts.write_tester_receipt(qa, qa_receipts.TesterReceipt(build_id="b1", fingerprint="f", status="PASS", results=good))
+    qa_receipts.write_tester_receipt(
+        qa, qa_receipts.TesterReceipt(build_id="b1", fingerprint="f", status="PASS", results=good)
+    )
     qa_receipts.write_grader_receipt(
         qa,
         qa_receipts.GraderReceipt(
-            build_id="b2", fingerprint="f", level="l", status="PASS",
+            build_id="b2",
+            fingerprint="f",
+            level="l",
+            status="PASS",
             verdicts=[qa_receipts.ItemVerdict(item_id="g", verdict="met", evidence="e")],
         ),
     )
@@ -272,7 +412,10 @@ def test_get_status_reads_live_and_dead_products(tmp_path):
     product, qa, start = _product(tmp_path)
     running = _boot(product, qa, start)
     try:
-        live = (probe_run._get_status(running.base_url + "/health", 5), probe_run._get_status(running.base_url + "/nope", 5))
+        live = (
+            probe_run._get_status(running.base_url + "/health", 5),
+            probe_run._get_status(running.base_url + "/nope", 5),
+        )
     finally:
         probe_run.stop_product(running)
     assert live == (200, 404)
@@ -344,5 +487,10 @@ def test_failed_boot_writes_the_receipt_and_returns_the_error(tmp_path, start, r
     err = probe_run.failed_boot(tmp_path / "qa", "bid", start, "abc", reason, tail)
     assert isinstance(err, probe_run.ProductDidNotStart) and str(err) == reason
     boot = qa_receipts.load_boot_receipt(tmp_path / "qa")
-    assert (boot.booted, boot.build_id, boot.start_argv, boot.dockerfile_sha256) == (False, "bid", argv, "abc")
+    assert (boot.booted, boot.build_id, boot.start_argv, boot.dockerfile_sha256) == (
+        False,
+        "bid",
+        argv,
+        "abc",
+    )
     assert boot.output_tail == (tail + "\n" + reason).strip()

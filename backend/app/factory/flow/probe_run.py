@@ -127,15 +127,20 @@ def start_product(
     port = start.get("port")
     health = start.get("health")
 
-    def refuse(reason: str, tail: str = "") -> ProductDidNotStart:
-        return failed_boot(qa_root, build_id, start, dockerfile_sha256(root), reason, tail)
+    docker_hash = dockerfile_sha256(root)
 
     if not (isinstance(argv, list) and argv and all(isinstance(a, str) and a for a in argv)):
-        raise refuse("start.argv is not a non-empty list of strings")
+        raise failed_boot(
+            qa_root, build_id, start, docker_hash, "start.argv is not a non-empty list of strings"
+        )
     if not (isinstance(port, int) and not isinstance(port, bool) and port > 0):
-        raise refuse("start.port is not a positive integer")
+        raise failed_boot(
+            qa_root, build_id, start, docker_hash, "start.port is not a positive integer"
+        )
     if not (isinstance(health, str) and health.startswith("/")):
-        raise refuse("start.health is not a path starting with /")
+        raise failed_boot(
+            qa_root, build_id, start, docker_hash, "start.health is not a path starting with /"
+        )
 
     log = tempfile.NamedTemporaryFile(prefix="boot_", suffix=".log", delete=False)
     log.close()
@@ -144,7 +149,9 @@ def start_product(
         with open(log_path, "wb") as sink:
             process = subprocess.Popen(argv, cwd=root, stdout=sink, stderr=subprocess.STDOUT)
     except OSError as exc:
-        raise refuse(f"start.argv could not be launched: {exc}") from exc
+        raise failed_boot(
+            qa_root, build_id, start, docker_hash, f"start.argv could not be launched: {exc}"
+        ) from exc
 
     url = f"http://127.0.0.1:{port}{health}"
     deadline = time.monotonic() + boot_timeout_s
@@ -154,11 +161,25 @@ def start_product(
             break
         if process.poll() is not None:
             tail = _tail(log_path, tail_chars)
-            raise refuse(f"the product exited with code {process.returncode} before answering {health}", tail)
+            raise failed_boot(
+                qa_root,
+                build_id,
+                start,
+                docker_hash,
+                f"the product exited with code {process.returncode} before answering {health}",
+                tail,
+            )
         if time.monotonic() >= deadline:
             process.kill()
             process.wait()
-            raise refuse(f"{health} gave no 2xx answer within {boot_timeout_s} s", _tail(log_path, tail_chars))
+            raise failed_boot(
+                qa_root,
+                build_id,
+                start,
+                docker_hash,
+                f"{health} gave no 2xx answer within {boot_timeout_s} s",
+                _tail(log_path, tail_chars),
+            )
         time.sleep(poll_s)
 
     receipt = BootReceipt(
@@ -170,7 +191,9 @@ def start_product(
         output_tail=_tail(log_path, tail_chars),
     )
     write_boot_receipt(qa_root, receipt)
-    return RunningProduct(process, f"http://127.0.0.1:{port}", root, http_timeout_s, log_path, receipt)
+    return RunningProduct(
+        process, f"http://127.0.0.1:{port}", root, http_timeout_s, log_path, receipt
+    )
 
 
 def stop_product(running: RunningProduct) -> None:
@@ -202,7 +225,9 @@ def _http(probe: Mapping[str, Any], running: RunningProduct) -> Observation:
     )
     try:
         with urllib.request.urlopen(request, timeout=running.http_timeout_s) as response:
-            return Observation(True, status=int(response.status), body=response.read().decode("utf-8", "replace"))
+            return Observation(
+                True, status=int(response.status), body=response.read().decode("utf-8", "replace")
+            )
     except urllib.error.HTTPError as exc:
         return Observation(True, status=int(exc.code), body=exc.read().decode("utf-8", "replace"))
     except (urllib.error.URLError, OSError) as exc:
@@ -214,10 +239,14 @@ def _command(probe: Mapping[str, Any], running: RunningProduct) -> Observation:
     timeout_s = probe.get("timeout_s")
     if not (isinstance(argv, list) and argv and all(isinstance(a, str) for a in argv)):
         return Observation(False, error="command probe has no argv list of strings")
-    if not (isinstance(timeout_s, (int, float)) and not isinstance(timeout_s, bool) and timeout_s > 0):
+    if not (
+        isinstance(timeout_s, (int, float)) and not isinstance(timeout_s, bool) and timeout_s > 0
+    ):
         return Observation(False, error="command probe has no positive timeout_s")
     try:
-        done = subprocess.run(argv, cwd=running.product_root, capture_output=True, timeout=timeout_s)
+        done = subprocess.run(
+            argv, cwd=running.product_root, capture_output=True, timeout=timeout_s
+        )
     except subprocess.TimeoutExpired:
         return Observation(False, error=f"the command did not finish within {timeout_s} s")
     except OSError as exc:
