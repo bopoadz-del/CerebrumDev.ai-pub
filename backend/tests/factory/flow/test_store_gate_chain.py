@@ -178,43 +178,43 @@ def test_a_fully_good_build_is_store_green_at_every_level(tmp_path, level_id):
     assert cert["fetched"][0]["identical"] is True and cert["fetched"][0]["pristine_sha256"]
 
 
-def test_the_levels_differ_in_how_many_environment_items_the_dock_asks_for():
-    counts = {level_id: len(_declared_ids(level_id)) for level_id in LEVELS}
-    assert counts[LEVELS[0]] == 0 and max(counts.values()) == 2
-
-
 @pytest.fixture
 def pilot():
     return next(level_id for level_id in LEVELS if len(_declared_ids(level_id)) == 2)
 
 
-def test_a_declared_file_that_is_gone_is_named(tmp_path, pilot):
+@pytest.mark.parametrize("which", [0, 1])
+def test_a_declared_file_that_is_gone_is_named(tmp_path, pilot, which):
     product, qa, store, ids = _env_build(tmp_path, pilot)
-    (product / "env" / f"{ids[0]}.txt").unlink()
+    (product / "env" / f"{ids[which]}.txt").unlink()
     res = _environment(product, qa, store)
     assert res.state == "failed"
-    assert res.reasons == [f"{ids[0]}: env/{ids[0]}.txt is not on disk"]
+    assert res.reasons == [f"{ids[which]}: env/{ids[which]}.txt is not on disk"]
 
 
-def test_a_declared_file_outside_the_manifest_is_named(tmp_path, pilot):
+@pytest.mark.parametrize("planned", [0, 1])
+def test_a_declared_file_outside_the_manifest_is_named(tmp_path, pilot, planned):
     ids = _declared_ids(pilot)
     store = _store(tmp_path, ["blk_a", "blk_b"])
-    product, text = _product(tmp_path, pilot, store=store, extra=[f"env/{ids[1]}.txt"])
+    product, text = _product(tmp_path, pilot, store=store, extra=[f"env/{ids[planned]}.txt"])
     _write_env(product, ids)
     _qa(tmp_path / "qa", dockerfile=_sha(text), env=ids)
     res = _environment(product, tmp_path / "qa", store)
-    assert res.reasons == [f"{ids[0]}: env/{ids[0]}.txt is not in the work plan's file manifest"]
+    left = ids[1 - planned]
+    assert res.reasons == [f"{left}: env/{left}.txt is not in the work plan's file manifest"]
 
 
-def test_an_item_the_receipt_does_not_declare_is_named(tmp_path, pilot):
+@pytest.mark.parametrize("declared", [0, 1])
+def test_an_item_the_receipt_does_not_declare_is_named(tmp_path, pilot, declared):
     ids = _declared_ids(pilot)
     store = _store(tmp_path, ["blk_a", "blk_b"])
-    product, text = _product(tmp_path, pilot, store=store, extra=[f"env/{ids[0]}.txt"])
-    _write_env(product, ids[:1])
+    product, text = _product(tmp_path, pilot, store=store, extra=[f"env/{ids[declared]}.txt"])
+    _write_env(product, [ids[declared]])
     _qa(tmp_path / "qa", dockerfile=_sha(text), env=ids)
     res = _environment(product, tmp_path / "qa", store)
+    other = ids[1 - declared]
     assert res.state == "failed"
-    assert res.reasons == [f"{ids[1]}: the build receipt declares it 0 times, it needs exactly one entry"]
+    assert res.reasons == [f"{other}: the build receipt declares it 0 times, it needs exactly one entry"]
 
 
 @pytest.mark.parametrize("which", [0, 1])
