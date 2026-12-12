@@ -14,12 +14,12 @@ from __future__ import annotations
 
 import json
 import re
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
-from app.factory.flow.build_facts import derive_facts
+from app.factory.flow.build_facts import derive_facts, inside_root
 from app.factory.flow.build_referee import Dispatch
 from app.factory.flow.build_selftest import SelfTestResult
 
@@ -104,8 +104,7 @@ class BuildReceipt(BaseModel):
     @classmethod
     def _relative(cls, value: list[str]) -> list[str]:
         for item in value:
-            posix = PurePosixPath(item.replace("\\", "/"))
-            if posix.is_absolute() or ".." in posix.parts or re.match(r"^[A-Za-z]:", item):
+            if not inside_root(item):
                 raise ValueError(f"{item!r} is not a path inside the product root")
         return value
 
