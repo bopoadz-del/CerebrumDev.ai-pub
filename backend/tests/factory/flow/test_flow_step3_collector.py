@@ -92,7 +92,7 @@ def test_the_brief_carries_the_users_words_and_the_manifest(tmp_path, store_root
     manifest = brief.split("## Block manifest\n")[1].strip().split("\n")
     assert manifest == [
         "Block: neutral_alpha. Usage: whole. Suggestion: keep the records",
-        "Block: not_in_store. Usage: partial. Suggestion: a PDF writer",
+        "Block: not_in_store. Usage: partial. Suggestion: a PDF writer (Not in the Store: it is on the Build from Scratch list.)",
         "Block: neutral_beta. Usage: none. Suggestion: no summary needed",
     ]
     scratch = brief.split("## Build from Scratch\n")[1].split("\n\n")[0].split("\n")

@@ -96,6 +96,13 @@
       "title": "Level",
       "type": "string"
     },
+    "out_of_scope": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Out Of Scope",
+      "type": "array"
+    },
     "product_name": {
       "minLength": 1,
       "title": "Product Name",
