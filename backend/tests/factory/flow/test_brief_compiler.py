@@ -19,7 +19,7 @@ from app.factory.flow.brief_compiler import (
     scratch_lines,
     two_fails_alert,
 )
-from app.factory.flow.collector import Collection, block_uses
+from app.factory.flow.collector import NOT_IN_STORE, Collection, block_uses
 
 
 def _order(level_id, caps, unassigned=()):
@@ -90,7 +90,8 @@ def test_the_two_lists(pulled, scratch, expected):
     brief = compile_brief(order, Collection(uses=block_uses(order), pulled=pulled, from_scratch=scratch))
     for text in expected:
         assert text in brief
-    assert brief.rstrip().endswith("Block: alpha. Usage: partial. Suggestion: use the form")
+    held = f" {NOT_IN_STORE}" if scratch else ""
+    assert brief.rstrip().endswith("Block: alpha. Usage: partial. Suggestion: use the form" + held)
 
 
 @pytest.mark.parametrize("unassigned", [["left over"], []])

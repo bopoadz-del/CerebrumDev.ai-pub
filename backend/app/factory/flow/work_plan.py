@@ -16,7 +16,7 @@ import json
 from collections import Counter
 from enum import Enum
 from pathlib import Path, PurePosixPath
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterator, List, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -49,7 +49,9 @@ Return ONLY a JSON object with this shape:
   "files": [{"path": "<relative path>", "purpose": "<what the file does>"}],
   "routes": [{"method": "GET | POST | PUT | PATCH | DELETE", "path": "/...",
               "file": "<the path from files that serves it>",
-              "purpose": "<what it serves>"}],
+              "purpose": "<what it serves>",
+              "request": ["<each field name the route takes>"],
+              "reply": ["<each field name the route answers with>"]}],
   "capabilities": [{"capability_id": "<an id from the brief>",
                     "files": ["<paths from files>"],
                     "routes": ["<METHOD /path from routes>"],
@@ -67,6 +69,10 @@ outside that folder. Only a block you use whole or in part may name an adapter.
 Map every capability in the brief exactly once. Give every pulled block and \
 every Build from Scratch block (a line named by a block id) exactly one \
 decision.
+For each route, give its request fields and its reply fields by name: the \
+probes and the code are both written to the names the plan gives.
+Plan the files the brief's Environment readiness list needs: the product \
+ships with all of it.
 """
 
 
@@ -99,6 +105,8 @@ class PlannedRoute(_Strict):
     path: str = Field(pattern=r"^/")
     file: str = Field(min_length=1)
     purpose: str = Field(min_length=1)
+    request: List[str] = Field(default_factory=list)
+    reply: List[str] = Field(default_factory=list)
 
     def key(self) -> str:
         return f"{self.method.value} {self.path}"
@@ -165,77 +173,77 @@ def _duplicates(values: List[str]) -> List[str]:
     return sorted(v for v, n in Counter(values).items() if n > 1)
 
 
-def _check_files(plan: WorkPlan) -> None:
+def _check_files(plan: WorkPlan) -> Iterator[str]:
     paths = [f.path for f in plan.files]
     twice = _duplicates(paths)
     if twice:
-        raise PlanError(f"these files are planned more than once: {', '.join(twice)}")
+        yield f"these files are planned more than once: {', '.join(twice)}"
     outside = [p for p in paths if not inside_root(p)]
     if outside:
-        raise PlanError(f"these paths leave the product folder: {', '.join(outside)}")
+        yield f"these paths leave the product folder: {', '.join(outside)}"
 
 
-def _check_capabilities(plan: WorkPlan, order: ArchitectOrder) -> None:
+def _check_capabilities(plan: WorkPlan, order: ArchitectOrder) -> Iterator[str]:
     wanted = [c.id for c in order.capabilities]
     mapped = [c.capability_id for c in plan.capabilities]
     unknown = sorted(set(mapped) - set(wanted))
     if unknown:
-        raise PlanError(f"these capabilities are not in the brief: {', '.join(unknown)}")
+        yield f"these capabilities are not in the brief: {', '.join(unknown)}"
     missing = [c for c in wanted if c not in mapped]
     if missing:
-        raise PlanError(f"these capabilities are not mapped: {', '.join(missing)}")
+        yield f"these capabilities are not mapped: {', '.join(missing)}"
     twice = _duplicates(mapped)
     if twice:
-        raise PlanError(f"these capabilities are mapped more than once: {', '.join(twice)}")
+        yield f"these capabilities are mapped more than once: {', '.join(twice)}"
     files = {f.path for f in plan.files}
     routes = {r.key() for r in plan.routes}
     unserved = [f"{r.key()} -> {r.file}" for r in plan.routes if r.file not in files]
     if unserved:
-        raise PlanError(f"these routes are served by a file the manifest does not hold: {', '.join(unserved)}")
+        yield f"these routes are served by a file the manifest does not hold: {', '.join(unserved)}"
     twice = _duplicates([r.key() for r in plan.routes])
     if twice:
-        raise PlanError(f"these routes are planned more than once: {', '.join(twice)}")
+        yield f"these routes are planned more than once: {', '.join(twice)}"
     for cap in plan.capabilities:
         stray = [p for p in cap.files if p not in files] + [r for r in cap.routes if r not in routes]
         if stray:
-            raise PlanError(
+            yield (
                 f"capability {cap.capability_id!r} names what the file manifest and route map "
                 f"do not hold: {', '.join(stray)}"
             )
 
 
-def _check_blocks(plan: WorkPlan, collection: Collection) -> None:
+def _check_blocks(plan: WorkPlan, collection: Collection) -> Iterator[str]:
     pulled, scratch = set(collection.pulled), set(collection.from_scratch)
     decided = [b.block_id for b in plan.blocks]
     unknown = sorted(set(decided) - pulled - scratch)
     if unknown:
-        raise PlanError(f"these blocks were neither pulled nor listed to build: {', '.join(unknown)}")
+        yield f"these blocks were neither pulled nor listed to build: {', '.join(unknown)}"
     missing = sorted((pulled | scratch) - set(decided))
     if missing:
-        raise PlanError(f"these blocks have no decision: {', '.join(missing)}")
+        yield f"these blocks have no decision: {', '.join(missing)}"
     twice = _duplicates(decided)
     if twice:
-        raise PlanError(f"these blocks have more than one decision: {', '.join(twice)}")
+        yield f"these blocks have more than one decision: {', '.join(twice)}"
     for block in plan.blocks:
         if block.block_id in scratch and block.decision in (Decision.use_whole, Decision.use_part):
-            raise PlanError(f"block {block.block_id!r} is on the Build from Scratch list: build it new or leave it out")
+            yield f"block {block.block_id!r} is on the Build from Scratch list: build it new or leave it out"
         if block.block_id in pulled and block.decision is Decision.build_new:
-            raise PlanError(f"block {block.block_id!r} was pulled from the Store: use it, use part of it, or leave it out")
-        _check_adapter(plan, block)
-        _check_scratch_manifest(plan, block)
-    _check_no_invented_scratch(plan)
+            yield f"block {block.block_id!r} was pulled from the Store: use it, use part of it, or leave it out"
+        yield from _check_adapter(plan, block)
+        yield from _check_scratch_manifest(plan, block)
+    yield from _check_no_invented_scratch(plan)
 
 
 def scratch_manifest_path(block_id: str) -> str:
     return f"{SCRATCH_DIR}/{block_id}/block.json"
 
 
-def _check_scratch_manifest(plan: WorkPlan, block: BlockPlan) -> None:
+def _check_scratch_manifest(plan: WorkPlan, block: BlockPlan) -> Iterator[str]:
     if block.decision is not Decision.build_new:
         return
     wanted = scratch_manifest_path(block.block_id)
     if wanted not in {f.path for f in plan.files}:
-        raise PlanError(f"block {block.block_id!r} is built new but the file manifest does not list {wanted}")
+        yield f"block {block.block_id!r} is built new but the file manifest does not list {wanted}"
 
 
 def _scratch_owner(path: str) -> Optional[str]:
@@ -247,34 +255,38 @@ def _scratch_owner(path: str) -> Optional[str]:
     return parts[1] if len(parts) > 2 else ""
 
 
-def _check_no_invented_scratch(plan: WorkPlan) -> None:
+def _check_no_invented_scratch(plan: WorkPlan) -> Iterator[str]:
     """Only a block the plan builds new owns a folder under scratch_blocks/.
     A capability with no block is product code, so a block file for anything
     else is an invented block."""
     built = {b.block_id for b in plan.blocks if b.decision is Decision.build_new}
     invented = [f.path for f in plan.files if _scratch_owner(f.path) not in (None, *built)]
     if invented:
-        raise PlanError(
-            f"these files sit under {SCRATCH_DIR}/ but no block is built new there: {', '.join(invented)}"
-        )
+        yield f"these files sit under {SCRATCH_DIR}/ but no block is built new there: {', '.join(invented)}"
 
 
-def _check_adapter(plan: WorkPlan, block: BlockPlan) -> None:
+def _check_adapter(plan: WorkPlan, block: BlockPlan) -> Iterator[str]:
     if block.adapter is None:
         return
     if block.decision not in (Decision.use_whole, Decision.use_part):
-        raise PlanError(f"block {block.block_id!r} names an adapter but is not used")
+        yield f"block {block.block_id!r} names an adapter but is not used"
     if block.adapter not in {f.path for f in plan.files}:
-        raise PlanError(f"block {block.block_id!r} names adapter {block.adapter} that the file manifest does not hold")
+        yield f"block {block.block_id!r} names adapter {block.adapter} that the file manifest does not hold"
     folder = (VENDOR_RELPATH / block.block_id).as_posix()
     if block.adapter == folder or block.adapter.startswith(folder + "/"):
-        raise PlanError(f"block {block.block_id!r}'s adapter sits inside its block folder {folder}: put it outside")
+        yield f"block {block.block_id!r}'s adapter sits inside its block folder {folder}: put it outside"
+
+
+def numbered(faults: List[str]) -> str:
+    """Every fault in one return: ``1) ... 2) ...``."""
+    return " ".join(f"{n}) {fault}" for n, fault in enumerate(faults, 1))
 
 
 def check_plan(plan: WorkPlan, order: ArchitectOrder, collection: Collection) -> None:
-    _check_files(plan)
-    _check_capabilities(plan, order)
-    _check_blocks(plan, collection)
+    """Run every check; the plan comes back once with every fault found, numbered."""
+    faults = [*_check_files(plan), *_check_capabilities(plan, order), *_check_blocks(plan, collection)]
+    if faults:
+        raise PlanError(numbered(faults))
 
 
 def plan_messages(brief: str, collection: Collection) -> Messages:
@@ -325,6 +337,13 @@ def _ticked(items: List[str]) -> str:
     return ", ".join(f"`{item}`" for item in items) or "none"
 
 
+def _fields(route: PlannedRoute) -> str:
+    """The route's request and reply field names as the plan gives them; a
+    side the plan names none for is left off the line."""
+    named = [("Request fields", route.request), ("Reply fields", route.reply)]
+    return "".join(f" {label}: {', '.join(_one_line(n) for n in names)}." for label, names in named if names)
+
+
 def render_plan(plan: WorkPlan, order: ArchitectOrder) -> str:
     """WORK_PLAN.md in the form step 5 reads: one line per file, route,
     capability and block, each naming the capability ids it serves."""
@@ -352,7 +371,7 @@ def render_plan(plan: WorkPlan, order: ArchitectOrder) -> str:
     ])
     lines += ["", "## Route map"]
     lines += rows([
-        f"- `{r.key()}` -> `{r.file}`: {_one_line(r.purpose)}. Capability: {caps(by_route.get(r.key(), []))}"
+        f"- `{r.key()}` -> `{r.file}`: {_one_line(r.purpose)}.{_fields(r)} Capability: {caps(by_route.get(r.key(), []))}"
         for r in plan.routes
     ])
     lines += ["", "## Capability mapping"]
