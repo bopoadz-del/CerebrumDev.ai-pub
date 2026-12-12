@@ -251,9 +251,10 @@ def test_an_absent_receipt_fails_check_one_with_the_cause_not_a_crash(tmp_path, 
     assert res.state == "failed" and missing in res.reasons[0]
 
 
-def test_receipts_for_two_different_builds_fail_check_one_with_the_cause(tmp_path):
+@pytest.mark.parametrize("other", ["c" * 32, "e" * 32])
+def test_receipts_for_two_different_builds_fail_check_one_with_the_cause(tmp_path, other):
     store = _store(tmp_path, ["blk_a", "blk_b"])
     product, text = _product(tmp_path, LEVELS[0], store=store)
-    _qa(tmp_path / "qa", dockerfile=_sha(text), build="c" * 32, split=True)
+    _qa(tmp_path / "qa", dockerfile=_sha(text), build=other, split=True)
     res = _states(run_store_gate(product, tmp_path / "qa", store))["qa_receipts"]
     assert res.state == "failed" and "not for the same build" in res.reasons[0]
