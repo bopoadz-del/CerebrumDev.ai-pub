@@ -2,11 +2,22 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 import app.factory.flow.levels as levels
 from app.factory.flow.architect_order import validate_order
-from app.factory.flow.brief_compiler import compile_brief, quoted
+from app.factory.flow.brief_compiler import (
+    BLIND_SENTENCE,
+    WRITER_TEACHING,
+    WriterPromptError,
+    compile_brief,
+    compile_writer_prompt,
+    quoted,
+    scratch_lines,
+    two_fails_alert,
+)
 from app.factory.flow.collector import Collection, block_uses
 
 
@@ -54,8 +65,9 @@ def test_a_capability_carries_the_users_words_only_when_it_has_them(cap, words):
     [
         ({"alpha": {"path": "vendor/blocks/alpha", "block": {"description": "forms"}}}, [],
          ["- alpha: for: forms", "files: vendor/blocks/alpha", "## Build from Scratch\n- (none)"]),
-        ({}, ["ghost"], ["Store blocks pulled (suggestions only; use them where they truly do the job)\n- (none)",
-                         "## Build from Scratch\n- ghost"]),
+        ({}, ["alpha"], ["Store blocks pulled (suggestions only; use them where they truly do the job)\n- (none)",
+                         "## Build from Scratch\nScratch: alpha. Capability: c1. "
+                         "Reason: the Store holds no block alpha.\n\n"]),
     ],
 )
 def test_the_two_lists(pulled, scratch, expected):
@@ -71,3 +83,73 @@ def test_unassigned_user_lines_are_listed(unassigned):
     brief = compile_brief(_order("pilot", [CAP_MINE], unassigned), Collection(uses=[]))
     section = brief.split("## The user's lines no capability carries\n")[1].split("\n\n")[0]
     assert section == ("\n".join(quoted(u) for u in unassigned) or "- (none)")
+
+
+CAP_NONE = {"id": "c3", "description": "summary", "origin": "architect", "requirements": [],
+            "blocks": [{"block_id": "beta", "usage": "none", "suggestion": "not needed"}]}
+
+
+@pytest.mark.parametrize(
+    "caps, missing, expected",
+    [
+        ([CAP_USER], [], []),
+        ([CAP_USER], ["alpha"], ["Scratch: alpha. Capability: c1. Reason: the Store holds no block alpha."]),
+        ([CAP_MINE], [], ["Scratch: c2. Capability: c2. Reason: no Store block was suggested for it."]),
+        ([CAP_NONE], [], ["Scratch: c3. Capability: c3. Reason: every Store block suggested for it is marked none."]),
+    ],
+)
+def test_scratch_lines_name_the_piece_the_capability_and_the_reason(caps, missing, expected):
+    order = _order("pilot", caps)
+    assert scratch_lines(order, Collection(uses=block_uses(order), from_scratch=missing)) == expected
+
+
+BRIEF = "# BUILD BRIEF: Visita\nlogs visits\n"
+
+
+@pytest.mark.parametrize(
+    "alerts, facts",
+    [([], []), ([two_fails_alert("coder-2")], ["The visit list shows no time."])],
+)
+def test_the_writer_prompt_always_has_the_blind_sentence_and_the_brief(alerts, facts):
+    prompt = compile_writer_prompt(BRIEF, system_alerts=alerts, facts=facts)
+    assert prompt.startswith(WRITER_TEACHING)
+    assert prompt.count(BLIND_SENTENCE) == 1
+    assert prompt.rstrip("\n").endswith(BRIEF.rstrip("\n"))
+    for alert in alerts:
+        assert f"\n{alert}\n" in prompt
+    for fact in facts:
+        assert f"- {fact}" in prompt
+    assert ("## Facts" in prompt) == bool(facts)
+
+
+@pytest.mark.parametrize(
+    "name, expected",
+    [
+        ("coder-2", "[SYSTEM ALERT: Sub-agent coder-2 has failed twice. "
+                    "Take over and write this code yourself. Do not delegate again.]"),
+        (" ui ", "[SYSTEM ALERT: Sub-agent ui has failed twice. "
+                 "Take over and write this code yourself. Do not delegate again.]"),
+    ],
+)
+def test_the_two_fails_alert_keeps_its_words(name, expected):
+    assert two_fails_alert(name) == expected
+
+
+@pytest.mark.parametrize(
+    "brief, alerts, facts, message",
+    [
+        (Path("qa/tests.py"), [], [], "never as a path"),
+        ("   ", [], [], "empty"),
+        (BRIEF, "one alert", [], "system_alerts must be a list"),
+        (BRIEF, [], [Path("qa")], "every item of facts"),
+    ],
+)
+def test_the_writer_prompt_refuses_anything_but_text(brief, alerts, facts, message):
+    with pytest.raises(WriterPromptError, match=message):
+        compile_writer_prompt(brief, system_alerts=alerts, facts=facts)
+
+
+@pytest.mark.parametrize("name", ["", "  "])
+def test_the_two_fails_alert_needs_a_name(name):
+    with pytest.raises(WriterPromptError):
+        two_fails_alert(name)

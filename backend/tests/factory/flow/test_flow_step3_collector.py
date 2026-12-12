@@ -95,7 +95,11 @@ def test_the_brief_carries_the_users_words_and_the_manifest(tmp_path, store_root
         "Block: not_in_store. Usage: partial. Suggestion: a PDF writer",
         "Block: neutral_beta. Usage: none. Suggestion: no summary needed",
     ]
-    assert "## Build from Scratch\n- not_in_store\n" in brief
+    scratch = brief.split("## Build from Scratch\n")[1].split("\n\n")[0].split("\n")
+    assert scratch == [
+        "Scratch: not_in_store. Capability: c1. Reason: the Store holds no block not_in_store.",
+        "Scratch: c2. Capability: c2. Reason: no Store block was suggested for it.",
+    ]
     assert levels.specs_text(level_id) in brief.split("## Build\n")[1]
 
 
