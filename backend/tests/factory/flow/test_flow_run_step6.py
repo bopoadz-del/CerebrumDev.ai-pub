@@ -60,11 +60,12 @@ def test_step6_seals_the_brief_under_the_run_build_id(tmp_path, level):
     assert not (product / qa_brief.QA_BRIEF_NAME).exists()
 
 
-def test_step6_after_a_blocked_plan_is_refused_and_writes_nothing(tmp_path):
+@pytest.mark.parametrize("last", ["fail", "off_track"])
+def test_step6_after_a_blocked_plan_is_refused_and_writes_nothing(tmp_path, last):
     product, qa = tmp_path / "product", tmp_path / "qa"
     write_inputs(product)
     flow_run.start_run(product)
-    blocked = flow_run.run_step5(product, reviewer=Scripted([verdict("feedback"), verdict("fail")]),
+    blocked = flow_run.run_step5(product, reviewer=Scripted([verdict("feedback"), verdict(last)]),
                                  writer_revise=Reviser(product, [plan_text()]))
     with pytest.raises(flow_run.FlowRunInvalid, match="the run is plan_blocked"):
         flow_run.run_step6(product, qa, llm=Scripted([_reply(product)]))
@@ -72,8 +73,9 @@ def test_step6_after_a_blocked_plan_is_refused_and_writes_nothing(tmp_path):
     assert not (qa / qa_brief.QA_BRIEF_NAME).exists()
 
 
-def test_step6_runs_once(tmp_path):
-    product, qa, _ = _approved(tmp_path)
+@pytest.mark.parametrize("level", ["prototype", "pilot"])
+def test_step6_runs_once(tmp_path, level):
+    product, qa, _ = _approved(tmp_path, level)
     first = flow_run.run_step6(product, qa, llm=Scripted([_reply(product)]))
     sealed = (qa / qa_brief.QA_BRIEF_NAME).read_bytes()
     with pytest.raises(flow_run.FlowRunInvalid, match=r"with steps \[5, 6\]"):
@@ -82,9 +84,10 @@ def test_step6_runs_once(tmp_path):
     assert (qa / qa_brief.QA_BRIEF_NAME).read_bytes() == sealed
 
 
-def test_step6_before_step5_is_refused(tmp_path):
+@pytest.mark.parametrize("level", ["prototype", "pilot"])
+def test_step6_before_step5_is_refused(tmp_path, level):
     product, qa = tmp_path / "product", tmp_path / "qa"
-    write_inputs(product)
+    write_inputs(product, level)
     started = flow_run.start_run(product)
     with pytest.raises(flow_run.FlowRunInvalid, match=r"with steps \[\]"):
         flow_run.run_step6(product, qa, llm=Scripted([_reply(product)]))
