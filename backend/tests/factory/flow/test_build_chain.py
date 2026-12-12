@@ -10,31 +10,25 @@ import sys
 
 import pytest
 
-from app.factory.flow.build_receipt import BuildReceipt, ReceiptNotFound, load_receipt, write_receipt
+from app.factory.flow.build_facts import derive_facts
+from app.factory.flow.build_receipt import ReceiptNotFound, load_receipt, make_receipt, write_receipt
 from app.factory.flow.build_referee import DispatchRefused, FailLedger
 from app.factory.flow.build_selftest import run_selftest
+from tests.factory.flow.build_root import make_root
 
-H = "c" * 64
-
-
-def _manifest(root, paths):
-    (root / "docs").mkdir(exist_ok=True)
-    (root / "docs" / "MANIFEST.txt").write_text("\n".join(paths), encoding="utf-8")
-    return (root / "docs" / "MANIFEST.txt").read_text(encoding="utf-8").splitlines()
+START = {"argv": ["run"], "port": 8000, "health": "/health"}
 
 
 @pytest.mark.parametrize(
-    "paths,failing,agents",
+    "paths,failing,agents,level",
     [
-        (["svc/a.py", "svc/b.py"], ["svc/a.py"], ("one", "two")),
-        (["pkg/x.py", "pkg/y.py", "pkg/z.py"], ["pkg/y.py", "pkg/z.py"], ("red", "blue")),
+        (["svc/a.py", "svc/b.py"], ["svc/a.py"], ("one", "two"), "prototype"),
+        (["pkg/x.py", "pkg/y.py", "pkg/z.py"], ["pkg/y.py", "pkg/z.py"], ("red", "blue"), "pilot"),
     ],
 )
-def test_build_round_from_files_to_receipt(tmp_path, paths, failing, agents):
-    manifest = _manifest(tmp_path, paths)
-    for rel in paths:
-        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
-        (tmp_path / rel).write_text("x = 1\n", encoding="utf-8")
+def test_build_round_from_files_to_receipt(tmp_path, paths, failing, agents, level):
+    make_root(tmp_path, paths, level=level)
+    manifest = derive_facts(tmp_path).manifest
     ledger = FailLedger(manifest)
     for agent in agents:
         ledger.check_dispatch(failing, agent)
@@ -45,28 +39,26 @@ def test_build_round_from_files_to_receipt(tmp_path, paths, failing, agents):
 
     result = run_selftest(tmp_path, [sys.executable, "-c", "print('green')"], 30)
     reread = FailLedger.load(tmp_path, manifest)
-    receipt = BuildReceipt(
-        build_id="chain1", round=1, status="BUILT", level="prototype",
-        work_plan_sha256=H, build_brief_sha256=H, files_written=paths, manifest_missing=[],
-        selftest=result, start={"argv": ["run"], "port": 8000, "health": "/health"},
+    receipt = make_receipt(
+        tmp_path, build_id="chain1", round=1, selftest=result, start=START,
         dispatches=reread.dispatches, takeovers=reread.takeovers(),
     )
     write_receipt(tmp_path, receipt)
 
     got = load_receipt(tmp_path)
     assert got.status == "BUILT"
+    assert got.level == level
+    assert got.files_written == paths
+    assert got.work_plan_sha256 == derive_facts(tmp_path).work_plan_sha256
     assert [t.agent for t in got.takeovers] == [agents[-1]]
     assert [d.outcome for d in got.dispatches] == ["failed", "failed", "refused"]
     assert got.selftest.exit_code == 0
 
 
-def test_a_red_selftest_cannot_become_a_built_receipt(tmp_path):
-    result = run_selftest(tmp_path, [sys.executable, "-c", "raise SystemExit(5)"], 30)
-    with pytest.raises(ValueError):
-        BuildReceipt(
-            build_id="c2", round=1, status="BUILT", level="pilot",
-            work_plan_sha256=H, build_brief_sha256=H, files_written=[], manifest_missing=[],
-            selftest=result, start={"argv": ["run"], "port": 1, "health": "/"},
-        )
+@pytest.mark.parametrize("code", [5, 2])
+def test_a_red_selftest_makes_a_not_built_receipt(tmp_path, code):
+    make_root(tmp_path, ["a/b.py"])
+    result = run_selftest(tmp_path, [sys.executable, "-c", f"raise SystemExit({code})"], 30)
+    assert make_receipt(tmp_path, build_id="c2", round=1, selftest=result, start=START).status == "NOT_BUILT"
     with pytest.raises(ReceiptNotFound):
         load_receipt(tmp_path)

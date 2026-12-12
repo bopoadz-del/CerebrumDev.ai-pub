@@ -13,8 +13,12 @@ from app.factory.flow.build_receipt import (
     ReceiptInvalid,
     ReceiptNotFound,
     load_receipt,
+    make_receipt,
     write_receipt,
 )
+from app.factory.flow.build_facts import derive_facts
+from app.factory.flow.build_selftest import SelfTestResult
+from tests.factory.flow.build_root import make_root
 
 H1, H2 = "a" * 64, "b" * 64
 
@@ -36,9 +40,18 @@ def _data(**over):
     return base
 
 
+def _facts_data(root, **over):
+    f = derive_facts(root)
+    facts = {"level": f.level, "work_plan_sha256": f.work_plan_sha256, "build_brief_sha256": f.build_brief_sha256,
+             "files_written": f.files_written, "manifest_missing": f.manifest_missing}
+    facts.update(over)
+    return _data(**facts)
+
+
 @pytest.mark.parametrize("build_id,rnd", [("b1", 1), ("zz9", 2)])
 def test_receipt_file_round_trip(tmp_path, build_id, rnd):
-    receipt = BuildReceipt.model_validate(_data(build_id=build_id, round=rnd))
+    make_root(tmp_path, ["src/m1.py"])
+    receipt = BuildReceipt.model_validate(_facts_data(tmp_path, build_id=build_id, round=rnd))
     path = write_receipt(tmp_path, receipt)
     assert path == tmp_path / RECEIPT_RELPATH
     on_disk = json.loads(path.read_text(encoding="utf-8"))
@@ -96,3 +109,39 @@ def test_load_refuses_a_bad_file(tmp_path, text):
     (tmp_path / RECEIPT_RELPATH).write_text(text, encoding="utf-8")
     with pytest.raises(ReceiptInvalid):
         load_receipt(tmp_path)
+
+
+@pytest.mark.parametrize(
+    "lie",
+    [
+        {"level": "no-such-level"},
+        {"work_plan_sha256": "0" * 64},
+        {"build_brief_sha256": "0" * 64},
+        {"files_written": ["src/m1.py", "never/written.py"]},
+        {"files_written": []},
+        {"manifest_missing": ["src/m1.py"], "status": "NOT_BUILT"},
+    ],
+)
+def test_write_refuses_facts_the_root_does_not_bear_out(tmp_path, lie):
+    make_root(tmp_path, ["src/m1.py"])
+    receipt = BuildReceipt.model_validate(_facts_data(tmp_path, **lie))
+    with pytest.raises(ReceiptInvalid):
+        write_receipt(tmp_path, receipt)
+
+
+@pytest.mark.parametrize(
+    "paths,scratch,expect_missing",
+    [
+        (["src/a.py", "src/b.py"], [], ["src/b.py"]),
+        (["src/a.py"], ["blk"], ["scratch_blocks/blk/block.json"]),
+    ],
+)
+def test_a_file_missing_on_disk_means_not_built(tmp_path, paths, scratch, expect_missing):
+    make_root(tmp_path, paths, scratch=scratch)
+    for rel in expect_missing:
+        (tmp_path / rel).unlink(missing_ok=True)
+    green = SelfTestResult(argv=["t"], exit_code=0, timed_out=False, output_tail="", seconds=0.1)
+    receipt = make_receipt(tmp_path, build_id="m", round=1, selftest=green,
+                           start={"argv": ["x"], "port": 8000, "health": "/h"})
+    assert receipt.status == "NOT_BUILT"
+    assert receipt.manifest_missing == expect_missing

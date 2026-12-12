@@ -4,8 +4,10 @@ The receipt is the facts of one build round. ``status`` ``BUILT`` may only be
 written when the facts allow it: no file of the manifest missing, the
 self-test green, and a declared ``start``. The ``start`` block is declared by
 the Writer; this module checks only its shape (whether the product really
-starts is step 8's fact). ``level`` comes from the architect order, never from
-a caller's say-so.
+starts is step 8's fact). The other facts (level, hashes, files written,
+files missing) are never taken from a caller: ``make_receipt`` derives them
+from the product root (``build_facts``), and ``write_receipt`` re-derives them
+and refuses a receipt that differs.
 """
 
 from __future__ import annotations
@@ -17,6 +19,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
+from app.factory.flow.build_facts import derive_facts
 from app.factory.flow.build_referee import Dispatch
 from app.factory.flow.build_selftest import SelfTestResult
 
@@ -119,7 +122,49 @@ class BuildReceipt(BaseModel):
         return self
 
 
+def make_receipt(
+    root: Path,
+    *,
+    build_id: str,
+    round: int,
+    selftest: SelfTestResult,
+    start: StartSpec | dict | None,
+    dispatches: list[Dispatch] | None = None,
+    takeovers: list[Takeover] | None = None,
+) -> BuildReceipt:
+    """The receipt for the product at ``root``. Its facts come from the files;
+    the status is ``BUILT`` only when those facts allow it."""
+    facts = derive_facts(root)
+    green = selftest.exit_code == 0 and not selftest.timed_out
+    built = not facts.manifest_missing and green and start is not None
+    return BuildReceipt(
+        build_id=build_id,
+        round=round,
+        status="BUILT" if built else "NOT_BUILT",
+        level=facts.level,
+        work_plan_sha256=facts.work_plan_sha256,
+        build_brief_sha256=facts.build_brief_sha256,
+        files_written=facts.files_written,
+        manifest_missing=facts.manifest_missing,
+        selftest=selftest,
+        start=start,
+        dispatches=dispatches or [],
+        takeovers=takeovers or [],
+    )
+
+
 def write_receipt(root: Path, receipt: BuildReceipt) -> Path:
+    facts = derive_facts(root)
+    stated = {
+        "level": receipt.level,
+        "work_plan_sha256": receipt.work_plan_sha256,
+        "build_brief_sha256": receipt.build_brief_sha256,
+        "files_written": receipt.files_written,
+        "manifest_missing": receipt.manifest_missing,
+    }
+    wrong = sorted(k for k, v in stated.items() if v != getattr(facts, k))
+    if wrong:
+        raise ReceiptInvalid(f"the receipt states facts the product root does not bear out: {', '.join(wrong)}")
     path = Path(root) / RECEIPT_RELPATH
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
