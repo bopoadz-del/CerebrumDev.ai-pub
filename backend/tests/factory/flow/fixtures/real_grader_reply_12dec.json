@@ -1,0 +1,75 @@
+{
+ "verdicts": [
+  {
+   "item_id": "G-01",
+   "verdict": "met",
+   "evidence": "<form id=\"signin\"><input name=\"name\" placeholder=\"name\"><input name=\"password\" type=\"password\"><button>Sign in</button></form>",
+   "why": "Sign-in form has only name plus password; app/auth.py hashes and sets an HMAC-signed session cookie; no role fields in store.py, auth.py or the page."
+  },
+  {
+   "item_id": "G-02",
+   "verdict": "not_met",
+   "evidence": "=== app/seed.py ===",
+   "why": "No app/seed.py file exists in the product, so tools are never seeded on first boot (store starts with {\"staff\": {}, \"bookings\": []}), and the page tool list would be empty on first boot even though the adapter lists via estate_registry."
+  },
+  {
+   "item_id": "G-03",
+   "verdict": "met",
+   "evidence": "if any(b[\"tool_id\"] == tool_id and b[\"day\"] == day and not b[\"returned\"] for b in data[\"bookings\"]):\n        raise ValueError(\"that tool is already booked for that day\")",
+   "why": "Double-booking refused per tool+day; other days allowed; bookings saved via store.save to JSON file and survive reload; page has Book today button."
+  },
+  {
+   "item_id": "G-04",
+   "verdict": "met",
+   "evidence": "b[\"returned\"] = True\n            save(data)\n            return",
+   "why": "give_back marks returned and saves; returned flag persisted so tool is free again and state survives reload; page has Return button."
+  },
+  {
+   "item_id": "G-05",
+   "verdict": "met",
+   "evidence": "return {\"free\": [t for t in tools if t[\"id\"] not in held],\n            \"held\": [{\"tool\": t, \"who\": held[t[\"id\"]]} for t in tools if t[\"id\"] in held]}",
+   "why": "today() computes free list and holder names; page renders \"${t.name}: free\" and \"${h.tool.name}: ${h.who}\"."
+  },
+  {
+   "item_id": "G-06",
+   "verdict": "met",
+   "evidence": "<!doctype html><html><head><title>ToolShed</title>",
+   "why": "Page title, h1, FastAPI(title=\"ToolShed\"), Dockerfile and requirements contain no other product name; README absent so no mismatch there."
+  },
+  {
+   "item_id": "G-07",
+   "verdict": "not_met",
+   "evidence": "=== app/seed.py ===",
+   "why": "No app/seed.py exists, so no seeded foreman account; store's staff starts empty and nobody can sign in on first boot."
+  },
+  {
+   "item_id": "G-08",
+   "verdict": "met",
+   "evidence": "fastapi==0.115.0\nuvicorn==0.30.6",
+   "why": "Searched app/, requirements.txt and index.html for payment/email/stripe/smtp terms; none present."
+  },
+  {
+   "item_id": "G-09",
+   "verdict": "met",
+   "evidence": "app.mount(\"/\", StaticFiles(directory=\"app/static\", html=true), name=\"page\")",
+   "why": "Dockerfile runs uvicorn on app.main:app, which serves the static page; routes call real store/bookings/adapter calls with no TODO or stub responses; no outside integrations beyond the local file-backed adapter."
+  },
+  {
+   "item_id": "G-10",
+   "verdict": "met",
+   "evidence": "def load() -> dict:\n    if not PATH.exists():\n        return {\"staff\": {}, \"bookings\": []}",
+   "why": "Searched store.py, main.py, index.html, requirements.txt and Dockerfile for currency, money, country, size/tier terms; none present; it is a free single-workshop tool."
+  },
+  {
+   "item_id": "G-11",
+   "verdict": "met",
+   "evidence": "def book(tool_id: str, day: str, who: str) -> dict:",
+   "why": "bookings.py and main.py contain only list/book/return/today logic; no automation, assistant or custom-rule code or screens."
+  }
+ ],
+ "level_breaches": [],
+ "advisory": [
+  "G-02 and G-07 are both not met because app/seed.py is missing from the product, so the foreman cannot sign in on first boot and the tool list starts empty; adding a seed would resolve both.",
+  "The page renders the booking day from the browser's UTC clock while the board uses server date.today(), which can disagree near midnight and make a just-booked tool appear free on the board."
+ ]
+}

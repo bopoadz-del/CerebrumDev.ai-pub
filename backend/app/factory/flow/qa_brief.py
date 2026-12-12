@@ -130,11 +130,31 @@ class Expect(_Strict):
     exit_code: int | None = None
 
 
+class Carry(_Strict):
+    """One value an http probe takes from the reply of an earlier probe, named by that
+    probe's id: a reply JSON path or a reply header, sent as a header or a cookie whose
+    name the probe gives. The Tester resolves only what is declared here."""
+
+    from_probe: str = Field(min_length=1)
+    reply_json_path: list[str | int] | None = Field(default=None, min_length=1)
+    reply_header: str | None = Field(default=None, min_length=1)
+    into: Literal["header", "cookie"]
+    name: str = Field(min_length=1)
+    prefix: str = ""
+
+    @model_validator(mode="after")
+    def _one_source(self) -> "Carry":
+        if (self.reply_json_path is None) == (self.reply_header is None):
+            raise ValueError("a carry takes exactly one of reply_json_path or reply_header")
+        return self
+
+
 class HttpProbe(_Strict):
     kind: Literal["http"]
     method: Literal["GET", "POST", "PUT", "PATCH", "DELETE"]
     path: str = Field(pattern=r"^/")
     body: Any = None
+    carry: list[Carry] = Field(default_factory=list)
 
 
 class CommandProbe(_Strict):
@@ -191,6 +211,20 @@ class QaReply(_Strict):
             if item.id in seen:
                 raise ValueError(f"item id {item.id!r} is used twice")
             seen.add(item.id)
+        return self
+
+    @model_validator(mode="after")
+    def _carries_point_back(self) -> "QaReply":
+        earlier: set[str] = set()
+        for item in self.testing:
+            for carry in getattr(item.probe, "carry", []):
+                if carry.from_probe not in earlier:
+                    raise ValueError(
+                        f"item {item.id}: a carry comes from an earlier http probe of this list;"
+                        f" {carry.from_probe!r} is not one"
+                    )
+            if isinstance(item.probe, HttpProbe):
+                earlier.add(item.id)
         return self
 
 
@@ -292,7 +326,14 @@ _TEACHING = """You are the Architect. The plan is approved. Write the QA brief: 
 - Testing List: black-box probes a program runs against the built product exactly as written. A probe is
   {"kind": "http", "method", "path", "body"} or {"kind": "command", "argv", "timeout_s"}. An http probe expects
   "status", "body_contains" and/or "json_path_equals" ({"path": [key or index, ...], "value": ...}); a command
-  probe expects "exit_code".
+  probe expects "exit_code". An http probe may add "carry": a list of {"from_probe": <id of an earlier http
+  probe>, "reply_json_path": [key or index, ...] or "reply_header": <name>, "into": "header" | "cookie",
+  "name": <header or cookie name>, "prefix": <text put before the value, may be "">}; the value is taken from
+  that earlier probe's reply and sent with this probe's request.
+- Each capability's own result is probed at least once past the sign-in; carry the sign-in reply into the
+  probes that need it.
+- Two probes never repeat the same request and expect.
+- An absence probe must fail when the thing is present.
 - Grading List: what a probe cannot show (screens, roles, a level breach, no stubs and no placeholders). Each
   item has a "criterion" and the "evidence" the Grader looks at.
 - Every item carries "covers": the targets it covers, written as {"capability_id", "requirement"},

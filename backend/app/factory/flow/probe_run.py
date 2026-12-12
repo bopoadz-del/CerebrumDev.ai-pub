@@ -28,13 +28,17 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional
 
 from app.factory.flow.build_selftest import minimal_env
 from app.factory.flow.qa_brief import CommandProbe, HttpProbe, JsonPathEquals, TestingItem
 from app.factory.flow.qa_receipts import BootReceipt, write_boot_receipt
+
+
+class CarryUnresolved(LookupError):
+    """A value a probe declares it carries is not in the earlier reply it names."""
 
 
 class ProductDidNotStart(RuntimeError):
@@ -58,6 +62,7 @@ class Observation:
     body: str = ""
     exit_code: Optional[int] = None
     error: str = ""
+    headers: Dict[str, str] = field(default_factory=dict)
 
 
 def dockerfile_sha256(product_root: Path) -> Optional[str]:
@@ -208,10 +213,47 @@ def stop_product(running: RunningProduct) -> None:
     running.log_path.unlink(missing_ok=True)
 
 
-def _http(probe: HttpProbe, running: RunningProduct) -> Observation:
+def carried_headers(probe: HttpProbe, earlier: Mapping[str, Observation]) -> Dict[str, str]:
+    """The request headers ``probe`` declares it carries from earlier replies, and
+    nothing else. A value that is not there raises ``CarryUnresolved``."""
+    headers: Dict[str, str] = {}
+    cookies: List[str] = []
+    for carry in probe.carry:
+        source = earlier.get(carry.from_probe)
+        if source is None or not source.ran:
+            raise CarryUnresolved(f"the reply of {carry.from_probe} is not there to carry from")
+        value: Any = None
+        if carry.reply_header is not None:
+            value = source.headers.get(carry.reply_header.lower())
+        else:
+            try:
+                value = _json_path(json.loads(source.body), list(carry.reply_json_path or []))
+            except (json.JSONDecodeError, KeyError, IndexError, TypeError):
+                value = None
+        if value is None:
+            where = carry.reply_header or carry.reply_json_path
+            raise CarryUnresolved(f"the reply of {carry.from_probe} has no {where}")
+        text = f"{carry.prefix}{value}"
+        if carry.into == "cookie":
+            cookies.append(f"{carry.name}={text}")
+        else:
+            headers[carry.name] = text
+    if cookies:
+        headers["Cookie"] = "; ".join(cookies)
+    return headers
+
+
+def _http(
+    probe: HttpProbe,
+    running: RunningProduct,
+    earlier: Optional[Mapping[str, Observation]] = None,
+) -> Observation:
+    try:
+        headers = carried_headers(probe, earlier or {})
+    except CarryUnresolved as exc:
+        return Observation(False, error=f"the probe's carry could not be resolved: {exc}")
     body = probe.body
     data: Optional[bytes] = None
-    headers: Dict[str, str] = {}
     if body is not None:
         if isinstance(body, str):
             data = body.encode("utf-8")
@@ -227,10 +269,18 @@ def _http(probe: HttpProbe, running: RunningProduct) -> Observation:
     try:
         with urllib.request.urlopen(request, timeout=running.http_timeout_s) as response:
             return Observation(
-                True, status=int(response.status), body=response.read().decode("utf-8", "replace")
+                True,
+                status=int(response.status),
+                body=response.read().decode("utf-8", "replace"),
+                headers={k.lower(): v for k, v in response.headers.items()},
             )
     except urllib.error.HTTPError as exc:
-        return Observation(True, status=int(exc.code), body=exc.read().decode("utf-8", "replace"))
+        return Observation(
+            True,
+            status=int(exc.code),
+            body=exc.read().decode("utf-8", "replace"),
+            headers={k.lower(): v for k, v in exc.headers.items()},
+        )
     except (urllib.error.URLError, OSError) as exc:
         return Observation(False, error=f"the request could not be made: {exc}")
 
@@ -253,10 +303,17 @@ def _command(probe: CommandProbe, running: RunningProduct) -> Observation:
     return Observation(True, body=text, exit_code=done.returncode)
 
 
-def run_probe(item: TestingItem, running: RunningProduct) -> Observation:
-    """Make the probe of one testing item against the running product, exactly as written."""
+def run_probe(
+    item: TestingItem,
+    running: RunningProduct,
+    earlier: Optional[Mapping[str, Observation]] = None,
+) -> Observation:
+    """Make the probe of one testing item against the running product, exactly as written.
+
+    ``earlier`` holds the observations of the probes already made, by item id; an http
+    probe takes from them only what its ``carry`` declares."""
     if isinstance(item.probe, HttpProbe):
-        return _http(item.probe, running)
+        return _http(item.probe, running, earlier)
     return _command(item.probe, running)
 
 
