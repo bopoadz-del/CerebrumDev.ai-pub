@@ -27,6 +27,9 @@ from app.factory.flow.llm import NoJsonObject, extract_json
 QA_BRIEF_SCHEMA = "qa_brief.v1"
 QA_BRIEF_NAME = "QA_BRIEF.json"
 WORK_PLAN_RELPATH = "docs/WORK_PLAN.md"
+# The level's environment item that the boot receipt proves as a fact (ORDERS_ENGINE59 11.8);
+# every other environment item is "present and valid", judged by the Grader, so it is a target.
+BOOT_ENVIRONMENT_ID = "docker_boot"
 
 Messages = list[dict[str, str]]
 
@@ -81,12 +84,14 @@ class _Strict(BaseModel):
 
 
 class Cover(_Strict):
-    """What an item covers: one requirement, one unassigned line or one level item."""
+    """What an item covers: one requirement, one unassigned line, one level item or one
+    environment item of the level (by its id)."""
 
     capability_id: str | None = None
     requirement: int | None = Field(default=None, ge=0)
     unassigned: int | None = Field(default=None, ge=0)
     level_item: int | None = Field(default=None, ge=0)
+    environment: str | None = Field(default=None, min_length=1)
 
     @model_validator(mode="after")
     def _one_form(self) -> "Cover":
@@ -94,11 +99,13 @@ class Cover(_Strict):
             self.capability_id is not None and self.requirement is not None,
             self.unassigned is not None,
             self.level_item is not None,
+            self.environment is not None,
         ]
         stray = (self.capability_id is None) != (self.requirement is None)
         if stray or sum(forms) != 1:
             raise ValueError(
-                "a cover is exactly one of {capability_id, requirement}, {unassigned} or {level_item}"
+                "a cover is exactly one of {capability_id, requirement}, {unassigned}, {level_item}"
+                " or {environment}"
             )
         return self
 
@@ -228,7 +235,13 @@ def level_item_key(index: int) -> str:
     return f"level_item:{index}"
 
 
+def environment_key(environment_id: str) -> str:
+    return f"environment:{environment_id}"
+
+
 def cover_key(cover: Cover) -> str:
+    if cover.environment is not None:
+        return environment_key(cover.environment)
     if cover.unassigned is not None:
         return unassigned_key(cover.unassigned)
     if cover.level_item is not None:
@@ -237,7 +250,8 @@ def cover_key(cover: Cover) -> str:
 
 
 def coverage_targets(order: architect_order.ArchitectOrder, level_id: str) -> list[Target]:
-    """Every user requirement and every not-at-this-level item, each with its key."""
+    """Every user requirement, every not-at-this-level item and every environment item of
+    the level that the boot receipt does not prove, each with its key and its own text."""
     if level_id not in levels.level_ids():
         raise UnknownBuildLevel(f"unknown build level {level_id!r}")
     targets: list[Target] = []
@@ -248,6 +262,9 @@ def coverage_targets(order: architect_order.ArchitectOrder, level_id: str) -> li
         targets.append(Target(key=unassigned_key(index), text=text))
     for index, text in enumerate(levels.not_at_this_level(level_id)):
         targets.append(Target(key=level_item_key(index), text=text))
+    for item in levels.environment_items(level_id):
+        if item["id"] != BOOT_ENVIRONMENT_ID:
+            targets.append(Target(key=environment_key(item["id"]), text=item["text"]))
     return targets
 
 
@@ -278,7 +295,8 @@ _TEACHING = """You are the Architect. The plan is approved. Write the QA brief: 
 - Grading List: what a probe cannot show (screens, roles, a level breach, no stubs and no placeholders). Each
   item has a "criterion" and the "evidence" the Grader looks at.
 - Every item carries "covers": the targets it covers, written as {"capability_id", "requirement"},
-  {"unassigned"} or {"level_item"} with the index shown on the target's line.
+  {"unassigned"}, {"level_item"} with the index shown on the target's line, or {"environment"} with the id
+  shown on the target's line (an environment item is judged from the product's files: a Grading item).
 - MANDATORY: every target listed below is covered by at least one item.
 - Beyond the mandatory coverage, add supplemental probes, chosen with the seed below so that they differ build to
   build. The seed is a fact; you choose.
@@ -327,6 +345,13 @@ def check_qa_reply(raw: Any, targets: list[Target]) -> QaReply:
     gaps = uncovered(reply, targets)
     if gaps:
         raise CoverageGap("not covered: " + "; ".join(f"[{t.key}] {t.text}" for t in gaps))
+    graded = {cover_key(c) for item in reply.grading for c in item.covers}
+    ungraded = [t for t in targets if t.key.startswith(environment_key("")) and t.key not in graded]
+    if ungraded:
+        raise CoverageGap(
+            "an environment item is judged by the Grader; no Grading item covers: "
+            + "; ".join(f"[{t.key}] {t.text}" for t in ungraded)
+        )
     return reply
 
 
