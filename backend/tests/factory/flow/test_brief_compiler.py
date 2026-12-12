@@ -11,6 +11,7 @@ from app.factory.flow.architect_order import validate_order
 from app.factory.flow.brief_compiler import (
     BLIND_SENTENCE,
     WRITER_TEACHING,
+    NONE_LINE,
     WriterPromptError,
     compile_brief,
     compile_writer_prompt,
@@ -42,7 +43,7 @@ def test_quoted_keeps_every_line(text, expected):
     assert quoted(text) == expected
 
 
-@pytest.mark.parametrize("level_id", levels.level_ids()[:2])
+@pytest.mark.parametrize("level_id", levels.level_ids())
 def test_the_level_reaches_the_target_and_the_build_sections(level_id):
     brief = compile_brief(_order(level_id, [CAP_MINE]), Collection(uses=[]))
     target, build = brief.split("## Target")[1].split("## Capabilities")[0], brief.split("## Build\n")[1]
@@ -52,6 +53,18 @@ def test_the_level_reaches_the_target_and_the_build_sections(level_id):
             assert f"- {item}" in section
         ready = section.split("Environment readiness (the product ships with all of it):\n")[1].split("\n\n")[0]
         assert ready.split("\n") == [f"- {text}" for text in levels.environment_for(level_id)]
+
+
+@pytest.mark.parametrize("empty", ["environment_for", "not_at_this_level"])
+def test_an_empty_level_list_reads_none_in_both_sections(monkeypatch, empty):
+    """A level whose data gives no items for a list still shows that list, as "- (none)"."""
+    monkeypatch.setattr(levels, empty, lambda level_id: [])
+    brief = compile_brief(_order("pilot", [CAP_MINE]), Collection(uses=[]))
+    heading = {"environment_for": "Environment readiness (the product ships with all of it):",
+               "not_at_this_level": "Not at this level (do not build any of it):"}[empty]
+    target, build = brief.split("## Target")[1].split("## Capabilities")[0], brief.split("## Build\n")[1]
+    for section in (target, build):
+        assert section.split(heading + "\n")[1].split("\n")[0] == NONE_LINE
 
 
 @pytest.mark.parametrize("cap, words", [(CAP_USER, True), (CAP_MINE, False)])
