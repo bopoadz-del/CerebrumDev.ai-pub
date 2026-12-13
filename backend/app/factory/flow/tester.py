@@ -13,10 +13,11 @@ expectation, and a product that did not boot is a FAIL with the reason.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import List, Optional, Protocol, Sequence
+from typing import Dict, List, Optional, Protocol, Sequence
 
 from app.factory.flow.qa_brief import TestingItem
 from app.factory.flow.probe_run import (
+    Observation,
     ProductDidNotStart,
     check_expectations,
     run_probe,
@@ -113,9 +114,11 @@ def run_testing_list(
         return receipt
 
     results: List[ProbeResult] = []
+    observed: Dict[str, Observation] = {}
     try:
         for item_id, item in zip(ids, items):
-            observation = run_probe(item, running)
+            observation = run_probe(item, running, observed)
+            observed[item_id] = observation
             summary = (
                 f"status={observation.status} exit_code={observation.exit_code} "
                 f"body={observation.body[:500]!r}"
