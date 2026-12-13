@@ -54,7 +54,7 @@ def _product(tmp_path, level, steps, paths=("svc/a.py",)):
             rounds=[],
         ),
     )
-    entries = [{"step": n, "status": s, "file": "f", "sha256": "0" * 64} for n, s in steps]
+    entries = [{"step": n, "status": s, "files": [{"file": "f", "sha256": "0" * 64}]} for n, s in steps]
     flow_run.write_flow_run(product, {"build_id": BUILD, "outcome": "running", "steps": entries})
     testing = [
         qa_brief.TestingItem(
@@ -206,7 +206,7 @@ def test_qa_feedback_that_is_not_the_last_rounds_retry_is_refused_before_any_wri
 )
 def test_no_round_past_the_cap_or_after_the_run_ended(tmp_path, steps, outcome, error):
     product, qa = _product(tmp_path, "prototype", FIRST)
-    entries = [{"step": n, "status": s, "file": "f", "sha256": "0" * 64} for n, s in steps]
+    entries = [{"step": n, "status": s, "files": [{"file": "f", "sha256": "0" * 64}]} for n, s in steps]
     flow_run.write_flow_run(product, {"build_id": BUILD, "outcome": outcome, "steps": entries})
     writer = _writer(["svc/a.py"])
     with pytest.raises(error):
