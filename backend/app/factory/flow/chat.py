@@ -151,8 +151,10 @@ Actions:
 - reply: answer the user in "message" without asking an intake question.
 - draft_platform: the user is ready (they said build now, or every question \
 is answered). Cite in "answered" which USER TURN answers which question, and \
-in "features" / "out_of_scope" the USER TURNS that say them. Cite numbers \
-only: never retype the user's words, the Factory attaches them.
+in "features" / "out_of_scope" the USER TURNS that say them. Cite each \
+question once, with the USER TURN that holds most of its answer; a later \
+turn that adds to an answer (a name, a detail) goes in "features". Cite \
+numbers only: never retype the user's words, the Factory attaches them.
 - refine_blueprint: the user wants to change the pending blueprint: add or \
 remove a capability, rename the product, or list the capabilities.
 - start_coder: the user wants the build to start. You cannot start it: only \
@@ -295,35 +297,59 @@ def _refine(data: Dict[str, Any]) -> Refine:
     return Refine(_text(value, "op"), _text(value, "value"), _text(value, "description"))
 
 
-def decision_of(raw: Any) -> Decision:
-    """The model's answer as a typed decision.
+def _read(faults: List[str], read: Callable[..., Any], data: Dict[str, Any], key: str, empty: Any) -> Any:
+    """One field of the decision; a field of the wrong shape is a fault and
+    reads as ``empty``, so the other fields are still read and checked."""
+    try:
+        return read(data, key) if key else read(data)
+    except DecisionInvalid as err:
+        faults.append(str(err))
+        return empty
+
+
+def read_decision(raw: Any) -> tuple[Optional[Decision], List[str]]:
+    """The model's answer as a typed decision, with every shape fault found.
 
     Not a JSON object: ``ChatModelError``. No action: ``ChatSoftMiss``. An
     action outside the whitelist, a proposed level the data does not hold, or
-    a field of the wrong shape: ``DecisionInvalid`` with the reason.
+    a field of the wrong shape is a fault; each is named, and the decision is
+    None only when the action itself is not one.
     """
     data = _object_of(raw)
-    action = _text(data, "action")
-    if not action:
+    faults: List[str] = []
+    action = _read(faults, _text, data, "action", "")
+    if not action and not faults:
         raise ChatSoftMiss("the chat model returned no action")
-    if action not in Action.__members__:
-        raise DecisionInvalid(
-            f"{action!r} is not an action; use one of {', '.join(Action.__members__)}"
-        )
-    level = _text(data, "level")
+    if action and action not in Action.__members__:
+        faults.append(f"{action!r} is not an action; use one of {', '.join(Action.__members__)}")
+    level = _read(faults, _text, data, "level", "")
     if level and level not in levels.level_ids():
-        raise DecisionInvalid(
-            f"level {level!r} is not a build level; use one of {', '.join(levels.level_ids())} or \"\""
-        )
-    return Decision(
-        action=Action(action),
-        message=_text(data, "message"),
-        level=level,
-        refine=_refine(data),
-        answered=_citations(data),
-        features=_whole_numbers(data, "features"),
-        out_of_scope=_whole_numbers(data, "out_of_scope"),
+        faults.append(f"level {level!r} is not a build level; use one of {', '.join(levels.level_ids())} or \"\"")
+        level = ""
+    fields = dict(
+        message=_read(faults, _text, data, "message", ""),
+        refine=_read(faults, _refine, data, "", Refine()),
+        answered=_read(faults, _citations, data, "", []),
+        features=_read(faults, _whole_numbers, data, "features", []),
+        out_of_scope=_read(faults, _whole_numbers, data, "out_of_scope", []),
     )
+    if action not in Action.__members__:
+        return None, faults
+    return Decision(action=Action(action), level=level, **fields), faults
+
+
+def numbered(faults: Sequence[str]) -> str:
+    """Every fault in one return: ``1) ... 2) ...``."""
+    return " ".join(f"{n}) {fault}" for n, fault in enumerate(faults, 1))
+
+
+def decision_of(raw: Any) -> Decision:
+    """The model's answer as a typed decision; any shape fault is
+    ``DecisionInvalid`` naming every fault found, numbered."""
+    decision, faults = read_decision(raw)
+    if faults or decision is None:
+        raise DecisionInvalid(numbered(faults))
+    return decision
 
 
 # ---- checks: each returns the reason the model is told, or None ----------
@@ -363,16 +389,18 @@ def brief_of(session: ChatSession, decision: Decision) -> Dict[str, Any]:
     )
 
 
-def _check_draft(session: ChatSession, decision: Decision) -> Optional[str]:
+def _check_draft(session: ChatSession, decision: Decision) -> List[str]:
+    """Every reason the draft is refused: a frozen or building session, or
+    each citation the brief cannot hold."""
     if frozen(session):
-        return "the blueprint is approved: the brief is frozen and nothing is drafted."
+        return ["the blueprint is approved: the brief is frozen and nothing is drafted."]
     if session.build is BuildState.running:
-        return "a build is running: nothing is drafted until it ends."
+        return ["a build is running: nothing is drafted until it ends."]
     try:
         brief_of(session, decision)
     except ChatBriefError as err:
-        return f"{err}."
-    return None
+        return [f"{fault}." for fault in err.faults]
+    return []
 
 
 def _check_refine(session: ChatSession, decision: Decision) -> Optional[str]:
@@ -414,47 +442,66 @@ _REFINE_CHECKS: Dict[RefineOp, Callable[[ChatSession, Refine, Sequence[str]], Op
 }
 
 
+def _one(check: Callable[[ChatSession, Decision], Optional[str]]) -> Callable[[ChatSession, Decision], List[str]]:
+    def faults(session: ChatSession, decision: Decision) -> List[str]:
+        reason = check(session, decision)
+        return [reason] if reason else []
+
+    return faults
+
+
 #: The actions with a check; start_coder only ever points at the Approve control.
-_CHECKS: Dict[Action, Callable[[ChatSession, Decision], Optional[str]]] = {
-    Action.ask_user: _check_ask,
-    Action.reply: _check_says_something,
+_CHECKS: Dict[Action, Callable[[ChatSession, Decision], List[str]]] = {
+    Action.ask_user: _one(_check_ask),
+    Action.reply: _one(_check_says_something),
     Action.draft_platform: _check_draft,
-    Action.refine_blueprint: _check_refine,
+    Action.refine_blueprint: _one(_check_refine),
 }
 
 
-def decision_refusal(session: ChatSession, decision: Decision) -> Optional[str]:
-    """Why a check refuses the decision, or None. Checks only."""
+def decision_refusals(session: ChatSession, decision: Decision) -> List[str]:
+    """Every reason a check refuses the decision; empty when none does. Checks only."""
+    faults: List[str] = []
     if decision.level and frozen(session) and decision.level != session.level:
-        return "the blueprint is approved: the build level is frozen; propose no level."
+        faults.append("the blueprint is approved: the build level is frozen; propose no level.")
     check = _CHECKS.get(decision.action)
-    return check(session, decision) if check else None
+    return faults + (check(session, decision) if check else [])
 
 
-def _checked(session: ChatSession, raw: Any) -> tuple[Optional[Decision], Optional[str]]:
-    try:
-        decision = decision_of(raw)
-    except DecisionInvalid as err:
-        return None, str(err)
-    return decision, decision_refusal(session, decision)
+def decision_refusal(session: ChatSession, decision: Decision) -> Optional[str]:
+    """Why the checks refuse the decision, or None: the one reason as it is,
+    or every reason numbered when there are several."""
+    faults = decision_refusals(session, decision)
+    if len(faults) > 1:
+        return numbered(faults)
+    return faults[0] if faults else None
+
+
+def _checked(session: ChatSession, raw: Any) -> tuple[Optional[Decision], List[str]]:
+    """The decision and every fault found in it: its shape first, then, when
+    its action is one, the checks for that action."""
+    decision, faults = read_decision(raw)
+    if decision is not None:
+        faults = faults + decision_refusals(session, decision)
+    return decision, faults
 
 
 def decide(session: ChatSession, message: str, llm: LlmCall) -> Decision:
     """Ask the model for the turn's decision; a refused decision goes back once
-    with the reason, then ``DecisionRefused``."""
+    with every reason found, numbered, then ``DecisionRefused``."""
     messages = chat_messages(session, message)
     raw = llm(messages)
-    decision, reason = _checked(session, raw)
-    if reason is None and decision is not None:
+    decision, faults = _checked(session, raw)
+    if not faults and decision is not None:
         return decision
     retry = messages + [
         {"role": "assistant", "content": raw if isinstance(raw, str) else json.dumps(raw, default=str)},
-        {"role": "user", "content": f"REFUSED: {reason} Answer again with one JSON object."},
+        {"role": "user", "content": f"REFUSED: {numbered(faults)} Answer again with one JSON object."},
     ]
-    decision, reason = _checked(session, llm(retry))
-    if reason is None and decision is not None:
+    decision, faults = _checked(session, llm(retry))
+    if not faults and decision is not None:
         return decision
-    raise DecisionRefused(str(reason))
+    raise DecisionRefused(numbered(faults))
 
 
 # ---- applying a checked decision ------------------------------------------

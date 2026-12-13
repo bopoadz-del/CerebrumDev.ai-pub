@@ -13,6 +13,8 @@ Two shapes live here:
   verbatim by ``order_from_draft``; the LLM cannot type them.
   ``unassigned_requirements`` are the user's lines no capability cites, also
   verbatim, so the plan review sees what the draft left out.
+  ``out_of_scope`` are the user's lines the chat cited as out of scope,
+  verbatim, attached by code from the chat brief.
 
 The order is stored in the product root at ``ORDER_RELPATH``
 (``docs/ARCHITECT_ORDER.json``): ``write_order`` writes it, ``load_order``
@@ -93,6 +95,7 @@ class ArchitectOrder(BaseModel):
     summary: str = ""
     capabilities: list[OrderCapability]
     unassigned_requirements: list[str] = Field(default_factory=list)
+    out_of_scope: list[str] = Field(default_factory=list)
 
 
 class OrderError(ValueError):

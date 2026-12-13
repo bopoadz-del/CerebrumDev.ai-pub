@@ -6,14 +6,17 @@ A suggested block the Store has is copied whole into
 gate can later prove it was not changed. A suggested block the Store does not
 have goes on the "Build from Scratch" list; nothing halts. A block marked
 ``none`` is listed in the manifest and never pulled. At this stage every
-Store block counts as accepted.
+Store block counts as accepted. For each pulled block the collection also
+records, as facts, what its Python files import from outside its folder.
 """
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 import shutil
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List
@@ -24,6 +27,7 @@ from app.factory.flow.store import read_blocks
 VENDOR_RELPATH = Path("vendor") / "blocks"
 COLLECTION_RELPATH = Path("docs") / "BLOCKS_COLLECTED.json"
 NO_SUGGESTION = "(none given)"
+NOT_IN_STORE = "(Not in the Store: it is on the Build from Scratch list.)"
 
 
 class CollectError(RuntimeError):
@@ -37,9 +41,12 @@ class BlockUse:
     usage: Usage
     suggestion: str
 
-    def manifest_line(self) -> str:
+    def manifest_line(self, from_scratch: bool = False) -> str:
+        """The locked manifest form. A block the Store does not hold says so,
+        so the manifest and the Build from Scratch list agree."""
         suggestion = " ".join(self.suggestion.split()) or NO_SUGGESTION
-        return f"Block: {self.block_id}. Usage: {self.usage.value}. Suggestion: {suggestion}"
+        held = f" {NOT_IN_STORE}" if from_scratch else ""
+        return f"Block: {self.block_id}. Usage: {self.usage.value}. Suggestion: {suggestion}{held}"
 
 
 @dataclass
@@ -51,7 +58,10 @@ class Collection:
     def manifest_lines(self) -> List[str]:
         """One line per suggestion, in the order's order; a line said twice is
         kept once."""
-        return list(dict.fromkeys(use.manifest_line() for use in self.uses))
+        scratch = set(self.from_scratch)
+        return list(dict.fromkeys(
+            use.manifest_line(use.usage is not Usage.none and use.block_id in scratch) for use in self.uses
+        ))
 
     def as_json(self) -> Dict[str, Any]:
         return {
@@ -76,6 +86,45 @@ def tree_sha256(folder: Path) -> str:
         digest.update(path.relative_to(folder).as_posix().encode("utf-8") + b"\0")
         digest.update(path.read_bytes() + b"\0")
     return digest.hexdigest()
+
+
+def _python_files(folder: Path) -> List[Path]:
+    return sorted(p for p in Path(folder).rglob("*.py") if p.is_file())
+
+
+def _imported(tree: ast.AST) -> List[str]:
+    """The absolute module names a parsed file imports; a relative import
+    (``from . import x``) stays inside the block and is not listed."""
+    names: List[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            names += [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            names.append(node.module)
+    return names
+
+
+def import_facts(folder: Path) -> Dict[str, List[str]]:
+    """What a pulled block's own Python files import from outside its folder:
+    each absolute module whose top-level name is neither a file or folder of
+    the block nor a standard-library module. A file that cannot be parsed is
+    named under ``unread``, never skipped in silence."""
+    folder = Path(folder)
+    own = {p.stem if p.is_file() else p.name for p in folder.iterdir()}
+    outside: set[str] = set()
+    unread: List[str] = []
+    for path in _python_files(folder):
+        rel = path.relative_to(folder).as_posix()
+        try:
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=rel)
+        except (OSError, SyntaxError, ValueError) as exc:
+            unread.append(f"{rel} ({type(exc).__name__})")
+            continue
+        for name in _imported(tree):
+            top = name.split(".")[0]
+            if top not in own and top not in sys.stdlib_module_names:
+                outside.add(name)
+    return {"imports_outside": sorted(outside), "unread": unread}
 
 
 def _pull(block_id: str, source: Path, workspace: Path) -> Path:
@@ -107,6 +156,7 @@ def collect(order: ArchitectOrder, store_root: Path, workspace: Path) -> Collect
             "path": (VENDOR_RELPATH / use.block_id).as_posix(),
             "sha256": tree_sha256(dest),
             "block": manifest,
+            **import_facts(dest),
         }
     path = Path(workspace) / COLLECTION_RELPATH
     path.parent.mkdir(parents=True, exist_ok=True)
