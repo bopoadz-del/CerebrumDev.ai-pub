@@ -45,7 +45,17 @@ def _root(tmp_path, paths):
     return tmp_path
 
 
-def _loop(root, writer, agent=None, *, facts=(), max_turns=4, build_id="b1", round=1):
+def _loop(
+    root,
+    writer,
+    agent=None,
+    *,
+    facts=(),
+    max_turns=4,
+    build_id="b1",
+    round=1,
+    check=lambda prompt: prompt,
+):
     return bl.run_writer_loop(
         root,
         writer=writer,
@@ -56,6 +66,7 @@ def _loop(root, writer, agent=None, *, facts=(), max_turns=4, build_id="b1", rou
         round=round,
         selftest_argv=GREEN,
         timeout_s=30,
+        check_prompt=check,
     )
 
 
@@ -237,6 +248,46 @@ def test_the_action_catalogue_names_every_action_and_field_of_the_turn(tmp_path,
     wanted = {name: sorted(set(m.model_fields) - {"action"}) for name, m in models.items()}
     assert (listed == wanted) is (path == bl.CATALOGUE_PATH)
     assert len(bl.action_facts(path)) == 1 + len(data["actions"])
+
+
+@pytest.mark.parametrize("turns", [1, 3])
+def test_every_prompt_passes_the_callers_check_before_the_writer_sees_it(tmp_path, turns):
+    root = _root(tmp_path, ["svc/a.py"])
+    replies = [{"actions": [_write("svc/a.py", f"v{n}\n")]} for n in range(turns - 1)] + [
+        {"actions": [_close()]}
+    ]
+    writer = FakeWriter(replies)
+    seen = []
+
+    def check(prompt):
+        seen.append(prompt)
+        return prompt + f"\nchecked {len(seen)}"
+
+    _loop(root, writer, check=check)
+    assert len(seen) == turns
+    assert writer.prompts() == [p + f"\nchecked {n}" for n, p in enumerate(seen, 1)]
+
+
+class _Refused(ValueError):
+    pass
+
+
+@pytest.mark.parametrize("refuse_at", [1, 2])
+def test_a_prompt_the_check_refuses_reaches_no_writer_and_writes_no_receipt(tmp_path, refuse_at):
+    root = _root(tmp_path, ["svc/a.py"])
+    writer = FakeWriter([{"actions": [_write("svc/a.py", "v\n")]}, {"actions": [_close()]}])
+    seen = []
+
+    def check(prompt):
+        seen.append(prompt)
+        if len(seen) == refuse_at:
+            raise _Refused(f"refused prompt {refuse_at}")
+        return prompt
+
+    with pytest.raises(_Refused, match=f"refused prompt {refuse_at}"):
+        _loop(root, writer, check=check)
+    assert len(writer.sent) == refuse_at - 1
+    assert not (root / RECEIPT_RELPATH).exists()
 
 
 @pytest.mark.parametrize(

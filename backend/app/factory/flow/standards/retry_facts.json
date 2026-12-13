@@ -1,0 +1,4 @@
+{
+  "schema": "retry_facts.v1",
+  "lead": "Step 8, round {round}: the behaviour below did not work in the product you built. Build it so it does; each line is the user's own requirement or level item."
+}

@@ -11,7 +11,10 @@ hints, passed as facts). Code decides nothing for the Writer: it checks. A
 reply that is not a valid list of actions, a refused action and a close that
 cannot run are each returned to the Writer as a fact, in the error's words.
 ``max_turns`` is the caller's bound on the Writer's turns: past it the build is
-refused (``BuildNotClosed``), never looped. Nothing here reads anything of QA.
+refused (``BuildNotClosed``), never looped. ``check_prompt`` is the caller's
+check of every compiled prompt before it reaches the Writer (the run passes the
+Blind Rule check, ``flow_run.check_blind``); a prompt it refuses raises and no
+call is made. Nothing here reads anything of QA.
 """
 
 from __future__ import annotations
@@ -81,6 +84,7 @@ def run_writer_loop(
     round: int,
     selftest_argv: List[str],
     timeout_s: float,
+    check_prompt: Callable[[str], str],
 ) -> BuildReceipt:
     """Run the Writer's turns until its ``close`` runs; return the receipt."""
     if isinstance(max_turns, bool) or not isinstance(max_turns, int) or max_turns < 1:
@@ -89,7 +93,7 @@ def run_writer_loop(
     hints = action_facts()
     last: List[str] = []
     for _ in range(max_turns):
-        prompt = writer_prompt(root, facts=[*hints, *facts, *last])
+        prompt = check_prompt(writer_prompt(root, facts=[*hints, *facts, *last]))
         try:
             turn = parse_turn(writer(writer_messages(prompt)))
         except (NoJsonObject, ActionInvalid) as exc:
