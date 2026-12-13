@@ -8,7 +8,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.factory.flow import build_round, flow_run, product_host, run_flow
+import app.factory.flow.run_flow as run_flow
+from app.factory.flow import build_round, flow_run, product_host
 
 
 def _docker_host(memory):
