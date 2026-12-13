@@ -19,6 +19,7 @@ def _approved(tmp_path, level="prototype"):
     product, qa = tmp_path / "product", tmp_path / "qa"
     write_inputs(product, level)
     flow_run.start_run(product)
+    flow_run.record_planned(product)
     record = flow_run.run_step5(product, reviewer=Scripted([verdict("feedback"), verdict("pass")]),
                                 writer_revise=Reviser(product, [plan_text()]))
     assert record["outcome"] == "running"
@@ -69,6 +70,7 @@ def test_step6_after_a_blocked_plan_is_refused_and_writes_nothing(tmp_path, last
     product, qa = tmp_path / "product", tmp_path / "qa"
     write_inputs(product)
     flow_run.start_run(product)
+    flow_run.record_planned(product)
     blocked = flow_run.run_step5(product, reviewer=Scripted([verdict("feedback"), verdict(last)]),
                                  writer_revise=Reviser(product, [plan_text()]))
     with pytest.raises(flow_run.FlowRunInvalid, match="the run is plan_blocked"):
@@ -92,7 +94,8 @@ def test_step6_runs_once(tmp_path, level):
 def test_step6_before_step5_is_refused(tmp_path, level):
     product, qa = tmp_path / "product", tmp_path / "qa"
     write_inputs(product, level)
-    started = flow_run.start_run(product)
+    flow_run.start_run(product)
+    started = flow_run.record_planned(product)
     with pytest.raises(flow_run.FlowRunInvalid, match="step 6 cannot follow step 4"):
         flow_run.run_step6(product, qa, llm=Scripted([_reply(product)]))
     assert flow_run.load_flow_run(product) == started

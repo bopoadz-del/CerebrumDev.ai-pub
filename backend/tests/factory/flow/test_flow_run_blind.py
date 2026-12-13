@@ -22,6 +22,7 @@ def _approved_product(tmp_path):
     product, qa = tmp_path / "product", tmp_path / "qa"
     write_inputs(product)
     flow_run.start_run(product)
+    flow_run.record_planned(product)
     record = flow_run.run_step5(product, reviewer=Scripted([verdict("feedback"), verdict("pass")]),
                                 writer_revise=Reviser(product, [plan_text()]))
     assert record["outcome"] == "running"

@@ -23,8 +23,11 @@ def _entry(step, status):
     return {"step": step, "status": status, "files": [{"file": "f", "sha256": f"{step:064x}"}]}
 
 
+PLANNED = [(2, "written"), (3, "written"), (4, "written")]
+
+
 def _run(tmp_path, steps):
-    record = {"build_id": "b" * 32, "outcome": "running", "steps": [_entry(s, st) for s, st in steps]}
+    record = {"build_id": "b" * 32, "outcome": "running", "steps": [_entry(s, st) for s, st in PLANNED + steps]}
     flow_run.write_flow_run(tmp_path, record)
     return (tmp_path / flow_run.FLOW_RUN_RELPATH).read_bytes()
 
@@ -195,7 +198,7 @@ def test_run_step8_keeps_each_rounds_receipts_apart(tmp_path, fixed, second_stat
     if fixed:
         (product / "server.py").write_text(SERVER.replace('"/ping"', '"/missing"'), encoding="utf-8")
     record, second = flow_run.run_step8(product, qa, llm=_met, evidence_max_bytes=100_000, boot_timeout_s=20, http_timeout_s=5)
-    assert (second.round, second.status, [e["step"] for e in record["steps"]]) == (2, second_status, [5, 6, 7, 8, 7, 8])
+    assert (second.round, second.status, [e["step"] for e in record["steps"]]) == (2, second_status, [2, 3, 4, 5, 6, 7, 8, 7, 8])
     for name in flow_run.ROUND_RECEIPTS:
         assert (qa / flow_run.ROUNDS_DIR / "1" / name).read_bytes() == round1[name]
         assert (qa / flow_run.ROUNDS_DIR / "2" / name).read_bytes() == (qa / name).read_bytes()
@@ -229,7 +232,7 @@ def test_run_step9_refuses_a_gate_for_another_build(tmp_path, level_at, run_id):
     from tests.factory.flow.test_store_gate_chain import LEVELS, _env_build
     product, qa, store, _ids = _env_build(tmp_path, LEVELS[level_at])
     record = {"build_id": run_id, "outcome": "running",
-              "steps": [_entry(s, st) for s, st in [(5, "approved"), (6, "written"), (7, "BUILT"), (8, "PASS")]]}
+              "steps": [_entry(s, st) for s, st in PLANNED + [(5, "approved"), (6, "written"), (7, "BUILT"), (8, "PASS")]]}
     flow_run.write_flow_run(product, record)
     before = (product / flow_run.FLOW_RUN_RELPATH).read_bytes()
     with pytest.raises(flow_run.StepOutOfTurn, match=f"the QA brief is for build {'b' * 32}, not this run's build"):

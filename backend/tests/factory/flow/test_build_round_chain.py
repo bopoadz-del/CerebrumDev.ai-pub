@@ -131,7 +131,7 @@ def _round(product, qa, writer, retry, selftest=GREEN, max_turns=3):
     )
 
 
-FIRST = [(5, "approved"), (6, "written")]
+FIRST = [(2, "written"), (3, "written"), (4, "written"), (5, "approved"), (6, "written")]
 AFTER_RETRY = FIRST + [(7, "BUILT"), (8, "RETRY")]
 
 

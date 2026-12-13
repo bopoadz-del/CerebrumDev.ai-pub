@@ -13,15 +13,18 @@ def _entry(step, status, *names):
             "files": [{"file": name, "sha256": f"{step:063x}{i}"} for i, name in enumerate(names)]}
 
 
+PLANNED = [(2, "written", "docs/ARCHITECT_ORDER.json"), (3, "written", "docs/BUILD_BRIEF.md"),
+           (4, "written", "docs/WORK_PLAN.md")]
+
 RUNS = [
     (
         "store_green",
-        [(5, "approved", "docs/PLAN_REVIEW.json"), (6, "written", "QA_BRIEF.json"),
+        PLANNED + [(5, "approved", "docs/PLAN_REVIEW.json"), (6, "written", "QA_BRIEF.json"),
          (7, "built", "docs/BUILD_RECEIPT.json"), (8, "fail", "TESTER_RECEIPT.json", "GRADER_RECEIPT.json"),
          (7, "built", "docs/BUILD_RECEIPT.json"), (8, "pass", "TESTER_RECEIPT.json", "GRADER_RECEIPT.json"),
          (9, "store_green", "docs/STORE_GATE.json")],
     ),
-    ("plan_blocked", [(5, "plan_blocked", "docs/PLAN_REVIEW.json")]),
+    ("plan_blocked", PLANNED + [(5, "plan_blocked", "docs/PLAN_REVIEW.json")]),
 ]
 
 
@@ -46,8 +49,12 @@ def test_build_ids_are_fresh_hex(count):
 
 BAD_RECORDS = [
     ({"outcome": "store_green", "steps": [dict(_entry(5, "approved", "a"), seed="x")]}, "keys"),
-    ({"outcome": "store_green", "steps": [_entry(5, "approved", "a"), _entry(7, "built", "b")]}, "step 7 cannot follow step 5"),
-    ({"outcome": "running", "steps": [_entry(6, "written", "a")]}, "step 6 cannot follow step 4"),
+    ({"outcome": "store_green", "steps": [_entry(*s) for s in PLANNED] + [_entry(5, "approved", "a"), _entry(7, "built", "b")]},
+     "step 7 cannot follow step 5"),
+    ({"outcome": "running", "steps": [_entry(3, "written", "a")]}, "step 3 cannot follow step 1"),
+    ({"outcome": "running", "steps": [_entry(5, "approved", "a")]}, "step 5 cannot follow step 1"),
+    ({"outcome": "running", "steps": [_entry(*s) for s in PLANNED[:2]] + [_entry(5, "approved", "a")]},
+     "step 5 cannot follow step 3"),
     ({"outcome": "running", "steps": [_entry(10, "x", "a")]}, "not one of"),
     ({"outcome": "running", "steps": [_entry(5, "approved")]}, "files must be a list of one or more"),
     ({"outcome": "running", "steps": [dict(_entry(5, "approved", "a"), files={"file": "a", "sha256": "0"})]},
@@ -84,10 +91,11 @@ def test_bad_file_is_refused_on_load(tmp_path, content, error):
 
 
 def _steps(numbers):
-    return [_entry(n, "x", "f") for n in numbers]
+    return [_entry(n, "x", "f") for n in [2, 3, 4] + numbers]
 
 
 STEPS_BACK = [
+    ([5], 4),
     ([5], 5),
     ([5, 6], 5),
     ([5, 6], 6),
@@ -111,7 +119,7 @@ def test_a_step_back_or_a_step_again_is_refused(tmp_path, ran, step):
 def test_the_retry_8_to_7_is_the_one_step_back(tmp_path, ran):
     record = {"build_id": "c" * 32, "outcome": "running", "steps": _steps(ran)}
     flow_run.write_flow_run(tmp_path, record)
-    assert [e["step"] for e in flow_run.load_flow_run(tmp_path)["steps"]] == ran
+    assert [e["step"] for e in flow_run.load_flow_run(tmp_path)["steps"]] == [2, 3, 4] + ran
 
 
 @pytest.mark.parametrize("max_rounds,allowed,refused", [
@@ -135,4 +143,4 @@ def test_the_run_passes_two_rounds(tmp_path, ran, refused):
         assert not (tmp_path / "docs" / "FLOW_RUN.json").exists()
     else:
         flow_run.write_flow_run(tmp_path, record)
-        assert [e["step"] for e in flow_run.load_flow_run(tmp_path)["steps"]] == ran
+        assert [e["step"] for e in flow_run.load_flow_run(tmp_path)["steps"]] == [2, 3, 4] + ran
