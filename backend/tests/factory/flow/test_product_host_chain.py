@@ -115,6 +115,8 @@ def test_boot_on_host_builds_runs_and_writes_a_booted_receipt(tmp_path, server, 
         "docker",
         "run",
         "-d",
+        "--name",
+        f"flow-{BUILD_ID}",
         "-p",
         f"127.0.0.1::{port}",
         "--memory",
@@ -174,9 +176,9 @@ def test_boot_on_host_stops_the_container_and_says_why_it_did_not_boot(
         (
             {"run": product_host.Ran(125, "port is already allocated", False)},
             "the container did not start (exit 125): port is already allocated",
-            "run",
+            "rm",
         ),
-        ({"run": _ok("\n")}, "the container did not start: docker printed no container id", "run"),
+        ({"run": _ok("\n")}, "the container did not start: docker printed no container id", "rm"),
         (
             {"run": _ok("cid-3\n"), "port": _ok("garbage\n")},
             "no published port: docker printed 'garbage'",
@@ -186,7 +188,7 @@ def test_boot_on_host_stops_the_container_and_says_why_it_did_not_boot(
         (
             {"run": _ok("cid-3\n"), "port": product_host.Ran(1, "No such container", False)},
             "no published port (exit 1): No such container",
-            "port",
+            "rm",
         ),
     ],
 )
@@ -198,6 +200,29 @@ def test_boot_on_host_refuses_a_host_failure_by_name(tmp_path, answers, reason, 
     receipt = load_boot_receipt(qa)
     assert (receipt.booted, receipt.output_tail) == (False, reason)
     assert fake.verbs()[-1] == last_verb
+    # A failure from `docker run` on removes the container by its name, once.
+    removed = [c for c in fake.calls if c[1] == "rm"]
+    if "run" in fake.verbs():
+        assert removed == [["docker", "rm", "-f", f"flow-{BUILD_ID}"]]
+    else:
+        assert removed == []
+
+
+@pytest.mark.parametrize(
+    "build_id,printed",
+    [("ab" * 16, "Pulling fs layer"), ("0f" * 16, "")],
+)
+def test_docker_host_start_removes_a_timed_out_run_by_its_name(tmp_path, build_id, printed):
+    product, qa, start = _product(tmp_path, 8000)
+    fake = FakeDocker({"run": product_host.Ran(None, printed, True)})
+    reason = f"the container did not start (timed out after 1.5 s): {printed}"
+    with pytest.raises(ProductDidNotStart, match=f"^{re.escape(reason)}$"):
+        product_host.boot_on_host(
+            _host(fake), product, qa, start, build_id, LIMITS, poll_s=0.05, tail_chars=200
+        )
+    assert fake.calls[1][:5] == ["docker", "run", "-d", "--name", f"flow-{build_id}"]
+    assert fake.calls[2:] == [["docker", "rm", "-f", f"flow-{build_id}"]]
+    assert load_boot_receipt(qa).booted is False
 
 
 @pytest.mark.parametrize(

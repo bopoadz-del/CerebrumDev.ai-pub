@@ -9,7 +9,9 @@ image's own command, so what boots is what the dock certifies
 (``start.argv`` equals the Dockerfile's exec-form CMD). ``docker run`` is
 given no variable, and the docker client itself runs with
 ``build_selftest.minimal_env``: no key of the Factory process reaches the
-product. The published port is bound to 127.0.0.1 only.
+product. The published port is bound to 127.0.0.1 only. The container is
+named after the image tag (``flow-<build_id>``), so a start that fails or
+times out is removed by that name.
 
 ``BOOT_RECEIPT.json`` is written in the same form as the plain-process boot
 (``probe_run.failed_boot`` and ``qa_receipts.BootReceipt``, one source).
@@ -127,30 +129,41 @@ class DockerHost:
         self._ok(["build", "-t", tag, str(root)], timeout_s, "the image did not build")
 
     def start(self, tag: str, port: int, timeout_s: float) -> Container:
-        out = self._ok(
-            [
-                "run",
-                "-d",
-                "-p",
-                f"127.0.0.1::{port}",
-                "--memory",
-                self._memory,
-                "--cpus",
-                self._cpus,
-                tag,
-            ],
-            timeout_s,
-            "the container did not start",
-        )
-        lines = [line.strip() for line in out.splitlines() if line.strip()]
-        if not lines:
-            raise HostFailed("the container did not start: docker printed no container id")
-        container_id = lines[-1]
-        mapped = self._ok(["port", container_id, f"{port}/tcp"], timeout_s, "no published port")
-        host_port = (mapped.strip().splitlines() or [""])[0].rpartition(":")[2]
-        if not host_port.isdigit():
-            self.stop(container_id, timeout_s)
-            raise HostFailed(f"no published port: docker printed {mapped.strip()!r}")
+        """Run the image as a container named after its tag.
+
+        The name is known before ``docker run`` answers, so any failure from
+        the run on (an exit, a timeout, no id, no published port) removes the
+        container by that name before the failure is raised.
+        """
+        try:
+            out = self._ok(
+                [
+                    "run",
+                    "-d",
+                    "--name",
+                    tag,
+                    "-p",
+                    f"127.0.0.1::{port}",
+                    "--memory",
+                    self._memory,
+                    "--cpus",
+                    self._cpus,
+                    tag,
+                ],
+                timeout_s,
+                "the container did not start",
+            )
+            lines = [line.strip() for line in out.splitlines() if line.strip()]
+            if not lines:
+                raise HostFailed("the container did not start: docker printed no container id")
+            container_id = lines[-1]
+            mapped = self._ok(["port", container_id, f"{port}/tcp"], timeout_s, "no published port")
+            host_port = (mapped.strip().splitlines() or [""])[0].rpartition(":")[2]
+            if not host_port.isdigit():
+                raise HostFailed(f"no published port: docker printed {mapped.strip()!r}")
+        except HostFailed:
+            self.stop(tag, timeout_s)
+            raise
         return Container(container_id, f"http://127.0.0.1:{int(host_port)}")
 
     def is_running(self, container_id: str, timeout_s: float) -> bool:
