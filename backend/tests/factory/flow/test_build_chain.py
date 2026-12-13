@@ -33,7 +33,7 @@ def test_build_round_from_files_to_receipt(tmp_path, paths, failing, agents, lev
     ledger = FailLedger(manifest)
     for agent in agents:
         ledger.check_dispatch(failing, agent)
-        ledger.record(failing, agent, accepted=False)
+        ledger.record(failing, agent, accepted=False, reason="the delivery's own test is red")
     with pytest.raises(DispatchRefused):
         ledger.check_dispatch(failing, "late-agent")
     ledger.save(tmp_path)

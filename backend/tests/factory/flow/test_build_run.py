@@ -47,7 +47,7 @@ def test_two_fails_reach_the_prompt_and_the_receipt(tmp_path, paths, failing, ag
     ledger = open_ledger(tmp_path)
     for agent in agents:
         ledger.check_dispatch(failing, agent)
-        ledger.record(failing, agent, accepted=False)
+        ledger.record(failing, agent, accepted=False, reason="the delivery's own test is red")
     ledger.save(tmp_path)
     with pytest.raises(DispatchRefused):
         open_ledger(tmp_path).check_dispatch(failing, "late")
