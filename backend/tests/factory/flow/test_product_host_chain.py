@@ -1525,17 +1525,18 @@ def test_a_docker_client_killed_by_a_signal_is_a_probe_that_did_not_run(signal_n
     assert fake.verbs() == ["exec"]
 
 
-def test_the_limit_a_daemon_error_on_a_running_container_is_read_as_the_products_exit():
-    """The stated limit of ``run_command_probe``: exit 1 with the status
-    ``running`` cannot be told from the product's own exit 1."""
+@pytest.mark.parametrize("code", [1, 2])
+def test_the_limit_a_daemon_error_on_a_running_container_is_read_as_the_products_exit(code):
+    """The stated limit of ``run_command_probe``: a daemon error's exit with
+    the status ``running`` cannot be told from the product's own exit."""
     fake = FakeDocker(
         {
-            "exec": product_host.Ran(1, "", False, "Error response from daemon: transient"),
+            "exec": product_host.Ran(code, "", False, "Error response from daemon: transient"),
             "inspect": _ok("running\n"),
         }
     )
-    obs = product_host.run_command_probe(_host(fake), _hosted(), _item(1).probe)
-    assert (obs.ran, obs.exit_code) == (True, 1)
+    obs = product_host.run_command_probe(_host(fake), _hosted(), _item(code).probe)
+    assert (obs.ran, obs.exit_code) == (True, code)
 
 
 @pytest.mark.parametrize("interrupt", [KeyboardInterrupt(), SystemExit(5)])
@@ -1550,7 +1551,8 @@ def test_docker_host_start_itself_removes_its_container_on_an_interrupt_at_port(
     assert fake.calls[-1] == ["docker", "rm", "-f", FULL_ID]
 
 
-def test_two_starts_of_the_same_tag_keep_their_own_records():
+@pytest.mark.parametrize("tag", ["same-tag", "prod-nwire-7"])
+def test_two_starts_of_the_same_tag_keep_their_own_records(tag):
     """An overlapping second start at the same tag does not replace the
     first one's record: each discard removes its own start's container."""
     first_id, second_id = "a" * 64, "b" * 64
@@ -1567,12 +1569,12 @@ def test_two_starts_of_the_same_tag_keep_their_own_records():
     fake = Two({"port": _ok("127.0.0.1:49153\n")})
     host = _host(fake)
     first_token, second_token = "c1" * 16, "c2" * 16
-    host.start("same-tag", 8000, first_token, 3, 5)
-    host.start("same-tag", 8000, second_token, 3, 5)
-    assert host.discard("same-tag", first_token, 5) is None
-    assert host.discard("same-tag", second_token, 5) is None
+    host.start(tag, 8000, first_token, 3, 5)
+    host.start(tag, 8000, second_token, 3, 5)
+    assert host.discard(tag, first_token, 5) is None
+    assert host.discard(tag, second_token, 5) is None
     removed = [c[-1] for c in fake.calls if c[1] == "rm"]
     assert removed == [first_id, second_id]
     # Once discarded, each start is forgotten.
-    assert host.discard("same-tag", first_token, 5) is None
+    assert host.discard(tag, first_token, 5) is None
     assert [c for c in fake.calls if c[1] == "rm"][2:] == []
