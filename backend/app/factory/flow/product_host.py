@@ -8,8 +8,10 @@ no default.
 image's own command, so what boots is what the dock certifies
 (``start.argv`` equals the Dockerfile's exec-form CMD). ``docker run`` is
 given no variable, and the docker client itself runs with
-``build_selftest.minimal_env``: no key of the Factory process reaches the
-product. The published port is bound to 127.0.0.1 only.
+``build_selftest.minimal_env`` plus only its own ``DOCKER_HOST``,
+``DOCKER_CONTEXT`` and ``DOCKER_CONFIG`` when they are set
+(``DOCKER_CLIENT_ENV``): no key of the Factory process reaches the product.
+The published port is bound to 127.0.0.1 only.
 
 Each boot makes one token (``new_boot_token``) and passes it to the start;
 the host refuses a token it has seen before, so two starts never share one.
@@ -20,9 +22,11 @@ to 64 characters; what docker prints on standard error (a cgroup or pull
 warning) is never read as an id. A start that fails, times out or is
 interrupted removes its container: by its id, and, when that removal fails
 or there is no id, by the name once ``docker inspect --type container``
-shows the container carries this start's token. A container of another
-start (a name already in use) is never removed; that it was left is a note
-on the error. ``boot_on_host`` holds one guard from before the start to its
+shows the container carries this start's token. The host keeps one
+record per start under its token until the removal is done or its failure
+is returned to be noted, so an interrupt during a removal leaves the record
+for the guard to retry. A container of another start (a name already in
+use) is never removed; that it was left is a note on the error. ``boot_on_host`` holds one guard from before the start to its
 return, so no point between the start returning and the health wait leaves
 a container behind.
 
@@ -30,9 +34,11 @@ Every docker result is checked: a command that exits non-zero or times out
 is a ``HostFailed`` with its exit or timeout and the tail of its standard
 output and standard error (``tail_chars``), never read as an answer. A
 command probe's exit is the product's only when docker itself did not fail:
-an exit docker reserves for its own failures (125, 126, 127), or any other
+an exit docker reserves for its own failures (125, 126, 127), any other
 non-zero exit after which a checked ``docker inspect`` does not show the
-container still running, is a probe that did not run, never an exit code.
+container's status as ``running``, or one whose standard error has the
+daemon's own error line (``DOCKER_DAEMON_ERROR``), is a probe that did not
+run, never an exit code.
 Every time limit is a finite number above 0 and every count an integer of 1
 or more, refused by name otherwise. ``Ran`` refuses an exit code together
 with a timeout: a timeout is a failure everywhere.
@@ -49,6 +55,7 @@ added as a note on the error that is raised and is written into the
 from __future__ import annotations
 
 import math
+import os
 import re
 import secrets
 import subprocess
@@ -62,9 +69,9 @@ from app.factory.flow.build_selftest import minimal_env
 from app.factory.flow.probe_run import (
     Observation,
     ProductDidNotStart,
-    _get_status,
     dockerfile_sha256,
     failed_boot,
+    get_status,
 )
 from app.factory.flow.qa_brief import CommandProbe
 from app.factory.flow.qa_receipts import BootReceipt, write_boot_receipt
@@ -89,6 +96,18 @@ DOCKER_EXEC_OWN_EXITS = frozenset({125, 126, 127})
 """``docker exec`` exits Docker keeps for its own failures (docker's documented
 exit statuses): 125 the docker command failed, 126 the command could not be
 invoked, 127 the command was not found. Never read as the product's exit."""
+
+DOCKER_DAEMON_ERROR = "Error response from daemon:"
+"""How the docker client starts the line it prints on standard error when the
+daemon refused a request. A ``docker exec`` whose standard error has a line
+that starts so failed in docker, not in the product."""
+
+DOCKER_CLIENT_ENV = ("DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG")
+"""Variables the docker client reads to find its daemon and its own config,
+passed on to it, each only when set in this process, on top of
+``build_selftest.minimal_env``; with ``HOME`` moved, the client would
+otherwise lose a daemon or context the operator chose. Never passed to the
+product: ``docker run`` gets no variable."""
 
 
 def new_boot_token() -> str:
@@ -209,15 +228,18 @@ class ProductHost(Protocol):
 
 
 def local_runner(argv: Sequence[str], timeout_s: float) -> Ran:
-    """Run one host command with no shell and the minimal environment.
+    """Run one host command with no shell and the minimal environment, plus
+    the docker client's own variables (``DOCKER_CLIENT_ENV``) when they are set.
 
     Standard output and standard error are kept apart (``Ran.output`` and
     ``Ran.errors``); a program that cannot be launched says so in ``errors``."""
     home = Path(tempfile.gettempdir())
+    env = minimal_env(home)
+    env.update({name: os.environ[name] for name in DOCKER_CLIENT_ENV if name in os.environ})
     try:
         done = subprocess.run(
             list(argv),
-            env=minimal_env(home),
+            env=env,
             capture_output=True,
             timeout=timeout_s,
             check=False,
@@ -264,6 +286,8 @@ class DockerHost:
         self._cpus = cpus
         self._runner = runner
         self._tail_chars = tail_chars
+        # One record per start, by its token, until its container is removed
+        # or its removal failed and was returned to be noted.
         self._started: dict[str, _Started] = {}
         self._tokens_seen: set[str] = set()
 
@@ -358,24 +382,40 @@ class DockerHost:
     def discard(self, tag: str, token: str, timeout_s: float) -> Optional[str]:
         """Remove the container the start with ``token`` made at ``tag``.
 
-        ``None`` when it was removed or that start never reached ``docker
-        run`` (nothing of its own to remove); otherwise the sentence that says
-        why it was not removed. It is removed by its id; when that removal
-        fails, or ``docker run`` printed no id, by the name once its label
-        shows ``token``. A container of another start is never removed.
-        Once discarded, the start is forgotten, so a second call removes
-        nothing again."""
+        ``None`` when it was removed or no start was made with ``token``
+        (nothing of its own to remove); otherwise the sentence that says why
+        it was not removed. It is removed by its id; when that removal fails,
+        or ``docker run`` printed no id, by the name once its label shows
+        ``token``. A container of another start is never removed. A
+        ``token`` whose start ran at another tag removes nothing and says
+        so, and its record is kept for a discard with its own tag.
+
+        The record stays until the removal succeeded or its failure is
+        returned to be noted; then the start is forgotten, so a later call
+        removes nothing again and adds no second note. An interrupt during
+        the removal leaves the record, so the guard around the start
+        (``boot_on_host``) retries it once."""
         _positive_number("timeout_s", timeout_s)
         record = self._started.get(token)
-        if record is None or record.tag != tag:
+        if record is None:
             return None
+        if record.tag != tag:
+            return (
+                f"nothing was removed for tag {tag}: the start with this token ran at tag"
+                f" {record.tag}"
+            )
+        trouble = self._remove_started(record, token, timeout_s)
         del self._started[token]
+        return trouble
+
+    def _remove_started(self, record: _Started, token: str, timeout_s: float) -> Optional[str]:
+        """Remove one start's container: by its id, else by its owner-checked name."""
         if record.container_id is None:
-            return self._remove_own(tag, token, timeout_s)
+            return self._remove_own(record.tag, token, timeout_s)
         by_id = remove_container(self, record.container_id, timeout_s, self._tail_chars)
         if by_id is None:
             return None
-        by_name = self._remove_own(tag, token, timeout_s)
+        by_name = self._remove_own(record.tag, token, timeout_s)
         if by_name is None:
             return None
         return f"{by_id}; {by_name}"
@@ -498,6 +538,30 @@ def _did_not_start(
     return did_not_start
 
 
+def _unbook(
+    qa_root: Path,
+    build_id: str,
+    start: Mapping[str, Any],
+    docker_hash: str,
+    interrupt: BaseException,
+) -> None:
+    """Rewrite the receipt as ``booted: false`` after an interrupt that came
+    once the ``booted: true`` receipt was (or may have been) written, since
+    the guard removed that container. A rewrite that fails is a note on the
+    interrupt."""
+    notes = list(getattr(interrupt, "__notes__", ()))
+    reason = (
+        f"{type(interrupt).__name__} after the booted receipt was written;"
+        " the container was removed"
+    )
+    try:
+        failed_boot(qa_root, build_id, start, docker_hash, reason, "\n".join(notes))
+    except Exception as receipt_exc:
+        interrupt.add_note(
+            f"the booted: true receipt could not be rewritten as booted: false: {receipt_exc!r}"
+        )
+
+
 @dataclass
 class HostedProduct:
     container: Container
@@ -537,7 +601,10 @@ def boot_on_host(
     the cause of the ``ProductDidNotStart``, or is re-raised when even the
     ``booted: false`` receipt cannot be written. An interrupt
     (``KeyboardInterrupt``, ``SystemExit``) stops the container and is
-    raised again, with no receipt. A container that could not be removed is
+    raised again, with no receipt; if it came once the ``booted: true``
+    receipt was being written, that receipt is rewritten as ``booted:
+    false``, so no receipt says booted for a container that was removed. A
+    container that could not be removed is
     a note on the error raised and a line of the receipt. The container is
     removed once on every path; a receipt that cannot be written after the
     removal never brings a second ``docker rm``. The boot makes one token and
@@ -563,6 +630,7 @@ def boot_on_host(
     # One guard from before the start to the return: whatever is raised at
     # any point, the container this boot's token made is discarded, once.
     started = False
+    booted_receipt = False
     try:
         host.build(root, tag, limits.build_timeout_s)
         container = host.start(tag, port, token, limits.boot_timeout_s, limits.stop_timeout_s)
@@ -577,6 +645,9 @@ def boot_on_host(
                 health=health,
                 output_tail=host.logs(container.id, limits.stop_timeout_s)[-tail_chars:],
             )
+            # Set before the write: an interrupt during or after it must not
+            # leave a booted: true receipt for a container the guard removes.
+            booted_receipt = True
             write_boot_receipt(qa_root, receipt)
             return HostedProduct(container, limits.http_timeout_s, receipt)
         try:
@@ -588,6 +659,8 @@ def boot_on_host(
         if trouble is not None:
             exc.add_note(trouble)
         if not isinstance(exc, Exception):
+            if booted_receipt:
+                _unbook(qa_root, build_id, start, docker_hash, exc)
             raise
         if started:
             reason = f"{type(exc).__name__} after the container started: {exc}"
@@ -618,7 +691,7 @@ def _wait_for_health(
     url = container.base_url + health
     deadline = time.monotonic() + limits.boot_timeout_s
     while True:
-        status = _get_status(url, limits.http_timeout_s)
+        status = get_status(url, limits.http_timeout_s)
         if status is not None and 200 <= status < 300:
             return None
         if not host.is_running(container.id, limits.stop_timeout_s):
@@ -637,12 +710,17 @@ def run_command_probe(host: ProductHost, hosted: HostedProduct, probe: CommandPr
     (``DOCKER_EXEC_OWN_EXITS``), or any other non-zero exit after which a
     checked ``docker inspect`` (within the probe's own ``timeout_s``) does not
     show the container's status as ``running``, is a probe that did not run
-    (``Observation.ran`` false, with the reason), never an exit code. The
-    body is standard output then standard error, as the plain-process probe.
+    (``Observation.ran`` false, with the reason), never an exit code. A
+    non-zero exit whose standard error has a line starting
+    ``DOCKER_DAEMON_ERROR`` is one too, whatever the status, since the daemon
+    refused the exec. The body is standard output then standard error, as
+    the plain-process probe.
 
-    The limit: a daemon error on exec that exits 1 while the container's
-    status is still ``running`` cannot be told apart from the product's own
-    exit 1 by the exit and the status alone, and is read as the product's."""
+    The limit: a docker failure on exec that prints no daemon line (a client
+    error such as a connection dropped mid-exec) while the container's status
+    is ``running`` cannot be told from the product's own exit, and is read as
+    the product's. A product that itself prints a line starting with the
+    daemon's prefix on standard error is read as a probe that did not run."""
     container_id = hosted.container.id
     ran = host.run_in(container_id, probe.argv, probe.timeout_s)
     printed = ran.text()
@@ -682,4 +760,17 @@ def run_command_probe(host: ProductHost, hosted: HostedProduct, probe: CommandPr
                     f" running, so the exit is docker's, not the product's: {printed}"
                 ),
             )
+        if _daemon_refused(ran.errors):
+            return Observation(
+                False,
+                error=(
+                    f"the command exited {ran.exit_code} and docker printed the daemon's own"
+                    f" error, so the exit is docker's, not the product's: {printed}"
+                ),
+            )
     return Observation(True, body=ran.output + ran.errors, exit_code=ran.exit_code)
+
+
+def _daemon_refused(errors: str) -> bool:
+    """A line of standard error starts with ``DOCKER_DAEMON_ERROR``."""
+    return any(line.lstrip().startswith(DOCKER_DAEMON_ERROR) for line in errors.splitlines())

@@ -429,11 +429,11 @@ def test_get_status_reads_live_and_dead_products(tmp_path, path, want):
     product, qa, start = _product(tmp_path)
     running = _boot(product, qa, start)
     try:
-        live = probe_run._get_status(running.base_url + path, 5)
+        live = probe_run.get_status(running.base_url + path, 5)
     finally:
         probe_run.stop_product(running)
     assert live == want
-    assert probe_run._get_status(running.base_url + path, 1) is None
+    assert probe_run.get_status(running.base_url + path, 1) is None
 
 
 @pytest.mark.parametrize(
