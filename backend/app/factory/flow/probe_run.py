@@ -77,7 +77,9 @@ def _tail(path: Path, chars: int) -> str:
     return path.read_text(encoding="utf-8", errors="replace")[-chars:]
 
 
-def _get_status(url: str, timeout_s: float) -> Optional[int]:
+def get_status(url: str, timeout_s: float) -> Optional[int]:
+    """The HTTP status of a GET of ``url``, error statuses included; ``None``
+    when no HTTP answer came (refused, timed out, not HTTP)."""
     try:
         with urllib.request.urlopen(url, timeout=timeout_s) as response:
             return int(response.status)
@@ -187,7 +189,7 @@ def start_product(
     url = f"http://127.0.0.1:{port}{health}"
     deadline = time.monotonic() + boot_timeout_s
     while True:
-        status = _get_status(url, http_timeout_s)
+        status = get_status(url, http_timeout_s)
         if status is not None and 200 <= status < 300:
             break
         if process.poll() is not None:
