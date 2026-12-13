@@ -1701,6 +1701,8 @@ def _late_interrupt_boot(tmp_path, server, monkeypatch, interrupt, *, written, a
     assert ["docker", "rm", "-f", "c1d000000065"] in fake.calls
     receipt = load_boot_receipt(qa)
     assert receipt.booted is False
+    # The rewrite still names the host that booted the product.
+    assert receipt.host == "DockerHost"
     return receipt, err.value
 
 
