@@ -16,9 +16,11 @@ The cap on rounds belongs to the record (``flow_run.require_next``) and to
 the round (``qa_round``), not to this loop.
 
 ``host_boot`` (``product_host.HostBoot``) is where every step-8 round boots
-the product. The caller must name it: ``None`` is the only way to boot the
-product as a plain process, and each round's ``BOOT_RECEIPT.json`` names the
-host that booted it. Anything else is refused before any step runs.
+the product, and each round's ``BOOT_RECEIPT.json`` names that host. A run
+always has one: anything that is not a ``HostBoot``, ``None`` included, is
+refused before any step runs, so a run never boots the product as a plain
+process. The boot and http timeouts of step 8 are the host's own
+(``host_boot.limits``); the run takes them from there and nowhere else.
 """
 
 from __future__ import annotations
@@ -40,20 +42,18 @@ def run_flow(
     writer_revise: Any,
     qa_llm: Any,
     grader_llm: Any,
-    host_boot: Optional[HostBoot],
+    host_boot: HostBoot,
     max_turns: int,
     selftest_argv: List[str],
     timeout_s: float,
     evidence_max_bytes: int,
-    boot_timeout_s: float,
-    http_timeout_s: float,
     env: Optional[Dict[str, str]] = None,
     post: Optional[Post] = None,
 ) -> Dict[str, Any]:
     """Run steps 5 to 9 and return the last run record written."""
-    if host_boot is not None and not isinstance(host_boot, HostBoot):
+    if not isinstance(host_boot, HostBoot):
         raise ValueError(
-            f"host_boot must be a HostBoot or None, got a {type(host_boot).__name__}: no step ran"
+            f"host_boot must be a HostBoot, got a {type(host_boot).__name__}: no step ran"
         )
     root, qa = Path(product_root), Path(qa_root)
     record = flow_run.run_step5(root, reviewer=reviewer, writer_revise=writer_revise)
@@ -77,8 +77,8 @@ def run_flow(
             qa,
             llm=grader_llm,
             evidence_max_bytes=evidence_max_bytes,
-            boot_timeout_s=boot_timeout_s,
-            http_timeout_s=http_timeout_s,
+            boot_timeout_s=host_boot.limits.boot_timeout_s,
+            http_timeout_s=host_boot.limits.http_timeout_s,
             host_boot=host_boot,
         )
         if outcome.status != "RETRY":

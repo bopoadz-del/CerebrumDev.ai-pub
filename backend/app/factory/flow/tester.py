@@ -96,6 +96,8 @@ def run_testing_list(
     and return the receipt."""
     start = require_build_ended(build, round_)
     ids = _item_ids(items)
+    if host_boot is not None:
+        _same_limits(host_boot, boot_timeout_s, http_timeout_s)
     start_map = {"argv": list(start.argv), "port": start.port, "health": start.health}
 
     running: Union[RunningProduct, HostedProduct]
@@ -172,6 +174,18 @@ def run_testing_list(
     if trouble is not None:
         raise HostFailed(f"the Tester's receipt is written, but {trouble}")
     return receipt
+
+
+def _same_limits(host_boot: HostBoot, boot_timeout_s: float, http_timeout_s: float) -> None:
+    """On a host the boot and http timeouts are the host's (``host_boot.limits``):
+    a different figure passed beside it is refused, never dropped unread."""
+    given = {"boot_timeout_s": boot_timeout_s, "http_timeout_s": http_timeout_s}
+    for name, value in given.items():
+        own = getattr(host_boot.limits, name)
+        if value != own:
+            raise ValueError(
+                f"{name} is {value} but the host's limits say {own}: the product was not booted"
+            )
 
 
 def _stop(

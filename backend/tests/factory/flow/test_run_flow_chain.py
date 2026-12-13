@@ -12,12 +12,12 @@ import app.factory.flow.run_flow as run_flow
 from app.factory.flow import build_round, flow_run, product_host
 
 
-def _docker_host(memory):
+def _docker_host(memory, limits=(30, 20, 5, 5)):
     host = product_host.DockerHost(
         "docker", memory=memory, cpus="1", runner=lambda *a, **k: None, tail_chars=200
     )
     return product_host.HostBoot(
-        host, product_host.HostLimits(30, 20, 5, 5), poll_s=0.05, tail_chars=200
+        host, product_host.HostLimits(*limits), poll_s=0.05, tail_chars=200
     )
 
 
@@ -28,7 +28,7 @@ def _wire(monkeypatch, *, plan="approved", rounds=("PASS",)):
 
     def step5(root, *, reviewer, writer_revise):
         calls.append((5, reviewer, writer_revise))
-        return {"outcome": "running" if plan == "approved" else "plan_blocked"}
+        return {"outcome": "running" if plan == "approved" else plan}
 
     def step6(root, qa, *, llm):
         calls.append((6, llm))
@@ -70,8 +70,6 @@ def _run(tmp_path, host_boot, **over):
         selftest_argv=["python", "-m", "pytest"],
         timeout_s=40.0,
         evidence_max_bytes=4096,
-        boot_timeout_s=20.0,
-        http_timeout_s=5.0,
         env={"K": "v"},
         post="the-post",
     )
@@ -90,18 +88,12 @@ def test_every_step8_round_boots_on_the_host_the_run_was_given(tmp_path, monkeyp
     assert record == {"outcome": "store_green"}
 
 
-@pytest.mark.parametrize("rounds", [("PASS",), ("RETRY", "HOLD")])
-def test_with_no_host_every_round_is_told_none(tmp_path, monkeypatch, rounds):
-    calls = _wire(monkeypatch, rounds=rounds)
-    _run(tmp_path, None)
-    assert [c[2] for c in calls if c[0] == 8] == [None] * len(rounds)
-
-
-@pytest.mark.parametrize("bad", [product_host.HostLimits(1, 1, 1, 1), "docker"])
-def test_a_host_that_is_not_a_host_boot_is_refused_before_any_step(tmp_path, monkeypatch, bad):
+@pytest.mark.parametrize("bad", [None, product_host.HostLimits(1, 1, 1, 1), "docker"])
+def test_a_run_without_a_host_boot_is_refused_before_any_step(tmp_path, monkeypatch, bad):
+    """A run never boots the product as a plain process: no host, no step."""
     calls = _wire(monkeypatch)
     with pytest.raises(
-        ValueError, match=f"host_boot must be a HostBoot or None, got a {type(bad).__name__}"
+        ValueError, match=f"host_boot must be a HostBoot, got a {type(bad).__name__}: no step ran"
     ):
         _run(tmp_path, bad)
     assert calls == []
@@ -126,18 +118,23 @@ def test_the_run_follows_each_rounds_typed_outcome(tmp_path, monkeypatch, rounds
 @pytest.mark.parametrize("rounds", [("RETRY", "PASS"), ("RETRY", "HOLD")])
 def test_a_retry_hands_the_rounds_own_outcome_to_the_next_step7(tmp_path, monkeypatch, rounds):
     calls = _wire(monkeypatch, rounds=rounds)
-    _run(tmp_path, None)
+    _run(tmp_path, _docker_host("512m"))
     retries = [c[1] for c in calls if c[0] == 7]
     assert retries[0] is None
     assert retries[1].status == "RETRY" and retries[1].round == 1
 
 
 @pytest.mark.parametrize(
-    "over", [{}, {"max_turns": 3, "timeout_s": 9.0, "env": {"X": "y"}, "post": "p2"}]
+    "over, limits",
+    [
+        ({}, (30, 20, 5, 5)),
+        ({"max_turns": 3, "timeout_s": 9.0, "env": {"X": "y"}, "post": "p2"}, (40, 17, 3, 8)),
+    ],
 )
-def test_each_step_gets_its_own_inputs(tmp_path, monkeypatch, over):
+def test_each_step_gets_its_own_inputs(tmp_path, monkeypatch, over, limits):
+    """Step 8's boot and http timeouts are the host's own limits, from no other place."""
     calls = _wire(monkeypatch)
-    _run(tmp_path, None, **over)
+    _run(tmp_path, _docker_host("1g", limits), **over)
     want = dict(max_turns=6, timeout_s=40.0, env={"K": "v"}, post="the-post")
     want.update(over)
     by_step = {c[0]: c for c in calls}
@@ -150,7 +147,7 @@ def test_each_step_gets_its_own_inputs(tmp_path, monkeypatch, over):
         want["env"],
         want["post"],
     )
-    assert by_step[8][1] == "the-grader-llm" and by_step[8][3:] == (4096, 20.0, 5.0)
+    assert by_step[8][1] == "the-grader-llm" and by_step[8][3:] == (4096, limits[1], limits[2])
     assert by_step[9][1] == tmp_path / "store"
 
 
@@ -159,4 +156,4 @@ def test_a_plan_not_approved_ends_the_run_after_step5(tmp_path, monkeypatch, pla
     calls = _wire(monkeypatch, plan=plan)
     record = _run(tmp_path, _docker_host("512m"))
     assert [c[0] for c in calls] == [5]
-    assert record["outcome"] == "plan_blocked"
+    assert record["outcome"] == plan

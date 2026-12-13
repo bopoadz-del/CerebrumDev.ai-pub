@@ -473,3 +473,135 @@ def test_a_host_that_cannot_boot_the_product_is_a_fail_whose_receipt_names_it(
     boot = json.loads((qa / "BOOT_RECEIPT.json").read_text())
     assert (boot["booted"], boot["host"]) == (False, "BuildFailsHost")
     assert reason in receipt.reason
+
+
+class TimedHost(ProcessHost):
+    """A ``ProcessHost`` that also records every timeout the boot hands it."""
+
+    def __init__(self, argv):
+        super().__init__(argv)
+        self.timeouts = []
+
+    def build(self, root, tag, timeout_s):
+        self.timeouts.append(("build", timeout_s))
+        super().build(root, tag, timeout_s)
+
+    def start(self, tag, port, token, timeout_s, stop_timeout_s):
+        self.timeouts.append(("start", timeout_s, stop_timeout_s))
+        return super().start(tag, port, token, timeout_s, stop_timeout_s)
+
+    def logs(self, container_id, timeout_s):
+        self.timeouts.append(("logs", timeout_s))
+        return "serving the product"
+
+
+@pytest.mark.parametrize(
+    "limits, poll_s, tail_chars, tail",
+    [
+        ((31, 21, 4, 6), 0.05, 7, "product"),
+        ((47, 13, 3, 9), 0.08, 3, "uct"),
+    ],
+)
+def test_host_boot_boot_passes_every_one_of_its_limits_to_the_host(
+    tmp_path, monkeypatch, limits, poll_s, tail_chars, tail
+):
+    """``HostBoot.boot`` hands ``boot_on_host`` its own ``HostLimits``, ``poll_s``
+    and ``tail_chars``: the host sees each figure, the health wait sleeps
+    ``poll_s`` and asks with ``http_timeout_s``, the receipt keeps ``tail_chars``."""
+    build, product, qa, _ = _world(tmp_path)
+    (product / "Dockerfile").write_text('CMD ["python", "server.py"]\n', encoding="utf-8")
+    host = TimedHost(build.start.argv)
+    asked, slept = [], []
+    real_status, real_sleep = product_host.get_status, product_host.time.sleep
+
+    def status(url, timeout_s):
+        asked.append(timeout_s)
+        return None if len(asked) == 1 else real_status(url, timeout_s)
+
+    def sleep(seconds):
+        slept.append(seconds)
+        real_sleep(seconds)
+
+    monkeypatch.setattr(product_host, "get_status", status)
+    monkeypatch.setattr(product_host.time, "sleep", sleep)
+    build_s, boot_s, http_s, stop_s = limits
+    boot = product_host.HostBoot(
+        host, product_host.HostLimits(*limits), poll_s=poll_s, tail_chars=tail_chars
+    )
+    receipt = tester.run_testing_list(
+        build,
+        1,
+        product,
+        qa,
+        [_http("p1", "/ping", 200)],
+        fingerprint="fp1",
+        boot_timeout_s=boot_s,
+        http_timeout_s=http_s,
+        host_boot=boot,
+    )
+    assert receipt.status == "PASS"
+    assert host.timeouts[:2] == [("build", build_s), ("start", boot_s, stop_s)]
+    assert ("logs", stop_s) in host.timeouts
+    assert set(asked) == {http_s} and slept and set(slept) == {poll_s}
+    assert qa_receipts.load_boot_receipt(qa).output_tail == tail
+
+
+class RaisingHost(ProcessHost):
+    """A host whose command probe raises ``exc`` from inside the container."""
+
+    def __init__(self, argv, exc):
+        super().__init__(argv)
+        self.exc = exc
+
+    def run_in(self, container_id, argv, timeout_s):
+        self.calls.append(("run_in", container_id, list(argv)))
+        raise self.exc
+
+
+@pytest.mark.parametrize("exc", [RuntimeError("docker exec broke"), KeyboardInterrupt()])
+def test_a_probe_that_raises_still_removes_the_container_and_the_error_goes_up(tmp_path, exc):
+    build, product, qa, _ = _world(tmp_path)
+    (product / "Dockerfile").write_text('CMD ["python", "server.py"]\n', encoding="utf-8")
+    host = RaisingHost(build.start.argv, exc)
+    with pytest.raises(type(exc)) as err:
+        tester.run_testing_list(
+            build,
+            1,
+            product,
+            qa,
+            [_http("p1", "/ping", 200), _command("p2", "pass", 0)],
+            fingerprint="fp1",
+            boot_timeout_s=20,
+            http_timeout_s=5,
+            host_boot=_host_boot(host),
+        )
+    assert err.value is exc
+    assert [c for c in host.calls if c[0] == "stop"] == [("stop", "c0ffee0c0ffee")]
+    assert host.proc.poll() is not None
+    assert not (qa / qa_receipts.TESTER_FILE).exists()
+
+
+@pytest.mark.parametrize(
+    "boot_s, http_s, name, value, own",
+    [(25, 5, "boot_timeout_s", 25, 20), (20, 9, "http_timeout_s", 9, 5)],
+)
+def test_run_testing_list_refuses_timeouts_that_are_not_the_hosts(
+    tmp_path, boot_s, http_s, name, value, own
+):
+    """On a host the timeouts are ``host_boot.limits``: a different figure beside
+    it is refused before anything boots, never dropped unread."""
+    build, product, qa, _ = _world(tmp_path)
+    host = ProcessHost(build.start.argv)
+    with pytest.raises(ValueError, match=f"{name} is {value} but the host's limits say {own}"):
+        tester.run_testing_list(
+            build,
+            1,
+            product,
+            qa,
+            [_http("p1", "/ping", 200)],
+            fingerprint="fp1",
+            boot_timeout_s=boot_s,
+            http_timeout_s=http_s,
+            host_boot=_host_boot(host),
+        )
+    assert host.calls == [] and not qa.exists()
