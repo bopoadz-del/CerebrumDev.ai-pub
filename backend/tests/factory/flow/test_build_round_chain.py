@@ -280,3 +280,34 @@ def test_a_round_the_writer_never_closes_records_no_step_7(tmp_path, steps, max_
         _round(product, qa, writer, retry, max_turns=max_turns)
     assert flow_run.load_flow_run(product) == before
     assert not (product / RECEIPT_RELPATH).exists()
+
+
+class _TesterRan(Exception):
+    pass
+
+
+@pytest.mark.parametrize("steps", [FIRST, AFTER_RETRY])
+def test_the_tester_runs_only_after_the_round_recorded_step_7(tmp_path, monkeypatch, steps):
+    """Spec C, sequential gates: the Tester cannot run before step 7 ends.
+    ``flow_run.run_step8`` refuses, before the Tester is called, a record whose
+    last step is not 7; once this round records step 7 the same call reaches
+    the Tester."""
+    product, qa = _product(tmp_path, "prototype", steps)
+    retry = _outcome("RETRY", 1, [ORDER_ONLY]) if steps == AFTER_RETRY else None
+    calls = []
+
+    def tester(*args, **kwargs):
+        calls.append(args)
+        raise _TesterRan()
+
+    monkeypatch.setattr(flow_run.qa_round, "run_qa_round", tester)
+    step8 = dict(llm=object(), evidence_max_bytes=100_000, boot_timeout_s=20, http_timeout_s=5)
+    before = flow_run.load_flow_run(product)
+    with pytest.raises(flow_run.FlowRunInvalid, match="step 8 cannot follow step"):
+        flow_run.run_step8(product, qa, **step8)
+    assert calls == [] and flow_run.load_flow_run(product) == before
+
+    _round(product, qa, _writer(["svc/a.py"]), retry)
+    with pytest.raises(_TesterRan):
+        flow_run.run_step8(product, qa, **step8)
+    assert len(calls) == 1
