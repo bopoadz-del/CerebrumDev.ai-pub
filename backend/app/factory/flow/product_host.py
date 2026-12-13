@@ -409,8 +409,8 @@ def boot_on_host(
 
     health = str(start["health"])
     try:
-        reason = _wait_for_health(host, container, health, limits, poll_s)
-        if reason is None:
+        unhealthy = _wait_for_health(host, container, health, limits, poll_s)
+        if unhealthy is None:
             receipt = BootReceipt(
                 build_id=build_id,
                 booted=True,
@@ -438,7 +438,7 @@ def boot_on_host(
     trouble = remove_container(host, container.id, limits.stop_timeout_s, tail_chars)
     output = "\n".join(part for part in (tail, trouble) if part)
     try:
-        did_not_start = failed_boot(qa_root, build_id, start, docker_hash, reason, output)
+        did_not_start = failed_boot(qa_root, build_id, start, docker_hash, unhealthy, output)
     except Exception as receipt_exc:
         if trouble is not None:
             receipt_exc.add_note(trouble)
