@@ -27,7 +27,13 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Optional, Protocol, Sequence
 
 from app.factory.flow.build_selftest import minimal_env
-from app.factory.flow.probe_run import Observation, _get_status, dockerfile_sha256, failed_boot
+from app.factory.flow.probe_run import (
+    Observation,
+    ProductDidNotStart,
+    _get_status,
+    dockerfile_sha256,
+    failed_boot,
+)
 from app.factory.flow.qa_brief import CommandProbe
 from app.factory.flow.qa_receipts import BootReceipt, write_boot_receipt
 
@@ -213,7 +219,11 @@ def boot_on_host(
 
     ``BOOT_RECEIPT.json`` is written whether it booted or not; when it did
     not, ``probe_run.ProductDidNotStart`` follows with the reason, and no
-    container is left running.
+    container is left running. Any error after the container started (a
+    health port that does not answer HTTP, a receipt that cannot be
+    written) stops the container first; the error itself is the cause of
+    the ``ProductDidNotStart``, or is re-raised when even the ``booted:
+    false`` receipt cannot be written.
     """
     root = Path(product_root)
     docker_hash = dockerfile_sha256(root)
@@ -222,7 +232,7 @@ def boot_on_host(
     problem = _start_problem(start)
     if problem is not None:
         raise failed_boot(qa_root, build_id, start, docker_hash, problem)
-    port, health = int(start["port"]), str(start["health"])
+    port = int(start["port"])
 
     try:
         host.build(root, f"flow-{build_id}", limits.build_timeout_s)
@@ -230,6 +240,56 @@ def boot_on_host(
     except HostFailed as exc:
         raise failed_boot(qa_root, build_id, start, docker_hash, str(exc)) from exc
 
+    try:
+        return _serve_until_healthy(
+            host,
+            container,
+            qa_root,
+            start,
+            build_id,
+            docker_hash,
+            limits,
+            poll_s=poll_s,
+            tail_chars=tail_chars,
+        )
+    except ProductDidNotStart:
+        raise  # the container is already stopped and the receipt written
+    except BaseException as exc:
+        _stop_after_failure(host, container, limits, exc)
+        if not isinstance(exc, Exception):
+            raise
+        reason = f"{type(exc).__name__} after the container started: {exc}"
+        try:
+            did_not_start = failed_boot(qa_root, build_id, start, docker_hash, reason)
+        except Exception as receipt_exc:
+            exc.add_note(f"the booted: false receipt could not be written: {receipt_exc!r}")
+            raise exc
+        raise did_not_start from exc
+
+
+def _stop_after_failure(
+    host: ProductHost, container: Container, limits: HostLimits, exc: BaseException
+) -> None:
+    """Remove the container after an error; a failed stop is noted on that error."""
+    try:
+        host.stop(container.id, limits.stop_timeout_s)
+    except Exception as stop_exc:
+        exc.add_note(f"stopping container {container.id} also failed: {stop_exc!r}")
+
+
+def _serve_until_healthy(
+    host: ProductHost,
+    container: Container,
+    qa_root: Path,
+    start: Mapping[str, Any],
+    build_id: str,
+    docker_hash: str,
+    limits: HostLimits,
+    *,
+    poll_s: float,
+    tail_chars: int,
+) -> HostedProduct:
+    health = str(start["health"])
     url = container.base_url + health
     deadline = time.monotonic() + limits.boot_timeout_s
     while True:

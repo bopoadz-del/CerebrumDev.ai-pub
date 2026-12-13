@@ -334,3 +334,109 @@ def test_docker_host_reads_state_and_logs_from_docker(verb):
         "logs": ("line 1\nline 2", ["docker", "logs", "cid-5"]),
     }[verb]
     assert (got, fake.calls[0]) == expected
+
+
+@pytest.fixture
+def not_http(request):
+    """A real local TCP port that answers with bytes that are not an HTTP status line."""
+    import socket
+
+    reply = request.param
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen()
+    stop = threading.Event()
+
+    def answer() -> None:
+        listener.settimeout(0.1)
+        while not stop.is_set():
+            try:
+                conn, _ = listener.accept()
+            except OSError:
+                continue
+            with conn:
+                conn.sendall(reply)
+
+    thread = threading.Thread(target=answer, daemon=True)
+    thread.start()
+    yield listener.getsockname()[1]
+    stop.set()
+    thread.join(timeout=2)
+    listener.close()
+
+
+@pytest.mark.parametrize(
+    "not_http", [b"garbage not http\r\n\r\n", b"SSH-2.0-OpenSSH\r\n"], indirect=True
+)
+def test_boot_on_host_stops_the_container_when_the_port_does_not_answer_http(tmp_path, not_http):
+    product, qa, start = _product(tmp_path, 8000)
+    fake = FakeDocker(
+        {
+            "run": _ok("cid-6\n"),
+            "port": _ok(f"127.0.0.1:{not_http}\n"),
+            "inspect": _ok("true\n"),
+            "logs": _ok("listening"),
+        }
+    )
+    with pytest.raises(
+        ProductDidNotStart, match=r"^BadStatusLine after the container started: "
+    ) as err:
+        _boot(fake, product, qa, start)
+
+    assert type(err.value.__cause__).__name__ == "BadStatusLine"
+    assert fake.verbs() == ["build", "run", "port", "rm"]
+    assert fake.calls[-1] == ["docker", "rm", "-f", "cid-6"]
+    receipt = load_boot_receipt(qa)
+    assert receipt.booted is False
+    assert receipt.output_tail == str(err.value).strip()
+
+
+@pytest.mark.parametrize("cid", ["cid-7", "cid-8"])
+def test_boot_on_host_stops_the_container_when_the_booted_receipt_cannot_be_written(
+    tmp_path, server, monkeypatch, cid
+):
+    def refuse(qa_root, receipt):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(product_host, "write_boot_receipt", refuse)
+    product, qa, start = _product(tmp_path, 8000)
+    fake = FakeDocker(
+        {
+            "run": _ok(f"{cid}\n"),
+            "port": _ok(f"127.0.0.1:{server.server_port}\n"),
+            "logs": _ok("serving"),
+        }
+    )
+    reason = "OSError after the container started: [Errno 28] No space left on device"
+    with pytest.raises(ProductDidNotStart, match=f"^{re.escape(reason)}$"):
+        _boot(fake, product, qa, start)
+    assert fake.calls[-1] == ["docker", "rm", "-f", cid]
+    receipt = load_boot_receipt(qa)
+    assert (receipt.booted, receipt.output_tail) == (False, reason)
+
+
+@pytest.mark.parametrize("cid", ["cid-9", "cid-10"])
+def test_boot_on_host_stops_the_container_and_reraises_when_no_receipt_can_be_written(
+    tmp_path, server, monkeypatch, cid
+):
+    import app.factory.flow.probe_run as probe_run
+
+    def refuse(qa_root, receipt):
+        raise OSError(30, "Read-only file system")
+
+    monkeypatch.setattr(product_host, "write_boot_receipt", refuse)
+    monkeypatch.setattr(probe_run, "write_boot_receipt", refuse)
+    product, qa, start = _product(tmp_path, 8000)
+    fake = FakeDocker(
+        {
+            "run": _ok(f"{cid}\n"),
+            "port": _ok(f"127.0.0.1:{server.server_port}\n"),
+            "logs": _ok("serving"),
+        }
+    )
+    with pytest.raises(OSError, match="Read-only file system") as err:
+        _boot(fake, product, qa, start)
+    assert not isinstance(err.value, ProductDidNotStart)
+    assert any("receipt could not be written" in note for note in err.value.__notes__)
+    assert fake.calls[-1] == ["docker", "rm", "-f", cid]
+    assert not (qa / "BOOT_RECEIPT.json").exists()
