@@ -22,6 +22,7 @@ checks: an id, a typed probe, at least one expectation that fits the probe):
 from __future__ import annotations
 
 import hashlib
+import http.cookies
 import json
 import subprocess
 import tempfile
@@ -62,7 +63,7 @@ class Observation:
     body: str = ""
     exit_code: Optional[int] = None
     error: str = ""
-    headers: Dict[str, str] = field(default_factory=dict)
+    headers: Dict[str, List[str]] = field(default_factory=dict)
 
 
 def dockerfile_sha256(product_root: Path) -> Optional[str]:
@@ -224,7 +225,11 @@ def carried_headers(probe: HttpProbe, earlier: Mapping[str, Observation]) -> Dic
             raise CarryUnresolved(f"the reply of {carry.from_probe} is not there to carry from")
         value: Any = None
         if carry.reply_header is not None:
-            value = source.headers.get(carry.reply_header.lower())
+            values = source.headers.get(carry.reply_header.lower(), [])
+            if carry.into == "cookie" and carry.reply_header.lower() == "set-cookie":
+                value = _set_cookie_value(values, carry.name)
+            elif values:
+                value = ", ".join(values)
         else:
             try:
                 value = _json_path(json.loads(source.body), list(carry.reply_json_path or []))
@@ -232,6 +237,8 @@ def carried_headers(probe: HttpProbe, earlier: Mapping[str, Observation]) -> Dic
                 value = None
         if value is None:
             where = carry.reply_header or carry.reply_json_path
+            if carry.into == "cookie" and (carry.reply_header or "").lower() == "set-cookie":
+                where = f"cookie {carry.name} in its Set-Cookie headers"
             raise CarryUnresolved(f"the reply of {carry.from_probe} has no {where}")
         text = f"{carry.prefix}{value}"
         if carry.into == "cookie":
@@ -241,6 +248,26 @@ def carried_headers(probe: HttpProbe, earlier: Mapping[str, Observation]) -> Dic
     if cookies:
         headers["Cookie"] = "; ".join(cookies)
     return headers
+
+
+def _set_cookie_value(set_cookies: List[str], name: str) -> Optional[str]:
+    """The value of the cookie ``name`` among a reply's ``Set-Cookie`` header values,
+    read with the standard library's cookie parser (RFC 6265 name and value, never the
+    attributes), sent back as the reply wrote it, or ``None`` when no value sets it. A
+    later value for the same name replaces an earlier one, as RFC 6265 says."""
+    found: Optional[str] = None
+    for line in set_cookies:
+        jar: http.cookies.SimpleCookie = http.cookies.SimpleCookie()
+        jar.load(line)
+        if name in jar:
+            found = jar[name].coded_value
+    return found
+
+
+def _reply_headers(message: Any) -> Dict[str, List[str]]:
+    """Every value of every reply header, by lower-cased name: a repeated header such as
+    ``Set-Cookie`` keeps all its values, in the order the reply sent them."""
+    return {name.lower(): list(message.get_all(name)) for name in message.keys()}
 
 
 def _http(
@@ -272,14 +299,14 @@ def _http(
                 True,
                 status=int(response.status),
                 body=response.read().decode("utf-8", "replace"),
-                headers={k.lower(): v for k, v in response.headers.items()},
+                headers=_reply_headers(response.headers),
             )
     except urllib.error.HTTPError as exc:
         return Observation(
             True,
             status=int(exc.code),
             body=exc.read().decode("utf-8", "replace"),
-            headers={k.lower(): v for k, v in exc.headers.items()},
+            headers=_reply_headers(exc.headers),
         )
     except (urllib.error.URLError, OSError) as exc:
         return Observation(False, error=f"the request could not be made: {exc}")

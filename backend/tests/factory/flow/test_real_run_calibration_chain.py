@@ -124,7 +124,7 @@ SERVER = textwrap.dedent(
             self.send_header("Content-Length", str(len(raw))); self.end_headers(); self.wfile.write(raw)
         def _allowed(self):
             return (self.headers.get("X-Pass") == "Tok " + SECRET
-                    or ("s=" + SECRET) in (self.headers.get("Cookie") or ""))
+                    or ("s=" + SECRET) in (self.headers.get("Cookie") or "").split("; "))
         def do_GET(self):
             if self.path == "/health": return self._send(200, {"ok": True})
             if self.path == "/mine":
@@ -132,7 +132,10 @@ SERVER = textwrap.dedent(
             self._send(404, {})
         def do_POST(self):
             n = int(self.headers.get("Content-Length", 0)); self.rfile.read(n)
-            self._send(200, {"auth": {"token": SECRET}}, [("X-Session", SECRET)])
+            jar = [("Set-Cookie", "s=" + SECRET + "; HttpOnly; Path=/")]
+            if self.path == "/in2": jar.append(("Set-Cookie", "csrf=zzz; Path=/"))
+            code = 403 if self.path == "/deny" else 200
+            self._send(code, {"auth": {"token": SECRET}}, [("X-Session", SECRET)] + jar)
     HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
     """
 )
@@ -159,14 +162,14 @@ def _free_port() -> int:
         return s.getsockname()[1]
 
 
-def _items(carry: list) -> list:
+def _items(carry: list, sign_in: str = "/in", answer: int = 200) -> list:
     reply = {
         "testing": [
             {
                 "id": "in",
                 "covers": [{"unassigned": 0}],
-                "probe": {"kind": "http", "method": "POST", "path": "/in", "body": {"u": "x"}},
-                "expect": {"status": 200},
+                "probe": {"kind": "http", "method": "POST", "path": sign_in, "body": {"u": "x"}},
+                "expect": {"status": answer},
             },
             {
                 "id": "own",
@@ -250,7 +253,7 @@ def test_a_carry_from_a_probe_that_did_not_run_does_not_run(ran_first):
     item = _items(
         [{"from_probe": "in", "reply_header": "x-session", "into": "header", "name": "X"}]
     )[1]
-    earlier = {"in": probe_run.Observation(ran_first, status=200, headers={"x-session": "v"})}
+    earlier = {"in": probe_run.Observation(ran_first, status=200, headers={"x-session": ["v"]})}
     if ran_first:
         assert probe_run.carried_headers(item.probe, earlier) == {"X": "v"}
     else:
@@ -287,8 +290,112 @@ def test_a_carry_from_a_probe_that_did_not_run_does_not_run(ran_first):
 )
 def test_carried_values_go_where_the_probe_declares(carry, expected):
     item = _items(carry)[1]
-    earlier = {"in": probe_run.Observation(True, body='{"b": [7]}', headers={"a": "1"})}
+    earlier = {"in": probe_run.Observation(True, body='{"b": [7]}', headers={"a": ["1"]})}
     assert probe_run.carried_headers(item.probe, earlier) == expected
+
+
+# ---- step 8: a sign-in that answers with a cookie (OPUSGRADE F415 F1) ------
+
+SET_COOKIE = {"from_probe": "in", "reply_header": "Set-Cookie", "into": "cookie", "name": "s"}
+
+
+@pytest.mark.parametrize(
+    "sign_in, answer, carry, secret, status, why",
+    [
+        ("/in", 200, [SET_COOKIE], "k5", "PASS", ""),
+        ("/in2", 200, [SET_COOKIE], "k6", "PASS", ""),
+        ("/deny", 403, [SET_COOKIE], "k7", "PASS", ""),
+        (
+            "/in2",
+            200,
+            [dict(SET_COOKIE, name="absent")],
+            "k8",
+            "FAIL",
+            "carry could not be resolved: the reply of in has no cookie absent in its Set-Cookie",
+        ),
+    ],
+)
+def test_the_tester_carries_a_cookie_sign_in_by_its_name_alone(
+    tmp_path, sign_in, answer, carry, secret, status, why
+):
+    """End to end through ``_http`` and ``carried_headers``: one Set-Cookie, two where the
+    wanted one is not the last, and an error reply that sets the cookie."""
+    receipt, _ = _run(tmp_path, _items(carry, sign_in, answer), secret)
+    assert receipt.status == status
+    own = next(r for r in receipt.results if r.item_id == "own")
+    assert why in " ".join(own.unmet)
+
+
+@pytest.mark.parametrize(
+    "set_cookies, name, sent",
+    [
+        (["sid=abc123; HttpOnly; Path=/"], "sid", "sid=abc123"),
+        (["sid=abc123; HttpOnly; Path=/", "csrf=zzz; Path=/"], "sid", "sid=abc123"),
+        (["csrf=zzz; Path=/", "sid=abc123; Secure"], "csrf", "csrf=zzz"),
+        (["sid=old; Path=/", "sid=new; Path=/"], "sid", "sid=new"),
+        (['sid="a b"; Path=/'], "sid", 'sid="a b"'),
+    ],
+)
+def test_set_cookie_carry_sends_name_and_value_only(set_cookies, name, sent):
+    """``probe_run._set_cookie_value`` through ``carried_headers``: no attribute is sent,
+    a cookie that is not the last is found, and a later value replaces an earlier one."""
+    carry = [dict(SET_COOKIE, name=name), {**_carry("in"), "into": "cookie", "name": "q"}]
+    item = _items(carry)[1]
+    earlier = {
+        "in": probe_run.Observation(True, body='{"token": 7}', headers={"set-cookie": set_cookies})
+    }
+    assert probe_run.carried_headers(item.probe, earlier) == {"Cookie": sent + "; q=7"}
+    assert probe_run._set_cookie_value(set_cookies, "other") is None
+
+
+@pytest.mark.parametrize(
+    "values, into, expected",
+    [
+        (["v"], "header", {"X": "v"}),
+        (["a", "b"], "header", {"X": "a, b"}),
+        (["sid=v; Path=/"], "header", {"X": "sid=v; Path=/"}),
+        (["v"], "cookie", {"Cookie": "X=v"}),
+    ],
+)
+def test_a_carry_from_any_other_header_is_unchanged(values, into, expected):
+    """Only a cookie carry read from Set-Cookie is parsed; every other header is sent as
+    the reply gave it, repeated values joined as HTTP joins them."""
+    header = "Set-Cookie" if values[0].startswith("sid=") else "X-Session"
+    carry = [{"from_probe": "in", "reply_header": header, "into": into, "name": "X"}]
+    item = _items(carry)[1]
+    earlier = {"in": probe_run.Observation(True, headers={header.lower(): values})}
+    assert probe_run.carried_headers(item.probe, earlier) == expected
+
+
+@pytest.mark.parametrize(
+    "raw, expected",
+    [
+        (
+            "Set-Cookie: a=1\r\nX-One: y\r\nSet-Cookie: b=2\r\n\r\n",
+            {"set-cookie": ["a=1", "b=2"], "x-one": ["y"]},
+        ),
+        ("Content-Length: 0\r\n\r\n", {"content-length": ["0"]}),
+    ],
+)
+def test_reply_headers_keep_every_value_of_a_repeated_header(raw, expected):
+    """``probe_run._reply_headers`` on the message type urllib returns."""
+    import email
+    import http.client
+
+    message = email.message_from_string(raw, _class=http.client.HTTPMessage)
+    assert probe_run._reply_headers(message) == expected
+
+
+@pytest.mark.parametrize("name", ["sid", "session"])
+def test_the_qa_teaching_shows_the_cookie_sign_in_carry_and_it_is_a_valid_carry(name):
+    """``qa_brief._TEACHING`` (through ``qa_brief.qa_messages``' system text) names the
+    Set-Cookie form, and that form with a cookie name is accepted by ``Carry``."""
+    from app.factory.flow import qa_brief
+
+    shown = '{"reply_header": "Set-Cookie", "into": "cookie", "name": <that cookie\'s name>}'
+    assert shown in qa_brief._TEACHING
+    carry = qa_brief.Carry.model_validate(dict(SET_COOKIE, name=name))
+    assert (carry.reply_header, carry.into, carry.name) == ("Set-Cookie", "cookie", name)
 
 
 # ---- step 8: the Grader's return and teaching, on the real reply -----------

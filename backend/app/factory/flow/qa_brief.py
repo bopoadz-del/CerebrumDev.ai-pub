@@ -329,7 +329,9 @@ _TEACHING = """You are the Architect. The plan is approved. Write the QA brief: 
   probe expects "exit_code". An http probe may add "carry": a list of {"from_probe": <id of an earlier http
   probe>, "reply_json_path": [key or index, ...] or "reply_header": <name>, "into": "header" | "cookie",
   "name": <header or cookie name>, "prefix": <text put before the value, may be "">}; the value is taken from
-  that earlier probe's reply and sent with this probe's request.
+  that earlier probe's reply and sent with this probe's request. A sign-in that answers with a cookie is
+  carried as {"reply_header": "Set-Cookie", "into": "cookie", "name": <that cookie's name>}: the Tester reads
+  that one cookie from every Set-Cookie the reply sent and sends "Cookie: <name>=<value>", without attributes.
 - Each capability's own result is probed at least once past the sign-in; carry the sign-in reply into the
   probes that need it.
 - Two probes never repeat the same request and expect.
