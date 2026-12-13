@@ -20,7 +20,7 @@ import json
 from pathlib import Path
 from typing import Iterable, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 LEDGER_SCHEMA = "build_ledger.v1"
 LEDGER_RELPATH = "docs/BUILD_LEDGER.json"
@@ -50,12 +50,23 @@ class LedgerNotFound(RefereeError):
     pass
 
 
+class MissingReason(RefereeError):
+    pass
+
+
 class Dispatch(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     work_item_id: str = Field(min_length=1)
     agent: str = Field(min_length=1)
     outcome: Outcome
+    reason: str = ""
+
+    @model_validator(mode="after")
+    def _a_fail_has_a_reason(self) -> "Dispatch":
+        if self.outcome != "accepted" and not self.reason.strip():
+            raise ValueError(f"a {self.outcome} dispatch needs a non-empty reason")
+        return self
 
 
 class WorkItemState(BaseModel):
@@ -108,23 +119,37 @@ class FailLedger:
         wid = self.resolve(paths)
         state = self.items.get(wid, WorkItemState())
         if state.fails >= MAX_FAILS:
-            self.dispatches.append(Dispatch(work_item_id=wid, agent=agent, outcome="refused"))
-            raise DispatchRefused(
+            why = (
                 f"work item {wid!r} has failed {state.fails} times: "
                 "take over and write this code yourself; do not delegate again"
             )
+            self.dispatches.append(
+                Dispatch(work_item_id=wid, agent=agent, outcome="refused", reason=why)
+            )
+            raise DispatchRefused(why)
         return wid
 
-    def record(self, paths: Iterable[str], agent: str, accepted: bool) -> str:
-        """Record the Writer's verdict on one agent's delivery; return the id."""
+    def record(self, paths: Iterable[str], agent: str, accepted: bool, reason: str = "") -> str:
+        """Record the Writer's verdict on one agent's delivery, with the
+        Writer's reason (required for a reject, optional for an accept);
+        return the id. A reject with no reason is refused and counts nothing."""
         wid = self.resolve(paths)
+        try:
+            entry = Dispatch(
+                work_item_id=wid,
+                agent=agent,
+                outcome="accepted" if accepted else "failed",
+                reason=reason,
+            )
+        except ValidationError as exc:
+            raise MissingReason(
+                f"the reject of {agent!r} on work item {wid!r} gives no reason: say why the delivery failed"
+            ) from exc
         state = self.items.setdefault(wid, WorkItemState())
-        if accepted:
-            self.dispatches.append(Dispatch(work_item_id=wid, agent=agent, outcome="accepted"))
-            return wid
-        state.fails += 1
-        state.last_failed_agent = agent
-        self.dispatches.append(Dispatch(work_item_id=wid, agent=agent, outcome="failed"))
+        if not accepted:
+            state.fails += 1
+            state.last_failed_agent = agent
+        self.dispatches.append(entry)
         return wid
 
     def takeovers(self) -> list[dict[str, str]]:
