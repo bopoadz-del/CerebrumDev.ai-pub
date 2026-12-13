@@ -292,20 +292,22 @@ def _serve_until_healthy(
     health = str(start["health"])
     url = container.base_url + health
     deadline = time.monotonic() + limits.boot_timeout_s
+    reason = ""
     while True:
         status = _get_status(url, limits.http_timeout_s)
         if status is not None and 200 <= status < 300:
             break
-        reason = ""
         if not host.is_running(container.id, limits.stop_timeout_s):
             reason = f"the product's container stopped before answering {health}"
-        elif time.monotonic() >= deadline:
+            break
+        if time.monotonic() >= deadline:
             reason = f"{health} gave no 2xx answer within {limits.boot_timeout_s} s"
-        if reason:
-            tail = host.logs(container.id, limits.stop_timeout_s)[-tail_chars:]
-            host.stop(container.id, limits.stop_timeout_s)
-            raise failed_boot(qa_root, build_id, start, docker_hash, reason, tail)
+            break
         time.sleep(poll_s)
+    if reason:
+        tail = host.logs(container.id, limits.stop_timeout_s)[-tail_chars:]
+        host.stop(container.id, limits.stop_timeout_s)
+        raise failed_boot(qa_root, build_id, start, docker_hash, reason, tail)
 
     receipt = BootReceipt(
         build_id=build_id,
