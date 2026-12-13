@@ -294,7 +294,7 @@ def test_carried_values_go_where_the_probe_declares(carry, expected):
     assert probe_run.carried_headers(item.probe, earlier) == expected
 
 
-# ---- step 8: a sign-in that answers with a cookie (OPUSGRADE F415 F1) ------
+# ---- step 8: a sign-in that answers with a cookie (the Grader's fault F1 on #415) ----
 
 SET_COOKIE = {"from_probe": "in", "reply_header": "Set-Cookie", "into": "cookie", "name": "s"}
 
