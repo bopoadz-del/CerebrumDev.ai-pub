@@ -427,3 +427,49 @@ def test_a_host_boot_refuses_a_limit_that_is_not_one(bad):
 def test_a_host_boot_refuses_limits_that_are_not_host_limits(limits):
     with pytest.raises(ValueError, match="limits must be HostLimits"):
         product_host.HostBoot(ProcessHost(["x"]), limits, poll_s=0.05, tail_chars=200)
+
+
+class BuildFailsHost(ProcessHost):
+    """A host whose image build raises: the product never starts on it."""
+
+    def __init__(self, exc):
+        super().__init__(["x"])
+        self.exc = exc
+
+    def build(self, root, tag, timeout_s):
+        self.calls.append(("build", tag))
+        raise self.exc
+
+
+@pytest.mark.parametrize(
+    "exc, reason",
+    [
+        (product_host.HostFailed("docker build failed (exit 1)"), "docker build failed (exit 1)"),
+        (RuntimeError("no daemon"), "RuntimeError from the host: no daemon"),
+    ],
+)
+def test_a_host_that_cannot_boot_the_product_is_a_fail_whose_receipt_names_it(
+    tmp_path, exc, reason
+):
+    """``boot_on_host`` -> ``_did_not_start``: the Tester's receipt is a FAIL
+    naming every probe, and the ``booted: false`` receipt names the host; the Tester's reason names the cause."""
+    build, product, qa, _ = _world(tmp_path)
+    (product / "Dockerfile").write_text('CMD ["python", "server.py"]\n', encoding="utf-8")
+    host = BuildFailsHost(exc)
+    receipt = tester.run_testing_list(
+        build,
+        1,
+        product,
+        qa,
+        [_http("p1", "/ping", 200), _http("p2", "/health", 200)],
+        fingerprint="fp1",
+        boot_timeout_s=20,
+        http_timeout_s=5,
+        host_boot=_host_boot(host),
+    )
+    assert receipt.status == _on_disk(qa).status == "FAIL"
+    assert not any(r.ran for r in receipt.results)
+    assert host.calls == [("build", "flow-b1"), ("discard", "flow-b1")]
+    boot = json.loads((qa / "BOOT_RECEIPT.json").read_text())
+    assert (boot["booted"], boot["host"]) == (False, "BuildFailsHost")
+    assert reason in receipt.reason
