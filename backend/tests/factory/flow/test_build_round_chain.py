@@ -9,6 +9,7 @@ Each refusal happens before any Writer call."""
 
 from __future__ import annotations
 
+import dataclasses
 import sys
 
 import pytest
@@ -19,6 +20,7 @@ import app.factory.flow.build_round as br
 import app.factory.flow.flow_run as flow_run
 import app.factory.flow.plan_review as plan_review
 import app.factory.flow.qa_brief as qa_brief
+import app.factory.flow.roles as roles
 from app.factory.flow import architect_order
 from app.factory.flow.brief_compiler import BLIND_SENTENCE
 from app.factory.flow.build_receipt import RECEIPT_RELPATH
@@ -236,7 +238,7 @@ def test_the_lead_line_comes_from_the_json_hints(tmp_path, round_):
     hints = tmp_path / "hints.json"
     hints.write_text('{"lead": "round {round} lead"}', encoding="utf-8")
     steps = FIRST + [(7, "BUILT"), (8, "RETRY")] * round_
-    record = {"steps": [{"step": n, "status": s} for n, s in steps]}
+    record = {"build_id": BUILD, "steps": [{"step": n, "status": s} for n, s in steps]}
     assert br.retry_facts(record, _outcome("RETRY", round_, [ORDER_ONLY]), hints) == [
         f"round {round_} lead",
         ORDER_ONLY,
@@ -311,3 +313,208 @@ def test_the_tester_runs_only_after_the_round_recorded_step_7(tmp_path, monkeypa
     with pytest.raises(_TesterRan):
         flow_run.run_step8(product, qa, **step8)
     assert len(calls) == 1
+
+
+# --- #418 grade 1, fault 2: every coder sub-agent prompt passes the Blind Rule check ---
+
+
+def _delegating_writer(task, path="svc/a.py"):
+    return FakeWriter(
+        [{"actions": [{"action": "delegate", "paths": [path], "agent": "one", "task": task}]}]
+    )
+
+
+@pytest.mark.parametrize(
+    "task,on_disk",
+    [
+        (f"make this hold: {CRITERION}", None),
+        ("write the module", f"# {CRITERION}\n"),
+    ],
+)
+def test_a_subagent_prompt_carrying_sealed_list_text_is_refused_before_the_subagent_call(
+    tmp_path, task, on_disk
+):
+    product, qa = _product(tmp_path, "prototype", FIRST)
+    if on_disk is not None:
+        (product / "svc").mkdir(exist_ok=True)
+        (product / "svc" / "a.py").write_text(on_disk, encoding="utf-8")
+    agent = FakeAgent([{"actions": [{"action": "write", "path": "svc/a.py", "content": "x\n"}]}])
+    with pytest.raises(flow_run.BlindRuleBroken):
+        br.run_step7_round(
+            product,
+            qa,
+            writer=_delegating_writer(task),
+            subagent=agent,
+            retry=None,
+            max_turns=3,
+            selftest_argv=GREEN,
+            timeout_s=30,
+        )
+    assert agent.sent == []
+    assert not (product / RECEIPT_RELPATH).exists()
+
+
+@pytest.mark.parametrize("task", ["write the module", "make svc/a.py answer its route"])
+def test_blind_subagent_passes_a_clean_prompt_and_refuses_a_leak(tmp_path, task):
+    product, qa = _product(tmp_path, "prototype", FIRST)
+    agent = FakeAgent([{"actions": []}])
+    guarded = br.blind_subagent(agent, qa, product)
+    clean = [
+        {"role": "system", "content": BLIND_SENTENCE},
+        {"role": "user", "content": task},
+    ]
+    assert guarded(clean) == {"actions": []} and agent.sent == [clean]
+    with pytest.raises(flow_run.BlindRuleBroken):
+        guarded([clean[0], {"role": "user", "content": f"{task} {CRITERION}"}])
+    with pytest.raises(flow_run.BlindRuleBroken):
+        guarded([{"role": "user", "content": task}])
+    assert agent.sent == [clean]
+
+
+# --- #418 grade 1, fault 3 and the also-fix: the outcome's types and its build ---
+
+
+def _other_build(outcome, which):
+    receipt = getattr(outcome, which).model_copy(update={"build_id": "c" * 32})
+    return dataclasses.replace(outcome, **{which: receipt})
+
+
+@pytest.mark.parametrize(
+    "retry,match",
+    [
+        (dataclasses.replace(_outcome("RETRY", 1, [ORDER_ONLY]), round=True), "not a whole number"),
+        (dataclasses.replace(_outcome("RETRY", 1, [ORDER_ONLY]), round="1"), "not a whole number"),
+        (dataclasses.replace(_outcome("RETRY", 1, []), feedback="abc"), "non-empty text lines"),
+        (_outcome("RETRY", 1, [ORDER_ONLY, " "]), "non-empty text lines"),
+        (_outcome("RETRY", 1, [ORDER_ONLY, 7]), "non-empty text lines"),
+        ({"status": "RETRY", "round": 1, "feedback": [ORDER_ONLY]}, "not a step-8 round outcome"),
+        (_other_build(_outcome("RETRY", 1, [ORDER_ONLY]), "tester"), "Tester receipt is of build"),
+        (_other_build(_outcome("RETRY", 1, [ORDER_ONLY]), "grader"), "Grader receipt is of build"),
+    ],
+)
+def test_an_outcome_of_the_wrong_form_or_another_build_is_refused_before_any_writer_call(
+    tmp_path, retry, match
+):
+    product, qa = _product(tmp_path, "prototype", AFTER_RETRY)
+    writer = _writer(["svc/a.py"])
+    with pytest.raises(br.RetryOutOfTurn, match=match):
+        _round(product, qa, writer, retry)
+    assert writer.sent == []
+    assert not (product / RECEIPT_RELPATH).exists()
+
+
+@pytest.mark.parametrize("feedback", [[ORDER_ONLY], [ORDER_ONLY, "a second failed behaviour"]])
+def test_retry_facts_takes_a_well_formed_outcome_of_this_build(tmp_path, feedback):
+    product, _qa = _product(tmp_path, "prototype", AFTER_RETRY)
+    facts = br.retry_facts(flow_run.load_flow_run(product), _outcome("RETRY", 1, feedback))
+    assert facts[1:] == feedback
+
+
+# --- #418 grade 1, fault 1: step 7's two calls are built from their own role settings ---
+
+
+class _ScriptedTransport:
+    """Answers each host from its own queue of replies; records every request."""
+
+    def __init__(self, replies_by_host):
+        self.replies = {host: list(r) for host, r in replies_by_host.items()}
+        self.calls = []
+
+    def __call__(self, url, *, json, headers, timeout):
+        host = url.split("/")[2]
+        self.calls.append({"host": host, "model": json["model"], "url": url})
+        text = __import__("json").dumps(self.replies[host].pop(0))
+
+        class _Resp:
+            def raise_for_status(self):
+                return None
+
+            def json(self):
+                if "/v1/messages" in url:
+                    return {"content": [{"type": "text", "text": text}]}
+                return {"choices": [{"message": {"content": text}, "finish_reason": "stop"}]}
+
+        return _Resp()
+
+
+def _role_env(role, provider, host, model):
+    return {
+        roles.setting_key(role, "PROVIDER"): provider,
+        roles.setting_key(role, "BASE_URL"): f"https://{host}/v1",
+        roles.setting_key(role, "MODEL"): model,
+        roles.setting_key(role, "API_KEY"): f"key-{host}",
+    }
+
+
+@pytest.mark.parametrize(
+    "writer_role,coder_role",
+    [
+        (("deepseek", "w-host.invalid", "w-model"), ("deepseek", "c-host.invalid", "c-model")),
+        (("claude", "w2-host.invalid", "w2-model"), ("cursor", "c2-host.invalid", "c2-model")),
+    ],
+)
+def test_step7_from_roles_calls_the_writer_and_the_coder_on_their_own_settings(
+    tmp_path, writer_role, coder_role
+):
+    product, qa = _product(tmp_path, "prototype", FIRST, paths=("svc/a.py", "svc/b.py"))
+    env = {**_role_env("writer", *writer_role), **_role_env("coder_subagent", *coder_role)}
+    w_host, c_host = writer_role[1], coder_role[1]
+    post = _ScriptedTransport(
+        {
+            w_host: [
+                {
+                    "actions": [
+                        {"action": "write", "path": "svc/a.py", "content": "a\n"},
+                        {"action": "delegate", "paths": ["svc/b.py"], "agent": "one", "task": "t"},
+                    ]
+                },
+                {
+                    "actions": [
+                        {"action": "accept", "paths": ["svc/b.py"], "agent": "one"},
+                        {"action": "close", "start": START},
+                    ]
+                },
+            ],
+            c_host: [{"actions": [{"action": "write", "path": "svc/b.py", "content": "b\n"}]}],
+        }
+    )
+    record, receipt = br.run_step7_from_roles(
+        product,
+        qa,
+        retry=None,
+        max_turns=3,
+        selftest_argv=GREEN,
+        timeout_s=30,
+        env=env,
+        post=post,
+    )
+    assert receipt.status == "BUILT" and record["steps"][-1]["step"] == 7
+    assert [(c["host"], c["model"]) for c in post.calls] == [
+        (w_host, writer_role[2]),
+        (c_host, coder_role[2]),
+        (w_host, writer_role[2]),
+    ]
+
+
+@pytest.mark.parametrize("unset", ["writer", "coder_subagent"])
+def test_step7_from_roles_refuses_an_unset_role_by_name_before_any_call(tmp_path, unset):
+    product, qa = _product(tmp_path, "prototype", FIRST)
+    env = {
+        **_role_env("writer", "deepseek", "w.invalid", "m"),
+        **_role_env("coder_subagent", "deepseek", "c.invalid", "m"),
+    }
+    env = {k: v for k, v in env.items() if not k.startswith(f"FLOW_{unset.upper()}_")}
+    post = _ScriptedTransport({})
+    with pytest.raises(roles.RoleNotConfigured, match=f"role {unset}"):
+        br.run_step7_from_roles(
+            product,
+            qa,
+            retry=None,
+            max_turns=3,
+            selftest_argv=GREEN,
+            timeout_s=30,
+            env=env,
+            post=post,
+        )
+    assert post.calls == []
+    assert not (product / RECEIPT_RELPATH).exists()
