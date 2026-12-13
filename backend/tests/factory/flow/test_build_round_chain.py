@@ -1,5 +1,6 @@
 """Chain: a product root with an approved plan, a run record and a sealed QA
-brief -> ``build_round.run_step7_round`` -> the Writer's loop -> the receipt.
+brief -> ``build_round.run_step7_round`` -> the Writer's loop -> the receipt
+-> the run's step-7 entry.
 
 The run's build id and round come from the record. A retry's facts are the
 last step-8 round's failed behaviour only (never its reasons, never list
@@ -12,6 +13,8 @@ import sys
 
 import pytest
 
+import app.factory.flow.build_loop as bl
+
 import app.factory.flow.build_round as br
 import app.factory.flow.flow_run as flow_run
 import app.factory.flow.plan_review as plan_review
@@ -19,6 +22,7 @@ import app.factory.flow.qa_brief as qa_brief
 from app.factory.flow import architect_order
 from app.factory.flow.brief_compiler import BLIND_SENTENCE
 from app.factory.flow.build_receipt import RECEIPT_RELPATH
+from app.factory.flow.plan_review import sha256_of
 from app.factory.flow.qa_receipts import GraderReceipt, TesterReceipt
 from app.factory.flow.qa_round import RoundOutcome
 from tests.factory.flow.build_root import make_root
@@ -54,7 +58,9 @@ def _product(tmp_path, level, steps, paths=("svc/a.py",)):
             rounds=[],
         ),
     )
-    entries = [{"step": n, "status": s, "files": [{"file": "f", "sha256": "0" * 64}]} for n, s in steps]
+    entries = [
+        {"step": n, "status": s, "files": [{"file": "f", "sha256": "0" * 64}]} for n, s in steps
+    ]
     flow_run.write_flow_run(product, {"build_id": BUILD, "outcome": "running", "steps": entries})
     testing = [
         qa_brief.TestingItem(
@@ -112,15 +118,15 @@ def _writer(paths):
     )
 
 
-def _round(product, qa, writer, retry):
+def _round(product, qa, writer, retry, selftest=GREEN, max_turns=3):
     return br.run_step7_round(
         product,
         qa,
         writer=writer,
         subagent=FakeAgent([]),
         retry=retry,
-        max_turns=3,
-        selftest_argv=GREEN,
+        max_turns=max_turns,
+        selftest_argv=selftest,
         timeout_s=30,
     )
 
@@ -137,7 +143,7 @@ def test_the_first_round_runs_under_the_records_build_and_round_one_with_no_qa_f
 ):
     product, qa = _product(tmp_path, level, FIRST, paths)
     writer = _writer(paths)
-    receipt = _round(product, qa, writer, None)
+    _record, receipt = _round(product, qa, writer, None)
     assert (receipt.build_id, receipt.round) == (BUILD, 1)
     assert (product / RECEIPT_RELPATH).is_file()
     lead = br.retry_facts.__defaults__[0].read_text(encoding="utf-8")
@@ -155,12 +161,12 @@ def test_a_retry_gives_the_writer_the_failed_behaviour_only_and_runs_as_round_tw
     product, qa = _product(tmp_path, "prototype", AFTER_RETRY)
     secret = f"t1: expected status 200 at /svc_a; {CRITERION}"
     writer = _writer(["svc/a.py"])
-    receipt = _round(
+    facts = br.retry_facts(flow_run.load_flow_run(product), _outcome("RETRY", 1, feedback))
+    _record, receipt = _round(
         product, qa, writer, _outcome("RETRY", 1, feedback, reasons=[secret, "g1: why"])
     )
     assert (receipt.build_id, receipt.round) == (BUILD, 2)
     prompt = writer.prompts()[0]
-    facts = br.retry_facts(flow_run.load_flow_run(product), _outcome("RETRY", 1, feedback))
     assert facts[0] == "Step 8, round 1: " + facts[0].split(": ", 1)[1] and facts[1:] == feedback
     assert all(line in prompt for line in facts)
     assert secret not in prompt and "g1: why" not in prompt and CRITERION not in prompt
@@ -206,7 +212,9 @@ def test_qa_feedback_that_is_not_the_last_rounds_retry_is_refused_before_any_wri
 )
 def test_no_round_past_the_cap_or_after_the_run_ended(tmp_path, steps, outcome, error):
     product, qa = _product(tmp_path, "prototype", FIRST)
-    entries = [{"step": n, "status": s, "files": [{"file": "f", "sha256": "0" * 64}]} for n, s in steps]
+    entries = [
+        {"step": n, "status": s, "files": [{"file": "f", "sha256": "0" * 64}]} for n, s in steps
+    ]
     flow_run.write_flow_run(product, {"build_id": BUILD, "outcome": outcome, "steps": entries})
     writer = _writer(["svc/a.py"])
     with pytest.raises(error):
@@ -233,3 +241,42 @@ def test_the_lead_line_comes_from_the_json_hints(tmp_path, round_):
         f"round {round_} lead",
         ORDER_ONLY,
     ]
+
+
+RED = [sys.executable, "-c", "raise SystemExit(3)"]
+
+
+@pytest.mark.parametrize(
+    "steps,retry,selftest,status",
+    [
+        (FIRST, None, GREEN, "BUILT"),
+        (AFTER_RETRY, _outcome("RETRY", 1, [ORDER_ONLY]), RED, "NOT_BUILT"),
+    ],
+)
+def test_the_round_is_recorded_as_the_runs_step_7_from_the_receipt_it_wrote(
+    tmp_path, steps, retry, selftest, status
+):
+    product, qa = _product(tmp_path, "prototype", steps)
+    record, receipt = _round(product, qa, _writer(["svc/a.py"]), retry, selftest)
+    assert receipt.status == status
+    assert record == flow_run.load_flow_run(product)
+    assert len(record["steps"]) == len(steps) + 1 and record["outcome"] == "running"
+    assert record["steps"][-1] == {
+        "step": 7,
+        "status": status,
+        "files": [{"file": RECEIPT_RELPATH, "sha256": sha256_of(product / RECEIPT_RELPATH)}],
+    }
+
+
+@pytest.mark.parametrize("steps,max_turns", [(FIRST, 1), (AFTER_RETRY, 2)])
+def test_a_round_the_writer_never_closes_records_no_step_7(tmp_path, steps, max_turns):
+    product, qa = _product(tmp_path, "prototype", steps)
+    retry = _outcome("RETRY", 1, [ORDER_ONLY]) if steps == AFTER_RETRY else None
+    before = flow_run.load_flow_run(product)
+    writer = FakeWriter(
+        [{"actions": [{"action": "write", "path": "svc/a.py", "content": "x\n"}]}] * max_turns
+    )
+    with pytest.raises(bl.BuildNotClosed):
+        _round(product, qa, writer, retry, max_turns=max_turns)
+    assert flow_run.load_flow_run(product) == before
+    assert not (product / RECEIPT_RELPATH).exists()

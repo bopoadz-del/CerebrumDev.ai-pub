@@ -3,8 +3,10 @@
 ``run_step7_round`` takes the run's own facts from ``docs/FLOW_RUN.json``: the
 build id, and the round (one more than the step-8 rounds recorded). It runs
 ``build_loop.run_writer_loop`` with every Writer prompt passed through
-``flow_run.check_blind`` (the Blind Rule), and returns the receipt that
-``close_build`` wrote.
+``flow_run.check_blind`` (the Blind Rule). The round ends as the run's step
+7: ``flow_run.record_step7`` records it from the receipt ``close_build`` wrote,
+as ``run_step8`` records its own round. It returns the updated record and the
+receipt. A loop that ends without a close writes no receipt and no entry.
 
 The retry (orders section 12): after a step-8 round that asked for one, the
 Writer gets only the failed behaviour, never the tests. The facts come from
@@ -21,7 +23,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from app.factory.flow import flow_run
 from app.factory.flow.build_actions import SubAgentCall
@@ -82,13 +84,14 @@ def run_step7_round(
     max_turns: int,
     selftest_argv: List[str],
     timeout_s: float,
-) -> BuildReceipt:
-    """Run one step-7 round of this run and return its build receipt."""
+) -> Tuple[Dict[str, Any], BuildReceipt]:
+    """Run one step-7 round of this run, record it as the run's step 7, and
+    return the updated record and the build receipt."""
     root, qa = Path(product_root), Path(qa_root)
     record = flow_run.load_flow_run(root)
     flow_run.require_next(record, 7, max_rounds=flow_run.MAX_ROUNDS)
     facts = retry_facts(record, retry)
-    return run_writer_loop(
+    receipt = run_writer_loop(
         root,
         writer=writer,
         subagent=subagent,
@@ -100,3 +103,4 @@ def run_step7_round(
         timeout_s=timeout_s,
         check_prompt=lambda prompt: flow_run.check_blind(prompt, qa, root),
     )
+    return flow_run.record_step7(root), receipt
