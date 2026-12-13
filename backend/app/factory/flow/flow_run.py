@@ -11,13 +11,18 @@ runs again, then step 8 again on the SAME lists. The retry is capped: once
 rule: HOLD after at most that many rounds). The run passes ``MAX_ROUNDS``.
 
 The record lives in the product root, which the Writer can read, so an entry
-holds only the step, its status, the file it wrote and that file's sha256.
+holds only the step, its status, and the files that carry the step's result,
+each named with its sha256 (``files``: a list of ``{file, sha256}``; step 8
+names the Tester's and the Grader's receipts, every other step one file).
 Any other key is refused: no seed and no QA item text can be carried here
 (the Blind Rule).
 
 The step calls join this module as each step lands on master. Step 5
 (``plan_review.review_plan``) is called by ``run_step5`` and step 6
-(``qa_brief.write_qa_brief``) by ``run_step6``. Every prompt the run hands to
+(``qa_brief.write_qa_brief``) by ``run_step6``. The step-7 round that
+``build_run.close_build`` closed is recorded by ``record_step7`` from its
+receipt. Step 8 (``qa_round.run_qa_round``) is called by ``run_step8`` and
+step 9 (``store_gate.run_store_gate``) by ``run_step9``. Every prompt the run hands to
 the Writer at step 7 (``build_run.run_build`` and each later
 ``build_run.writer_prompt``) passes ``check_blind`` first.
 """
@@ -26,16 +31,18 @@ from __future__ import annotations
 import json
 import uuid
 from pathlib import Path
-from typing import Any, Callable, Dict, List
+from typing import Any, Callable, Dict, List, Tuple
 
-from app.factory.flow import architect_order, build_facts, build_run, plan_review, qa_brief
+from app.factory.flow import architect_order, build_facts, build_receipt, build_run, grader, plan_review, qa_brief
+from app.factory.flow import qa_receipts, qa_round, store_gate
 
 FLOW_RUN_RELPATH = Path("docs") / "FLOW_RUN.json"
 SCHEMA = "flow_run.v1"
 FIRST_STEP = 5
 LAST_STEP = 9
 OUTCOMES = ("running", "plan_blocked", "held_qa", "not_ready", "store_green")
-ENTRY_KEYS = frozenset({"step", "status", "file", "sha256"})
+ENTRY_KEYS = frozenset({"step", "status", "files"})
+FILE_KEYS = frozenset({"file", "sha256"})
 REPLY_RETURNS = 2  # orders section 11 item 11: the run passes 2 to every step
 MAX_ROUNDS = 2  # the step 8 rule (orders sections 11 and 12): HOLD after at most 2 rounds
 RETRY = (8, 7)  # the spec's retry: after step 8, step 7 runs again
@@ -59,6 +66,12 @@ class StepNotCurrent(FlowRunInvalid):
     step that turn belongs to."""
 
 
+class StepOutOfTurn(FlowRunInvalid):
+    """A step whose input is not the one the record allows: a step-7 retry
+    after a step 8 that did not ask for one, a step 9 after a step 8 that did
+    not pass, or a step file written for another build or another round."""
+
+
 class BlindRuleBroken(ValueError):
     """A compiled Writer prompt that carries QA list text or lacks the blind sentence."""
 
@@ -77,6 +90,12 @@ def check_steps(steps: List[Dict[str, Any]], *, max_rounds: int) -> None:
     for entry in steps:
         if set(entry) != ENTRY_KEYS:
             raise FlowRunInvalid(f"step entry keys {sorted(entry)} are not {sorted(ENTRY_KEYS)}")
+        files = entry["files"]
+        if not isinstance(files, list) or not files:
+            raise FlowRunInvalid(f"step {entry['step']!r} files must be a list of one or more {sorted(FILE_KEYS)}")
+        for named in files:
+            if not isinstance(named, dict) or set(named) != FILE_KEYS:
+                raise FlowRunInvalid(f"step {entry['step']!r} file entry {named!r} is not {sorted(FILE_KEYS)}")
         step = entry["step"]
         if not isinstance(step, int) or not FIRST_STEP <= step <= LAST_STEP:
             raise FlowRunInvalid(f"step {step!r} is not one of {FIRST_STEP} to {LAST_STEP}")
@@ -97,7 +116,7 @@ def require_running(record: Dict[str, Any], step: int) -> None:
 def require_next(record: Dict[str, Any], step: int, *, max_rounds: int) -> None:
     """Refuse, before anything runs, a step the record could not take next."""
     require_running(record, step)
-    probe = {"step": step, "status": "", "file": "", "sha256": ""}
+    probe = {"step": step, "status": "", "files": [{"file": "", "sha256": ""}]}
     check_steps(record["steps"] + [probe], max_rounds=max_rounds)
 
 
@@ -166,8 +185,7 @@ def run_step5(product_root: Path, *, reviewer: Any, writer_revise: Any) -> Dict[
     entry = {
         "step": 5,
         "status": review.decision,
-        "file": plan_review.REVIEW_RELPATH,
-        "sha256": plan_review.sha256_of(Path(product_root) / plan_review.REVIEW_RELPATH),
+        "files": _named(Path(product_root), plan_review.REVIEW_RELPATH),
     }
     outcome = "running" if review.decision == "approved" else "plan_blocked"
     updated = flow_run_record(record["build_id"], outcome, record["steps"] + [entry])
@@ -192,10 +210,142 @@ def run_step6(product_root: Path, qa_root: Path, *, llm: Any) -> Dict[str, Any]:
         build_id=record["build_id"],
         reply_returns=REPLY_RETURNS,
     )
-    entry = {"step": 6, "status": "written", "file": qa_brief.QA_BRIEF_NAME, "sha256": plan_review.sha256_of(path)}
+    entry = {
+        "step": 6,
+        "status": "written",
+        "files": [{"file": qa_brief.QA_BRIEF_NAME, "sha256": plan_review.sha256_of(path)}],
+    }
     updated = flow_run_record(record["build_id"], "running", record["steps"] + [entry])
     write_flow_run(product_root, updated)
     return updated
+
+
+def _named(base: Path, *relpaths: Any) -> List[Dict[str, str]]:
+    """The ``files`` of an entry: each path relative to ``base``, with its sha256."""
+    return [{"file": Path(rel).as_posix(), "sha256": plan_review.sha256_of(Path(base) / rel)} for rel in relpaths]
+
+
+def _last_status(record: Dict[str, Any], step: int) -> str:
+    """The status of the last recorded entry when it is ``step``, else ''."""
+    last = record["steps"][-1] if record["steps"] else None
+    return last["status"] if last and last["step"] == step else ""
+
+
+def _rounds(record: Dict[str, Any]) -> int:
+    """How many step-8 rounds the record holds."""
+    return sum(entry["step"] == 8 for entry in record["steps"])
+
+
+def _same_build(record: Dict[str, Any], build_id: str, what: str) -> None:
+    if build_id != record["build_id"]:
+        raise StepOutOfTurn(f"{what} is for build {build_id}, not this run's build {record['build_id']}")
+
+
+def record_step7(product_root: Path) -> Dict[str, Any]:
+    """Record the step-7 round that ``build_run.close_build`` closed, from the
+    receipt it wrote (``docs/BUILD_RECEIPT.json``): its status, the file and
+    the file's sha256. The receipt must be this run's build and this round
+    (one more than the step-8 rounds recorded). A step 7 after step 8 is the
+    retry, taken only when that step 8 asked for it (RETRY)."""
+    record = load_flow_run(product_root)
+    require_next(record, 7, max_rounds=MAX_ROUNDS)
+    if record["steps"] and record["steps"][-1]["step"] == 8 and _last_status(record, 8) != "RETRY":
+        raise StepOutOfTurn(f"step 8 ended {_last_status(record, 8)}: step 7 runs again only after a RETRY")
+    receipt = build_receipt.load_receipt(Path(product_root))
+    _same_build(record, receipt.build_id, "the build receipt")
+    if receipt.round != _rounds(record) + 1:
+        raise StepOutOfTurn(f"the build receipt is round {receipt.round}, the run is at round {_rounds(record) + 1}")
+    entry = {
+        "step": 7,
+        "status": receipt.status,
+        "files": _named(Path(product_root), build_receipt.RECEIPT_RELPATH),
+    }
+    updated = flow_run_record(record["build_id"], "running", record["steps"] + [entry])
+    write_flow_run(product_root, updated)
+    return updated
+
+
+def run_step8(
+    product_root: Path,
+    qa_root: Path,
+    *,
+    llm: Any,
+    evidence_max_bytes: int,
+    boot_timeout_s: float,
+    http_timeout_s: float,
+) -> Tuple[Dict[str, Any], qa_round.RoundOutcome]:
+    """Run one step-8 round under this run's build id: the Tester and the
+    Grader on the SAME lists step 6 sealed, against the product step 7 built.
+
+    PASS and RETRY keep the run going; HOLD ends it as held_qa. The round's
+    verdict is the Tester AND the Grader, and ``qa_round`` writes no file of
+    its own, so the entry names both receipts (``TESTER_RECEIPT.json``,
+    ``GRADER_RECEIPT.json``), each with its sha256: a changed Grader verdict
+    shows in the record. Names and hashes carry no list text. The round's
+    ``feedback`` (failed behaviour, in the user's own texts) is what the next
+    step-7 turn may get as facts; its ``reasons`` are for the user and never
+    go into the product root. When the round writes nothing (the build is not
+    BUILT, the evidence is too large, the Grader refused), its error goes up
+    and the record is left as it was."""
+    root, qa = Path(product_root), Path(qa_root)
+    record = load_flow_run(root)
+    require_next(record, 8, max_rounds=MAX_ROUNDS)
+    brief = qa_brief.load_qa_brief(qa_brief.sealed_root(root, qa))
+    _same_build(record, brief.build_id, "the QA brief")
+    receipt = build_receipt.load_receipt(root)
+    _same_build(record, receipt.build_id, "the build receipt")
+    order = architect_order.load_order(root)
+    outcome = qa_round.run_qa_round(
+        receipt,
+        _rounds(record) + 1,
+        root,
+        qa,
+        qa_brief.load_testing_list(qa),
+        qa_brief.load_grading_list(qa),
+        grader.collect_evidence(root, max_bytes=evidence_max_bytes),
+        order=order,
+        fingerprint=brief.fingerprint,
+        level_id=order.level,
+        llm=llm,
+        reply_returns=REPLY_RETURNS,
+        max_rounds=MAX_ROUNDS,
+        boot_timeout_s=boot_timeout_s,
+        http_timeout_s=http_timeout_s,
+    )
+    entry = {
+        "step": 8,
+        "status": outcome.status,
+        "files": _named(qa, qa_receipts.TESTER_FILE, qa_receipts.GRADER_FILE),
+    }
+    updated = flow_run_record(record["build_id"], "held_qa" if outcome.status == "HOLD" else "running", record["steps"] + [entry])
+    write_flow_run(root, updated)
+    return updated, outcome
+
+
+def run_step9(product_root: Path, qa_root: Path, store_root: Path) -> Tuple[Dict[str, Any], store_gate.StoreGateResult]:
+    """Run step 9, the Store gate, right after a step 8 that passed. STORE_GREEN
+    ends the run as store_green; any failed check ends it as not_ready, and the
+    gate's result carries each check's reasons. The QA brief must be this run's build
+    before the gate runs, so a gate for another build writes nothing. The entry's ``files`` name
+    ``docs/STORE_GATE.json`` and its sha256."""
+    root = Path(product_root)
+    record = load_flow_run(root)
+    require_next(record, 9, max_rounds=MAX_ROUNDS)
+    if _last_status(record, 8) != "PASS":
+        raise StepOutOfTurn(f"step 8 ended {_last_status(record, 8)}: step 9 runs only after a PASS")
+    brief = qa_brief.load_qa_brief(qa_brief.sealed_root(root, Path(qa_root)))
+    _same_build(record, brief.build_id, "the QA brief")
+    result = store_gate.run_store_gate(root, Path(qa_root), Path(store_root))
+    _same_build(record, result.build_id, "the Store gate")
+    entry = {
+        "step": 9,
+        "status": result.status,
+        "files": _named(root, store_gate.GATE_RELPATH),
+    }
+    outcome = "store_green" if result.status == "STORE_GREEN" else "not_ready"
+    updated = flow_run_record(record["build_id"], outcome, record["steps"] + [entry])
+    write_flow_run(root, updated)
+    return updated, result
 
 
 def held_text(product_root: Path) -> str:
