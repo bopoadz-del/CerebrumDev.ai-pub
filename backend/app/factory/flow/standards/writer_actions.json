@@ -1,0 +1,31 @@
+{
+  "schema": "writer_actions.v1",
+  "reply": "Reply with JSON only: {\"actions\": [ ... ]}, one or more actions; code applies them in order and tells you on your next turn what it wrote and what it refused.",
+  "actions": [
+    {
+      "action": "write",
+      "fields": ["path", "content"],
+      "code_does": "writes content as the whole file, only for a path inside the product root that the approved WORK_PLAN file manifest lists"
+    },
+    {
+      "action": "delegate",
+      "fields": ["paths", "agent", "task"],
+      "code_does": "asks the referee, then makes one call to the coder sub-agent named agent; its reply may only write the task's paths, and its delivery waits for your accept or reject before that work item can be delegated again"
+    },
+    {
+      "action": "accept",
+      "fields": ["paths", "agent", "reason"],
+      "code_does": "records that you take the delivery of agent on that work item; reason may be empty"
+    },
+    {
+      "action": "reject",
+      "fields": ["paths", "agent", "reason"],
+      "code_does": "records a fail of agent on that work item, with your reason, which must not be empty; at the second fail the work item is closed to delegation and you write it yourself"
+    },
+    {
+      "action": "close",
+      "fields": ["start", "environment"],
+      "code_does": "the last action only: code runs your self-test and writes the build receipt; start is {argv, port, health}, environment lists the level's environment items you declare as {id, paths}; it is not run while an action of the same turn was refused or a delivery awaits your verdict"
+    }
+  ]
+}
