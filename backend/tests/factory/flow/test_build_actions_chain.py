@@ -143,7 +143,7 @@ def test_a_delivery_off_its_paths_is_refused_whole_and_counts_as_a_fail(tmp_path
     item = paths[:1]
     replies = [
         _writes([(item[0], "good\n"), (stray, "stray\n")]),
-        {"actions": [{"action": "close"}]},
+        {"actions": [{"action": "accept", "paths": item, "agent": "self"}]},
     ]
     for n, reply in enumerate(replies):
         out = _turn(
@@ -153,6 +153,7 @@ def test_a_delivery_off_its_paths_is_refused_whole_and_counts_as_a_fail(tmp_path
         )
         assert out.written == [] and len(out.facts) == 1
         assert f"the delivery of 'ag{n}' was refused" in out.facts[0]
+        assert ("a sub-agent may only write" in out.facts[0]) == (n == 1)
     assert not (root / item[0]).exists()
     assert open_ledger(root).takeovers() == [{"work_item_id": item[0], "agent": "ag1"}]
     assert two_fails_alert("ag1") in writer_prompt(root, facts=[])
