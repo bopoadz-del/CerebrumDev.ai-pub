@@ -53,7 +53,11 @@ Return ONLY a JSON object with this shape:
 
 How to fill it:
 - origin is "user" when the user asked for the capability, "architect" when
-  it is your own engineering judgment; the user can remove yours.
+  it is your own engineering judgment; the user can remove yours. A
+  capability no USER LINE asks for is yours only when it stays inside the
+  level and no USER LINE rules it out; otherwise drop it.
+- Never draft what an OUT OF SCOPE line rules out.
+- A USER LINE that only asks to start or to go on needs no capability.
 - requirement_refs are numbers from the USER LINES list. Do not copy or
   retype the user's words: the Factory attaches them from the numbers.
 - usage "whole": the block does the job as it is. "partial": the Writer wraps
@@ -61,6 +65,8 @@ How to fill it:
   "none": you looked at the block and it does not serve this capability.
 - A capability with no block is normal ("blocks": []). Never invent a
   capability so that a block is used.
+- A block whose purpose reads "(not declared)": judge it from its inputs and
+  outputs, and say so in the suggestion.
 - Stay inside the level: draft nothing from its not-at-this-level list.
 """
 
@@ -106,6 +112,15 @@ def user_lines(chat_brief: Dict[str, Any]) -> List[str]:
     return [str(t["text"]) for t in ordered if str(t.get("text") or "").strip()]
 
 
+def out_of_scope_refs(chat_brief: Dict[str, Any]) -> List[int]:
+    """The numbers, in the USER LINES list, of the turns the chat cited as out
+    of scope (``chat_brief.out_of_scope``), in line order."""
+    cited = {_turn_index(t) for t in chat_brief.get("out_of_scope") or []}
+    turns = sorted(chat_brief.get("user_turns") or [], key=_turn_index)
+    spoken = [t for t in turns if str(t.get("text") or "").strip()]
+    return [n for n, t in enumerate(spoken, 1) if _turn_index(t) in cited]
+
+
 def _turn_index(turn: Any) -> int:
     """A user turn's place in the chat; a turn without one cannot be ordered."""
     index = turn.get("turn_index") if isinstance(turn, dict) else None
@@ -144,7 +159,11 @@ def draft_messages(
     )
     lines = user_lines(chat_brief)
     numbered = "\n".join(f"{n}. {line}" for n, line in enumerate(lines, 1)) or "(none)"
-    user = f"USER LINES:\n{numbered}\n\nBRIEF:\n{chat_brief.get('text') or ''}"
+    scope = ", ".join(str(n) for n in out_of_scope_refs(chat_brief)) or "(none)"
+    user = (
+        f"USER LINES:\n{numbered}\n\nOUT OF SCOPE (the user's words): lines {scope}"
+        f"\n\nBRIEF:\n{chat_brief.get('text') or ''}"
+    )
     return [{"role": "system", "content": system}, {"role": "user", "content": user}]
 
 
@@ -172,8 +191,9 @@ def _check_backed(order: ArchitectOrder) -> None:
     if unbacked:
         raise OrderError(
             "these capabilities say origin \"user\" but cite no USER LINE: "
-            f"{', '.join(unbacked)}. Cite the lines they serve, or mark them "
-            "\"architect\" if they are your own"
+            f"{', '.join(unbacked)}. Cite the lines they serve. A capability no "
+            "USER LINE asks for is yours only when it stays inside the level and "
+            "no USER LINE rules it out; otherwise drop it"
         )
 
 
@@ -190,7 +210,8 @@ def draft_order(
     cites no user line) is returned to the LLM with the reason, at most
     ``MAX_RETRIES`` times; then ``DraftRefused`` carries the last reason
     (``DraftOverLimit`` included). The list is never cut. The order's level
-    is the chosen ``level_id``, written by code.
+    is the chosen ``level_id``, and its ``out_of_scope`` lines are the user's
+    words of the turns the chat cited as out of scope, both written by code.
     """
     if llm is None:
         raise ArchitectUnavailable("no Architect LLM is configured; nothing was drafted")
@@ -209,7 +230,7 @@ def draft_order(
                 raise DraftRefused(failed, err) from err
             messages = _returned(messages, raw, f"Your draft was returned: {err}.")
             continue
-        return order
+        return order.model_copy(update={"out_of_scope": [lines[n - 1] for n in out_of_scope_refs(chat_brief)]})
 
 
 def unbacked_user_capabilities(order: ArchitectOrder) -> List[str]:

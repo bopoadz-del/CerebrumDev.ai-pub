@@ -5,7 +5,7 @@ The order drives the frame. What the brief carries, from the locked spec:
 the golden rules; the level's specs, its environment readiness items and its
 "not at this level" list in both the target and the build sections (an empty
 list reads "- (none)"); every capability with the user's words
-exactly as they said them; the two lists (Store blocks pulled, with their
+exactly as they said them; the user's out-of-scope lines; the two lists (Store blocks pulled, with their
 fresh specs from the Store's own records, and the blocks to build from
 scratch); the block manifest. It never forces a block: the Writer receives
 suggestions only.
@@ -14,7 +14,7 @@ suggestions only.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import List
+from typing import Any, Dict, List
 
 from app.factory.flow import levels
 from app.factory.flow.architect_order import ArchitectOrder, Origin, OrderCapability, Usage
@@ -43,6 +43,35 @@ def _level_lines(level_id: str) -> List[str]:
         "Not at this level (do not build any of it):",
         *outside,
     ]
+
+
+def _choices(manifest: Dict[str, Any]) -> str:
+    """Each declared input with a closed list of values, as ``name: a, b``."""
+    inputs = manifest.get("inputs")
+    rows = inputs if isinstance(inputs, list) else []
+    found = [
+        f"{row['name']}: {', '.join(str(o) for o in row['options'])}"
+        for row in rows
+        if isinstance(row, dict) and isinstance(row.get("name"), str) and isinstance(row.get("options"), list)
+    ]
+    return "; ".join(found)
+
+
+def pulled_line(block_id: str, entry: Dict[str, Any]) -> str:
+    """A pulled block as the brief shows it: its Store index line, the input
+    values its block.json declares, what its files import from outside its
+    folder (the Collector's facts) and where its files are."""
+    parts = [index_line(block_id, entry["block"])]
+    choices = _choices(entry["block"])
+    if choices:
+        parts.append(f"declared input values: {choices}")
+    outside = entry.get("imports_outside") or []
+    if outside:
+        parts.append(f"imports from outside its folder (not pulled): {', '.join(outside)}")
+    unread = entry.get("unread") or []
+    if unread:
+        parts.append(f"files not read for imports: {', '.join(unread)}")
+    return " | ".join(parts + [f"files: {entry['path']}"])
 
 
 def _capability(cap: OrderCapability) -> List[str]:
@@ -89,10 +118,8 @@ def compile_brief(order: ArchitectOrder, collection: Collection) -> str:
     rules = [f"{n}. {rule}" for n, rule in enumerate(levels.golden_rules(), 1)]
     capabilities = [line for cap in order.capabilities for line in _capability(cap)]
     unassigned = [quoted(text) for text in order.unassigned_requirements] or [NONE_LINE]
-    pulled = [
-        f"{index_line(bid, entry['block'])} | files: {entry['path']}"
-        for bid, entry in sorted(collection.pulled.items())
-    ] or [NONE_LINE]
+    pulled = [pulled_line(bid, entry) for bid, entry in sorted(collection.pulled.items())] or [NONE_LINE]
+    scope = [quoted(text) for text in order.out_of_scope] or [NONE_LINE]
     scratch = scratch_lines(order, collection) or [NONE_LINE]
     manifest = collection.manifest_lines() or ["(no block was suggested)"]
     sections = [
@@ -110,6 +137,9 @@ def compile_brief(order: ArchitectOrder, collection: Collection) -> str:
         *capabilities,
         "## The user's lines no capability carries",
         *unassigned,
+        "",
+        "## Out of scope (the user's words; build none of it)",
+        *scope,
         "",
         "## Store blocks pulled (suggestions only; use them where they truly do the job)",
         *pulled,
