@@ -421,3 +421,9 @@ def test_a_host_boot_refuses_a_limit_that_is_not_one(bad):
     fields = {"poll_s": 0.05, "tail_chars": 200, **bad}
     with pytest.raises(ValueError, match=next(iter(bad))):
         product_host.HostBoot(ProcessHost(["x"]), product_host.HostLimits(1, 1, 1, 1), **fields)
+
+
+@pytest.mark.parametrize("limits", [None, (1, 1, 1, 1)])
+def test_a_host_boot_refuses_limits_that_are_not_host_limits(limits):
+    with pytest.raises(ValueError, match="limits must be HostLimits"):
+        product_host.HostBoot(ProcessHost(["x"]), limits, poll_s=0.05, tail_chars=200)
