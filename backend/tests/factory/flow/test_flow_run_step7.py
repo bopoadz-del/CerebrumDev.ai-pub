@@ -35,7 +35,7 @@ def _product(tmp_path, level, ran):
         approved_order_sha256=plan_review.sha256_of(product / plan_review.ORDER_RELPATH),
         approved_brief_sha256=plan_review.sha256_of(product / plan_review.BRIEF_RELPATH),
         coder_trace="absent", rounds=[]))
-    steps = [{"step": n, "status": "x", "file": "f", "sha256": "0" * 64} for n in ran]
+    steps = [{"step": n, "status": "x", "files": [{"file": "f", "sha256": "0" * 64}]} for n in ran]
     flow_run.write_flow_run(product, {"build_id": "b" * 32, "outcome": "running", "steps": steps})
     return product, qa
 
