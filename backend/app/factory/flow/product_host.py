@@ -9,20 +9,33 @@ image's own command, so what boots is what the dock certifies
 (``start.argv`` equals the Dockerfile's exec-form CMD). ``docker run`` is
 given no variable, and the docker client itself runs with
 ``build_selftest.minimal_env``: no key of the Factory process reaches the
-product. The published port is bound to 127.0.0.1 only. The container is
-named after the image tag (``flow-<build_id>``) and labelled with a token
-made for that one start (``flow.boot=<token>``). A start that fails, times
-out or is interrupted removes its container: by the id ``docker run``
-printed, or, with no id, by the name once ``docker inspect`` shows the
-container carries this start's token. A container of another start (a name
-already in use) is never removed; that it was left is a note on the error.
+product. The published port is bound to 127.0.0.1 only.
+
+Each boot makes one token (``new_boot_token``) and passes it to the start;
+the host refuses a token it has seen before, so two starts never share one.
+The container is named after the image tag (``flow-<build_id>``) and
+labelled ``flow.boot=<token>``. The container id is read from ``docker
+run``'s standard output only, and only when that output is one hex id of 12
+to 64 characters; what docker prints on standard error (a cgroup or pull
+warning) is never read as an id. A start that fails, times out or is
+interrupted removes its container: by its id, and, when that removal fails
+or there is no id, by the name once ``docker inspect --type container``
+shows the container carries this start's token. A container of another
+start (a name already in use) is never removed; that it was left is a note
+on the error. ``boot_on_host`` holds one guard from before the start to its
+return, so no point between the start returning and the health wait leaves
+a container behind.
 
 Every docker result is checked: a command that exits non-zero or times out
-is a ``HostFailed`` with its exit or timeout and the tail of its output
-(``tail_chars``), never read as an answer. ``docker run_in``'s result is the
-one exception by design: a command probe's exit code is the observation.
+is a ``HostFailed`` with its exit or timeout and the tail of its standard
+output and standard error (``tail_chars``), never read as an answer. A
+command probe's exit is the product's only when docker itself did not fail:
+an exit docker reserves for its own failures (125, 126, 127), or any other
+non-zero exit after which a checked ``docker inspect`` does not show the
+container still running, is a probe that did not run, never an exit code.
 Every time limit is a finite number above 0 and every count an integer of 1
-or more, refused by name otherwise.
+or more, refused by name otherwise. ``Ran`` refuses an exit code together
+with a timeout: a timeout is a failure everywhere.
 
 A container that could not be removed is never passed over in silence: the
 failed ``docker rm -f`` (its exit or timeout and the tail of its output) is
@@ -36,6 +49,7 @@ added as a note on the error that is raised and is written into the
 from __future__ import annotations
 
 import math
+import re
 import secrets
 import subprocess
 import tempfile
@@ -63,6 +77,24 @@ class HostFailed(RuntimeError):
 BOOT_LABEL = "flow.boot"
 """The label a start puts on its container, valued with that start's own token."""
 
+BOOT_TOKEN_BYTES = 16
+"""Random bytes in one start's token (``secrets.token_hex``: twice as many hex characters)."""
+
+_TOKEN = re.compile(f"[0-9a-f]{{{2 * BOOT_TOKEN_BYTES}}}")
+
+CONTAINER_ID = re.compile(r"[0-9a-f]{12,64}")
+"""A container id as docker prints it: 12 (short) to 64 (full) lowercase hex characters."""
+
+DOCKER_EXEC_OWN_EXITS = frozenset({125, 126, 127})
+"""``docker exec`` exits Docker keeps for its own failures (docker's documented
+exit statuses): 125 the docker command failed, 126 the command could not be
+invoked, 127 the command was not found. Never read as the product's exit."""
+
+
+def new_boot_token() -> str:
+    """A fresh token for one start: ``BOOT_TOKEN_BYTES`` random bytes in hex."""
+    return secrets.token_hex(BOOT_TOKEN_BYTES)
+
 
 def _positive_number(name: str, value: object) -> None:
     """Refuse a limit that is not a finite number above 0 (NaN and inf included)."""
@@ -88,11 +120,51 @@ def _port_number(name: str, value: object) -> None:
 
 @dataclass(frozen=True)
 class Ran:
-    """What one host command did. ``exit_code`` is ``None`` when it never finished."""
+    """What one host command did, its standard output and standard error apart.
+
+    ``exit_code`` is ``None`` when it never finished: it timed out
+    (``timed_out``) or could not be launched. A timeout with an exit code is
+    refused, so a timeout is never read as an exit, ``0`` least of all."""
 
     exit_code: Optional[int]
     output: str
     timed_out: bool
+    errors: str = ""
+
+    def __post_init__(self) -> None:
+        if self.exit_code is not None and (
+            isinstance(self.exit_code, bool) or not isinstance(self.exit_code, int)
+        ):
+            raise ValueError(f"exit_code must be an integer or None, got {self.exit_code!r}")
+        if not isinstance(self.timed_out, bool):
+            raise ValueError(f"timed_out must be a bool, got {self.timed_out!r}")
+        if self.timed_out and self.exit_code is not None:
+            raise ValueError(
+                f"a command that timed out has no exit code, got exit {self.exit_code}"
+            )
+        for name in ("output", "errors"):
+            if not isinstance(getattr(self, name), str):
+                raise ValueError(f"{name} must be a string, got {getattr(self, name)!r}")
+
+    def failed(self) -> bool:
+        """It timed out, never finished, or exited non-zero."""
+        return self.timed_out or self.exit_code != 0
+
+    def why(self, timeout_s: float) -> str:
+        """How it failed: ``timed out after S s``, ``exit N`` or ``it never ran``."""
+        if self.timed_out:
+            return f"timed out after {timeout_s} s"
+        if self.exit_code is None:
+            return "it never ran"
+        return f"exit {self.exit_code}"
+
+    def text(self) -> str:
+        """All it printed, standard output then standard error, each stripped."""
+        return "\n".join(part for part in (self.output.strip(), self.errors.strip()) if part)
+
+    def printed(self, tail_chars: int) -> str:
+        """The last ``tail_chars`` characters of ``text()``."""
+        return self.text()[-tail_chars:]
 
 
 Runner = Callable[[Sequence[str], float], Ran]
@@ -121,7 +193,11 @@ class Container:
 class ProductHost(Protocol):
     def build(self, root: Path, tag: str, timeout_s: float) -> None: ...
 
-    def start(self, tag: str, port: int, timeout_s: float, stop_timeout_s: float) -> Container: ...
+    def start(
+        self, tag: str, port: int, token: str, timeout_s: float, stop_timeout_s: float
+    ) -> Container: ...
+
+    def discard(self, tag: str, token: str, timeout_s: float) -> Optional[str]: ...
 
     def is_running(self, container_id: str, timeout_s: float) -> bool: ...
 
@@ -133,7 +209,10 @@ class ProductHost(Protocol):
 
 
 def local_runner(argv: Sequence[str], timeout_s: float) -> Ran:
-    """Run one host command with no shell and the minimal environment."""
+    """Run one host command with no shell and the minimal environment.
+
+    Standard output and standard error are kept apart (``Ran.output`` and
+    ``Ran.errors``); a program that cannot be launched says so in ``errors``."""
     home = Path(tempfile.gettempdir())
     try:
         done = subprocess.run(
@@ -144,11 +223,22 @@ def local_runner(argv: Sequence[str], timeout_s: float) -> Ran:
             check=False,
         )
     except subprocess.TimeoutExpired as exc:
-        out = (exc.stdout or b"") + (exc.stderr or b"")
-        return Ran(None, out.decode("utf-8", "replace"), True)
+        return Ran(None, _text(exc.stdout), True, _text(exc.stderr))
     except OSError as exc:
-        return Ran(None, f"could not start {argv[0]!r}: {exc}", False)
-    return Ran(done.returncode, (done.stdout + done.stderr).decode("utf-8", "replace"), False)
+        return Ran(None, "", False, f"could not start {argv[0]!r}: {exc}")
+    return Ran(done.returncode, _text(done.stdout), False, _text(done.stderr))
+
+
+def _text(data: Optional[bytes]) -> str:
+    return (data or b"").decode("utf-8", "replace")
+
+
+@dataclass(frozen=True)
+class _Started:
+    """What one start made: its token and, once ``docker run`` printed it, the id."""
+
+    token: str
+    container_id: Optional[str]
 
 
 class DockerHost:
@@ -166,39 +256,58 @@ class DockerHost:
         self._cpus = cpus
         self._runner = runner
         self._tail_chars = tail_chars
+        self._started: dict[str, _Started] = {}
+        self._tokens_seen: set[str] = set()
 
     def _ran(self, argv: Sequence[str], timeout_s: float) -> Ran:
         _positive_number("timeout_s", timeout_s)
         return self._runner([self._docker, *argv], timeout_s)
 
-    def _ok(self, argv: Sequence[str], timeout_s: float, what: str) -> str:
+    def _checked(self, argv: Sequence[str], timeout_s: float, what: str) -> Ran:
         ran = self._ran(argv, timeout_s)
-        if ran.exit_code != 0:
-            why = f"timed out after {timeout_s} s" if ran.timed_out else f"exit {ran.exit_code}"
-            printed = ran.output.strip()[-self._tail_chars :]
+        if ran.failed():
+            printed = ran.printed(self._tail_chars)
+            why = ran.why(timeout_s)
             raise HostFailed(f"{what} ({why}): {printed}" if printed else f"{what} ({why})")
-        return ran.output
+        return ran
+
+    def _ok(self, argv: Sequence[str], timeout_s: float, what: str) -> str:
+        """Standard output of a command that succeeded; any failure is a ``HostFailed``."""
+        return self._checked(argv, timeout_s, what).output
 
     def build(self, root: Path, tag: str, timeout_s: float) -> None:
         self._ok(["build", "-t", tag, str(root)], timeout_s, "the image did not build")
 
-    def start(self, tag: str, port: int, timeout_s: float, stop_timeout_s: float) -> Container:
+    def start(
+        self, tag: str, port: int, token: str, timeout_s: float, stop_timeout_s: float
+    ) -> Container:
         """Run the image as a container named after its tag and labelled with
-        a token made for this start.
+        this start's token.
 
-        Anything raised from the run on (an exit, a timeout, no id, no
-        published port, an error of the docker client, an interrupt) removes
-        this start's container, within ``stop_timeout_s``, before it is raised
-        again: by the id ``docker run`` printed, or, with no id, by the name
-        when the container there carries this start's token. A container that
-        is not this start's is left. A removal that fails or was not made is a
-        note on that error.
+        ``token`` is the boot's own (``new_boot_token``); one this host has
+        already been given is refused, so two starts never share a token.
+        The container id is ``docker run``'s standard output, and only when
+        that is one hex id (``CONTAINER_ID``); anything else is a
+        ``HostFailed``. Anything raised from the run on (an exit, a timeout,
+        no id, no published port, an error of the docker client, an
+        interrupt) removes this start's container (``discard``), within
+        ``stop_timeout_s``, before it is raised again. A container that is not
+        this start's is left. A removal that fails or was not made is a note
+        on that error.
         """
+        if not isinstance(tag, str) or not tag:
+            raise ValueError(f"tag must be a non-empty string, got {tag!r}")
         _port_number("port", port)
         _positive_number("timeout_s", timeout_s)
         _positive_number("stop_timeout_s", stop_timeout_s)
-        token = secrets.token_hex(16)
-        container_id: Optional[str] = None
+        if not (isinstance(token, str) and _TOKEN.fullmatch(token)):
+            raise ValueError(
+                f"token must be {2 * BOOT_TOKEN_BYTES} lowercase hex characters, got {token!r}"
+            )
+        if token in self._tokens_seen:
+            raise ValueError("token was already used by an earlier start; each start needs its own")
+        self._tokens_seen.add(token)
+        self._started[tag] = _Started(token, None)
         try:
             out = self._ok(
                 [
@@ -218,24 +327,50 @@ class DockerHost:
                 ],
                 timeout_s,
                 "the container did not start",
-            )
-            lines = [line.strip() for line in out.splitlines() if line.strip()]
-            if not lines:
-                raise HostFailed("the container did not start: docker printed no container id")
-            container_id = lines[-1]
+            ).strip()
+            if not CONTAINER_ID.fullmatch(out):
+                printed = out[-self._tail_chars :]
+                raise HostFailed(
+                    "the container did not start: docker printed no container id on its"
+                    f" standard output (it printed {printed!r})"
+                )
+            container_id = out
+            self._started[tag] = _Started(token, container_id)
             mapped = self._ok(["port", container_id, f"{port}/tcp"], timeout_s, "no published port")
             host_port = _published_port(mapped)
             if host_port is None:
                 raise HostFailed(f"no published port: docker printed {mapped.strip()!r}")
         except BaseException as exc:
-            if container_id is not None:
-                trouble = remove_container(self, container_id, stop_timeout_s, self._tail_chars)
-            else:
-                trouble = self._remove_own(tag, token, stop_timeout_s)
+            trouble = self.discard(tag, token, stop_timeout_s)
             if trouble is not None:
                 exc.add_note(trouble)
             raise
         return Container(container_id, f"http://127.0.0.1:{host_port}")
+
+    def discard(self, tag: str, token: str, timeout_s: float) -> Optional[str]:
+        """Remove the container the start with ``token`` made at ``tag``.
+
+        ``None`` when it was removed or that start never reached ``docker
+        run`` (nothing of its own to remove); otherwise the sentence that says
+        why it was not removed. It is removed by its id; when that removal
+        fails, or ``docker run`` printed no id, by the name once its label
+        shows ``token``. A container of another start is never removed.
+        Once discarded, the start is forgotten, so a second call removes
+        nothing again."""
+        _positive_number("timeout_s", timeout_s)
+        record = self._started.get(tag)
+        if record is None or record.token != token:
+            return None
+        del self._started[tag]
+        if record.container_id is None:
+            return self._remove_own(tag, token, timeout_s)
+        by_id = remove_container(self, record.container_id, timeout_s, self._tail_chars)
+        if by_id is None:
+            return None
+        by_name = self._remove_own(tag, token, timeout_s)
+        if by_name is None:
+            return None
+        return f"{by_id}; {by_name}"
 
     def _remove_own(self, name: str, token: str, timeout_s: float) -> Optional[str]:
         """Remove the container at ``name`` only if it carries this start's token.
@@ -245,7 +380,9 @@ class DockerHost:
         label = "{{index .Config.Labels " + f'"{BOOT_LABEL}"' + "}}"
         try:
             owner = self._ok(
-                ["inspect", "-f", label, name], timeout_s, "docker inspect could not show its owner"
+                ["inspect", "--type", "container", "-f", label, name],
+                timeout_s,
+                "docker inspect could not show its owner",
             ).strip()
         except HostFailed as exc:
             return f"container {name} was not removed: {exc}"
@@ -261,22 +398,29 @@ class DockerHost:
         ``HostFailed``, never read as stopped."""
         what = f"the state of container {container_id} could not be read"
         state = self._ok(
-            ["inspect", "-f", "{{.State.Running}}", container_id], timeout_s, what
+            ["inspect", "--type", "container", "-f", "{{.State.Running}}", container_id],
+            timeout_s,
+            what,
         ).strip()
         if state in ("true", "false"):
             return state == "true"
         raise HostFailed(f"{what}: docker printed {state[-self._tail_chars :]!r}")
 
     def logs(self, container_id: str, timeout_s: float) -> str:
-        """The container's log; a ``docker logs`` that exits non-zero or times
-        out is a ``HostFailed``, never a log tail."""
-        return self._ok(
+        """The container's log, each stream the product wrote under its own
+        label (``[stdout]``, ``[stderr]``); a ``docker logs`` that exits
+        non-zero or times out is a ``HostFailed``, never a log tail."""
+        ran = self._checked(
             ["logs", container_id],
             timeout_s,
             f"the log of container {container_id} could not be read",
         )
+        streams = (("[stdout]", ran.output), ("[stderr]", ran.errors))
+        return "\n".join(f"{label}\n{text.rstrip()}" for label, text in streams if text.strip())
 
     def run_in(self, container_id: str, argv: Sequence[str], timeout_s: float) -> Ran:
+        """The command's ``Ran`` as docker reported it; ``run_command_probe``
+        decides whether its exit is the product's."""
         return self._ran(["exec", container_id, *argv], timeout_s)
 
     def stop(self, container_id: str, timeout_s: float) -> Ran:
@@ -300,18 +444,19 @@ def remove_container(
     otherwise the sentence that says why not, for the caller to note on its
     error and write into its receipt. The sentence has one form:
     ``removing container <name> failed (<why>)``, where ``<why>`` is
-    ``exit N``, ``timed out after S s`` or ``the docker client raised <error>``,
-    followed by ``: <tail of docker's output>`` when docker printed any."""
+    ``exit N``, ``timed out after S s``, ``it never ran`` or ``the docker
+    client raised <error>``, followed by ``: <tail of docker's output>`` when
+    docker printed any."""
     _positive_number("timeout_s", timeout_s)
     _positive_count("tail_chars", tail_chars)
     try:
         ran = host.stop(container, timeout_s)
     except Exception as exc:
         return f"removing container {container} failed (the docker client raised {exc!r})"
-    if ran.exit_code == 0:
+    if not ran.failed():
         return None
-    why = f"timed out after {timeout_s} s" if ran.timed_out else f"exit {ran.exit_code}"
-    printed = ran.output.strip()[-tail_chars:]
+    printed = ran.printed(tail_chars)
+    why = ran.why(timeout_s)
     return f"removing container {container} failed ({why})" + (f": {printed}" if printed else "")
 
 
@@ -382,7 +527,11 @@ def boot_on_host(
     raised again, with no receipt. A container that could not be removed is
     a note on the error raised and a line of the receipt. The container is
     removed once on every path; a receipt that cannot be written after the
-    removal never brings a second ``docker rm``.
+    removal never brings a second ``docker rm``. The boot makes one token and
+    holds one guard from before the start to its return, so an error or an
+    interrupt anywhere (inside the start, between the start returning and the
+    health wait, during it) removes the container that token made and no
+    other.
     """
     _positive_number("poll_s", poll_s)
     _positive_count("tail_chars", tail_chars)
@@ -395,20 +544,16 @@ def boot_on_host(
         raise failed_boot(qa_root, build_id, start, docker_hash, problem)
     port = int(start["port"])
     tag = f"flow-{build_id}"
+    token = new_boot_token()
+    health = str(start["health"])
 
+    # One guard from before the start to the return: whatever is raised at
+    # any point, the container this boot's token made is discarded, once.
+    started = False
     try:
         host.build(root, tag, limits.build_timeout_s)
-        container = host.start(tag, port, limits.boot_timeout_s, limits.stop_timeout_s)
-    except Exception as exc:
-        reason = (
-            str(exc)
-            if isinstance(exc, HostFailed)
-            else f"{type(exc).__name__} from the host: {exc}"
-        )
-        raise _did_not_start(qa_root, build_id, start, docker_hash, reason, exc) from exc
-
-    health = str(start["health"])
-    try:
+        container = host.start(tag, port, token, limits.boot_timeout_s, limits.stop_timeout_s)
+        started = True
         unhealthy = _wait_for_health(host, container, health, limits, poll_s)
         if unhealthy is None:
             receipt = BootReceipt(
@@ -426,16 +571,21 @@ def boot_on_host(
         except HostFailed as logs_exc:
             tail = str(logs_exc)
     except BaseException as exc:
-        trouble = remove_container(host, container.id, limits.stop_timeout_s, tail_chars)
+        trouble = host.discard(tag, token, limits.stop_timeout_s)
         if trouble is not None:
             exc.add_note(trouble)
         if not isinstance(exc, Exception):
             raise
-        reason = f"{type(exc).__name__} after the container started: {exc}"
+        if started:
+            reason = f"{type(exc).__name__} after the container started: {exc}"
+        elif isinstance(exc, HostFailed):
+            reason = str(exc)
+        else:
+            reason = f"{type(exc).__name__} from the host: {exc}"
         raise _did_not_start(qa_root, build_id, start, docker_hash, reason, exc) from exc
 
     # The product did not answer: remove its container once, then write why.
-    trouble = remove_container(host, container.id, limits.stop_timeout_s, tail_chars)
+    trouble = host.discard(tag, token, limits.stop_timeout_s)
     output = "\n".join(part for part in (tail, trouble) if part)
     try:
         did_not_start = failed_boot(qa_root, build_id, start, docker_hash, unhealthy, output)
@@ -466,10 +616,53 @@ def _wait_for_health(
 
 
 def run_command_probe(host: ProductHost, hosted: HostedProduct, probe: CommandProbe) -> Observation:
-    """Make a command probe inside the product's container, exactly as written."""
-    ran = host.run_in(hosted.container.id, probe.argv, probe.timeout_s)
+    """Make a command probe inside the product's container, exactly as written.
+
+    The exit is the product's only when docker did not fail. A timeout, a
+    command that never ran, a docker client killed by a signal (a negative
+    exit), an exit docker keeps for itself
+    (``DOCKER_EXEC_OWN_EXITS``), or any other non-zero exit after which a
+    checked ``docker inspect`` (within the probe's own ``timeout_s``) does not
+    show the container still running, is a probe that did not run
+    (``Observation.ran`` false, with the reason), never an exit code. The
+    body is standard output then standard error, as the plain-process probe."""
+    container_id = hosted.container.id
+    ran = host.run_in(container_id, probe.argv, probe.timeout_s)
+    printed = ran.text()
     if ran.timed_out:
         return Observation(False, error=f"the command did not finish within {probe.timeout_s} s")
     if ran.exit_code is None:
-        return Observation(False, error=f"the command could not be launched: {ran.output}")
-    return Observation(True, body=ran.output, exit_code=ran.exit_code)
+        return Observation(False, error=f"the command could not be launched: {printed}")
+    if ran.exit_code < 0:
+        return Observation(
+            False,
+            error=(
+                f"the docker client was killed by signal {-ran.exit_code}, so the product's"
+                f" exit is unknown: {printed}"
+            ),
+        )
+    if ran.exit_code in DOCKER_EXEC_OWN_EXITS:
+        return Observation(
+            False, error=f"docker could not run the command (exit {ran.exit_code}): {printed}"
+        )
+    if ran.exit_code != 0:
+        try:
+            running = host.is_running(container_id, probe.timeout_s)
+        except HostFailed as exc:
+            return Observation(
+                False,
+                error=(
+                    f"the command exited {ran.exit_code} and the container's state could not"
+                    f" be read, so the exit is not taken as the product's: {exc}"
+                    f" (docker printed: {printed})"
+                ),
+            )
+        if not running:
+            return Observation(
+                False,
+                error=(
+                    f"the command exited {ran.exit_code} but container {container_id} is not"
+                    f" running, so the exit is docker's, not the product's: {printed}"
+                ),
+            )
+    return Observation(True, body=ran.output + ran.errors, exit_code=ran.exit_code)
