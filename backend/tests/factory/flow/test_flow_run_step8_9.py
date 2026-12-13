@@ -206,3 +206,21 @@ def test_run_step9_refuses_a_gate_for_another_build(tmp_path, level_at, run_id):
         flow_run.run_step9(product, qa, store)
     assert (product / flow_run.FLOW_RUN_RELPATH).read_bytes() == before
     assert not (product / "docs" / "STORE_GATE.json").exists()
+
+
+FOREIGN = [("qa_brief", "e" * 32, "the QA brief"), ("qa_brief", "0" * 31 + "1", "the QA brief"),
+           ("receipt", "e" * 32, "the build receipt"), ("receipt", "0" * 31 + "1", "the build receipt")]
+
+
+@pytest.mark.parametrize("which,foreign_id,named", FOREIGN)
+def test_run_step8_refuses_a_brief_or_receipt_for_another_build(tmp_path, which, foreign_id, named):
+    product, qa = _world(tmp_path, "/ping", [(5, "approved"), (6, "written"), (7, "BUILT")])
+    path = qa / qa_brief.QA_BRIEF_NAME if which == "qa_brief" else product / RECEIPT_RELPATH
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["build_id"] = foreign_id
+    path.write_text(json.dumps(data), encoding="utf-8")
+    before = (product / flow_run.FLOW_RUN_RELPATH).read_bytes()
+    with pytest.raises(flow_run.StepOutOfTurn, match=f"^{named} is for build {foreign_id}, not this run's build {BUILD_ID}$"):
+        flow_run.run_step8(product, qa, llm=_met, evidence_max_bytes=100_000, boot_timeout_s=20, http_timeout_s=5)
+    assert (product / flow_run.FLOW_RUN_RELPATH).read_bytes() == before
+    assert not (qa / TESTER_FILE).exists() and not (qa / GRADER_FILE).exists()
