@@ -205,6 +205,32 @@ def test_run_step8_keeps_each_rounds_receipts_apart(tmp_path, fixed, second_stat
     assert (qa / flow_run.ROUNDS_DIR / "2" / flow_run.qa_receipts.BOOT_FILE).read_bytes() != round1[flow_run.qa_receipts.BOOT_FILE]
 
 
+def _write_receipts(qa, tag):
+    for name in flow_run.ROUND_RECEIPTS:
+        (qa / name).write_text(json.dumps({"name": name, "tag": tag}), encoding="utf-8")
+
+
+@pytest.mark.parametrize("again", [1, 2])
+def test_a_round_kept_again_overwrites_only_its_own_copy(tmp_path, again):
+    """A round that runs again before it is recorded (its error went up) keeps
+    its receipts again: its own rounds/<n>/ copy takes the new receipts and
+    every other round's copy stays as it was."""
+    qa = tmp_path / "qa"
+    qa.mkdir()
+    for round_ in (1, 2):
+        _write_receipts(qa, f"round {round_}")
+        flow_run.keep_round(qa, round_)
+    _write_receipts(qa, f"round {again}, run again")
+    kept = flow_run.keep_round(qa, again)
+    assert kept == qa / flow_run.ROUNDS_DIR / str(again)
+    for round_ in (1, 2):
+        tag = f"round {again}, run again" if round_ == again else f"round {round_}"
+        for name in flow_run.ROUND_RECEIPTS:
+            held = json.loads((qa / flow_run.ROUNDS_DIR / str(round_) / name).read_text(encoding="utf-8"))
+            assert held == {"name": name, "tag": tag}
+    assert sorted(p.name for p in (qa / flow_run.ROUNDS_DIR).iterdir()) == ["1", "2"]
+
+
 # --- step 9 as a chain: step 9's own real world (Store, Collector, plan, receipts), the record out ---
 
 STEP9 = [("as_built", "STORE_GREEN", "store_green"), ("no_dockerfile", "NOT_READY", "not_ready")]
