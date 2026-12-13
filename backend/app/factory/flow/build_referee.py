@@ -27,7 +27,8 @@ LEDGER_RELPATH = "docs/BUILD_LEDGER.json"
 MAX_FAILS = 2
 ID_SEPARATOR = "|"
 
-Outcome = Literal["accepted", "failed", "refused"]
+Outcome = Literal["delivered", "accepted", "failed", "refused"]
+NEEDS_REASON = ("failed", "refused")
 
 
 class RefereeError(ValueError):
@@ -64,7 +65,7 @@ class Dispatch(BaseModel):
 
     @model_validator(mode="after")
     def _a_fail_has_a_reason(self) -> "Dispatch":
-        if self.outcome != "accepted" and not self.reason.strip():
+        if self.outcome in NEEDS_REASON and not self.reason.strip():
             raise ValueError(f"a {self.outcome} dispatch needs a non-empty reason")
         return self
 
@@ -151,6 +152,23 @@ class FailLedger:
             state.last_failed_agent = agent
         self.dispatches.append(entry)
         return wid
+
+    def deliver(self, paths: Iterable[str], agent: str) -> str:
+        """Record that ``agent`` delivered files for the work item; the
+        delivery awaits the Writer's verdict (``record``)."""
+        wid = self.resolve(paths)
+        self.dispatches.append(Dispatch(work_item_id=wid, agent=agent, outcome="delivered"))
+        return wid
+
+    def awaiting(self, wid: str) -> list[str]:
+        """The agents whose last entry on work item ``wid`` is a delivery with
+        no verdict yet, in order of delivery."""
+        last: dict[str, str] = {}
+        for d in self.dispatches:
+            if d.work_item_id == wid and d.outcome != "refused":
+                last.pop(d.agent, None)
+                last[d.agent] = d.outcome
+        return [agent for agent, outcome in last.items() if outcome == "delivered"]
 
     def takeovers(self) -> list[dict[str, str]]:
         """Work items closed to delegation, with the agent that holds the fails."""
