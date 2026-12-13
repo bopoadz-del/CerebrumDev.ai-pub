@@ -29,6 +29,7 @@ the Writer at step 7 (``build_run.run_build`` and each later
 from __future__ import annotations
 
 import json
+import shutil
 import uuid
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Tuple
@@ -46,6 +47,8 @@ FILE_KEYS = frozenset({"file", "sha256"})
 REPLY_RETURNS = 2  # orders section 11 item 11: the run passes 2 to every step
 MAX_ROUNDS = 2  # the step 8 rule (orders sections 11 and 12): HOLD after at most 2 rounds
 RETRY = (8, 7)  # the spec's retry: after step 8, step 7 runs again
+ROUNDS_DIR = "rounds"  # qa_root/rounds/<n>/: each step-8 round's receipts, kept
+ROUND_RECEIPTS = (qa_receipts.BOOT_FILE, qa_receipts.TESTER_FILE, qa_receipts.GRADER_FILE)
 
 
 class FlowRunNotFound(FileNotFoundError):
@@ -312,6 +315,7 @@ def run_step8(
         boot_timeout_s=boot_timeout_s,
         http_timeout_s=http_timeout_s,
     )
+    keep_round(qa, _rounds(record) + 1)
     entry = {
         "step": 8,
         "status": outcome.status,
@@ -320,6 +324,19 @@ def run_step8(
     updated = flow_run_record(record["build_id"], "held_qa" if outcome.status == "HOLD" else "running", record["steps"] + [entry])
     write_flow_run(root, updated)
     return updated, outcome
+
+
+def keep_round(qa_root: Path, round_: int) -> Path:
+    """Copy the receipts step 8 round ``round_`` wrote (boot, Tester, Grader)
+    to ``qa_root/rounds/<round_>/``, so a later round, which writes the same
+    names again, does not erase them. A round that ran again before it was
+    recorded (its error went up) overwrites its own copy only."""
+    qa = Path(qa_root)
+    kept = qa / ROUNDS_DIR / str(round_)
+    kept.mkdir(parents=True, exist_ok=True)
+    for name in ROUND_RECEIPTS:
+        shutil.copyfile(qa / name, kept / name)
+    return kept
 
 
 def run_step9(product_root: Path, qa_root: Path, store_root: Path) -> Tuple[Dict[str, Any], store_gate.StoreGateResult]:

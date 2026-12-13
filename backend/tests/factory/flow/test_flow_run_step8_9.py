@@ -159,6 +159,10 @@ def test_run_step8_records_the_round_on_the_sealed_lists(tmp_path, probe_path, r
         {"file": TESTER_FILE, "sha256": flow_run.plan_review.sha256_of(qa / TESTER_FILE)},
         {"file": GRADER_FILE, "sha256": flow_run.plan_review.sha256_of(qa / GRADER_FILE)}]}
     assert flow_run.load_flow_run(product) == record
+    kept = qa / flow_run.ROUNDS_DIR / str(round_.round)
+    assert sorted(p.name for p in kept.iterdir()) == sorted(flow_run.ROUND_RECEIPTS)
+    for name in flow_run.ROUND_RECEIPTS:
+        assert (kept / name).read_bytes() == (qa / name).read_bytes()
     assert round_.feedback == ([] if status == "PASS" else [REQUIREMENT])
     assert (round_.reasons != []) == (status == "HOLD")
     on_disk = (product / flow_run.FLOW_RUN_RELPATH).read_text(encoding="utf-8")
@@ -170,6 +174,32 @@ def test_run_step8_records_the_round_on_the_sealed_lists(tmp_path, probe_path, r
         flow_run.check_blind(on_disk, qa, product)
     with pytest.raises(flow_run.BlindRuleBroken, match=r"p1: path appears in the Writer prompt"):
         flow_run.check_blind(on_disk + probe_path, qa, product)
+
+
+@pytest.mark.parametrize("fixed,second_status", [(False, "HOLD"), (True, "PASS")])
+def test_run_step8_keeps_each_rounds_receipts_apart(tmp_path, fixed, second_status):
+    """Round 1 RETRY, then step 7 again, then round 2: rounds/1 still holds
+    round 1's receipts after round 2 wrote the same names again."""
+    product, qa = _world(tmp_path, "/missing", [(5, "approved"), (6, "written"), (7, "BUILT")])
+    _, first = flow_run.run_step8(product, qa, llm=_met, evidence_max_bytes=100_000, boot_timeout_s=20, http_timeout_s=5)
+    assert first.status == "RETRY"
+    round1 = {name: (qa / name).read_bytes() for name in flow_run.ROUND_RECEIPTS}
+    # Round 2: the product now serves the probed path (the retry fixed it) or still does not.
+    port = _port()
+    receipt = json.loads((product / RECEIPT_RELPATH).read_text(encoding="utf-8"))
+    receipt.update(round=2, start={"argv": [sys.executable, "server.py", str(port)], "port": port, "health": "/health"})
+    (product / RECEIPT_RELPATH).write_text(json.dumps(receipt), encoding="utf-8")
+    flow_run.record_step7(product)
+    brief = json.loads((qa / qa_brief.QA_BRIEF_NAME).read_text(encoding="utf-8"))
+    assert brief["testing"][0]["probe"]["path"] == "/missing"
+    if fixed:
+        (product / "server.py").write_text(SERVER.replace('"/ping"', '"/missing"'), encoding="utf-8")
+    record, second = flow_run.run_step8(product, qa, llm=_met, evidence_max_bytes=100_000, boot_timeout_s=20, http_timeout_s=5)
+    assert (second.round, second.status, [e["step"] for e in record["steps"]]) == (2, second_status, [5, 6, 7, 8, 7, 8])
+    for name in flow_run.ROUND_RECEIPTS:
+        assert (qa / flow_run.ROUNDS_DIR / "1" / name).read_bytes() == round1[name]
+        assert (qa / flow_run.ROUNDS_DIR / "2" / name).read_bytes() == (qa / name).read_bytes()
+    assert (qa / flow_run.ROUNDS_DIR / "2" / flow_run.qa_receipts.BOOT_FILE).read_bytes() != round1[flow_run.qa_receipts.BOOT_FILE]
 
 
 # --- step 9 as a chain: step 9's own real world (Store, Collector, plan, receipts), the record out ---
