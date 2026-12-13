@@ -233,11 +233,19 @@ def _text(data: Optional[bytes]) -> str:
     return (data or b"").decode("utf-8", "replace")
 
 
+# Every value docker gives ``{{.State.Status}}``.
+CONTAINER_STATUSES = frozenset(
+    {"created", "running", "paused", "restarting", "removing", "exited", "dead"}
+)
+
+
 @dataclass(frozen=True)
 class _Started:
-    """What one start made: its token and, once ``docker run`` printed it, the id."""
+    """What one start made: the tag it ran at and, once ``docker run`` printed
+    it, the id. Kept under the start's token, so a second start at the same
+    tag never replaces the first one's record."""
 
-    token: str
+    tag: str
     container_id: Optional[str]
 
 
@@ -307,7 +315,7 @@ class DockerHost:
         if token in self._tokens_seen:
             raise ValueError("token was already used by an earlier start; each start needs its own")
         self._tokens_seen.add(token)
-        self._started[tag] = _Started(token, None)
+        self._started[token] = _Started(tag, None)
         try:
             out = self._ok(
                 [
@@ -335,7 +343,7 @@ class DockerHost:
                     f" standard output (it printed {printed!r})"
                 )
             container_id = out
-            self._started[tag] = _Started(token, container_id)
+            self._started[token] = _Started(tag, container_id)
             mapped = self._ok(["port", container_id, f"{port}/tcp"], timeout_s, "no published port")
             host_port = _published_port(mapped)
             if host_port is None:
@@ -358,10 +366,10 @@ class DockerHost:
         Once discarded, the start is forgotten, so a second call removes
         nothing again."""
         _positive_number("timeout_s", timeout_s)
-        record = self._started.get(tag)
-        if record is None or record.token != token:
+        record = self._started.get(token)
+        if record is None or record.tag != tag:
             return None
-        del self._started[tag]
+        del self._started[token]
         if record.container_id is None:
             return self._remove_own(tag, token, timeout_s)
         by_id = remove_container(self, record.container_id, timeout_s, self._tail_chars)
@@ -393,17 +401,22 @@ class DockerHost:
         return remove_container(self, name, timeout_s, self._tail_chars)
 
     def is_running(self, container_id: str, timeout_s: float) -> bool:
-        """``True`` or ``False`` from a clean ``docker inspect``; any other
-        result (an exit, a timeout, an answer that is neither) is a
-        ``HostFailed``, never read as stopped."""
+        """``True`` only when a clean ``docker inspect`` shows the status
+        ``running``; ``False`` for any other status docker keeps
+        (``CONTAINER_STATUSES``: created, restarting, paused, removing,
+        exited, dead). dockerd keeps ``State.Running`` true while a container
+        is restarting or paused, when ``docker exec`` cannot run in it, so the
+        status is read, not ``State.Running``. Any other result (an exit, a
+        timeout, an answer that is not a status) is a ``HostFailed``, never
+        read as stopped."""
         what = f"the state of container {container_id} could not be read"
         state = self._ok(
-            ["inspect", "--type", "container", "-f", "{{.State.Running}}", container_id],
+            ["inspect", "--type", "container", "-f", "{{.State.Status}}", container_id],
             timeout_s,
             what,
         ).strip()
-        if state in ("true", "false"):
-            return state == "true"
+        if state in CONTAINER_STATUSES:
+            return state == "running"
         raise HostFailed(f"{what}: docker printed {state[-self._tail_chars :]!r}")
 
     def logs(self, container_id: str, timeout_s: float) -> str:
@@ -623,9 +636,13 @@ def run_command_probe(host: ProductHost, hosted: HostedProduct, probe: CommandPr
     exit), an exit docker keeps for itself
     (``DOCKER_EXEC_OWN_EXITS``), or any other non-zero exit after which a
     checked ``docker inspect`` (within the probe's own ``timeout_s``) does not
-    show the container still running, is a probe that did not run
+    show the container's status as ``running``, is a probe that did not run
     (``Observation.ran`` false, with the reason), never an exit code. The
-    body is standard output then standard error, as the plain-process probe."""
+    body is standard output then standard error, as the plain-process probe.
+
+    The limit: a daemon error on exec that exits 1 while the container's
+    status is still ``running`` cannot be told apart from the product's own
+    exit 1 by the exit and the status alone, and is read as the product's."""
     container_id = hosted.container.id
     ran = host.run_in(container_id, probe.argv, probe.timeout_s)
     printed = ran.text()
