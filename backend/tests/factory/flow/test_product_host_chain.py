@@ -1,0 +1,311 @@
+"""Chain tests for step 8's product host on a fake Docker client.
+
+Input: a product root on disk (its Dockerfile) and a declared ``start``.
+Output: ``<qa_root>/BOOT_RECEIPT.json``, read back with ``qa_receipts``, and
+the exact docker commands the host issued. The health check is a real HTTP
+call against a real local server standing in for the container's port.
+"""
+
+from __future__ import annotations
+
+import re
+import sys
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+
+import pytest
+
+import app.factory.flow.product_host as product_host
+from app.factory.flow.probe_run import ProductDidNotStart
+from app.factory.flow.qa_brief import CommandProbe
+from app.factory.flow.qa_receipts import load_boot_receipt
+
+BUILD_ID = "ab" * 16
+LIMITS = product_host.HostLimits(
+    build_timeout_s=30, boot_timeout_s=1.5, http_timeout_s=0.5, stop_timeout_s=5
+)
+DOCKERFILE = 'FROM python:3.12-slim\nCMD ["python", "-m", "app", "{port}"]\n'
+
+
+class _Health(BaseHTTPRequestHandler):
+    def do_GET(self) -> None:  # noqa: N802
+        self.send_response(200 if self.path == self.server.ok_path else 503)  # type: ignore[attr-defined]
+        self.end_headers()
+
+    def log_message(self, *args: object) -> None:
+        pass
+
+
+@pytest.fixture
+def server():
+    httpd = HTTPServer(("127.0.0.1", 0), _Health)
+    httpd.ok_path = "/health"  # type: ignore[attr-defined]
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    yield httpd
+    httpd.shutdown()
+    httpd.server_close()
+
+
+class FakeDocker:
+    """A docker client that records every command and answers from a script."""
+
+    def __init__(self, answers: dict[str, product_host.Ran]) -> None:
+        self.answers = answers
+        self.calls: list[list[str]] = []
+
+    def __call__(self, argv, timeout_s):
+        self.calls.append(list(argv))
+        return self.answers.get(argv[1], product_host.Ran(0, "", False))
+
+    def verbs(self) -> list[str]:
+        return [c[1] for c in self.calls]
+
+
+def _ok(text: str) -> product_host.Ran:
+    return product_host.Ran(0, text, False)
+
+
+def _product(tmp_path: Path, port: int) -> tuple[Path, Path, dict]:
+    product, qa = tmp_path / "product", tmp_path / "qa"
+    product.mkdir()
+    qa.mkdir()
+    (product / "Dockerfile").write_text(DOCKERFILE.format(port=port), encoding="utf-8")
+    return (
+        product,
+        qa,
+        {"argv": ["python", "-m", "app", str(port)], "port": port, "health": "/health"},
+    )
+
+
+def _host(fake: FakeDocker) -> product_host.DockerHost:
+    return product_host.DockerHost("docker", memory="512m", cpus="1", runner=fake)
+
+
+def _boot(fake, product, qa, start):
+    return product_host.boot_on_host(
+        _host(fake), product, qa, start, BUILD_ID, LIMITS, poll_s=0.05, tail_chars=200
+    )
+
+
+@pytest.mark.parametrize("port", [8000, 3000])
+def test_boot_on_host_builds_runs_and_writes_a_booted_receipt(tmp_path, server, port):
+    product, qa, start = _product(tmp_path, port)
+    fake = FakeDocker(
+        {
+            "run": _ok("Unable to find image locally\ncid-1\n"),
+            "port": _ok(f"127.0.0.1:{server.server_port}\n[::1]:{server.server_port}\n"),
+            "inspect": _ok("true\n"),
+            "logs": _ok("serving on " + str(port)),
+        }
+    )
+    hosted = _boot(fake, product, qa, start)
+
+    receipt = load_boot_receipt(qa)
+    assert receipt.booted is True
+    assert receipt.start_argv == start["argv"]
+    assert receipt.dockerfile_sha256 == product_host.dockerfile_sha256(product)
+    assert receipt.output_tail == f"serving on {port}"
+    assert hosted.container == product_host.Container(
+        "cid-1", f"http://127.0.0.1:{server.server_port}"
+    )
+    assert fake.calls[0] == ["docker", "build", "-t", f"flow-{BUILD_ID}", str(product)]
+    assert fake.calls[1] == [
+        "docker",
+        "run",
+        "-d",
+        "-p",
+        f"127.0.0.1::{port}",
+        "--memory",
+        "512m",
+        "--cpus",
+        "1",
+        f"flow-{BUILD_ID}",
+    ]
+    assert fake.calls[2] == ["docker", "port", "cid-1", f"{port}/tcp"]
+    # No variable of the Factory process is handed to the container.
+    assert not any(a in ("-e", "--env", "--env-file") for c in fake.calls for a in c)
+    assert "rm" not in fake.verbs()
+
+
+@pytest.mark.parametrize(
+    "running,reason",
+    [
+        ("false\n", "the product's container stopped before answering /health"),
+        ("true\n", "/health gave no 2xx answer within 1.5 s"),
+    ],
+)
+def test_boot_on_host_stops_the_container_and_says_why_it_did_not_boot(
+    tmp_path, server, running, reason
+):
+    server.ok_path = "/nowhere"  # nothing answers 2xx on /health
+    product, qa, start = _product(tmp_path, 8000)
+    fake = FakeDocker(
+        {
+            "run": _ok("cid-2\n"),
+            "port": _ok(f"127.0.0.1:{server.server_port}\n"),
+            "inspect": _ok(running),
+            "logs": _ok("Traceback: boom"),
+        }
+    )
+    with pytest.raises(ProductDidNotStart, match=f"^{re.escape(reason)}$"):
+        _boot(fake, product, qa, start)
+
+    receipt = load_boot_receipt(qa)
+    assert receipt.booted is False
+    assert receipt.output_tail == f"Traceback: boom\n{reason}"
+    assert fake.calls[-1] == ["docker", "rm", "-f", "cid-2"]
+
+
+@pytest.mark.parametrize(
+    "answers,reason,last_verb",
+    [
+        (
+            {"build": product_host.Ran(1, "COPY failed: no such file", False)},
+            "the image did not build (exit 1): COPY failed: no such file",
+            "build",
+        ),
+        (
+            {"build": product_host.Ran(None, "step 3/9", True)},
+            "the image did not build (timed out after 30 s): step 3/9",
+            "build",
+        ),
+        (
+            {"run": product_host.Ran(125, "port is already allocated", False)},
+            "the container did not start (exit 125): port is already allocated",
+            "run",
+        ),
+        ({"run": _ok("\n")}, "the container did not start: docker printed no container id", "run"),
+        (
+            {"run": _ok("cid-3\n"), "port": _ok("garbage\n")},
+            "no published port: docker printed 'garbage'",
+            "rm",
+        ),
+        ({"run": _ok("cid-3\n"), "port": _ok("")}, "no published port: docker printed ''", "rm"),
+        (
+            {"run": _ok("cid-3\n"), "port": product_host.Ran(1, "No such container", False)},
+            "no published port (exit 1): No such container",
+            "port",
+        ),
+    ],
+)
+def test_boot_on_host_refuses_a_host_failure_by_name(tmp_path, answers, reason, last_verb):
+    product, qa, start = _product(tmp_path, 8000)
+    fake = FakeDocker(answers)
+    with pytest.raises(ProductDidNotStart, match=f"^{re.escape(reason)}$"):
+        _boot(fake, product, qa, start)
+    receipt = load_boot_receipt(qa)
+    assert (receipt.booted, receipt.output_tail) == (False, reason)
+    assert fake.verbs()[-1] == last_verb
+
+
+@pytest.mark.parametrize(
+    "change,reason",
+    [
+        ({"argv": []}, "start.argv is not a non-empty list of strings"),
+        ({"argv": ["python", ""]}, "start.argv is not a non-empty list of strings"),
+        ({"port": 0}, "start.port is not a positive integer"),
+        ({"port": True}, "start.port is not a positive integer"),
+        ({"health": "health"}, "start.health is not a path starting with /"),
+        ({"dockerfile": None}, "the product has no Dockerfile"),
+    ],
+)
+def test_boot_on_host_refuses_a_bad_start_before_any_docker_call(tmp_path, change, reason):
+    product, qa, start = _product(tmp_path, 8000)
+    if "dockerfile" in change:
+        (product / "Dockerfile").unlink()
+    else:
+        start.update(change)
+    fake = FakeDocker({})
+    with pytest.raises(ProductDidNotStart, match=f"^{re.escape(reason)}$"):
+        _boot(fake, product, qa, start)
+    assert load_boot_receipt(qa).output_tail == reason
+    assert fake.calls == []
+
+
+@pytest.mark.parametrize(
+    "ran,observed",
+    [
+        (product_host.Ran(0, "3 rows\n", False), (True, "3 rows\n", 0, "")),
+        (product_host.Ran(2, "no such table", False), (True, "no such table", 2, "")),
+        (
+            product_host.Ran(None, "", True),
+            (False, "", None, "the command did not finish within 7 s"),
+        ),
+        (
+            product_host.Ran(None, "exec failed", False),
+            (False, "", None, "the command could not be launched: exec failed"),
+        ),
+    ],
+)
+def test_run_command_probe_runs_inside_the_container(ran, observed):
+    fake = FakeDocker({"exec": ran})
+    hosted = product_host.HostedProduct(
+        product_host.Container("cid-4", "http://127.0.0.1:1"),
+        0.5,
+        None,  # type: ignore[arg-type]
+    )
+    probe = CommandProbe(kind="command", argv=["python", "-m", "app.check"], timeout_s=7)
+    obs = product_host.run_command_probe(_host(fake), hosted, probe)
+    assert (obs.ran, obs.body, obs.exit_code, obs.error) == observed
+    assert fake.calls == [["docker", "exec", "cid-4", "python", "-m", "app.check"]]
+
+
+@pytest.mark.parametrize(
+    "values,named",
+    [
+        ((0, 1, 1, 1), "build_timeout_s"),
+        ((1, -1, 1, 1), "boot_timeout_s"),
+        ((1, 1, True, 1), "http_timeout_s"),
+        ((1, 1, 1, "5"), "stop_timeout_s"),
+    ],
+)
+def test_host_limits_refuse_a_limit_that_is_not_positive(values, named):
+    with pytest.raises(ValueError, match=f"^{named} must be a positive number"):
+        product_host.HostLimits(*values)
+
+
+@pytest.mark.parametrize(
+    "kwargs,named",
+    [
+        ({"docker": "", "memory": "512m", "cpus": "1"}, "docker"),
+        ({"docker": "docker", "memory": "", "cpus": "1"}, "memory"),
+        ({"docker": "docker", "memory": "512m", "cpus": None}, "cpus"),
+    ],
+)
+def test_docker_host_refuses_an_empty_setting(kwargs, named):
+    with pytest.raises(ValueError, match=f"^{named} must be a non-empty string$"):
+        product_host.DockerHost(runner=FakeDocker({}), **kwargs)
+
+
+@pytest.mark.parametrize(
+    "code,expected",
+    [
+        ("import sys; print('out'); sys.exit(3)", (3, "out", False)),
+        ("import os; print(os.environ.get('NWIRE_SECRET_PROBE', 'absent'))", (0, "absent", False)),
+        ("import time; time.sleep(5)", (None, "", True)),
+    ],
+)
+def test_local_runner_reports_exit_output_and_timeout(monkeypatch, code, expected):
+    monkeypatch.setenv("NWIRE_SECRET_PROBE", "present")
+    ran = product_host.local_runner([sys.executable, "-c", code], 1.5)
+    assert (ran.exit_code, ran.output.strip(), ran.timed_out) == expected
+
+
+@pytest.mark.parametrize("program", ["no-such-program-nwire", "also-missing-nwire"])
+def test_local_runner_reports_a_program_that_cannot_start(program):
+    ran = product_host.local_runner([program, "--version"], 5)
+    assert (ran.exit_code, ran.timed_out) == (None, False)
+    assert ran.output.startswith(f"could not start {program!r}: ")
+
+
+@pytest.mark.parametrize("verb", ["is_running", "logs"])
+def test_docker_host_reads_state_and_logs_from_docker(verb):
+    fake = FakeDocker({"inspect": _ok("true\n"), "logs": _ok("line 1\nline 2")})
+    got = getattr(_host(fake), verb)("cid-5", 3)
+    expected = {
+        "is_running": (True, ["docker", "inspect", "-f", "{{.State.Running}}", "cid-5"]),
+        "logs": ("line 1\nline 2", ["docker", "logs", "cid-5"]),
+    }[verb]
+    assert (got, fake.calls[0]) == expected
