@@ -52,7 +52,7 @@ def test_step6_seals_the_brief_under_the_run_build_id(tmp_path, level):
     sealed = qa / qa_brief.QA_BRIEF_NAME
     assert record["build_id"] == after5["build_id"] and record["outcome"] == "running"
     assert record["steps"] == after5["steps"] + [{
-        "step": 6, "status": "written", "file": "QA_BRIEF.json", "sha256": plan_review.sha256_of(sealed)}]
+        "step": 6, "status": "written", "files": [{"file": "QA_BRIEF.json", "sha256": plan_review.sha256_of(sealed)}]}]
     assert flow_run.load_flow_run(product) == record
     brief = qa_brief.load_qa_brief(qa)
     review = plan_review.require_approved(product)
