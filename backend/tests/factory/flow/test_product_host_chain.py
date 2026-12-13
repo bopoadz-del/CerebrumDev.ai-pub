@@ -1526,28 +1526,30 @@ def test_a_docker_client_killed_by_a_signal_is_a_probe_that_did_not_run(signal_n
 
 
 @pytest.mark.parametrize(
-    "errors",
+    "code, errors",
     [
-        "error during connect: Post http://docker/exec/4f2a/start: EOF",
-        "unexpected EOF",
+        (1, "error during connect: Post http://docker/exec/4f2a/start: EOF"),
+        (2, "unexpected EOF"),
     ],
 )
 def test_the_limit_a_docker_error_without_the_daemon_line_while_running_reads_as_the_products(
-    errors,
+    code, errors
 ):
     """The stated limit of ``run_command_probe``: with the status ``running``
     and no ``Error response from daemon:`` line, a docker client failure
     cannot be told from the product's own exit."""
-    fake = FakeDocker({"exec": product_host.Ran(1, "", False, errors), "inspect": _ok("running\n")})
-    obs = product_host.run_command_probe(_host(fake), _hosted(), _item(1).probe)
-    assert (obs.ran, obs.exit_code, obs.body) == (True, 1, errors)
+    fake = FakeDocker(
+        {"exec": product_host.Ran(code, "", False, errors), "inspect": _ok("running\n")}
+    )
+    obs = product_host.run_command_probe(_host(fake), _hosted(), _item(code).probe)
+    assert (obs.ran, obs.exit_code, obs.body) == (True, code, errors)
 
 
 @pytest.mark.parametrize(
     "code, errors",
     [
         (1, "Error response from daemon: failed to create exec: context deadline exceeded"),
-        (2, "starting\n  Error response from daemon: No such exec instance: 4f2a\n"),
+        (2, "starting\nError response from daemon: No such exec instance: 4f2a\n"),
     ],
 )
 def test_the_daemons_own_error_line_is_a_probe_that_did_not_run_while_running(code, errors):
@@ -1568,7 +1570,12 @@ def test_the_daemons_own_error_line_is_a_probe_that_did_not_run_while_running(co
 
 @pytest.mark.parametrize(
     "errors",
-    ["warning: Error response from daemon: is quoted, not first\n", "error: bad flag\n"],
+    [
+        "warning: Error response from daemon: is quoted, not first\n",
+        "error: bad flag\n",
+        "Traceback:\n    Error response from daemon: printed by the product\n",
+        "  Error response from daemon: indented\n",
+    ],
 )
 def test_a_daemon_prefix_not_at_a_line_start_leaves_the_products_exit(errors):
     fake = FakeDocker({"exec": product_host.Ran(3, "", False, errors), "inspect": _ok("running\n")})
@@ -1657,38 +1664,96 @@ def test_an_interrupt_during_the_removal_keeps_the_record_so_the_guard_retries_o
     assert len([c for c in fake.calls if c[1] == "rm"]) == 2
 
 
-@pytest.mark.parametrize("interrupt", [KeyboardInterrupt(), SystemExit(8)])
-@pytest.mark.parametrize("written", [True, False])
-def test_an_interrupt_once_the_booted_receipt_is_written_leaves_it_booted_false(
-    tmp_path, server, monkeypatch, interrupt, written
-):
+RM_BUSY = product_host.Ran(1, "", False, "Error response from daemon: device busy")
+
+
+def _late_interrupt_boot(tmp_path, server, monkeypatch, interrupt, *, written, after, rm):
+    """Boot until the booted receipt, then raise ``interrupt``: inside the
+    write (after the file is on disk when ``written``) or, with ``after``,
+    once the write has returned. ``rm`` is docker's answer to the removal."""
     real_write = product_host.write_boot_receipt
 
-    def write_then_interrupt(qa_root, receipt):
-        if written:
+    def write(qa_root, receipt):
+        if written or after:
             real_write(qa_root, receipt)
+        if not after:
+            raise interrupt
+
+    def hosted_then_interrupt(*args, **kwargs):
         raise interrupt
 
-    monkeypatch.setattr(product_host, "write_boot_receipt", write_then_interrupt)
+    monkeypatch.setattr(product_host, "write_boot_receipt", write)
+    if after:
+        monkeypatch.setattr(product_host, "HostedProduct", hosted_then_interrupt)
     product, qa, start = _product(tmp_path, 8000)
-    fake = FakeDocker(
-        {
-            "run": _ok("c1d000000065\n"),
-            "port": _ok(f"127.0.0.1:{server.server_port}\n"),
-            "inspect": _ok("running\n"),
-            "logs": _ok("serving"),
-        }
-    )
+    answers = {
+        "run": _ok("c1d000000065\n"),
+        "port": _ok(f"127.0.0.1:{server.server_port}\n"),
+        "inspect": _ok("running\n"),
+        "logs": _ok("serving"),
+    }
+    if rm is not None:
+        answers["rm"] = rm
+    fake = FakeDocker(answers)
     with pytest.raises(type(interrupt)) as err:
         _boot(fake, product, qa, start)
     assert err.value is interrupt
-    assert fake.calls[-1] == ["docker", "rm", "-f", "c1d000000065"]
+    assert ["docker", "rm", "-f", "c1d000000065"] in fake.calls
     receipt = load_boot_receipt(qa)
     assert receipt.booted is False
+    return receipt, err.value
+
+
+@pytest.mark.parametrize("interrupt", [KeyboardInterrupt(), SystemExit(8)])
+@pytest.mark.parametrize("written", [True, False])
+def test_an_interrupt_during_the_booted_receipt_write_leaves_it_booted_false(
+    tmp_path, server, monkeypatch, interrupt, written
+):
+    receipt, _ = _late_interrupt_boot(
+        tmp_path, server, monkeypatch, interrupt, written=written, after=False, rm=None
+    )
+    assert receipt.output_tail.endswith(
+        f"{type(interrupt).__name__} while the booted receipt was being written;"
+        " the container was removed"
+    )
+    assert "after the booted receipt was written" not in receipt.output_tail
+
+
+@pytest.mark.parametrize("interrupt", [KeyboardInterrupt(), SystemExit(10)])
+def test_an_interrupt_once_the_booted_receipt_is_written_leaves_it_booted_false(
+    tmp_path, server, monkeypatch, interrupt
+):
+    receipt, _ = _late_interrupt_boot(
+        tmp_path, server, monkeypatch, interrupt, written=True, after=True, rm=None
+    )
     assert receipt.output_tail.endswith(
         f"{type(interrupt).__name__} after the booted receipt was written;"
         " the container was removed"
     )
+
+
+@pytest.mark.parametrize("interrupt", [KeyboardInterrupt(), SystemExit(11)])
+@pytest.mark.parametrize(
+    "after, when",
+    [
+        (True, "after the booted receipt was written"),
+        (False, "while the booted receipt was being written"),
+    ],
+)
+def test_a_late_interrupt_whose_removal_fails_says_the_container_could_not_be_removed(
+    tmp_path, server, monkeypatch, interrupt, after, when
+):
+    receipt, raised = _late_interrupt_boot(
+        tmp_path, server, monkeypatch, interrupt, written=True, after=after, rm=RM_BUSY
+    )
+    assert receipt.output_tail.endswith(
+        f"{type(interrupt).__name__} {when}; the container could not be removed"
+    )
+    assert "the container was removed" not in receipt.output_tail
+    # The removal's own trouble is kept: in the receipt and on the interrupt.
+    assert "removing container c1d000000065 failed (exit 1)" in receipt.output_tail
+    assert "Error response from daemon: device busy" in receipt.output_tail
+    assert any("device busy" in note for note in raised.__notes__)
 
 
 @pytest.mark.parametrize("interrupt", [KeyboardInterrupt(), SystemExit(9)])
@@ -1725,6 +1790,12 @@ def test_a_booted_receipt_that_cannot_be_rewritten_is_a_note_on_the_interrupt(
     [
         {"DOCKER_HOST": "tcp://10.0.0.9:2376", "DOCKER_CONFIG": "/srv/dockercfg"},
         {"DOCKER_CONTEXT": "builder", "DOCKER_HOST": "unix:///run/user/1000/docker.sock"},
+        {
+            "DOCKER_HOST": "tcp://10.0.0.9:2376",
+            "DOCKER_TLS_VERIFY": "1",
+            "DOCKER_CERT_PATH": "/srv/docker-certs",
+        },
+        {"DOCKER_CONTEXT": "remote", "DOCKER_TLS_VERIFY": "1", "DOCKER_CERT_PATH": "/ci/tls"},
     ],
 )
 def test_the_docker_client_keeps_its_own_variables_and_nothing_else(monkeypatch, docker_env):
@@ -1739,12 +1810,14 @@ def test_the_docker_client_keeps_its_own_variables_and_nothing_else(monkeypatch,
     monkeypatch.setenv("NWIRE_SECRET_PROBE", "present")
     code = (
         "import os, json; print(json.dumps({k: os.environ.get(k) for k in"
-        " ('DOCKER_HOST', 'DOCKER_CONTEXT', 'DOCKER_CONFIG', 'NWIRE_SECRET_PROBE')}))"
+        f" {(*product_host.DOCKER_CLIENT_ENV, 'NWIRE_SECRET_PROBE')!r}}}))"
     )
     ran = product_host.local_runner([sys.executable, "-c", code], 10)
     seen = json.loads(ran.output)
     want = {name: docker_env.get(name) for name in product_host.DOCKER_CLIENT_ENV}
     assert seen == {**want, "NWIRE_SECRET_PROBE": None}
+    # Every variable the operator set reaches the client, TLS ones included.
+    assert {name: seen.get(name) for name in docker_env} == docker_env
     # The product's own environment never gets them.
     assert not set(product_host.DOCKER_CLIENT_ENV) & set(minimal_env(Path("/tmp")))
 

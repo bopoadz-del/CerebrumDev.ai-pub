@@ -102,11 +102,18 @@ DOCKER_DAEMON_ERROR = "Error response from daemon:"
 daemon refused a request. A ``docker exec`` whose standard error has a line
 that starts so failed in docker, not in the product."""
 
-DOCKER_CLIENT_ENV = ("DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG")
+DOCKER_CLIENT_ENV = (
+    "DOCKER_HOST",
+    "DOCKER_CONTEXT",
+    "DOCKER_CONFIG",
+    "DOCKER_TLS_VERIFY",
+    "DOCKER_CERT_PATH",
+)
 """Variables the docker client reads to find its daemon and its own config,
 passed on to it, each only when set in this process, on top of
 ``build_selftest.minimal_env``; with ``HOME`` moved, the client would
-otherwise lose a daemon or context the operator chose. Never passed to the
+otherwise lose a daemon or context the operator chose, and a TLS
+``tcp://`` daemon its certificates. Never passed to the
 product: ``docker run`` gets no variable."""
 
 
@@ -544,16 +551,26 @@ def _unbook(
     start: Mapping[str, Any],
     docker_hash: str,
     interrupt: BaseException,
+    written: bool,
+    trouble: Optional[str],
 ) -> None:
     """Rewrite the receipt as ``booted: false`` after an interrupt that came
-    once the ``booted: true`` receipt was (or may have been) written, since
-    the guard removed that container. A rewrite that fails is a note on the
+    once the ``booted: true`` receipt was (or may have been) written. The
+    reason says what happened: whether the write had finished (``written``)
+    and whether the guard's discard removed the container (``trouble`` is
+    ``None``) or not (its text is already a note on the interrupt, so it is
+    in the receipt's output). A rewrite that fails is a note on the
     interrupt."""
     notes = list(getattr(interrupt, "__notes__", ()))
-    reason = (
-        f"{type(interrupt).__name__} after the booted receipt was written;"
-        " the container was removed"
+    when = (
+        "after the booted receipt was written"
+        if written
+        else "while the booted receipt was being written"
     )
+    removed = (
+        "the container was removed" if trouble is None else "the container could not be removed"
+    )
+    reason = f"{type(interrupt).__name__} {when}; {removed}"
     try:
         failed_boot(qa_root, build_id, start, docker_hash, reason, "\n".join(notes))
     except Exception as receipt_exc:
@@ -631,6 +648,7 @@ def boot_on_host(
     # any point, the container this boot's token made is discarded, once.
     started = False
     booted_receipt = False
+    receipt_written = False
     try:
         host.build(root, tag, limits.build_timeout_s)
         container = host.start(tag, port, token, limits.boot_timeout_s, limits.stop_timeout_s)
@@ -649,6 +667,7 @@ def boot_on_host(
             # leave a booted: true receipt for a container the guard removes.
             booted_receipt = True
             write_boot_receipt(qa_root, receipt)
+            receipt_written = True
             return HostedProduct(container, limits.http_timeout_s, receipt)
         try:
             tail = host.logs(container.id, limits.stop_timeout_s)[-tail_chars:]
@@ -660,7 +679,7 @@ def boot_on_host(
             exc.add_note(trouble)
         if not isinstance(exc, Exception):
             if booted_receipt:
-                _unbook(qa_root, build_id, start, docker_hash, exc)
+                _unbook(qa_root, build_id, start, docker_hash, exc, receipt_written, trouble)
             raise
         if started:
             reason = f"{type(exc).__name__} after the container started: {exc}"
@@ -772,5 +791,7 @@ def run_command_probe(host: ProductHost, hosted: HostedProduct, probe: CommandPr
 
 
 def _daemon_refused(errors: str) -> bool:
-    """A line of standard error starts with ``DOCKER_DAEMON_ERROR``."""
-    return any(line.lstrip().startswith(DOCKER_DAEMON_ERROR) for line in errors.splitlines())
+    """A line of standard error starts, at its first character, with
+    ``DOCKER_DAEMON_ERROR``: the docker client prints it at column 0, so an
+    indented line is text the product printed, not the daemon's."""
+    return any(line.startswith(DOCKER_DAEMON_ERROR) for line in errors.splitlines())
