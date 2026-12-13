@@ -10,8 +10,13 @@ image's own command, so what boots is what the dock certifies
 given no variable, and the docker client itself runs with
 ``build_selftest.minimal_env``: no key of the Factory process reaches the
 product. The published port is bound to 127.0.0.1 only. The container is
-named after the image tag (``flow-<build_id>``), so a start that fails or
-times out is removed by that name.
+named after the image tag (``flow-<build_id>``), so a start that fails,
+times out or is interrupted is removed by that name.
+
+A container that could not be removed is never passed over in silence: the
+failed ``docker rm -f`` (its exit or timeout and the tail of its output) is
+added as a note on the error that is raised and is written into the
+``booted: false`` receipt.
 
 ``BOOT_RECEIPT.json`` is written in the same form as the plain-process boot
 (``probe_run.failed_boot`` and ``qa_receipts.BootReceipt``, one source).
@@ -79,7 +84,7 @@ class Container:
 class ProductHost(Protocol):
     def build(self, root: Path, tag: str, timeout_s: float) -> None: ...
 
-    def start(self, tag: str, port: int, timeout_s: float) -> Container: ...
+    def start(self, tag: str, port: int, timeout_s: float, stop_timeout_s: float) -> Container: ...
 
     def is_running(self, container_id: str, timeout_s: float) -> bool: ...
 
@@ -112,14 +117,19 @@ def local_runner(argv: Sequence[str], timeout_s: float) -> Ran:
 class DockerHost:
     """A ``ProductHost`` on a Docker daemon, reached through the ``docker`` client."""
 
-    def __init__(self, docker: str, *, memory: str, cpus: str, runner: Runner) -> None:
+    def __init__(
+        self, docker: str, *, memory: str, cpus: str, runner: Runner, tail_chars: int
+    ) -> None:
         for name, value in (("docker", docker), ("memory", memory), ("cpus", cpus)):
             if not (isinstance(value, str) and value):
                 raise ValueError(f"{name} must be a non-empty string")
+        if isinstance(tail_chars, bool) or not isinstance(tail_chars, int) or tail_chars <= 0:
+            raise ValueError(f"tail_chars must be a positive integer, got {tail_chars!r}")
         self._docker = docker
         self._memory = memory
         self._cpus = cpus
         self._runner = runner
+        self._tail_chars = tail_chars
 
     def _ran(self, argv: Sequence[str], timeout_s: float) -> Ran:
         return self._runner([self._docker, *argv], timeout_s)
@@ -128,18 +138,20 @@ class DockerHost:
         ran = self._ran(argv, timeout_s)
         if ran.exit_code != 0:
             why = f"timed out after {timeout_s} s" if ran.timed_out else f"exit {ran.exit_code}"
-            raise HostFailed(f"{what} ({why}): {ran.output.strip()[-1000:]}")
+            raise HostFailed(f"{what} ({why}): {ran.output.strip()[-self._tail_chars :]}")
         return ran.output
 
     def build(self, root: Path, tag: str, timeout_s: float) -> None:
         self._ok(["build", "-t", tag, str(root)], timeout_s, "the image did not build")
 
-    def start(self, tag: str, port: int, timeout_s: float) -> Container:
+    def start(self, tag: str, port: int, timeout_s: float, stop_timeout_s: float) -> Container:
         """Run the image as a container named after its tag.
 
-        The name is known before ``docker run`` answers, so any failure from
-        the run on (an exit, a timeout, no id, no published port) removes the
-        container by that name before the failure is raised.
+        The name is known before ``docker run`` answers, so anything raised
+        from the run on (an exit, a timeout, no id, no published port, an
+        error of the docker client, an interrupt) removes the container by
+        that name, within ``stop_timeout_s``, before it is raised again. A
+        removal that fails is a note on that error.
         """
         try:
             out = self._ok(
@@ -164,13 +176,15 @@ class DockerHost:
                 raise HostFailed("the container did not start: docker printed no container id")
             container_id = lines[-1]
             mapped = self._ok(["port", container_id, f"{port}/tcp"], timeout_s, "no published port")
-            host_port = (mapped.strip().splitlines() or [""])[0].rpartition(":")[2]
-            if not host_port.isdigit():
+            host_port = _published_port(mapped)
+            if host_port is None:
                 raise HostFailed(f"no published port: docker printed {mapped.strip()!r}")
-        except HostFailed:
-            self.stop(tag, timeout_s)
+        except BaseException as exc:
+            trouble = remove_container(self, tag, stop_timeout_s, self._tail_chars)
+            if trouble is not None:
+                exc.add_note(trouble)
             raise
-        return Container(container_id, f"http://127.0.0.1:{int(host_port)}")
+        return Container(container_id, f"http://127.0.0.1:{host_port}")
 
     def is_running(self, container_id: str, timeout_s: float) -> bool:
         ran = self._ran(["inspect", "-f", "{{.State.Running}}", container_id], timeout_s)
@@ -184,6 +198,58 @@ class DockerHost:
 
     def stop(self, container_id: str, timeout_s: float) -> Ran:
         return self._ran(["rm", "-f", container_id], timeout_s)
+
+
+def _published_port(mapped: str) -> Optional[int]:
+    """The host port in ``docker port``'s first line, or ``None`` when it is not
+    one: ASCII digits only (``str.isdigit`` alone would take ``'²'``), 1 to 65535."""
+    text = (mapped.strip().splitlines() or [""])[0].rpartition(":")[2]
+    if not (text.isascii() and text.isdigit()):
+        return None
+    number = int(text)
+    return number if 1 <= number <= 65535 else None
+
+
+def remove_container(
+    host: ProductHost, container: str, timeout_s: float, tail_chars: int
+) -> Optional[str]:
+    """Remove a container after a failure. ``None`` when it was removed;
+    otherwise the sentence that says why not, for the caller to note on its
+    error and write into its receipt."""
+    try:
+        ran = host.stop(container, timeout_s)
+    except Exception as exc:
+        return f"removing container {container} also failed: {exc!r}"
+    if ran.exit_code == 0:
+        return None
+    why = f"timed out after {timeout_s} s" if ran.timed_out else f"exit {ran.exit_code}"
+    printed = ran.output.strip()[-tail_chars:]
+    return f"removing container {container} failed ({why})" + (f": {printed}" if printed else "")
+
+
+def _did_not_start(
+    qa_root: Path,
+    build_id: str,
+    start: Mapping[str, Any],
+    docker_hash: str,
+    reason: str,
+    cause: BaseException,
+) -> ProductDidNotStart:
+    """The ``booted: false`` receipt and its error for a failure with a cause.
+
+    Every note on the cause (a container that could not be removed) is
+    written into the receipt and carried onto the error. When even the
+    receipt cannot be written, the cause itself is raised with that noted.
+    """
+    notes = list(getattr(cause, "__notes__", ()))
+    try:
+        did_not_start = failed_boot(qa_root, build_id, start, docker_hash, reason, "\n".join(notes))
+    except Exception as receipt_exc:
+        cause.add_note(f"the booted: false receipt could not be written: {receipt_exc!r}")
+        raise cause
+    for note in notes:
+        did_not_start.add_note(note)
+    return did_not_start
 
 
 @dataclass
@@ -219,11 +285,14 @@ def boot_on_host(
 
     ``BOOT_RECEIPT.json`` is written whether it booted or not; when it did
     not, ``probe_run.ProductDidNotStart`` follows with the reason, and no
-    container is left running. Any error after the container started (a
-    health port that does not answer HTTP, a receipt that cannot be
-    written) stops the container first; the error itself is the cause of
-    the ``ProductDidNotStart``, or is re-raised when even the ``booted:
-    false`` receipt cannot be written.
+    container is left running. Any error from the host or after the
+    container started (a health port that does not answer HTTP, a receipt
+    that cannot be written) stops the container first; the error itself is
+    the cause of the ``ProductDidNotStart``, or is re-raised when even the
+    ``booted: false`` receipt cannot be written. An interrupt
+    (``KeyboardInterrupt``, ``SystemExit``) stops the container and is
+    raised again, with no receipt. A container that could not be removed is
+    a note on the error raised and a line of the receipt.
     """
     root = Path(product_root)
     docker_hash = dockerfile_sha256(root)
@@ -233,12 +302,18 @@ def boot_on_host(
     if problem is not None:
         raise failed_boot(qa_root, build_id, start, docker_hash, problem)
     port = int(start["port"])
+    tag = f"flow-{build_id}"
 
     try:
-        host.build(root, f"flow-{build_id}", limits.build_timeout_s)
-        container = host.start(f"flow-{build_id}", port, limits.boot_timeout_s)
-    except HostFailed as exc:
-        raise failed_boot(qa_root, build_id, start, docker_hash, str(exc)) from exc
+        host.build(root, tag, limits.build_timeout_s)
+        container = host.start(tag, port, limits.boot_timeout_s, limits.stop_timeout_s)
+    except Exception as exc:
+        reason = (
+            str(exc)
+            if isinstance(exc, HostFailed)
+            else f"{type(exc).__name__} from the host: {exc}"
+        )
+        raise _did_not_start(qa_root, build_id, start, docker_hash, reason, exc) from exc
 
     try:
         return _serve_until_healthy(
@@ -255,26 +330,13 @@ def boot_on_host(
     except ProductDidNotStart:
         raise  # the container is already stopped and the receipt written
     except BaseException as exc:
-        _stop_after_failure(host, container, limits, exc)
+        trouble = remove_container(host, container.id, limits.stop_timeout_s, tail_chars)
+        if trouble is not None:
+            exc.add_note(trouble)
         if not isinstance(exc, Exception):
             raise
         reason = f"{type(exc).__name__} after the container started: {exc}"
-        try:
-            did_not_start = failed_boot(qa_root, build_id, start, docker_hash, reason)
-        except Exception as receipt_exc:
-            exc.add_note(f"the booted: false receipt could not be written: {receipt_exc!r}")
-            raise exc
-        raise did_not_start from exc
-
-
-def _stop_after_failure(
-    host: ProductHost, container: Container, limits: HostLimits, exc: BaseException
-) -> None:
-    """Remove the container after an error; a failed stop is noted on that error."""
-    try:
-        host.stop(container.id, limits.stop_timeout_s)
-    except Exception as stop_exc:
-        exc.add_note(f"stopping container {container.id} also failed: {stop_exc!r}")
+        raise _did_not_start(qa_root, build_id, start, docker_hash, reason, exc) from exc
 
 
 def _serve_until_healthy(
@@ -306,8 +368,14 @@ def _serve_until_healthy(
         time.sleep(poll_s)
     if reason:
         tail = host.logs(container.id, limits.stop_timeout_s)[-tail_chars:]
-        host.stop(container.id, limits.stop_timeout_s)
-        raise failed_boot(qa_root, build_id, start, docker_hash, reason, tail)
+        trouble = remove_container(host, container.id, limits.stop_timeout_s, tail_chars)
+        if trouble is None:
+            raise failed_boot(qa_root, build_id, start, docker_hash, reason, tail)
+        did_not_start = failed_boot(
+            qa_root, build_id, start, docker_hash, reason, f"{tail}\n{trouble}".strip()
+        )
+        did_not_start.add_note(trouble)
+        raise did_not_start
 
     receipt = BootReceipt(
         build_id=build_id,
