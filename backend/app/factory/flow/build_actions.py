@@ -230,21 +230,25 @@ def apply_turn(
     root: Path | str, ledger: FailLedger, turn: Turn, *, subagent: SubAgentCall
 ) -> TurnResult:
     """Apply the Writer's actions in order, then save the ledger. A refused
-    action does not stop the turn: its reason becomes a fact."""
+    action does not stop the turn: its reason becomes a fact. Any other error
+    stops the turn and propagates, and the ledger is still saved, so a
+    delivery already written to disk keeps its ledger entry."""
     root = Path(root)
     out = TurnResult()
-    for act in turn.actions:
-        try:
-            if isinstance(act, WriteAction):
-                _write(root, check_write(ledger.manifest, act.path), act.content)
-                out.written.append(act.path)
-            elif isinstance(act, DelegateAction):
-                _delegate(root, ledger, act, subagent, out)
-            elif isinstance(act, (AcceptAction, RejectAction)):
-                _judge(ledger, act)
-            else:
-                out.close = act
-        except (ActionError, RefereeError) as exc:
-            out.facts.append(f"{act.action} refused: {exc}")
-    ledger.save(root)
+    try:
+        for act in turn.actions:
+            try:
+                if isinstance(act, WriteAction):
+                    _write(root, check_write(ledger.manifest, act.path), act.content)
+                    out.written.append(act.path)
+                elif isinstance(act, DelegateAction):
+                    _delegate(root, ledger, act, subagent, out)
+                elif isinstance(act, (AcceptAction, RejectAction)):
+                    _judge(ledger, act)
+                else:
+                    out.close = act
+            except (ActionError, RefereeError) as exc:
+                out.facts.append(f"{act.action} refused: {exc}")
+    finally:
+        ledger.save(root)
     return out

@@ -229,3 +229,31 @@ def test_close_is_handed_back_after_the_writes(tmp_path, paths, start):
     )
     assert out.written == [paths[-1]]
     assert out.close is not None and out.close.start.model_dump() == start
+
+
+@pytest.mark.parametrize(
+    "paths,first,second,error",
+    [
+        (["svc/a.py", "svc/b.py", "svc/c.py"], ["svc/a.py"], ["svc/b.py", "svc/c.py"], OSError),
+        (["pkg/x.py", "pkg/y.py"], ["pkg/y.py"], ["pkg/x.py"], TimeoutError),
+    ],
+)
+def test_an_error_mid_turn_still_saves_the_delivery_already_on_disk(
+    tmp_path, paths, first, second, error
+):
+    root = _root(tmp_path, paths)
+    fake = FakeAgent([_writes([(p, f"done {p}\n") for p in first]), error("call failed")])
+    actions = [
+        {"action": "delegate", "paths": first, "agent": "one", "task": "first"},
+        {"action": "delegate", "paths": second, "agent": "two", "task": "second"},
+    ]
+    with pytest.raises(error, match="call failed"):
+        _turn(root, actions, fake)
+    assert len(fake.sent) == 2
+    assert (root / first[0]).read_text(encoding="utf-8") == f"done {first[0]}\n"
+    stored = json.loads((root / LEDGER_RELPATH).read_text(encoding="utf-8"))
+    assert [(d["agent"], d["outcome"]) for d in stored["dispatches"]] == [("one", "delivered")]
+    out = _turn(
+        root, [{"action": "accept", "paths": first, "agent": "one", "reason": "its test is green"}]
+    )
+    assert out.facts == []

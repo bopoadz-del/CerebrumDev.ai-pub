@@ -26,6 +26,8 @@ from tests.factory.flow.build_root import make_root
 from tests.factory.flow.test_build_actions_chain import FakeAgent
 from tests.factory.flow.test_build_run import _approve
 
+ENV_FILES = {"deploy_scripts": "ops/deploy.sh", "env_settings": "ops/app.env"}
+
 START = {"argv": ["run"], "port": 8000, "health": "/health"}
 GREEN = [sys.executable, "-c", "print('ok')"]
 
@@ -44,7 +46,15 @@ def _root(tmp_path, paths):
 
 
 def _loop(
-    root, writer, agent=None, *, facts=(), max_turns=4, build_id="b1", check=lambda prompt: prompt
+    root,
+    writer,
+    agent=None,
+    *,
+    facts=(),
+    max_turns=4,
+    build_id="b1",
+    round=1,
+    check=lambda prompt: prompt,
 ):
     return bl.run_writer_loop(
         root,
@@ -53,7 +63,7 @@ def _loop(
         facts=list(facts),
         max_turns=max_turns,
         build_id=build_id,
-        round=1,
+        round=round,
         selftest_argv=GREEN,
         timeout_s=30,
         check_prompt=check,
@@ -278,3 +288,51 @@ def test_a_prompt_the_check_refuses_reaches_no_writer_and_writes_no_receipt(tmp_
         _loop(root, writer, check=check)
     assert len(writer.sent) == refuse_at - 1
     assert not (root / RECEIPT_RELPATH).exists()
+
+
+@pytest.mark.parametrize(
+    "level,declared,start,round,status,missing",
+    [
+        ("pilot", ["deploy_scripts", "env_settings"], START, 1, "BUILT", []),
+        (
+            "production",
+            ["env_settings"],
+            {"argv": ["serve", "--fast"], "port": 9100, "health": "/ready"},
+            2,
+            "NOT_BUILT",
+            ["deploy_scripts"],
+        ),
+    ],
+)
+def test_the_writers_close_carries_start_and_environment_to_the_receipt(
+    tmp_path, level, declared, start, round, status, missing
+):
+    paths = ["svc/a.py", *ENV_FILES.values()]
+    make_root(tmp_path, paths, level=level, write_files=False)
+    _approve(tmp_path, level=level)
+    environment = [{"id": i, "paths": [ENV_FILES[i]]} for i in declared]
+    close = {"action": "close", "start": start, "environment": environment}
+    writer = FakeWriter([{"actions": [*(_write(p, "x = 1\n") for p in paths), close]}])
+    receipt = _loop(tmp_path, writer, round=round)
+    for got in (receipt, load_receipt(tmp_path)):
+        assert got.status == status and got.environment_missing == missing
+        assert [e.model_dump() for e in got.environment] == environment
+        assert got.start.model_dump() == start and got.round == round and got.level == level
+
+
+@pytest.mark.parametrize("declared", [["deploy_scripts", "env_settings"], ["env_settings"]])
+def test_apply_turn_hands_back_the_writers_close_with_its_environment(tmp_path, declared):
+    root = _root(tmp_path, ["svc/a.py"])
+    environment = [{"id": i, "paths": [ENV_FILES[i]]} for i in declared]
+    turn = bl.parse_turn(
+        {
+            "actions": [
+                _write("svc/a.py", "x = 1\n"),
+                {"action": "close", "start": START, "environment": environment},
+            ]
+        }
+    )
+    result = bl.apply_turn(root, bl.open_ledger(root), turn, subagent=FakeAgent([]))
+    assert result.written == ["svc/a.py"] and result.facts == []
+    assert [e.model_dump() for e in result.close.environment] == environment
+    assert result.close.start.model_dump() == START
