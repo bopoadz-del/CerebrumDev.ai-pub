@@ -133,7 +133,7 @@ def test_boot_on_host_builds_runs_and_writes_a_booted_receipt(tmp_path, server, 
     hosted = _boot(fake, product, qa, start)
 
     receipt = load_boot_receipt(qa)
-    assert receipt.booted is True
+    assert (receipt.booted, receipt.host) == (True, "DockerHost")
     assert receipt.start_argv == start["argv"]
     assert receipt.dockerfile_sha256 == product_host.dockerfile_sha256(product)
     # Each stream of the log is under its own label.
@@ -277,7 +277,7 @@ def test_docker_host_start_removes_a_timed_out_run_by_its_name(tmp_path, build_i
         ["docker", "inspect", "--type", "container", "-f", label, f"flow-{build_id}"],
         ["docker", "rm", "-f", f"flow-{build_id}"],
     ]
-    assert load_boot_receipt(qa).booted is False
+    assert (load_boot_receipt(qa).booted, load_boot_receipt(qa).host) == (False, "DockerHost")
 
 
 @pytest.mark.parametrize(

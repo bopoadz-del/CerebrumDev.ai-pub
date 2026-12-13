@@ -11,12 +11,14 @@ import textwrap
 import pytest
 
 import app.factory.flow.flow_run as flow_run
+import app.factory.flow.product_host as product_host
 import app.factory.flow.levels as levels
 import app.factory.flow.qa_brief as qa_brief
 from app.factory.flow.architect_order import ArchitectOrder, write_order
 from app.factory.flow.build_receipt import RECEIPT_RELPATH, BuildReceipt
 from app.factory.flow.build_selftest import SelfTestResult
-from app.factory.flow.qa_receipts import GRADER_FILE, TESTER_FILE
+from app.factory.flow.qa_receipts import GRADER_FILE, PLAIN_PROCESS, TESTER_FILE, load_boot_receipt
+from tests.factory.flow.test_step8_tester_chain import ProcessHost
 
 
 def _entry(step, status):
@@ -283,3 +285,31 @@ def test_run_step8_refuses_a_brief_or_receipt_for_another_build(tmp_path, which,
         flow_run.run_step8(product, qa, llm=_met, evidence_max_bytes=100_000, boot_timeout_s=20, http_timeout_s=5)
     assert (product / flow_run.FLOW_RUN_RELPATH).read_bytes() == before
     assert not (qa / TESTER_FILE).exists() and not (qa / GRADER_FILE).exists()
+
+
+@pytest.mark.parametrize("probe_path,ran,status,outcome", STEP8[:2])
+def test_run_step8_boots_the_product_on_the_host_it_is_given(tmp_path, probe_path, ran, status, outcome):
+    """The host passed to run_step8 reaches the Tester: the product is built and
+    started on it, its container is removed after the probes, and the round's
+    boot receipt (kept in rounds/<n>/) names the host."""
+    product, qa = _world(tmp_path, probe_path, ran)
+    (product / "Dockerfile").write_text('CMD ["python", "server.py"]\n', encoding="utf-8")
+    start = json.loads((product / RECEIPT_RELPATH).read_text(encoding="utf-8"))["start"]
+    host = ProcessHost(start["argv"])
+    boot = product_host.HostBoot(host, product_host.HostLimits(30, 20, 5, 5), poll_s=0.05, tail_chars=200)
+    record, round_ = flow_run.run_step8(
+        product, qa, llm=_met, evidence_max_bytes=100_000, boot_timeout_s=20, http_timeout_s=5, host_boot=boot)
+    assert (round_.status, record["outcome"]) == (status, outcome)
+    assert [c[0] for c in host.calls] == ["build", "start", "stop"]
+    assert host.calls[1] == ("start", f"flow-{BUILD_ID}", start["port"])
+    assert load_boot_receipt(qa).host == "ProcessHost"
+    kept = json.loads((qa / flow_run.ROUNDS_DIR / "1" / "BOOT_RECEIPT.json").read_text(encoding="utf-8"))
+    assert (kept["booted"], kept["host"]) == (True, "ProcessHost")
+
+
+@pytest.mark.parametrize("probe_path,ran,status,outcome", STEP8[:2])
+def test_run_step8_with_no_host_starts_a_plain_process(tmp_path, probe_path, ran, status, outcome):
+    product, qa = _world(tmp_path, probe_path, ran)
+    _, round_ = flow_run.run_step8(product, qa, llm=_met, evidence_max_bytes=100_000, boot_timeout_s=20, http_timeout_s=5)
+    assert round_.status == status
+    assert (load_boot_receipt(qa).booted, load_boot_receipt(qa).host) == (True, PLAIN_PROCESS)

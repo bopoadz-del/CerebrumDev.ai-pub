@@ -31,11 +31,11 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional
+from typing import Any, Dict, List, Mapping, Optional, Protocol
 
 from app.factory.flow.build_selftest import minimal_env
 from app.factory.flow.qa_brief import CommandProbe, HttpProbe, JsonPathEquals, TestingItem
-from app.factory.flow.qa_receipts import BootReceipt, write_boot_receipt
+from app.factory.flow.qa_receipts import PLAIN_PROCESS, BootReceipt, write_boot_receipt
 
 
 class CarryUnresolved(LookupError):
@@ -94,14 +94,18 @@ def failed_boot(
     docker_hash: Optional[str],
     reason: str,
     tail: str = "",
+    *,
+    host: str,
 ) -> ProductDidNotStart:
-    """Write the ``booted: false`` receipt and return the error to raise."""
+    """Write the ``booted: false`` receipt and return the error to raise.
+    ``host`` names what was to boot the product (``BootReceipt.host``)."""
     argv = start.get("argv")
     write_boot_receipt(
         qa_root,
         BootReceipt(
             build_id=build_id,
             booted=False,
+            host=host,
             start_argv=[str(a) for a in argv] if isinstance(argv, list) else [],
             dockerfile_sha256=docker_hash,
             health=str(start.get("health") or ""),
@@ -136,15 +140,30 @@ def start_product(
 
     if not (isinstance(argv, list) and argv and all(isinstance(a, str) and a for a in argv)):
         raise failed_boot(
-            qa_root, build_id, start, docker_hash, "start.argv is not a non-empty list of strings"
+            qa_root,
+            build_id,
+            start,
+            docker_hash,
+            "start.argv is not a non-empty list of strings",
+            host=PLAIN_PROCESS,
         )
     if not (isinstance(port, int) and not isinstance(port, bool) and port > 0):
         raise failed_boot(
-            qa_root, build_id, start, docker_hash, "start.port is not a positive integer"
+            qa_root,
+            build_id,
+            start,
+            docker_hash,
+            "start.port is not a positive integer",
+            host=PLAIN_PROCESS,
         )
     if not (isinstance(health, str) and health.startswith("/")):
         raise failed_boot(
-            qa_root, build_id, start, docker_hash, "start.health is not a path starting with /"
+            qa_root,
+            build_id,
+            start,
+            docker_hash,
+            "start.health is not a path starting with /",
+            host=PLAIN_PROCESS,
         )
 
     log = tempfile.NamedTemporaryFile(prefix="boot_", suffix=".log", delete=False)
@@ -157,7 +176,12 @@ def start_product(
             )
     except OSError as exc:
         raise failed_boot(
-            qa_root, build_id, start, docker_hash, f"start.argv could not be launched: {exc}"
+            qa_root,
+            build_id,
+            start,
+            docker_hash,
+            f"start.argv could not be launched: {exc}",
+            host=PLAIN_PROCESS,
         ) from exc
 
     url = f"http://127.0.0.1:{port}{health}"
@@ -175,6 +199,7 @@ def start_product(
                 docker_hash,
                 f"the product exited with code {process.returncode} before answering {health}",
                 tail,
+                host=PLAIN_PROCESS,
             )
         if time.monotonic() >= deadline:
             process.kill()
@@ -186,12 +211,14 @@ def start_product(
                 docker_hash,
                 f"{health} gave no 2xx answer within {boot_timeout_s} s",
                 _tail(log_path, tail_chars),
+                host=PLAIN_PROCESS,
             )
         time.sleep(poll_s)
 
     receipt = BootReceipt(
         build_id=build_id,
         booted=True,
+        host=PLAIN_PROCESS,
         start_argv=list(argv),
         dockerfile_sha256=dockerfile_sha256(root),
         health=health,
@@ -270,9 +297,16 @@ def _reply_headers(message: Any) -> Dict[str, List[str]]:
     return {name.lower(): list(message.get_all(name)) for name in message.keys()}
 
 
-def _http(
+class Reachable(Protocol):
+    """What an http probe needs of a booted product: where it answers and how long to wait."""
+
+    base_url: str
+    http_timeout_s: float
+
+
+def http_probe(
     probe: HttpProbe,
-    running: RunningProduct,
+    running: Reachable,
     earlier: Optional[Mapping[str, Observation]] = None,
 ) -> Observation:
     try:
@@ -340,7 +374,7 @@ def run_probe(
     ``earlier`` holds the observations of the probes already made, by item id; an http
     probe takes from them only what its ``carry`` declares."""
     if isinstance(item.probe, HttpProbe):
-        return _http(item.probe, running, earlier)
+        return http_probe(item.probe, running, earlier)
     return _command(item.probe, running)
 
 

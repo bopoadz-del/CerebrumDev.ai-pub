@@ -19,11 +19,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Literal, Mapping, Sequence, Union
+from typing import Dict, List, Literal, Mapping, Optional, Sequence, Union
 
 from app.factory.flow import grader as grader_mod
 from app.factory.flow import tester as tester_mod
 from app.factory.flow.architect_order import ArchitectOrder
+from app.factory.flow.product_host import HostBoot
 from app.factory.flow.qa_brief import GradingItem, TestingItem, cover_key, coverage_targets
 from app.factory.flow.qa_receipts import GraderReceipt, TesterReceipt, load_boot_receipt
 from app.factory.flow.tester import BuiltProduct
@@ -103,6 +104,7 @@ def run_qa_round(
     max_rounds: int,
     boot_timeout_s: float,
     http_timeout_s: float,
+    host_boot: Optional[HostBoot] = None,
 ) -> RoundOutcome:
     """Run the Tester and the Grader on the built product and decide the round."""
     if not (isinstance(max_rounds, int) and not isinstance(max_rounds, bool) and max_rounds >= 1):
@@ -117,6 +119,7 @@ def run_qa_round(
         fingerprint=fingerprint,
         boot_timeout_s=boot_timeout_s,
         http_timeout_s=http_timeout_s,
+        host_boot=host_boot,
     )
     grader = grader_mod.run_grading(
         build,

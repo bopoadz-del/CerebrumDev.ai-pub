@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import socket
+import subprocess
 import sys
 import textwrap
 from dataclasses import dataclass
@@ -14,9 +15,10 @@ from typing import Optional
 
 import pytest
 
+import app.factory.flow.product_host as product_host
 import app.factory.flow.qa_receipts as qa_receipts
 import app.factory.flow.tester as tester
-from app.factory.flow.qa_brief import Cover, Expect, HttpProbe, QaReply, TestingItem
+from app.factory.flow.qa_brief import CommandProbe, Cover, Expect, HttpProbe, QaReply, TestingItem
 from pydantic import ValidationError
 
 SERVER = textwrap.dedent(
@@ -222,12 +224,14 @@ def test_each_record_refuses_what_its_own_validator_forbids(form, name, bad):
         form.model_validate(bad)
 
 
-@pytest.mark.parametrize("build_id, tail", [("b1", "up"), ("b2", "")])
+@pytest.mark.parametrize(
+    "build_id, tail, host", [("b1", "up", "DockerHost"), ("b2", "", qa_receipts.PLAIN_PROCESS)]
+)
 def test_the_boot_receipt_is_written_with_write_boot_receipt_and_read_back(
-    tmp_path, build_id, tail
+    tmp_path, build_id, tail, host
 ):
     record = qa_receipts.BootReceipt(
-        build_id=build_id, booted=True, start_argv=["x"], health="/h", output_tail=tail
+        build_id=build_id, booted=True, host=host, start_argv=["x"], health="/h", output_tail=tail
     )
     path = qa_receipts.write_boot_receipt(tmp_path, record)
     assert path.name == qa_receipts.BOOT_FILE
@@ -245,8 +249,175 @@ def test_the_boot_receipt_is_written_with_write_boot_receipt_and_read_back(
 )
 def test_the_private_writer_returns_the_file_it_wrote(tmp_path, folder, name, build_id):
     record = qa_receipts.BootReceipt(
-        build_id=build_id, booted=False, start_argv=[], health="/h", output_tail="t"
+        build_id=build_id,
+        booted=False,
+        host="DockerHost",
+        start_argv=[],
+        health="/h",
+        output_tail="t",
     )
     path = qa_receipts._write(tmp_path / folder, name, record)
     assert path == tmp_path / folder / name
     assert json.loads(path.read_text(encoding="utf-8"))["build_id"] == build_id
+
+
+@pytest.mark.parametrize("fields", [{}, {"host": ""}])
+def test_a_boot_receipt_without_its_host_is_refused(fields):
+    """``BootReceipt.host`` is required and never blank: a receipt always says what booted."""
+    with pytest.raises(ValueError, match="host"):
+        qa_receipts.BootReceipt(
+            build_id="b", booted=True, start_argv=["x"], health="/h", output_tail="", **fields
+        )
+
+
+class ProcessHost:
+    """A ``ProductHost`` whose "container" is the product's own command run as a
+    local process: the real product answers real http and command probes, and
+    every call the Tester makes on the host is recorded. ``stop_ran`` is what
+    ``docker rm -f`` gives back."""
+
+    def __init__(self, argv, stop_ran=product_host.Ran(0, "", False)):
+        self.argv, self.stop_ran = argv, stop_ran
+        self.calls, self.root, self.proc = [], None, None
+
+    def build(self, root, tag, timeout_s):
+        self.calls.append(("build", tag))
+        self.root = root
+
+    def start(self, tag, port, token, timeout_s, stop_timeout_s):
+        self.calls.append(("start", tag, port))
+        self.proc = subprocess.Popen(
+            self.argv, cwd=self.root, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+        )
+        return product_host.Container("c0ffee0c0ffee", f"http://127.0.0.1:{port}")
+
+    def _kill(self):
+        if self.proc is not None and self.proc.poll() is None:
+            self.proc.kill()
+            self.proc.wait()
+
+    def discard(self, tag, token, timeout_s):
+        self.calls.append(("discard", tag))
+        self._kill()
+
+    def is_running(self, container_id, timeout_s):
+        return self.proc.poll() is None
+
+    def logs(self, container_id, timeout_s):
+        return "serving"
+
+    def run_in(self, container_id, argv, timeout_s):
+        self.calls.append(("run_in", container_id, list(argv)))
+        done = subprocess.run(argv, cwd=self.root, capture_output=True, timeout=timeout_s)
+        return product_host.Ran(done.returncode, done.stdout.decode(), False, done.stderr.decode())
+
+    def stop(self, container_id, timeout_s):
+        self.calls.append(("stop", container_id))
+        self._kill()
+        return self.stop_ran
+
+
+def _host_boot(host):
+    return product_host.HostBoot(
+        host, product_host.HostLimits(30, 20, 5, 5), poll_s=0.05, tail_chars=200
+    )
+
+
+def _command(item_id, code, exit_code):
+    return TestingItem(
+        id=item_id,
+        covers=[Cover(unassigned=0)],
+        probe=CommandProbe(kind="command", argv=[sys.executable, "-c", code], timeout_s=20),
+        expect=Expect(exit_code=exit_code),
+    )
+
+
+@pytest.mark.parametrize(
+    "items, status",
+    [
+        (
+            [
+                _http("p1", "/ping", 200),
+                _command("p2", "import pathlib; assert pathlib.Path('server.py').is_file()", 0),
+            ],
+            "PASS",
+        ),
+        ([_http("p1", "/nope", 200), _command("p2", "raise SystemExit(3)", 0)], "FAIL"),
+    ],
+)
+def test_given_a_host_the_product_boots_on_it_and_its_container_is_removed(tmp_path, items, status):
+    """The http probe reaches the container's published port, the command probe
+    runs inside the container (``run_in``, never a local process), the boot
+    receipt names the host, and the container is removed once after the last probe."""
+    build, product, qa, port = _world(tmp_path)
+    (product / "Dockerfile").write_text('CMD ["python", "server.py"]\n', encoding="utf-8")
+    host = ProcessHost(build.start.argv)
+    receipt = tester.run_testing_list(
+        build,
+        1,
+        product,
+        qa,
+        items,
+        fingerprint="fp1",
+        boot_timeout_s=20,
+        http_timeout_s=5,
+        host_boot=_host_boot(host),
+    )
+    assert receipt.status == status and _on_disk(qa) == receipt
+    assert host.calls == [
+        ("build", "flow-b1"),
+        ("start", "flow-b1", port),
+        ("run_in", "c0ffee0c0ffee", list(items[1].probe.argv)),
+        ("stop", "c0ffee0c0ffee"),
+    ]
+    assert host.proc.poll() is not None
+    boot = qa_receipts.load_boot_receipt(qa)
+    assert (boot.booted, boot.host, boot.output_tail) == (True, "ProcessHost", "serving")
+
+
+@pytest.mark.parametrize("dockerfile", [False, True])
+def test_with_no_host_the_product_starts_as_a_plain_process(tmp_path, dockerfile):
+    build, product, qa, _ = _world(tmp_path)
+    if dockerfile:
+        (product / "Dockerfile").write_text('CMD ["python", "server.py"]\n', encoding="utf-8")
+    assert _run(build, product, qa, [_http("p1", "/ping", 200)]).status == "PASS"
+    boot = qa_receipts.load_boot_receipt(qa)
+    assert (boot.booted, boot.host) == (True, qa_receipts.PLAIN_PROCESS)
+
+
+@pytest.mark.parametrize(
+    "ran, why",
+    [
+        (product_host.Ran(1, "", False, "Error: No such container"), "exit 1"),
+        (product_host.Ran(None, "", True), "timed out after 5 s"),
+    ],
+)
+def test_a_container_left_after_the_probes_is_raised_once_the_receipt_is_written(
+    tmp_path, ran, why
+):
+    build, product, qa, _ = _world(tmp_path)
+    (product / "Dockerfile").write_text('CMD ["python", "server.py"]\n', encoding="utf-8")
+    host = ProcessHost(build.start.argv, stop_ran=ran)
+    with pytest.raises(product_host.HostFailed) as err:
+        tester.run_testing_list(
+            build,
+            1,
+            product,
+            qa,
+            [_http("p1", "/ping", 200)],
+            fingerprint="fp1",
+            boot_timeout_s=20,
+            http_timeout_s=5,
+            host_boot=_host_boot(host),
+        )
+    assert str(err.value).startswith(
+        f"the Tester's receipt is written, but removing container c0ffee0c0ffee failed ({why})"
+    )
+    assert _on_disk(qa).status == "PASS"
+
+
+@pytest.mark.parametrize("bad", [{"poll_s": 0}, {"tail_chars": 0}])
+def test_a_host_boot_refuses_a_limit_that_is_not_one(bad):
+    fields = {"poll_s": 0.05, "tail_chars": 200, **bad}
+    with pytest.raises(ValueError, match=next(iter(bad))):
+        product_host.HostBoot(ProcessHost(["x"]), product_host.HostLimits(1, 1, 1, 1), **fields)

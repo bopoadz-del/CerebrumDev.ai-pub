@@ -75,7 +75,7 @@ def _qa(qa_root, *, env=(), env_unmet=(), split=False, tester="PASS", grader="PA
                   *(qa_receipts.ItemVerdict(item_id=f"g_{i}", verdict="not_met" if i in env_unmet else "met",
                                             evidence="" if i in env_unmet else "seen") for i in env)]))
     qa_receipts.write_boot_receipt(qa_root, qa_receipts.BootReceipt(
-        build_id=BUILD, booted=boot, start_argv=argv, dockerfile_sha256=dockerfile, health="/h", output_tail=""))
+        build_id=BUILD, booted=boot, host=qa_receipts.PLAIN_PROCESS, start_argv=argv, dockerfile_sha256=dockerfile, health="/h", output_tail=""))
 
 
 def _plan(product, order, fetched, built, left_out, extra=()):

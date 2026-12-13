@@ -147,7 +147,7 @@ def test_booted_product_probed_and_receipt_read_back(tmp_path, probes, met):
         probe_run.stop_product(running)
     assert [not u for u in unmet] == met
     boot = qa_receipts.load_boot_receipt(qa)
-    assert boot.booted is True
+    assert (boot.booted, boot.host) == (True, qa_receipts.PLAIN_PROCESS)
     assert boot.start_argv == start["argv"]
     assert boot.health == "/health"
     assert "serving" in boot.output_tail
@@ -176,7 +176,7 @@ def test_product_that_does_not_boot_leaves_a_failed_boot_receipt(tmp_path, start
     with pytest.raises(probe_run.ProductDidNotStart, match=reason):
         probe_run.start_product(product, qa, start, "b9", boot_timeout_s=1.5, http_timeout_s=0.5)
     boot = qa_receipts.load_boot_receipt(qa)
-    assert boot.booted is False
+    assert (boot.booted, boot.host) == (False, qa_receipts.PLAIN_PROCESS)
     assert boot.build_id == "b9"
     assert reason in boot.output_tail
 
@@ -470,7 +470,7 @@ def test_http_makes_the_request_as_written(tmp_path, probe, status, text):
     product, qa, start = _product(tmp_path)
     running = _boot(product, qa, start)
     try:
-        obs = probe_run._http(HttpProbe.model_validate(probe), running)
+        obs = probe_run.http_probe(HttpProbe.model_validate(probe), running)
     finally:
         probe_run.stop_product(running)
     assert (obs.ran, obs.status) == (True, status) and text in obs.body
@@ -493,21 +493,22 @@ def test_command_reports_exit_code_and_output(tmp_path, code, exit_code):
 
 
 @pytest.mark.parametrize(
-    "start, reason, tail, argv",
+    "start, reason, tail, argv, host",
     [
-        ({"argv": ["a", "b"], "health": "/h"}, "r1", "t1", ["a", "b"]),
-        ({"argv": "nope"}, "r2", "", []),
+        ({"argv": ["a", "b"], "health": "/h"}, "r1", "t1", ["a", "b"], "DockerHost"),
+        ({"argv": "nope"}, "r2", "", [], qa_receipts.PLAIN_PROCESS),
     ],
 )
-def test_failed_boot_writes_the_receipt_and_returns_the_error(tmp_path, start, reason, tail, argv):
-    err = probe_run.failed_boot(tmp_path / "qa", "bid", start, "abc", reason, tail)
+def test_failed_boot_writes_the_receipt_and_returns_the_error(tmp_path, start, reason, tail, argv, host):
+    err = probe_run.failed_boot(tmp_path / "qa", "bid", start, "abc", reason, tail, host=host)
     assert isinstance(err, probe_run.ProductDidNotStart) and str(err) == reason
     boot = qa_receipts.load_boot_receipt(tmp_path / "qa")
-    assert (boot.booted, boot.build_id, boot.start_argv, boot.dockerfile_sha256) == (
+    assert (boot.booted, boot.build_id, boot.start_argv, boot.dockerfile_sha256, boot.host) == (
         False,
         "bid",
         argv,
         "abc",
+        host,
     )
     assert boot.output_tail == (tail + "\n" + reason).strip()
 

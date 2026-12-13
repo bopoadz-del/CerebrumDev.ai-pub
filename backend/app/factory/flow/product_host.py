@@ -65,8 +65,9 @@ from app.factory.flow.probe_run import (
     _get_status,
     dockerfile_sha256,
     failed_boot,
+    http_probe,
 )
-from app.factory.flow.qa_brief import CommandProbe
+from app.factory.flow.qa_brief import CommandProbe, HttpProbe, TestingItem
 from app.factory.flow.qa_receipts import BootReceipt, write_boot_receipt
 
 
@@ -480,6 +481,7 @@ def _did_not_start(
     docker_hash: str,
     reason: str,
     cause: BaseException,
+    host: str,
 ) -> ProductDidNotStart:
     """The ``booted: false`` receipt and its error for a failure with a cause.
 
@@ -489,7 +491,9 @@ def _did_not_start(
     """
     notes = list(getattr(cause, "__notes__", ()))
     try:
-        did_not_start = failed_boot(qa_root, build_id, start, docker_hash, reason, "\n".join(notes))
+        did_not_start = failed_boot(
+            qa_root, build_id, start, docker_hash, reason, "\n".join(notes), host=host
+        )
     except Exception as receipt_exc:
         cause.add_note(f"the booted: false receipt could not be written: {receipt_exc!r}")
         raise cause
@@ -503,6 +507,69 @@ class HostedProduct:
     container: Container
     http_timeout_s: float
     receipt: BootReceipt
+
+    @property
+    def base_url(self) -> str:
+        """Where an http probe reaches the product: the container's published port."""
+        return self.container.base_url
+
+
+def host_name(host: ProductHost) -> str:
+    """What ``BootReceipt.host`` says booted the product: the host's class name."""
+    return type(host).__name__
+
+
+@dataclass(frozen=True)
+class HostBoot:
+    """Step 8's host and every limit of its boot, passed from the run to the Tester.
+
+    No field has a default: the caller names the host and each limit."""
+
+    host: ProductHost
+    limits: HostLimits
+    poll_s: float
+    tail_chars: int
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.limits, HostLimits):
+            raise ValueError(f"limits must be HostLimits, got {self.limits!r}")
+        _positive_number("poll_s", self.poll_s)
+        _positive_count("tail_chars", self.tail_chars)
+
+    def boot(
+        self, product_root: Path, qa_root: Path, start: Mapping[str, Any], build_id: str
+    ) -> HostedProduct:
+        """``boot_on_host`` with this host and these limits."""
+        return boot_on_host(
+            self.host,
+            product_root,
+            qa_root,
+            start,
+            build_id,
+            self.limits,
+            poll_s=self.poll_s,
+            tail_chars=self.tail_chars,
+        )
+
+    def probe(
+        self,
+        hosted: HostedProduct,
+        item: TestingItem,
+        earlier: Optional[Mapping[str, Observation]] = None,
+    ) -> Observation:
+        """One testing item's probe against the hosted product, exactly as written:
+        an http probe to the container's published port, a command probe inside
+        the container (``run_command_probe``)."""
+        if isinstance(item.probe, HttpProbe):
+            return http_probe(item.probe, hosted, earlier)
+        return run_command_probe(self.host, hosted, item.probe)
+
+    def remove(self, hosted: HostedProduct) -> Optional[str]:
+        """Remove the hosted product's container (``remove_container``): ``None``
+        when it was removed, otherwise the sentence that says why not."""
+        return remove_container(
+            self.host, hosted.container.id, self.limits.stop_timeout_s, self.tail_chars
+        )
 
 
 def _start_problem(start: Mapping[str, Any]) -> Optional[str]:
@@ -548,13 +615,16 @@ def boot_on_host(
     """
     _positive_number("poll_s", poll_s)
     _positive_count("tail_chars", tail_chars)
+    name = host_name(host)
     root = Path(product_root)
     docker_hash = dockerfile_sha256(root)
     if docker_hash is None:
-        raise failed_boot(qa_root, build_id, start, None, "the product has no Dockerfile")
+        raise failed_boot(
+            qa_root, build_id, start, None, "the product has no Dockerfile", host=name
+        )
     problem = _start_problem(start)
     if problem is not None:
-        raise failed_boot(qa_root, build_id, start, docker_hash, problem)
+        raise failed_boot(qa_root, build_id, start, docker_hash, problem, host=name)
     port = int(start["port"])
     tag = f"flow-{build_id}"
     token = new_boot_token()
@@ -572,6 +642,7 @@ def boot_on_host(
             receipt = BootReceipt(
                 build_id=build_id,
                 booted=True,
+                host=name,
                 start_argv=list(start["argv"]),
                 dockerfile_sha256=docker_hash,
                 health=health,
@@ -595,13 +666,15 @@ def boot_on_host(
             reason = str(exc)
         else:
             reason = f"{type(exc).__name__} from the host: {exc}"
-        raise _did_not_start(qa_root, build_id, start, docker_hash, reason, exc) from exc
+        raise _did_not_start(qa_root, build_id, start, docker_hash, reason, exc, name) from exc
 
     # The product did not answer: remove its container once, then write why.
     trouble = host.discard(tag, token, limits.stop_timeout_s)
     output = "\n".join(part for part in (tail, trouble) if part)
     try:
-        did_not_start = failed_boot(qa_root, build_id, start, docker_hash, unhealthy, output)
+        did_not_start = failed_boot(
+            qa_root, build_id, start, docker_hash, unhealthy, output, host=name
+        )
     except Exception as receipt_exc:
         if trouble is not None:
             receipt_exc.add_note(trouble)

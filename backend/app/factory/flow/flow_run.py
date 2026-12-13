@@ -34,10 +34,11 @@ import json
 import shutil
 import uuid
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from app.factory.flow import architect_order, build_facts, build_receipt, build_run, grader, plan_review, qa_brief
 from app.factory.flow import brief_compiler, qa_receipts, qa_round, store_gate, work_plan
+from app.factory.flow.product_host import HostBoot
 
 FLOW_RUN_RELPATH = Path("docs") / "FLOW_RUN.json"
 SCHEMA = "flow_run.v1"
@@ -301,6 +302,7 @@ def run_step8(
     evidence_max_bytes: int,
     boot_timeout_s: float,
     http_timeout_s: float,
+    host_boot: Optional[HostBoot] = None,
 ) -> Tuple[Dict[str, Any], qa_round.RoundOutcome]:
     """Run one step-8 round under this run's build id: the Tester and the
     Grader on the SAME lists step 6 sealed, against the product step 7 built.
@@ -314,7 +316,11 @@ def run_step8(
     step-7 turn may get as facts; its ``reasons`` are for the user and never
     go into the product root. When the round writes nothing (the build is not
     BUILT, the evidence is too large, the Grader refused), its error goes up
-    and the record is left as it was."""
+    and the record is left as it was.
+
+    ``host_boot`` (``product_host.HostBoot``) is where the Tester boots the
+    product; with none it starts as a plain process. The round's
+    ``BOOT_RECEIPT.json`` names which."""
     root, qa = Path(product_root), Path(qa_root)
     record = load_flow_run(root)
     require_next(record, 8, max_rounds=MAX_ROUNDS)
@@ -339,6 +345,7 @@ def run_step8(
         max_rounds=MAX_ROUNDS,
         boot_timeout_s=boot_timeout_s,
         http_timeout_s=http_timeout_s,
+        host_boot=host_boot,
     )
     keep_round(qa, _rounds(record) + 1)
     entry = {

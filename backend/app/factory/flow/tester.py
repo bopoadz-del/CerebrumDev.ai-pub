@@ -8,22 +8,33 @@ expectation, and a product that did not boot is a FAIL with the reason.
 
 ``build`` is any object with ``build_id``, ``round``, ``status`` and ``start``
 (``argv``, ``port``, ``health``): step 7's build receipt has that form.
+
+Where the product boots is the caller's: given a ``host_boot``
+(``product_host.HostBoot``), the product is built and booted on that host
+(``boot_on_host``), its http probes go to the container's published port, its
+command probes run inside the container, and its container is removed after
+the last probe. Given none, it starts as a plain process (``start_product``).
+``BOOT_RECEIPT.json`` names which (``BootReceipt.host``). A container that
+could not be removed is raised as ``HostFailed`` once the Tester's receipt is
+written, or noted on the error already in flight; it is never passed over.
 """
 
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Dict, List, Optional, Protocol, Sequence
+from typing import Dict, List, Optional, Protocol, Sequence, Union
 
 from app.factory.flow.qa_brief import TestingItem
 from app.factory.flow.probe_run import (
     Observation,
     ProductDidNotStart,
+    RunningProduct,
     check_expectations,
     run_probe,
     start_product,
     stop_product,
 )
+from app.factory.flow.product_host import HostBoot, HostedProduct, HostFailed
 from app.factory.flow.qa_receipts import ProbeResult, TesterReceipt, write_tester_receipt
 
 
@@ -79,21 +90,27 @@ def run_testing_list(
     fingerprint: str,
     boot_timeout_s: float,
     http_timeout_s: float,
+    host_boot: Optional[HostBoot] = None,
 ) -> TesterReceipt:
-    """Boot the product, make every probe, write and return the receipt."""
+    """Boot the product (on ``host_boot`` when given), make every probe, write
+    and return the receipt."""
     start = require_build_ended(build, round_)
     ids = _item_ids(items)
     start_map = {"argv": list(start.argv), "port": start.port, "health": start.health}
 
+    running: Union[RunningProduct, HostedProduct]
     try:
-        running = start_product(
-            product_root,
-            qa_root,
-            start_map,
-            build.build_id,
-            boot_timeout_s=boot_timeout_s,
-            http_timeout_s=http_timeout_s,
-        )
+        if host_boot is None:
+            running = start_product(
+                product_root,
+                qa_root,
+                start_map,
+                build.build_id,
+                boot_timeout_s=boot_timeout_s,
+                http_timeout_s=http_timeout_s,
+            )
+        else:
+            running = host_boot.boot(product_root, qa_root, start_map, build.build_id)
     except ProductDidNotStart as exc:
         receipt = TesterReceipt(
             build_id=build.build_id,
@@ -117,7 +134,10 @@ def run_testing_list(
     observed: Dict[str, Observation] = {}
     try:
         for item_id, item in zip(ids, items):
-            observation = run_probe(item, running, observed)
+            if host_boot is None:
+                observation = run_probe(item, running, observed)
+            else:
+                observation = host_boot.probe(running, item, observed)
             observed[item_id] = observation
             summary = (
                 f"status={observation.status} exit_code={observation.exit_code} "
@@ -133,8 +153,12 @@ def run_testing_list(
                     unmet=check_expectations(item, observation),
                 )
             )
-    finally:
-        stop_product(running)
+    except BaseException as exc:
+        trouble = _stop(running, host_boot)
+        if trouble is not None:
+            exc.add_note(trouble)
+        raise
+    trouble = _stop(running, host_boot)
 
     clean = all(r.ran and not r.unmet for r in results)
     receipt = TesterReceipt(
@@ -145,4 +169,16 @@ def run_testing_list(
         reason="" if clean else "; ".join(r.item_id for r in results if r.unmet or not r.ran),
     )
     write_tester_receipt(qa_root, receipt)
+    if trouble is not None:
+        raise HostFailed(f"the Tester's receipt is written, but {trouble}")
     return receipt
+
+
+def _stop(
+    running: Union[RunningProduct, HostedProduct], host_boot: Optional[HostBoot]
+) -> Optional[str]:
+    """Stop what booted: ``None`` once it is gone, otherwise why the container stays."""
+    if host_boot is None:
+        stop_product(running)
+        return None
+    return host_boot.remove(running)
