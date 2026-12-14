@@ -1041,7 +1041,13 @@ def _rising_receiver(rise_on_read, value=1):
     (50, 0.3, 0),     # never rises in the time allowed: the last count, not a wait for ever
 ])
 def test_the_delivery_count_is_read_until_it_rises_or_time_is_up(serve, rise_on_read, timeout, expected):
-    assert lc.count_after(serve(_rising_receiver(rise_on_read)), 0, timeout, pause=0.02) == (expected, "")
+    import time
+
+    url, started = serve(_rising_receiver(rise_on_read)), time.monotonic()
+    assert lc.count_after(url, 0, timeout, pause=0.02) == (expected, "")
+    took = time.monotonic() - started
+    # a rise ends the wait at once; without one the wait lasts the time allowed, no longer by much
+    assert took < timeout / 2 if expected else timeout <= took < timeout + 1.5
 
 
 @pytest.mark.parametrize("value", ["3", 2.5, None])
