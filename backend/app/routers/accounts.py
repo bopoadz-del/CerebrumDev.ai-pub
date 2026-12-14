@@ -342,7 +342,7 @@ async def smoke_process_isolation(request: Request):
         raise HTTPException(status_code=401, detail="Invalid or missing smoke gate token")
     import asyncio
 
-    from ..factory.build.agent_process import process_isolation_report
+    from ..factory.flow.agent_process import process_isolation_report
 
     # The report runs a short group-kill probe (a child process); keep it off
     # the event loop.

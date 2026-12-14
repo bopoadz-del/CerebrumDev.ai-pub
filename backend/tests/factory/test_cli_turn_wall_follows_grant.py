@@ -150,7 +150,7 @@ def test_worker_stamps_the_turn_budget_into_the_cli_env(
     monkeypatch.setattr(codewhale_worker, "worker_cli_path", lambda: str(tmp_path / "cw"))
     monkeypatch.setattr(codewhale_worker, "_require_bound_tenant", lambda t: None)
     monkeypatch.setattr(
-        "app.factory.build.agent_confine.confinement_popen_kwargs", lambda cwd, cli: {}
+        "app.factory.flow.agent_confine.confinement_popen_kwargs", lambda cwd, cli: {}
     )
     monkeypatch.setattr(codewhale_worker, "_dns_probe", lambda *a, **k: {})
     monkeypatch.setattr(subprocess, "Popen", fake_popen)

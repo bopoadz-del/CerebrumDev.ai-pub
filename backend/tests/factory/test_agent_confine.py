@@ -14,8 +14,8 @@ from pathlib import Path
 
 import pytest
 
-from app.factory.build import agent_confine
-from app.factory.build.agent_confine import (
+from app.factory.flow import agent_confine
+from app.factory.flow.agent_confine import (
     ConfinementUnavailable,
     confinement_popen_kwargs,
     narrow_rw_roots,

@@ -26,7 +26,8 @@ from unittest import mock
 
 import pytest
 
-from app.factory.build import agent_process, codewhale_worker
+from app.factory.flow import agent_process
+from app.factory.build import codewhale_worker
 from app.factory.build.tenant_bind import bind_tenant_store
 
 BACKEND = Path(__file__).resolve().parents[2]

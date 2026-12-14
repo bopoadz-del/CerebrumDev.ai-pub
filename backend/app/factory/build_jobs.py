@@ -697,7 +697,7 @@ def stop_record(status: Dict[str, Any], output_dir: Path | str) -> Optional[Dict
     from app.factory.build import failure_record as fr
     from app.factory.build.authority import BUILD_PHASES
     from app.factory.build.ledger import BuildLedger
-    from app.factory.build.sanitize import sanitize_for_status
+    from app.factory.flow.sanitize import sanitize_for_status
 
     state = status.get("state")
     if state not in ("failed", "stalled"):
@@ -1041,7 +1041,7 @@ def _trail(
     failure carries its event's typed ``failure_kind`` and the phase's run time.
     """
     from app.factory.build.authority import BUILD_PHASES
-    from app.factory.build.sanitize import sanitize_for_status
+    from app.factory.flow.sanitize import sanitize_for_status
 
     phases = [p.value for p in BUILD_PHASES]
     state: Dict[str, Dict[str, Any]] = {
@@ -1171,7 +1171,7 @@ def _stop_row(terminal: Any, trail: list, standing: "Dict[str, Any] | None") -> 
     per-phase verdict (time budget, stage halt, checkpoint, a Stop between
     phases) is neither a crash nor nothing. Only an event with no typed
     ``outcome``, the crash handler's, is read as a crashed thread."""
-    from app.factory.build.sanitize import sanitize_for_status
+    from app.factory.flow.sanitize import sanitize_for_status
 
     payload = terminal.payload or {}
     role = terminal.role.value if getattr(terminal, "role", None) is not None else ""
@@ -1339,7 +1339,7 @@ def _floor_safe_text(value: Any) -> Any:
 
 def _redacted(value: Any) -> Any:
     """``value`` with keys and auth headers redacted from every string (F5)."""
-    from app.factory.build.sanitize import sanitize_for_status
+    from app.factory.flow.sanitize import sanitize_for_status
 
     if isinstance(value, str):
         return sanitize_for_status(value)
@@ -1570,7 +1570,7 @@ def _read_build_status(
     """
     from app.factory.build.authority import BUILD_PHASES
     from app.factory.build.ledger import BuildLedger, EventKind
-    from app.factory.build.sanitize import sanitize_for_status
+    from app.factory.flow.sanitize import sanitize_for_status
 
     path = _ledger_path(output_dir)
     if not path.is_file():
@@ -2412,7 +2412,7 @@ def _run(
         # The thread must never die silently: without this the ledger's last
         # event stays PHASE_STARTED and status reads "building" forever.
         logger.exception("runner build crashed for %s", output_dir)
-        from app.factory.build.sanitize import sanitize_for_status
+        from app.factory.flow.sanitize import sanitize_for_status
 
         crash_detail = "build thread crashed: " + sanitize_for_status(
             str(exc) or type(exc).__name__

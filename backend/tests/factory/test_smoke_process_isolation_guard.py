@@ -17,7 +17,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from app.factory.build import agent_process
+from app.factory.flow import agent_process
 
 GATE = {"X-Smoke-Gate": "correct-gate-token"}
 SERVER_SID = 4242

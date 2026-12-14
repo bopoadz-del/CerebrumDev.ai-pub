@@ -85,7 +85,7 @@ def test_worker_argv_puts_provider_before_exec_and_key_in_env(tmp_path):
     # The writer runs in its own session: its shell can never signal the
     # Factory server's process group (exactly the agent_process keywords,
     # nothing more).
-    from app.factory.build.agent_process import agent_popen_kwargs
+    from app.factory.flow.agent_process import agent_popen_kwargs
 
     got_agent = dict(captured["agent_kwargs"])
     assert callable(got_agent.pop("preexec_fn"))

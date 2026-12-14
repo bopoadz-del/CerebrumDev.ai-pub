@@ -227,7 +227,7 @@ async def _lifespan(app: FastAPI):
     # the whole serve); while a coding agent runs, an exit signal is refused
     # (agent_process: the 2026-10-09 restart).
     try:
-        from app.factory.build.agent_process import guard_exit_signals
+        from app.factory.flow.agent_process import guard_exit_signals
 
         guard_exit_signals()
     except Exception:  # noqa: BLE001 -- boot must not die on the guard

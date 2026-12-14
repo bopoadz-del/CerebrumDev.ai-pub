@@ -25,7 +25,7 @@ import signal
 
 import pytest
 
-from app.factory.build import agent_process
+from app.factory.flow import agent_process
 
 posix_only = pytest.mark.skipif(not hasattr(signal, "SIGTERM") or os.name != "posix", reason="POSIX only")
 
@@ -169,7 +169,7 @@ _REAL_SERVER = r"""
 import contextlib, subprocess, sys
 import uvicorn
 from fastapi import FastAPI
-from app.factory.build import agent_process
+from app.factory.flow import agent_process
 
 @contextlib.asynccontextmanager
 async def lifespan(app):

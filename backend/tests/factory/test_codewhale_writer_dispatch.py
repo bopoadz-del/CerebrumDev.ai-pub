@@ -651,7 +651,7 @@ def test_dns_probe_parses_resolved_and_error(tmp_path, monkeypatch, stdout_json,
     import subprocess
 
     monkeypatch.setattr(
-        "app.factory.build.agent_confine.confinement_popen_kwargs",
+        "app.factory.flow.agent_confine.confinement_popen_kwargs",
         lambda cwd, exe: {},
     )
     monkeypatch.setattr(
@@ -684,7 +684,7 @@ def test_dns_probe_records_a_generic_spawn_failure(monkeypatch, tmp_path):
     import subprocess
 
     monkeypatch.setattr(
-        "app.factory.build.agent_confine.confinement_popen_kwargs",
+        "app.factory.flow.agent_confine.confinement_popen_kwargs",
         lambda cwd, exe: {},
     )
 
@@ -736,16 +736,16 @@ def test_dns_probe_records_every_failure_shape(monkeypatch, tmp_path, patch, nee
     raising (kills drop_rule mutants on every branch)."""
     import subprocess
 
-    from app.factory.build.agent_confine import ConfinementUnavailable
+    from app.factory.flow.agent_confine import ConfinementUnavailable
 
     if patch == "confinement":
         monkeypatch.setattr(
-            "app.factory.build.agent_confine.confinement_popen_kwargs",
+            "app.factory.flow.agent_confine.confinement_popen_kwargs",
             lambda cwd, exe: (_ for _ in ()).throw(ConfinementUnavailable("no landlock")),
         )
     else:
         monkeypatch.setattr(
-            "app.factory.build.agent_confine.confinement_popen_kwargs",
+            "app.factory.flow.agent_confine.confinement_popen_kwargs",
             lambda cwd, exe: {},
         )
     if patch == "timeout":

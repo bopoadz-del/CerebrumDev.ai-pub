@@ -857,7 +857,7 @@ def get_build_ledger(
     """
     response.headers["Cache-Control"] = "no-store"
     from app.factory.build.ledger import BuildLedger
-    from app.factory.build.sanitize import sanitize_for_status
+    from app.factory.flow.sanitize import sanitize_for_status
 
     state = _require_session(session_id, principal)
     gen = state.product_design.generation

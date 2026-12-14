@@ -42,7 +42,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
-from app.factory.build.agent_process import (
+from app.factory.flow.agent_process import (
     agent_popen_kwargs,
     kill_agent_tree,
     terminate_agent_tree,
@@ -3056,7 +3056,7 @@ def _run_cli_session(
             log_path,
             f"$ {' '.join(kimi_prompt_log_argv(cli, len(brief_text), model=model or None))}",
         )
-    from app.factory.build.agent_confine import (
+    from app.factory.flow.agent_confine import (
         ConfinementUnavailable,
         confinement_popen_kwargs,
         scoped_child_env,

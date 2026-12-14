@@ -19,8 +19,9 @@ from pathlib import Path
 
 import pytest
 
-from app.factory.build import agent_confine, codewhale_worker
-from app.factory.build.agent_confine import narrow_rw_roots
+from app.factory.flow import agent_confine
+from app.factory.build import codewhale_worker
+from app.factory.flow.agent_confine import narrow_rw_roots
 from app.factory.build.codewhale_worker import (
     WORKER_CLI_HOME_DIR,
     WorkerError,

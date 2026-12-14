@@ -54,7 +54,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, FrozenSet, Iterator, List, Optional, Tuple
 
-from app.factory.build.agent_process import agent_popen_kwargs, kill_agent_tree, track_agent
+from app.factory.flow.agent_process import agent_popen_kwargs, kill_agent_tree, track_agent
 from app.factory.build.coder_session_status import OwnerStopped, check_owner
 
 logger = logging.getLogger("cerebrumdev.factory.codewhale_worker")
@@ -1197,7 +1197,7 @@ def _child_env(session_id: Optional[str], cli_home: Optional[str] = None) -> Dic
     where the worker's tailer reads it — Render's HOME is not where the
     CLI writes, and an invisible log makes a live writer look dead.
     """
-    from app.factory.build.agent_confine import scoped_child_env
+    from app.factory.flow.agent_confine import scoped_child_env
 
     # The CLI reads its provider key from the environment, and prefers it
     # over any flag. A stale provider key left in os.environ (a rotated key)
@@ -1845,7 +1845,7 @@ def _dns_probe(
     resolver failure is measured, not assumed (Advisor 14:42Z). Returns
     ``{host: {resolved|error, elapsed_ms}}``, or ``{"_probe_error": ...}``.
     """
-    from app.factory.build.agent_confine import (
+    from app.factory.flow.agent_confine import (
         ConfinementUnavailable,
         confinement_popen_kwargs,
     )
@@ -2059,7 +2059,7 @@ def run_worker_job(
         # Skipped when the cli path is a test double that does not exist.
         # One cold-start retry + measured cause in the failure detail.
         if Path(cli).exists():
-            from app.factory.build.agent_confine import (
+            from app.factory.flow.agent_confine import (
                 ConfinementUnavailable,
                 confinement_popen_kwargs,
             )
@@ -2083,7 +2083,7 @@ def run_worker_job(
                 raise WorkerError(
                     f"{WORKER_EXEC_FAILED}: pre-flight probe failed for {cli}: {detail}"
                 )
-        from app.factory.build.sanitize import sanitize_for_status
+        from app.factory.flow.sanitize import sanitize_for_status
 
         # The writer pass narrates itself: the CLI's agent-loop progress
         # (its log file) and its stderr are streamed line by line into the
@@ -2153,7 +2153,7 @@ def run_worker_job(
             except (OSError, ValueError):  # closed pipe on kill
                 pass
 
-        from app.factory.build.agent_confine import (
+        from app.factory.flow.agent_confine import (
             ConfinementUnavailable,
             confinement_popen_kwargs,
         )

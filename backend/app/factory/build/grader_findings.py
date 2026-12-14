@@ -115,7 +115,7 @@ def finding_row(item: str, owner: str, features: Optional[Collection[str]] = Non
     ``features`` are the capability ids the verdict graded: a feature slot
     names a feature only when it holds one of them. Without that list (a
     verdict that carries no grade) a slot holding no whitespace is an id."""
-    from app.factory.build.sanitize import sanitize_for_status
+    from app.factory.flow.sanitize import sanitize_for_status
 
     text = _redacted(str(item or "").strip(), features, sanitize_for_status)
     prefix, rule, what, sep, names = _shape(text)
@@ -166,7 +166,7 @@ def redact_row(row: Mapping[str, Any]) -> Dict[str, Any]:
     ``place`` the card shows (derived again from that ``where``, never read
     from the stored row) and in the slot of ``quote``. Every other word, the
     rest of the quote included, is redacted as usual."""
-    from app.factory.build.sanitize import sanitize_for_status
+    from app.factory.flow.sanitize import sanitize_for_status
 
     out: Dict[str, Any] = {
         key: sanitize_for_status(value) if isinstance(value, str) else value for key, value in row.items()

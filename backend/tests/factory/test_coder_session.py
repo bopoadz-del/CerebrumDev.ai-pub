@@ -218,7 +218,7 @@ def test_claude_native_branch_is_gated_by_deepseek(tmp_path, monkeypatch, deepse
         "app.factory.code_cli.kimi_prompt_log_argv",
         lambda cli, n, model=None: ["$", cli],
     )
-    from app.factory.build import agent_confine
+    from app.factory.flow import agent_confine
 
     def _no_confinement(*_a, **_k):
         raise agent_confine.ConfinementUnavailable("no landlock in test")

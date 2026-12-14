@@ -12,7 +12,7 @@ names no product, route or block:
 * Every remaining string goes through the value patterns: e-mail
   addresses, credentials inside a URI or a ``key=value`` connection string,
   bearer tokens, and the Factory's shared secret patterns
-  (``app.factory.build.sanitize``).
+  (``app.factory.flow.sanitize``).
 
 SDK envelope scalars at the top level (event id, release, platform, level,
 timestamps) are identifiers that the SDK writes, not caller data. They pass
@@ -101,7 +101,7 @@ def is_secret_kind(name: Any) -> bool:
 def scrub_text(text: str) -> str:
     """Remove e-mails, credentials and secret-shaped values from *text*."""
     # Imported here: app/__init__ starts the reporter before app.factory loads.
-    from app.factory.build.sanitize import sanitize_for_status
+    from app.factory.flow.sanitize import sanitize_for_status
 
     for pattern, replacement in _VALUE_PATTERNS:
         text = pattern.sub(replacement, text)

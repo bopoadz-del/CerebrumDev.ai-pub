@@ -383,7 +383,8 @@ class _Task:
 def test_lifespan_cancels_the_backup_task_it_started(env, monkeypatch, task, want):
     from app import main
     from app.cerebrum_product_kernel.ingestion import engine_install
-    from app.factory.build import agent_process, orphan_recovery
+    from app.factory.flow import agent_process
+    from app.factory.build import orphan_recovery
 
     started = task() if task else None
     monkeypatch.setattr(main.backup_scheduler, "start", lambda: started)

@@ -296,7 +296,8 @@ def test_the_floor_shows_the_refusal_reason(reason):
 def _quiet_boot(monkeypatch) -> None:
     """Every other boot step becomes a no-op: this test reads one line."""
     from app.cerebrum_product_kernel.ingestion import engine_install
-    from app.factory.build import agent_process, orphan_recovery
+    from app.factory.flow import agent_process
+    from app.factory.build import orphan_recovery
 
     monkeypatch.setattr(engine_install, "install_default_engine", lambda: None)
     monkeypatch.setattr(main.backup_scheduler, "start", lambda: None)
