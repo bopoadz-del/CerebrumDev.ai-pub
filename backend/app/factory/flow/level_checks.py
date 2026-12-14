@@ -25,6 +25,7 @@ import itertools
 import json
 import re
 import shlex
+import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
@@ -105,7 +106,10 @@ class CloseDeclaration(_Strict):
     ``create_route`` and ``read_route`` are the routes that store a record and
     read it back (``read_route`` carries a path parameter for the id);
     ``id_field`` is the reply field that carries the stored record's id.
-    ``notify_route`` is the route that sends one outbound notification."""
+    ``notify_route`` is the route that sends one outbound notification.
+    ``path_records`` maps the key of a route that carries a path parameter to
+    the key of the create route whose stored record's id fills it, so a route
+    on one record is asked about a record of its own kind."""
 
     sign_in_route: Optional[Text] = None
     credential_header: Optional[Text] = None
@@ -124,6 +128,7 @@ class CloseDeclaration(_Strict):
     read_route: Optional[Text] = None
     id_field: Optional[Text] = None
     notify_route: Optional[Text] = None
+    path_records: Optional[Dict[Text, Text]] = None
 
 
 class ProductIntake(_Strict):
@@ -155,6 +160,11 @@ class RunningProduct:
     """A product already running at ``base_url``. ``store_down_url`` is a
     second running copy started with its declared store setting pointing at a
     store that cannot be reached, or None when no such copy was started.
+
+    Every check is given a product on an empty store: a check stores records,
+    and a product that refuses a second record like the first would otherwise
+    fail a later check for what an earlier one left behind. ``run_checks``
+    asks its caller for a product per check for that reason.
 
     The Pilot checks need facts a static plan cannot carry, so the caller that
     started the product supplies them; a check whose fact is absent is not
@@ -286,10 +296,12 @@ def _result(check: LevelCheck, status: str, measured: Optional[str] = None, reas
     return CheckResult(check_id=check.id, level=check.level, status=status, measured=measured, reason=reason)
 
 
-def run_checks(level_id: str, product: RunningProduct, intake: ProductIntake) -> List[CheckResult]:
-    """One result for each check that applies to the product at this level."""
-    facts = facts_of(product.plan, intake)
-    return [run_check(check, product) for check in checks_for(level_id, facts)]
+def run_checks(level_id: str, plan: WorkPlan, intake: ProductIntake,
+               product_for: Callable[[LevelCheck], RunningProduct]) -> List[CheckResult]:
+    """One result for each check that applies to the product at this level.
+    ``product_for`` gives the running product a check is run against: the
+    caller starts each one on an empty store."""
+    return [run_check(check, product_for(check)) for check in checks_for(level_id, facts_of(plan, intake))]
 
 
 def run_check(check: LevelCheck, product: RunningProduct) -> CheckResult:
@@ -677,19 +689,41 @@ def _got_past_input(answer: Answer, refusal: int) -> bool:
     return answer.status != refusal and answer.status < 500
 
 
-def path_value(check: LevelCheck, product: RunningProduct, headers: Dict[str, str]) -> str:
-    """What a path parameter is filled with: the id of a record stored in this
-    run through the declared create route, so a route on one record is asked
-    about a record that exists; the check's fixed value when no record could
-    be stored (no create route, sample or id field declared, or the create
-    answered no id)."""
+def path_value(check: LevelCheck, product: RunningProduct, headers: Dict[str, str],
+               route: PlannedRoute, stored: Dict[str, str]) -> Tuple[Optional[str], str]:
+    """What the route's path parameter is filled with, or None and why not.
+    A route with no path parameter takes the check's fixed value, which is
+    never used. A route with one takes the id of a record stored in this run
+    through the create route the declaration pairs it with (``path_records``),
+    so it is asked about a record of its own kind that exists. ``stored``
+    holds the id each create route has already given in this check: a record
+    is stored once, because a product may refuse a second one like it."""
     decl, fixed = product.declaration, str(check.params["path_parameter_value"])
-    create = _route(product.plan, decl.create_route or "")
-    sample = (decl.request_samples or {}).get(decl.create_route or "")
+    if not PATH_PARAMETER.search(route.path):
+        return fixed, ""
+    source = (decl.path_records or {}).get(route.key())
+    if stored.get(source or ""):
+        return stored[source], ""
+    create = _route(product.plan, source or "")
+    sample = (decl.request_samples or {}).get(source or "")
     if create is None or sample is None or decl.id_field is None:
-        return fixed
+        return None, "no planned create route with a sample and an id field is declared for its path parameter"
     made = call(product.base_url, create.method.value, fill_path(create, fixed), headers, sample, product.timeout)
-    return created_id(made, decl.id_field)[0] or fixed
+    record_id, why = created_id(made, decl.id_field)
+    stored[source] = record_id or ""
+    return record_id, f"no record could be stored on {source} for its path parameter: {why}"
+
+
+def count_after(receiver: str, before: int, timeout: float, pause: float = 0.1) -> Tuple[Optional[int], str]:
+    """The receiver's delivery count once it has risen above ``before``, or its
+    last count when ``timeout`` seconds pass without a rise: a notification
+    sent after the route has answered is still a delivery."""
+    deadline = time.monotonic() + timeout
+    while True:
+        count, why = received_count(receiver, timeout)
+        if count is None or count > before or time.monotonic() >= deadline:
+            return count, why
+        time.sleep(pause)
 
 
 def _planned_request_routes(plan: WorkPlan) -> List[PlannedRoute]:
@@ -707,10 +741,10 @@ def run_missing_field_422(check: LevelCheck, product: RunningProduct) -> CheckRe
     if unknown:
         return _result(check, "failed", measured="sample routes not in the plan: " + ", ".join(unknown))
     headers, refusal = _auth(decl, product.callers[0]), check.params["refusal_status"]
-    pp = path_value(check, product, headers)
     must_cover = _planned_request_routes(plan)
     wrong: List[str] = []
     uncovered: List[str] = []
+    stored: Dict[str, str] = {}
     checked = 0
     for route in must_cover:
         key = route.key()
@@ -718,16 +752,27 @@ def run_missing_field_422(check: LevelCheck, product: RunningProduct) -> CheckRe
         if body is None:
             uncovered.append(f"{key} (planned request fields, no sample)")
             continue
+        pp, why = path_value(check, product, headers, route, stored)
+        if pp is None:
+            uncovered.append(f"{key} ({why})")
+            continue
         whole = call(product.base_url, route.method.value, fill_path(route, pp), headers, body, product.timeout)
         if not _got_past_input(whole, refusal):
             wrong.append(f"{key} refused a complete request ({whole.status})")
             continue
+        stored.setdefault(key, created_id(whole, decl.id_field or "")[0] or "")
         for field in route.request:
             if field not in body:
                 uncovered.append(f"{key}.{field} (planned field not in the sample)")
                 continue
             short = {name: value for name, value in body.items() if name != field}
             answer = call(product.base_url, route.method.value, fill_path(route, pp), headers, short, product.timeout)
+            if _healthy(answer):
+                # The plan names the fields a route takes, not which of them
+                # are required, so an accepted request is not a fault here.
+                uncovered.append(f"{key} without {field} was accepted ({answer.status}); the plan does not say "
+                                 f"whether {field} is required")
+                continue
             checked += 1
             if answer.status != refusal:
                 wrong.append(f"{key} without {field} answered {answer.status}")
@@ -735,7 +780,7 @@ def run_missing_field_422(check: LevelCheck, product: RunningProduct) -> CheckRe
         return _result(check, "failed", measured="; ".join(wrong))
     if uncovered:
         return _result(check, "not_checked",
-                       reason="owed: planned request routes or fields no sample covers: " + "; ".join(uncovered))
+                       reason="owed: planned request routes or fields not measured: " + "; ".join(uncovered))
     if checked == 0:
         return _result(check, "not_checked", reason="owed: no planned request field could be left out and checked")
     return _result(check, "passed", measured=f"each route's complete request got past the input check, then {checked} requests "
@@ -752,16 +797,20 @@ def run_enum_422(check: LevelCheck, product: RunningProduct) -> CheckResult:
     if unknown:
         return _result(check, "failed", measured="enum routes not in the plan: " + ", ".join(unknown))
     headers, refusal = _auth(decl, product.callers[0]), check.params["refusal_status"]
-    pp = path_value(check, product, headers)
     samples = decl.request_samples or {}
     wrong: List[str] = []
     uncovered: List[str] = []
+    stored: Dict[str, str] = {}
     checked = 0
     for key, fields in decl.enum_values.items():
         route = _route(plan, key)
         sample = samples.get(key)
         if sample is None:
             uncovered.append(f"{key} (enum route, no request sample)")
+            continue
+        pp, why = path_value(check, product, headers, route, stored)
+        if pp is None:
+            uncovered.append(f"{key} ({why})")
             continue
         whole = call(product.base_url, route.method.value, fill_path(route, pp), headers, sample, product.timeout)
         if not _got_past_input(whole, refusal):
@@ -780,7 +829,7 @@ def run_enum_422(check: LevelCheck, product: RunningProduct) -> CheckResult:
         return _result(check, "failed", measured="; ".join(wrong))
     if uncovered:
         return _result(check, "not_checked",
-                       reason="owed: enum routes or fields no sample covers: " + "; ".join(uncovered))
+                       reason="owed: enum routes or fields not measured: " + "; ".join(uncovered))
     if checked == 0:
         return _result(check, "not_checked", reason="owed: no enum field had a request sample to vary")
     return _result(check, "passed", measured=f"each route's complete request got past the input check, then {checked} out-of-set "
@@ -891,7 +940,7 @@ def run_one_live_connector(check: LevelCheck, product: RunningProduct) -> CheckR
     body = (decl.request_samples or {}).get(decl.notify_route)
     fired = call(product.base_url, route.method.value, fill_path(route, pp),
                  _auth(decl, product.callers[0]), body, product.timeout)
-    after, why2 = received_count(product.connector_receiver, product.timeout)
+    after, why2 = count_after(product.connector_receiver, before, product.timeout)
     if after is None:
         return _result(check, "not_checked",
                        reason=f"owed: no delivery count from the receiver after the notification: {why2}")

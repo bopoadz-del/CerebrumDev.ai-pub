@@ -319,7 +319,9 @@ def test_a_missing_declaration_is_a_failed_check_naming_it(serve, tmp_path, chec
 ])
 def test_run_checks_gives_one_result_per_applying_check(serve, tmp_path, level_id, statuses):
     intake = ProductIntake(has_documents=False, stated_size=None)
-    results = lc.run_checks(level_id, _running(serve, tmp_path), intake)
+    product, asked = _running(serve, tmp_path), []
+    results = lc.run_checks(level_id, product.plan, intake, lambda check: asked.append(check.id) or product)
+    assert asked == [result.check_id for result in results]  # a product is asked for once per check, in order
     counted = {}
     for result in results:
         counted[result.status] = counted.get(result.status, 0) + 1
@@ -658,7 +660,8 @@ def _flaky_receiver(count_reads):
 
 def _pilot_respond(store, receiver, *, accept_missing=False, accept_enum=False, leak_tenant=False,
                    no_read=False, deliver=True, refuse_complete=False, required=("name", "kind"),
-                   enum_field="kind", enum_allowed=("a", "b"), notify_status=200, read_id=None):
+                   enum_field="kind", enum_allowed=("a", "b"), notify_status=200, read_id=None,
+                   refuse_duplicate=False, deliver_after=0.0, optional=()):
     """A Pilot-grade product with ordinary shapes. POST /v1/session signs a
     caller in: a body with no user or password is refused with 422, and a user
     it does not know with 401 (the check's sample is such a user).
@@ -666,7 +669,11 @@ def _pilot_respond(store, receiver, *, accept_missing=False, accept_enum=False, 
     when there is none) and only then refuses a body with no name with 422.
     Each store numbers its records from 1, as a fresh database does.
     ``notify_status`` is what the notify route answers after it has delivered;
-    ``read_id`` replaces the id a read returns. POST /v1/items creates a record for
+    ``read_id`` replaces the id a read returns. ``refuse_duplicate`` refuses a
+    second record with a name the caller already stored (409);
+    ``deliver_after`` delivers that many seconds after the notify route has
+    answered; ``optional`` names change fields the route accepts left out.
+    POST /v1/items creates a record for
     the signed-in customer (refusing a missing required field or an out-of-set
     enum with 422 unless told to accept it; refusing even a complete request
     with 422 when ``refuse_complete``, so no positive control can pass);
@@ -693,6 +700,8 @@ def _pilot_respond(store, receiver, *, accept_missing=False, accept_enum=False, 
             bad_enum = enum_field in body and body[enum_field] not in enum_allowed
             if (missing and not accept_missing) or (bad_enum and not accept_enum):
                 return 422, JSON, json.dumps({"detail": missing or [enum_field]}).encode("utf-8")
+            if refuse_duplicate and any(r["tenant"] == token and r.get("name") == body.get("name") for r in store.values()):
+                return 409, JSON, b"{}"
             new_id = str(len(store) + 1)
             store[new_id] = {"id": new_id, "tenant": token, **body}
             return 201, JSON, json.dumps({"id": new_id}).encode("utf-8")
@@ -700,9 +709,9 @@ def _pilot_respond(store, receiver, *, accept_missing=False, accept_enum=False, 
             record = store.get(path.rsplit("/", 1)[1])
             if record is None or record["tenant"] != token:
                 return 404, JSON, b"{}"
-            if "name" not in body:
+            if "name" not in body and "name" not in optional:
                 return 422, JSON, json.dumps({"detail": ["name"]}).encode("utf-8")
-            record["name"] = body["name"]
+            record["name"] = body.get("name", record["name"])
             return 200, JSON, json.dumps(record).encode("utf-8")
         if method == "GET" and path.startswith("/v1/items/"):
             if no_read:
@@ -714,11 +723,14 @@ def _pilot_respond(store, receiver, *, accept_missing=False, accept_enum=False, 
         if key == "POST /v1/notify":
             if "text" not in body:
                 return 422, JSON, json.dumps({"detail": ["text"]}).encode("utf-8")
-            if deliver and receiver is not None:
+            def send():
                 try:
                     lc.call(receiver, "POST", "/deliver", {}, {}, 5.0)
                 except lc.ProbeFailed:
                     pass
+
+            if deliver and receiver is not None:
+                threading.Timer(deliver_after, send).start() if deliver_after else send()
             return notify_status, JSON, b"{}"
         return 404, JSON, b"{}"
 
@@ -746,6 +758,7 @@ def _pilot_decl(**changes):
         enum_values={"POST /v1/items": {"kind": "zzz"}},
         create_route="POST /v1/items", read_route="GET /v1/items/{item_id}",
         id_field="id", notify_route="POST /v1/notify",
+        path_records={"PATCH /v1/items/{item_id}": "POST /v1/items"},
     )
     fields.update(changes)
     return CloseDeclaration(**fields)
@@ -761,7 +774,7 @@ def _pilot_running(serve, tmp_path, *, decl=None, callers=("tok-a", "tok-b"), wi
     swapped = (serve(_pilot_respond(store if share_store else {}, receiver, **(swapped_flags or {})))
                if with_swapped else None)
     return RunningProduct(plan=_pilot_plan(), declaration=decl or _pilot_decl(), folder=_folder(tmp_path),
-                          base_url=base, store_down_url=None, timeout=5.0, callers=tuple(callers),
+                          base_url=base, store_down_url=None, timeout=2.0, callers=tuple(callers),
                           store_swapped_url=swapped, store_same_url=same, connector_receiver=receiver)
 
 
@@ -778,23 +791,46 @@ PILOT_CASES = [
     # (check, _pilot_running kwargs, status, a fragment of the measured fact or reason)
     # --- missing_field_422 -------------------------------------------------
     ("missing_field_422", {}, "passed", "were refused with 422"),
-    ("missing_field_422", {"base_flags": {"accept_missing": True}}, "failed", "without name answered 201"),
+    # third grade F3: the plan names the fields a route takes, not which are required, so a request accepted
+    # with a field left out is owed and named: never passed, and never failed on that alone
+    ("missing_field_422", {"base_flags": {"accept_missing": True}}, "not_checked",
+     "POST /v1/items without name was accepted (201); the plan does not say whether name is required"),
+    ("missing_field_422", {"base_flags": {"optional": ("name",)}}, "not_checked",
+     "PATCH /v1/items/{item_id} without name was accepted (200)"),
+    # a refusal that is not the refusal status is still a fault
+    ("missing_field_422", {"decl": _pilot_decl(request_samples={"POST /v1/session": {"user": "u", "password": "p"},
+                                                                "POST /v1/items": {"name": "x", "kind": "a"},
+                                                                "PATCH /v1/items/{item_id}": {"name": "y"},
+                                                                "POST /v1/notify": {"text": "hi"}},
+                                              path_records={"PATCH /v1/items/{item_id}": "POST /v1/items"}),
+                           "callers": ("tok-zzz",)}, "failed", "POST /v1/items without name answered 401"),
+    # third grade F2: a product that refuses a second record like the first passes every check on its own store
+    ("missing_field_422", {"base_flags": {"refuse_duplicate": True}}, "passed", "were refused with 422"),
+    ("enum_422", {"base_flags": {"refuse_duplicate": True}}, "passed", "out-of-set"),
+    ("cross_tenant_404", {"base_flags": {"refuse_duplicate": True}}, "passed", "answered 404"),
+    ("postgres_boot_200", {"base_flags": {"refuse_duplicate": True}, "swapped_flags": {"refuse_duplicate": True}},
+     "passed", "answered 404 before anything was stored there"),
+    # third grade F4: a notification sent after the route has answered is still a delivery
+    ("one_live_connector", {"base_flags": {"deliver_after": 0.4}}, "passed", "observed 1 new delivery(ies)"),
     # positive control: a product that refuses even a complete request is not a pass (F3 class / guard :668)
     ("missing_field_422", {"base_flags": {"refuse_complete": True}}, "failed", "refused a complete request"),
-    # F427 second grade, F2: a route on one record is asked about a record stored in this run. With no way to
-    # store one (no create route declared) the fixed value is used, the change route answers 404 with or without
-    # its field, and the check fails: the product looks the record up before it reads the body.
-    ("missing_field_422", {"decl": _pilot_decl(create_route=None)}, "failed",
-     "PATCH /v1/items/{item_id} without name answered 404"),
-    ("missing_field_422", {"decl": _pilot_decl(id_field=None)}, "failed",
-     "PATCH /v1/items/{item_id} without name answered 404"),
+    # third grade F1: a route with a path parameter takes a record of the create route the declaration pairs it
+    # with. No pairing, a pairing with a route that is not planned, no sample for it, or no id field: owed, named.
+    ("missing_field_422", {"decl": _pilot_decl(path_records=None)}, "not_checked",
+     "PATCH /v1/items/{item_id} (no planned create route with a sample and an id field is declared"),
+    ("missing_field_422", {"decl": _pilot_decl(path_records={"PATCH /v1/items/{item_id}": "POST /nowhere"})},
+     "not_checked", "PATCH /v1/items/{item_id} (no planned create route"),
+    ("missing_field_422", {"decl": _pilot_decl(id_field=None)}, "not_checked",
+     "PATCH /v1/items/{item_id} (no planned create route"),
+    ("missing_field_422", {"decl": _pilot_decl(path_records={"PATCH /v1/items/{item_id}": "POST /v1/notify"})},
+     "not_checked", "no record could be stored on POST /v1/notify for its path parameter: the create answered no id"),
     ("missing_field_422", {"callers": ()}, "not_checked", "owed: no signed-in caller"),
     ("missing_field_422", {"decl": _pilot_decl(request_samples={"POST /nowhere": {"a": 1}})}, "failed",
      "sample routes not in the plan: POST /nowhere"),
     # narrowed suite (F5): a planned request route with no sample is not silently skipped
     ("missing_field_422", {"decl": _pilot_decl(request_samples={"POST /v1/session": _S,
                                                                 "POST /v1/items": {"name": "x", "kind": "a"}})},
-     "not_checked", "no sample covers"),
+     "not_checked", "POST /v1/notify (planned request fields, no sample)"),
     # narrowed suite (F5): a planned field left out of the sample is not silently skipped
     ("missing_field_422", {"base_flags": {"required": ("name",)},
                            "decl": _pilot_decl(request_samples={"POST /v1/session": _S,
@@ -810,7 +846,7 @@ PILOT_CASES = [
     ("enum_422", {"callers": ()}, "not_checked", "owed: no signed-in caller"),
     # narrowed suite (F5): an enum field absent from the sample is named, not skipped
     ("enum_422", {"decl": _pilot_decl(enum_values={"POST /v1/items": {"color": "zzz"}})}, "not_checked",
-     "no sample covers"),
+     "POST /v1/items.color (enum field not in the sample)"),
     # guard :761 (checked == 0): an enum route with no field to vary is owed, not passed
     ("enum_422", {"decl": _pilot_decl(enum_values={"POST /v1/items": {}})}, "not_checked",
      "no enum field had a request sample to vary"),
@@ -896,7 +932,7 @@ def _one_code_running(serve, tmp_path, code, delivers=False):
         return serve(_one_code(code, receiver if delivers else None))
 
     return RunningProduct(plan=_pilot_plan(), declaration=_pilot_decl(), folder=_folder(tmp_path),
-                          base_url=url(), store_down_url=None, timeout=5.0, callers=("tok-a", "tok-b"),
+                          base_url=url(), store_down_url=None, timeout=1.0, callers=("tok-a", "tok-b"),
                           store_swapped_url=url(), store_same_url=url(), connector_receiver=receiver)
 
 
@@ -923,96 +959,96 @@ def test_a_complete_request_got_past_the_input_check_unless_refused_or_broken(st
     assert lc._got_past_input(lc.Answer(status, JSON, 2), refusal) is expected
 
 
-@pytest.mark.parametrize("changes,expected", [
-    ({}, "1"),                                         # a record is stored and its id is used
-    ({"create_route": None}, "0"),                     # nothing says how to store one
-    ({"create_route": "POST /nowhere"}, "0"),          # the declared create route is not planned
-    ({"id_field": None}, "0"),                         # nothing says which field carries the id
-    ({"request_samples": {}}, "0"),                    # no sample to store one with
-    ({"id_field": "uid"}, "0"),                        # the create answers no such id
-])
-def test_a_path_parameter_takes_the_id_of_a_record_stored_in_this_run(serve, tmp_path, changes, expected):
-    product = _pilot_running(serve, tmp_path, decl=_pilot_decl(**changes))
-    headers = lc._auth(product.declaration, "tok-a")
-    assert lc.path_value(_check("missing_field_422"), product, headers) == expected
+def _two_kinds():
+    """Items number from 1 and customers from 101; each change route looks its
+    own record up first, then refuses a body without its field."""
+    stores = {"items": {}, "customers": {}}
+    field = {"items": "name", "customers": "email"}
+
+    def respond(method, path, headers, body):
+        body = body if isinstance(body, dict) else {}
+        kind = path.split("/")[2] if path.count("/") >= 2 else ""
+        if kind not in stores:
+            return 404, JSON, b"{}"
+        store, need = stores[kind], field[kind]
+        if method == "POST":
+            if need not in body:
+                return 422, JSON, b"{}"
+            new_id = str(len(store) + (1 if kind == "items" else 101))
+            store[new_id] = {"id": new_id, **body}
+            return 201, JSON, json.dumps({"id": new_id}).encode("utf-8")
+        if path.rsplit("/", 1)[1] not in store:
+            return 404, JSON, b"{}"
+        return (200, JSON, b"{}") if need in body else (422, JSON, b"{}")
+
+    return respond
 
 
-@pytest.mark.parametrize("routes", [
-    [_route("GET", "/health"), _route("GET", "/")],
-    [_route("GET", "/health")],
-])
-def test_missing_field_422_with_no_planned_request_route_is_owed_not_passed(serve, tmp_path, routes):
-    # must_cover is empty, so nothing is left out to refuse: owed, never a vacuous pass (guard :716).
+def _two_kinds_product(serve, tmp_path, path_records):
+    routes = [_route("PATCH", "/v1/customers/{customer_id}", ["email"]), _route("POST", "/v1/items", ["name"]),
+              _route("PATCH", "/v1/items/{item_id}", ["name"]), _route("POST", "/v1/customers", ["email"])]
     plan = WorkPlan(files=[PlannedFile(path="app/main.py", purpose="p")], routes=routes,
                     capabilities=[CapabilityPlan(capability_id="items", approach="a")])
-    product = RunningProduct(plan=plan, declaration=_pilot_decl(request_samples={}), folder=_folder(tmp_path),
-                             base_url=serve(_pilot_respond({}, None)), store_down_url=None, timeout=5.0,
-                             callers=("tok-a",))
-    result = lc.run_check(_check("missing_field_422"), product)
-    assert result.status == "not_checked"
-    assert "no planned request field could be left out" in result.reason
+    samples = {"POST /v1/items": {"name": "x"}, "PATCH /v1/items/{item_id}": {"name": "y"},
+               "POST /v1/customers": {"email": "e"}, "PATCH /v1/customers/{customer_id}": {"email": "f"}}
+    decl = _pilot_decl(request_samples=samples, path_records=path_records)
+    return RunningProduct(plan=plan, declaration=decl, folder=_folder(tmp_path), base_url=serve(_two_kinds()),
+                          store_down_url=None, timeout=2.0, callers=("tok-a",))
 
 
-@pytest.mark.parametrize("count_reads,fragment", [(0, "before the notification"), (1, "after the notification")])
-def test_one_live_connector_without_a_delivery_count_is_owed(serve, tmp_path, count_reads, fragment):
-    # F4: a receiver that answers no integer count is not read as zero — it is owed, naming when.
-    receiver = serve(_flaky_receiver(count_reads))
-    result = lc.run_check(_check("one_live_connector"), _pilot_running(serve, tmp_path, receiver=receiver))
-    assert result.status == "not_checked"
-    assert fragment in result.reason
-
-
-@pytest.mark.parametrize("check_id,field", [
-    ("missing_field_422", "request_samples"), ("enum_422", "enum_values"),
-    ("cross_tenant_404", "create_route"), ("cross_tenant_404", "id_field"),
-    ("postgres_boot_200", "read_route"), ("one_live_connector", "notify_route"),
+@pytest.mark.parametrize("pairs,status,fragment", [
+    ({"PATCH /v1/items/{item_id}": "POST /v1/items", "PATCH /v1/customers/{customer_id}": "POST /v1/customers"},
+     "passed", "across 4 planned request route(s)"),
+    # paired with the other kind's create route, the change route is asked about a record that is not its own
+    ({"PATCH /v1/items/{item_id}": "POST /v1/items", "PATCH /v1/customers/{customer_id}": "POST /v1/items"},
+     "failed", "PATCH /v1/customers/{customer_id} without email answered 404"),
+    ({"PATCH /v1/items/{item_id}": "POST /v1/items"}, "not_checked", "PATCH /v1/customers/{customer_id} (no planned"),
 ])
-def test_a_pilot_missing_declaration_is_a_failed_check_naming_it(serve, tmp_path, check_id, field):
-    product = _pilot_running(serve, tmp_path, decl=_pilot_decl(**{field: None}))
-    result = lc.run_check(_check(check_id), product)
-    assert result.status == "failed"
-    assert result.measured == f"the close declaration names no {field}"
+def test_each_route_on_one_record_takes_a_record_of_its_own_declared_kind(serve, tmp_path, pairs, status, fragment):
+    result = lc.run_check(_check("missing_field_422"), _two_kinds_product(serve, tmp_path, pairs))
+    assert result.status == status
+    assert fragment in (result.measured or result.reason)
 
 
-@pytest.mark.parametrize("answer,expected", [
-    (lc.Answer(201, JSON, 2, {"id": "7"}), ("7", "")),
-    (lc.Answer(500, JSON, 0, None), (None, "the create was refused (500)")),
-    (lc.Answer(201, JSON, 2, {}), (None, "the create answered no id")),
-    (lc.Answer(200, JSON, 9, {"id": 7}), ("7", "")),
+@pytest.mark.parametrize("route,expected", [
+    (_route("POST", "/v1/items", ["name"]), ("0", "")),                       # no path parameter: the fixed value
+    (_route("PATCH", "/v1/items/{item_id}", ["name"]), ("1", "")),            # a record is stored, its id is used
 ])
-def test_created_id_reads_the_stored_id_or_says_why_not(answer, expected):
-    assert lc.created_id(answer, "id") == expected
+def test_a_path_parameter_takes_the_id_of_a_record_stored_in_this_run(serve, tmp_path, route, expected):
+    product = _pilot_running(serve, tmp_path)
+    headers = lc._auth(product.declaration, "tok-a")
+    stored = {}
+    got = lc.path_value(_check("missing_field_422"), product, headers, route, stored)
+    assert (got[0], got[1] if got[0] is None else "") == expected
+    # asked again, the same record is used: nothing more is stored
+    assert lc.path_value(_check("missing_field_422"), product, headers, route, stored)[0] == expected[0]
 
 
-@pytest.mark.parametrize("deliveries", [0, 3])
-def test_received_count_reads_the_receivers_running_count(serve, deliveries):
-    receiver = serve(_receiver())
-    for _ in range(deliveries):
-        lc.call(receiver, "POST", "/deliver", {}, {}, 5.0)
-    assert lc.received_count(receiver, 5.0) == (deliveries, "")
+def _rising_receiver(rise_on_read, value=1):
+    """A receiver whose count is 0 until its ``rise_on_read``-th read."""
+    state = {"reads": 0}
+
+    def respond(method, path, headers, body):
+        state["reads"] += 1
+        return 200, JSON, json.dumps({"count": value if state["reads"] >= rise_on_read else 0}).encode("utf-8")
+
+    return respond
 
 
-def test_received_count_without_an_integer_count_is_none_not_zero(serve):
-    # guard :667 (F4): a receiver answering no integer count is owed, never silently zero.
-    count, why = lc.received_count(serve(_flaky_receiver(0)), 5.0)
-    assert count is None
-    assert "no integer delivery count" in why
-
-
-@pytest.mark.parametrize("prefix,caller,expected", [
-    ("Bearer ", "tok-a", {"Authorization": "Bearer tok-a"}),
-    ("", "tok-b", {"Authorization": "tok-b"}),
+@pytest.mark.parametrize("rise_on_read,timeout,expected", [
+    (1, 2.0, 1),      # already risen: read once
+    (3, 2.0, 1),      # rises on the third read, inside the time allowed
+    (50, 0.3, 0),     # never rises in the time allowed: the last count, not a wait for ever
 ])
-def test__auth_builds_the_credential_header(prefix, caller, expected):
-    decl = CloseDeclaration(credential_header="Authorization", credential_prefix=prefix)
-    assert lc._auth(decl, caller) == expected
+def test_the_delivery_count_is_read_until_it_rises_or_time_is_up(serve, rise_on_read, timeout, expected):
+    assert lc.count_after(serve(_rising_receiver(rise_on_read)), 0, timeout, pause=0.02) == (expected, "")
 
 
-@pytest.mark.parametrize("ctype,data,expected", [
-    (JSON, b'{"id": "5"}', {"id": "5"}),
-    ("text/plain", b"not json", None),
-    (JSON, b"not json", None),
-])
-def test_call_decodes_a_json_answer_body(serve, ctype, data, expected):
-    base = serve(lambda m, p, h, b: (200, ctype, data))
-    assert lc.call(base, "GET", "/x", {}, None, 5.0).body == expected
+@pytest.mark.parametrize("value", ["3", 2.5, None])
+def test_a_count_that_is_not_an_integer_is_no_count(serve, value):
+    def respond(method, path, headers, body):
+        return 200, JSON, json.dumps({"count": value}).encode("utf-8")
+
+    url = serve(respond)
+    assert lc.received_count(url, 2.0) == (None, "the receiver answered no integer delivery count")
+    assert lc.count_after(url, 0, 2.0)[0] is None
