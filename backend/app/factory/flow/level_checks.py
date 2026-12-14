@@ -828,10 +828,11 @@ def bad_then_whole(product: RunningProduct, headers: Dict[str, str],
     label. EVERY route's bad requests are sent before ANY complete one: a
     refused request changes nothing, while a complete one may remove or close
     a record that a later route is asked about, whatever order the plan lists
-    the routes in. A bad request that is accepted on a route with a path
-    parameter may have removed its record too, so the records are stored
-    afresh after it. Gives the bad answers and the complete answers by route
-    key, and why a route could not be called."""
+    the routes in. A bad request that is ACCEPTED may have removed or changed
+    a record too, however the route names it, so the records are stored
+    afresh after any accepted one. Gives the bad answers and the complete
+    answers by route key, and why a route could not be called (the bad
+    answers it gave before that are still given)."""
     records = Records(product, product.base_url, headers)
     bad: Dict[str, Dict[str, Answer]] = {}
     whole: Dict[str, Answer] = {}
@@ -844,7 +845,7 @@ def bad_then_whole(product: RunningProduct, headers: Dict[str, str],
                 unreached[route.key()] = why
                 break
             bad[route.key()][label] = answer
-            if _healthy(answer) and PATH_PARAMETER.search(route.path):
+            if _healthy(answer):
                 records.forget()
     for route, sample, _ in cases:
         if route.key() not in unreached:
@@ -915,17 +916,20 @@ def run_missing_field_422(check: LevelCheck, product: RunningProduct) -> CheckRe
     bad, whole, unreached = bad_then_whole(product, headers, cases)
     for route, body, _ in cases:
         key = route.key()
+        # A route that could not be called (again) is owed and named, and the
+        # answers it had already given are still judged: a fault seen is kept.
         if key in unreached:
             uncovered.append(f"{key} ({unreached[key]})")
-            continue
-        if not _got_past_input(whole[key], refusal):
+        elif not _got_past_input(whole[key], refusal):
             wrong.append(f"{key} refused a complete request ({whole[key].status})")
             continue
         for field in route.request:
             if field not in body:
                 uncovered.append(f"{key}.{field} (planned field not in the sample)")
                 continue
-            answer = bad[key][field]
+            answer = bad[key].get(field)
+            if answer is None:
+                continue
             if _healthy(answer):
                 # The plan names the fields a route takes, not which of them
                 # are required, so an accepted request is not a fault here.
@@ -973,17 +977,19 @@ def run_enum_422(check: LevelCheck, product: RunningProduct) -> CheckResult:
         key = route.key()
         if key in unreached:
             uncovered.append(f"{key} ({unreached[key]})")
-            continue
-        if not _got_past_input(whole[key], refusal):
+        elif not _got_past_input(whole[key], refusal):
             wrong.append(f"{key} refused a complete request ({whole[key].status})")
             continue
         for field, outside in decl.enum_values[key].items():
             if field not in sample:
                 uncovered.append(f"{key}.{field} (enum field not in the sample)")
                 continue
+            answer = bad[key].get(field)
+            if answer is None:
+                continue
             checked += 1
-            if bad[key][field].status != refusal:
-                wrong.append(f"{key}.{field}={outside!r} answered {bad[key][field].status}")
+            if answer.status != refusal:
+                wrong.append(f"{key}.{field}={outside!r} answered {answer.status}")
     if wrong:
         return _result(check, "failed", measured="; ".join(wrong))
     if uncovered:

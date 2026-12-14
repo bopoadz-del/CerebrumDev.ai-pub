@@ -1194,11 +1194,14 @@ def test_the_pilot_checks_on_a_product_with_parents_forms_and_query_fields(serve
     assert (result.status, fragment in (result.measured or result.reason)) == (status, True), result
 
 
-def _closing(accept_bare_delete=False):
-    """POST /v1/items stores an item (ids from 0); PATCH and DELETE on one
-    item look it up first (404 when gone). PATCH needs a ``title``; DELETE
-    needs a ``reason`` and removes the item."""
-    items = {}
+def _closing(accept_bare_delete=False, unique=False, any_title=False):
+    """POST /v1/items stores an item (ids from 0; ``unique`` refuses a second
+    with the same name); PATCH and DELETE on one item look it up first (404
+    when gone). PATCH needs a ``title`` (from a fixed set unless
+    ``any_title``); DELETE needs a ``reason`` and removes the item; POST
+    /v1/cancel names its item in the body, takes an optional ``note``, and
+    removes the item."""
+    items, made = {}, []
 
     def respond(method, path, headers, body):
         url = urllib.parse.urlsplit(path)
@@ -1206,13 +1209,20 @@ def _closing(accept_bare_delete=False):
         if (method, url.path) == ("POST", "/v1/items"):
             if "name" not in body:
                 return 422, JSON, b"{}"
-            items[len(items)] = body
-            return 201, JSON, json.dumps({"id": len(items) - 1}).encode("utf-8")
+            if unique and any(item.get("name") == body["name"] for item in items.values()):
+                return 409, JSON, b"{}"
+            made.append(body)
+            items[len(made) - 1] = body
+            return 201, JSON, json.dumps({"id": len(made) - 1}).encode("utf-8")
+        if (method, url.path) == ("POST", "/v1/cancel"):
+            if "item_id" not in body:
+                return 422, JSON, b"{}"
+            return (204, JSON, b"") if items.pop(body["item_id"], None) is not None else (404, JSON, b"{}")
         found = url.path.rsplit("/", 1)[1]
         if not found.isdigit() or int(found) not in items:
             return 404, JSON, b"{}"
         if method == "PATCH":
-            return (200 if body.get("title") in ("a", "b") else 422), JSON, b"{}"
+            return (200 if "title" in body and (any_title or body["title"] in ("a", "b")) else 422), JSON, b"{}"
         if method == "DELETE":
             given = dict(urllib.parse.parse_qsl(url.query)).get("reason")
             if given not in ("done", "wrong") and not (accept_bare_delete and given is None):
@@ -1227,16 +1237,21 @@ def _closing(accept_bare_delete=False):
 _CHANGE, _REMOVE = "PATCH /v1/items/{item_id}", "DELETE /v1/items/{item_id}"
 
 
+_CANCEL = "POST /v1/cancel"
+
+
 def _closing_product(serve, tmp_path, order, **flags):
-    fields = {"POST /v1/items": ["name"], _CHANGE: ["title"], _REMOVE: ["reason"]}
+    fields = {"POST /v1/items": ["name"], _CHANGE: ["title"], _REMOVE: ["reason"], _CANCEL: ["item_id", "note"]}
     plan = WorkPlan(files=[PlannedFile(path="app/main.py", purpose="p")],
                     routes=[_route(*key.split(" "), fields[key]) for key in order],
                     capabilities=[CapabilityPlan(capability_id="items", approach="a")])
-    samples = {"POST /v1/items": {"name": "x"}, _CHANGE: {"title": "a"}, _REMOVE: {"reason": "done"}}
+    samples = {"POST /v1/items": {"name": "x"}, _CHANGE: {"title": "a"}, _REMOVE: {"reason": "done"},
+               _CANCEL: {"item_id": -1, "note": "n"}}
     decl = _pilot_decl(request_samples={key: samples[key] for key in order},
                        enum_values={key: value for key, value in {_REMOVE: {"reason": "zzz"}, _CHANGE: {"title": "zzz"}}.items()
                                     if key in order},
-                       path_records={_REMOVE: "POST /v1/items", _CHANGE: "POST /v1/items"})
+                       path_records={_REMOVE: "POST /v1/items", _CHANGE: "POST /v1/items"},
+                       body_records={_CANCEL: {"item_id": "POST /v1/items"}})
     return RunningProduct(plan=plan, declaration=decl, folder=_folder(tmp_path), base_url=serve(_closing(**flags)),
                           store_down_url=None, timeout=2.0, callers=("tok-a",))
 
@@ -1262,6 +1277,43 @@ def test_a_bad_request_that_removed_the_record_does_not_fail_the_next_route(serv
     assert result.status == "not_checked"
     assert result.reason == ("owed: planned request routes or fields not measured: DELETE /v1/items/{item_id} without "
                              "reason was accepted (204); the plan does not say whether reason is required")
+
+
+@pytest.mark.parametrize("order", [("POST /v1/items", _CHANGE, _CANCEL), ("POST /v1/items", _CANCEL, _CHANGE),
+                                   (_CANCEL, _CHANGE, "POST /v1/items")])
+def test_a_remove_route_that_names_its_record_in_the_body_does_not_fail_the_next_route(serve, tmp_path, order):
+    # seventh grade F1: the cancel route accepts a request without its optional note and removes the record;
+    # the change route is still asked about a record that exists, whatever the plan order
+    result = lc.run_check(_check("missing_field_422"), _closing_product(serve, tmp_path, order))
+    assert result.status == "not_checked"
+    assert result.reason == ("owed: planned request routes or fields not measured: POST /v1/cancel without note was "
+                             "accepted (204); the plan does not say whether note is required")
+
+
+@pytest.mark.parametrize("unique,fragment", [
+    (False, "PATCH /v1/items/{item_id}.title='zzz' answered 200"),
+    # seventh grade F2: the records cannot be stored afresh on a product that refuses a second like the first;
+    # the out-of-set value it accepted is still a fault, not "not measured"
+    (True, "PATCH /v1/items/{item_id}.title='zzz' answered 200"),
+])
+def test_an_accepted_out_of_set_value_is_a_fault_whether_or_not_a_record_can_be_stored_again(serve, tmp_path, unique,
+                                                                                             fragment):
+    product = _closing_product(serve, tmp_path, ("POST /v1/items", _CHANGE, _REMOVE), unique=unique, any_title=True)
+    result = lc.run_check(_check("enum_422"), product)
+    assert (result.status, fragment in (result.measured or "")) == ("failed", True), result
+
+
+@pytest.mark.parametrize("unique,status,fragment", [
+    (False, "not_checked", "DELETE /v1/items/{item_id} without reason was accepted (204)"),
+    # the removed record frees its name, so a unique product stores a fresh one and the change route is measured
+    (True, "not_checked", "DELETE /v1/items/{item_id} without reason was accepted (204); the plan does not say"),
+])
+def test_an_accepted_bad_request_is_named_whether_or_not_a_record_can_be_stored_again(serve, tmp_path, unique, status,
+                                                                                      fragment):
+    # the remove route accepts a bare request: named, and it is the only thing owed in either product
+    product = _closing_product(serve, tmp_path, ("POST /v1/items", _REMOVE, _CHANGE), unique=unique, accept_bare_delete=True)
+    result = lc.run_check(_check("missing_field_422"), product)
+    assert (result.status, fragment in result.reason, "PATCH" in result.reason) == (status, True, False)
 
 
 def _by_body(stores=None):
