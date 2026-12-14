@@ -120,16 +120,20 @@ def run_writer_loop(
         if blocked:
             last.append(f"close not run: {blocked}")
             continue
-        receipt = close_build(
-            root,
-            build_id=build_id,
-            round=round,
-            start=close.start,
-            environment=list(close.environment),
-            selftest_argv=selftest_argv,
-            timeout_s=timeout_s,
-        )
-        refused = refuse_changes(root, record, kept)
+        # The self-test runs inside the close and may change a Factory file
+        # before the close stops with an error: the guard runs either way.
+        try:
+            receipt = close_build(
+                root,
+                build_id=build_id,
+                round=round,
+                start=close.start,
+                environment=list(close.environment),
+                selftest_argv=selftest_argv,
+                timeout_s=timeout_s,
+            )
+        finally:
+            refused = refuse_changes(root, record, kept)
         if not refused:
             return receipt
         (root / RECEIPT_RELPATH).unlink()

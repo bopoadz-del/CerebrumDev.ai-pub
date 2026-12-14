@@ -349,6 +349,21 @@ def test_a_self_test_that_changes_a_factory_file_leaves_no_receipt(tmp_path, tar
     assert (tmp_path / target).read_bytes() == before
 
 
+@pytest.mark.parametrize("target", OWNED)
+def test_a_close_that_stops_with_an_error_after_the_self_test_still_leaves_no_change(tmp_path, target):
+    # second grade F1: the self-test changes a Factory file, then the close itself raises
+    before = _product(tmp_path, target)
+    selftest = [sys.executable, "-c", f"open({target!r}, 'a').write('x')"]
+    outside = {**CLOSE, "environment": [{"id": "anything", "paths": ["../outside.env"]}]}
+    with pytest.raises(Exception) as stopped:
+        _loop(tmp_path, [{"actions": [_write("svc/a.py"), outside]}], selftest=selftest)
+    assert not isinstance(stopped.value, build_loop.BuildNotClosed)   # the close raised; the loop did not run out
+    assert (tmp_path / target).read_bytes() == before
+    # the next round on the same tree closes over the file as the Factory made it
+    receipt, _ = _loop(tmp_path, [{"actions": [CLOSE]}])
+    assert receipt.status == "BUILT" and (tmp_path / target).read_bytes() == before
+
+
 @pytest.mark.parametrize("folder", ["vendor/blocks/alpha", "factory_stamped"])
 def test_refused_changes_are_taken_back_whatever_their_shape(tmp_path, folder):
     top = tmp_path / folder
