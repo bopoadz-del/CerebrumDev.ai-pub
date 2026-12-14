@@ -39,6 +39,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from app.factory.flow import architect_order, build_facts, build_receipt, build_run, grader, plan_review, qa_brief
 from app.factory.flow import brief_compiler, qa_receipts, qa_round, store_gate, work_plan
 from app.factory.flow.product_host import HostBoot
+from app.factory.flow.prompt import WriterPrompt
 
 FLOW_RUN_RELPATH = Path("docs") / "FLOW_RUN.json"
 SCHEMA = "flow_run.v1"
@@ -414,11 +415,16 @@ def held_text(product_root: Path) -> str:
 
 def check_blind(prompt: str, qa_root: Path, product_root: Path) -> str:
     """Give the prompt back only when it carries the blind sentence and no
-    text found only in the sealed QA lists. The check is
+    text found only in the sealed QA lists. A ``WriterPrompt`` also says what
+    the Factory wrote into it (``held``), which the Writer holds by being sent
+    it; a plain text has no such part. The check is
     ``qa_brief.blind_leaks``; this code compares strings and does not judge.
     A leak refuses the prompt with every leak named."""
     sealed = qa_brief.sealed_root(product_root, qa_root)
-    leaks = qa_brief.blind_leaks(prompt, sealed, held_text(product_root))
+    held = held_text(product_root)
+    if isinstance(prompt, WriterPrompt):
+        held = f"{held}\n\0\n{prompt.held}"
+    leaks = qa_brief.blind_leaks(prompt, sealed, held)
     if leaks:
         raise BlindRuleBroken("; ".join(leaks))
     return prompt
