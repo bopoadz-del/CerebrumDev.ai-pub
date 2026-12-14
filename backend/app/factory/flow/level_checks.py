@@ -27,6 +27,7 @@ import re
 import shlex
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from enum import Enum
@@ -107,9 +108,13 @@ class CloseDeclaration(_Strict):
     read it back (``read_route`` carries a path parameter for the id);
     ``id_field`` is the reply field that carries the stored record's id.
     ``notify_route`` is the route that sends one outbound notification.
-    ``path_records`` maps the key of a route that carries a path parameter to
-    the key of the create route whose stored record's id fills it, so a route
-    on one record is asked about a record of its own kind."""
+    ``path_records`` maps the key of a route that carries path parameters to
+    the key of the create route whose stored record's id fills them, so a
+    route on one record is asked about a record of its own kind; where a route
+    has parameters of different kinds (a record under a parent) it maps each
+    parameter name to its own create route. A create route is paired the same
+    way with its parent's. ``form_routes`` lists the routes whose request
+    fields are sent as a form and not as JSON."""
 
     sign_in_route: Optional[Text] = None
     credential_header: Optional[Text] = None
@@ -128,7 +133,8 @@ class CloseDeclaration(_Strict):
     read_route: Optional[Text] = None
     id_field: Optional[Text] = None
     notify_route: Optional[Text] = None
-    path_records: Optional[Dict[Text, Text]] = None
+    path_records: Optional[Dict[Text, Union[Text, Dict[Text, Text]]]] = None
+    form_routes: Optional[List[Text]] = None
 
 
 class ProductIntake(_Strict):
@@ -332,13 +338,15 @@ def _json_body(raw: bytes) -> Optional[Any]:
         return None
 
 
-def call(base_url: str, method: str, path: str, headers: Dict[str, str], body: Optional[dict], timeout: float) -> Answer:
+def call(base_url: str, method: str, path: str, headers: Dict[str, str], body: Optional[dict], timeout: float,
+         form: Optional[bytes] = None) -> Answer:
     """One request to the running product; any HTTP status is an answer. A JSON
-    answer body is decoded onto ``Answer.body`` for the checks that read it."""
-    data = None if body is None else json.dumps(body).encode("utf-8")
+    answer body is decoded onto ``Answer.body`` for the checks that read it.
+    ``body`` is sent as JSON; ``form`` is an already encoded form body."""
+    data = form if form is not None else None if body is None else json.dumps(body).encode("utf-8")
     request = urllib.request.Request(base_url.rstrip("/") + path, data=data, method=method, headers=dict(headers))
     if data is not None:
-        request.add_header("Content-Type", "application/json")
+        request.add_header("Content-Type", "application/json" if form is None else "application/x-www-form-urlencoded")
     try:
         with _OPENER.open(request, timeout=timeout) as reply:
             raw = reply.read()
@@ -350,6 +358,29 @@ def call(base_url: str, method: str, path: str, headers: Dict[str, str], body: O
         raise ProbeFailed(f"{method} {path} on {base_url} got no answer: {type(exc).__name__}") from exc
     except (http.client.HTTPException, ValueError) as exc:
         raise ProbeFailed(f"{method} {path} on {base_url} could not be sent or read: {type(exc).__name__}") from exc
+
+
+#: Methods whose request carries no body: their fields go in the query string.
+BODILESS = frozenset({"GET", "DELETE"})
+
+
+def send(product: RunningProduct, base_url: str, route: PlannedRoute, path: str, headers: Dict[str, str],
+         fields: Optional[dict]) -> Answer:
+    """One request on a planned route, its fields sent the way the route takes
+    them: in the query string for a method that carries no body, as a form
+    where the declaration lists the route in ``form_routes``, as JSON
+    otherwise."""
+    method = route.method.value
+    if fields is None:
+        return call(base_url, method, path, headers, None, product.timeout)
+    pairs = {name: value if isinstance(value, (list, tuple)) else str(value) for name, value in fields.items()}
+    if method in BODILESS:
+        query = urllib.parse.urlencode(pairs, doseq=True)
+        return call(base_url, method, path + ("?" + query if query else ""), headers, None, product.timeout)
+    if route.key() in (product.declaration.form_routes or []):
+        return call(base_url, method, path, headers, None, product.timeout,
+                    form=urllib.parse.urlencode(pairs, doseq=True).encode("utf-8"))
+    return call(base_url, method, path, headers, fields, product.timeout)
 
 
 def fill_path(route: PlannedRoute, value: str) -> str:
@@ -689,29 +720,75 @@ def _got_past_input(answer: Answer, refusal: int) -> bool:
     return answer.status != refusal and answer.status < 500
 
 
-def path_value(check: LevelCheck, product: RunningProduct, headers: Dict[str, str],
-               route: PlannedRoute, stored: Dict[str, str]) -> Tuple[Optional[str], str]:
-    """What the route's path parameter is filled with, or None and why not.
-    A route with no path parameter takes the check's fixed value, which is
-    never used. A route with one takes the id of a record stored in this run
-    through the create route the declaration pairs it with (``path_records``),
-    so it is asked about a record of its own kind that exists. ``stored``
-    holds the id each create route has already given in this check: a record
-    is stored once, because a product may refuse a second one like it."""
-    decl, fixed = product.declaration, str(check.params["path_parameter_value"])
-    if not PATH_PARAMETER.search(route.path):
-        return fixed, ""
-    source = (decl.path_records or {}).get(route.key())
-    if stored.get(source or ""):
-        return stored[source], ""
-    create = _route(product.plan, source or "")
-    sample = (decl.request_samples or {}).get(source or "")
-    if create is None or sample is None or decl.id_field is None:
-        return None, "no planned create route with a sample and an id field is declared for its path parameter"
-    made = call(product.base_url, create.method.value, fill_path(create, fixed), headers, sample, product.timeout)
-    record_id, why = created_id(made, decl.id_field)
-    stored[source] = record_id or ""
-    return record_id, f"no record could be stored on {source} for its path parameter: {why}"
+class Records:
+    """The records one caller stores on one running copy during one check, and
+    the path each route is called on. A path parameter is filled with the id of
+    a record stored here through the create route the declaration pairs it
+    with, so every route is asked about a record of its own kind that exists;
+    a record is stored once, because a product may refuse a second like it."""
+
+    def __init__(self, product: RunningProduct, base_url: str, headers: Dict[str, str]) -> None:
+        self.product, self.base_url, self.headers = product, base_url, headers
+        self.ids: Dict[str, str] = {}
+
+    def keep(self, key: str, answer: Answer) -> None:
+        """Remember the record a route's own complete request stored."""
+        self.ids.setdefault(key, created_id(answer, self.product.declaration.id_field or "")[0] or "")
+
+    def _pairs(self, route: PlannedRoute, names: List[str]) -> Dict[str, str]:
+        decl = self.product.declaration
+        declared = (decl.path_records or {}).get(route.key()) or {}
+        pairs = {name: declared for name in names} if isinstance(declared, str) else dict(declared)
+        left = [name for name in names if name not in pairs]
+        if route.key() == decl.read_route and len(left) == 1 and decl.create_route:
+            pairs[left[0]] = decl.create_route   # the read route reads the create route's record back
+        return pairs
+
+    def record(self, source: str, trail: Tuple[str, ...] = ()) -> Tuple[Optional[str], str]:
+        """The id of a record stored through the create route ``source``."""
+        if self.ids.get(source):
+            return self.ids[source], ""
+        decl = self.product.declaration
+        create = _route(self.product.plan, source)
+        sample = (decl.request_samples or {}).get(source)
+        if create is None or sample is None or decl.id_field is None or source in trail:
+            return None, f"{source} is not a planned create route with a sample and an id field"
+        path, why = self.path(create, trail + (source,))
+        if path is None:
+            return None, why
+        record_id, why = created_id(send(self.product, self.base_url, create, path, self.headers, sample), decl.id_field)
+        self.ids[source] = record_id or ""
+        return record_id, f"no record could be stored on {source} for its path parameter: {why}"
+
+    def path(self, route: PlannedRoute, trail: Tuple[str, ...] = ()) -> Tuple[Optional[str], str]:
+        """The route's path with each parameter filled, or None and why not."""
+        names = [found[1:-1] for found in PATH_PARAMETER.findall(route.path)]
+        pairs, filled = self._pairs(route, names), {}
+        for name in names:
+            if name not in pairs:
+                return None, (f"no planned create route with a sample and an id field is declared for its path "
+                              f"parameter {name}")
+            filled[name], why = self.record(pairs[name], trail)
+            if filled[name] is None:
+                return None, why
+        return PATH_PARAMETER.sub(lambda found: urllib.parse.quote(filled[found.group(0)[1:-1]], safe=""), route.path), ""
+
+
+def settled_count(receiver: str, timeout: float, quiet: float) -> Tuple[Optional[int], str]:
+    """The receiver's delivery count once it has stood still for ``quiet``
+    seconds, or None and why not: a delivery still on its way from an earlier
+    request must not be counted as the next request's."""
+    deadline = time.monotonic() + timeout
+    count, why = received_count(receiver, timeout)
+    while count is not None:
+        time.sleep(quiet)
+        again, why = received_count(receiver, timeout)
+        if again == count or again is None:
+            return again, why
+        if time.monotonic() >= deadline:
+            return None, "the receiver's delivery count did not stand still"
+        count = again
+    return None, why
 
 
 def count_after(receiver: str, before: int, timeout: float, pause: float = 0.1) -> Tuple[Optional[int], str]:
@@ -732,7 +809,7 @@ def _planned_request_routes(plan: WorkPlan) -> List[PlannedRoute]:
     return [route for route in plan.routes if route.request]
 
 
-@runner("refusal_status", "path_parameter_value")
+@runner("refusal_status")
 def run_missing_field_422(check: LevelCheck, product: RunningProduct) -> CheckResult:
     decl, plan = product.declaration, product.plan
     if not product.callers:
@@ -744,7 +821,7 @@ def run_missing_field_422(check: LevelCheck, product: RunningProduct) -> CheckRe
     must_cover = _planned_request_routes(plan)
     wrong: List[str] = []
     uncovered: List[str] = []
-    stored: Dict[str, str] = {}
+    records = Records(product, product.base_url, headers)
     checked = 0
     for route in must_cover:
         key = route.key()
@@ -752,21 +829,26 @@ def run_missing_field_422(check: LevelCheck, product: RunningProduct) -> CheckRe
         if body is None:
             uncovered.append(f"{key} (planned request fields, no sample)")
             continue
-        pp, why = path_value(check, product, headers, route, stored)
-        if pp is None:
+        path, why = records.path(route)
+        if path is None:
             uncovered.append(f"{key} ({why})")
             continue
-        whole = call(product.base_url, route.method.value, fill_path(route, pp), headers, body, product.timeout)
+        # The short requests go first and the complete one last: a refused
+        # request changes nothing, while a complete one may (it may remove or
+        # close the very record the route is asked about).
+        short_answers = {field: send(product, product.base_url, route, path, headers,
+                                     {name: value for name, value in body.items() if name != field})
+                         for field in route.request if field in body}
+        whole = send(product, product.base_url, route, path, headers, body)
         if not _got_past_input(whole, refusal):
             wrong.append(f"{key} refused a complete request ({whole.status})")
             continue
-        stored.setdefault(key, created_id(whole, decl.id_field or "")[0] or "")
+        records.keep(key, whole)
         for field in route.request:
             if field not in body:
                 uncovered.append(f"{key}.{field} (planned field not in the sample)")
                 continue
-            short = {name: value for name, value in body.items() if name != field}
-            answer = call(product.base_url, route.method.value, fill_path(route, pp), headers, short, product.timeout)
+            answer = short_answers[field]
             if _healthy(answer):
                 # The plan names the fields a route takes, not which of them
                 # are required, so an accepted request is not a fault here.
@@ -788,7 +870,7 @@ def run_missing_field_422(check: LevelCheck, product: RunningProduct) -> CheckRe
                                              f"{len(must_cover)} planned request route(s)")
 
 
-@runner("refusal_status", "path_parameter_value")
+@runner("refusal_status")
 def run_enum_422(check: LevelCheck, product: RunningProduct) -> CheckResult:
     decl, plan = product.declaration, product.plan
     if not product.callers:
@@ -800,7 +882,7 @@ def run_enum_422(check: LevelCheck, product: RunningProduct) -> CheckResult:
     samples = decl.request_samples or {}
     wrong: List[str] = []
     uncovered: List[str] = []
-    stored: Dict[str, str] = {}
+    records = Records(product, product.base_url, headers)
     checked = 0
     for key, fields in decl.enum_values.items():
         route = _route(plan, key)
@@ -808,24 +890,25 @@ def run_enum_422(check: LevelCheck, product: RunningProduct) -> CheckResult:
         if sample is None:
             uncovered.append(f"{key} (enum route, no request sample)")
             continue
-        pp, why = path_value(check, product, headers, route, stored)
-        if pp is None:
+        path, why = records.path(route)
+        if path is None:
             uncovered.append(f"{key} ({why})")
             continue
-        whole = call(product.base_url, route.method.value, fill_path(route, pp), headers, sample, product.timeout)
+        # Out-of-set requests first, the complete one last (see the missing-field check).
+        outside_answers = {field: send(product, product.base_url, route, path, headers, {**sample, field: outside})
+                           for field, outside in fields.items() if field in sample}
+        whole = send(product, product.base_url, route, path, headers, sample)
         if not _got_past_input(whole, refusal):
             wrong.append(f"{key} refused a complete request ({whole.status})")
             continue
-        stored.setdefault(key, created_id(whole, decl.id_field or "")[0] or "")
+        records.keep(key, whole)
         for field, outside in fields.items():
             if field not in sample:
                 uncovered.append(f"{key}.{field} (enum field not in the sample)")
                 continue
-            body = {**sample, field: outside}
-            answer = call(product.base_url, route.method.value, fill_path(route, pp), headers, body, product.timeout)
             checked += 1
-            if answer.status != refusal:
-                wrong.append(f"{key}.{field}={outside!r} answered {answer.status}")
+            if outside_answers[field].status != refusal:
+                wrong.append(f"{key}.{field}={outside!r} answered {outside_answers[field].status}")
     if wrong:
         return _result(check, "failed", measured="; ".join(wrong))
     if uncovered:
@@ -837,7 +920,7 @@ def run_enum_422(check: LevelCheck, product: RunningProduct) -> CheckResult:
                                              f"values were refused with {refusal}")
 
 
-@runner("isolation_status", "path_parameter_value")
+@runner("isolation_status")
 def run_cross_tenant_404(check: LevelCheck, product: RunningProduct) -> CheckResult:
     decl, plan = product.declaration, product.plan
     if len(product.callers) < 2:
@@ -848,27 +931,26 @@ def run_cross_tenant_404(check: LevelCheck, product: RunningProduct) -> CheckRes
     sample = decl.request_samples.get(decl.create_route)
     if sample is None:
         return _result(check, "failed", measured=f"no request sample for the create route {decl.create_route}")
-    create, read = _route(plan, decl.create_route), _route(plan, decl.read_route)
-    pp = str(check.params["path_parameter_value"])
-    made = call(product.base_url, create.method.value, fill_path(create, pp),
-                _auth(decl, product.callers[0]), sample, product.timeout)
-    record_id, why = created_id(made, decl.id_field)
+    read = _route(plan, decl.read_route)
+    records = Records(product, product.base_url, _auth(decl, product.callers[0]))
+    record_id, why = records.record(decl.create_route)
     if record_id is None:
         return _result(check, "failed", measured=f"the first caller could not store a record on {decl.create_route}: {why}")
-    own = call(product.base_url, read.method.value, fill_path(read, record_id),
-               _auth(decl, product.callers[0]), None, product.timeout)
+    where, why = records.path(read)
+    if where is None:
+        return _result(check, "not_checked", reason=f"owed: {decl.read_route} could not be called: {why}")
+    own = call(product.base_url, read.method.value, where, _auth(decl, product.callers[0]), None, product.timeout)
     if not _reads_back(own, decl.id_field, record_id):
         return _result(check, "not_checked", reason=f"owed: the first caller could not read its own {decl.read_route} "
                                                     f"record ({own.status}), so isolation could not be measured")
-    seen = call(product.base_url, read.method.value, fill_path(read, record_id),
-                _auth(decl, product.callers[1]), None, product.timeout)
+    seen = call(product.base_url, read.method.value, where, _auth(decl, product.callers[1]), None, product.timeout)
     isolation = check.params["isolation_status"]
     measured = (f"the first caller read its own {decl.read_route} record; the second caller reading it "
                 f"answered {seen.status}")
     return _result(check, "passed" if seen.status == isolation else "failed", measured=measured)
 
 
-@runner("path_parameter_value")
+@runner()
 def run_postgres_boot_200(check: LevelCheck, product: RunningProduct) -> CheckResult:
     decl, plan = product.declaration, product.plan
     if product.store_swapped_url is None:
@@ -885,17 +967,19 @@ def run_postgres_boot_200(check: LevelCheck, product: RunningProduct) -> CheckRe
     sample = decl.request_samples.get(decl.create_route)
     if sample is None:
         return _result(check, "failed", measured=f"no request sample for the create route {decl.create_route}")
-    create, read = _route(plan, decl.create_route), _route(plan, decl.read_route)
-    headers, pp = _auth(decl, product.callers[0]), str(check.params["path_parameter_value"])
-    made = call(product.base_url, create.method.value, fill_path(create, pp), headers, sample, product.timeout)
-    record_id, why = created_id(made, decl.id_field)
+    read, headers = _route(plan, decl.read_route), _auth(decl, product.callers[0])
+    records = Records(product, product.base_url, headers)
+    record_id, why = records.record(decl.create_route)
     if record_id is None:
         return _result(check, "failed", measured=f"a record could not be stored on the first store: {why}")
-    own = call(product.base_url, read.method.value, fill_path(read, record_id), headers, None, product.timeout)
+    where, why = records.path(read)
+    if where is None:
+        return _result(check, "not_checked", reason=f"owed: {decl.read_route} could not be called: {why}")
+    own = call(product.base_url, read.method.value, where, headers, None, product.timeout)
     if not _reads_back(own, decl.id_field, record_id):
         return _result(check, "not_checked", reason=f"owed: the first copy did not return its own record "
                                                     f"({own.status}), so the store setting could not be measured")
-    same = call(product.store_same_url, read.method.value, fill_path(read, record_id), headers, None, product.timeout)
+    same = call(product.store_same_url, read.method.value, where, headers, None, product.timeout)
     if not _reads_back(same, decl.id_field, record_id):
         return _result(check, "failed", measured=f"a record stored with {decl.store_setting} at the first store did not "
                                                  f"survive to a copy with the same store ({same.status}); the store "
@@ -903,17 +987,18 @@ def run_postgres_boot_200(check: LevelCheck, product: RunningProduct) -> CheckRe
     # The first record is looked for on the swapped copy BEFORE anything is
     # stored there: a fresh store numbers its records from the start, so a
     # record stored there first could carry the same id.
-    seen = call(product.store_swapped_url, read.method.value, fill_path(read, record_id), headers, None, product.timeout)
+    seen = call(product.store_swapped_url, read.method.value, where, headers, None, product.timeout)
     if _reads_back(seen, decl.id_field, record_id):
         return _result(check, "failed", measured=f"a record stored with {decl.store_setting} at the first store was "
                                                  f"read on the store-swapped copy (answered {seen.status}) before "
                                                  f"anything was stored there; the store setting is read and ignored")
-    opened = call(product.store_swapped_url, create.method.value, fill_path(create, pp), headers, sample, product.timeout)
-    other_id, why2 = created_id(opened, decl.id_field)
-    if other_id is None:
+    others = Records(product, product.store_swapped_url, headers)
+    other_id, why2 = others.record(decl.create_route)
+    there = others.path(read)[0] if other_id is not None else None
+    if there is None:
         return _result(check, "not_checked", reason=f"owed: the store-swapped copy could not store its own record "
                                                     f"({why2}), so isolation could not be measured")
-    alive = call(product.store_swapped_url, read.method.value, fill_path(read, other_id), headers, None, product.timeout)
+    alive = call(product.store_swapped_url, read.method.value, there, headers, None, product.timeout)
     if not _reads_back(alive, decl.id_field, other_id):
         return _result(check, "not_checked", reason="owed: the store-swapped copy did not return its own record, so "
                                                     "isolation could not be measured")
@@ -923,7 +1008,7 @@ def run_postgres_boot_200(check: LevelCheck, product: RunningProduct) -> CheckRe
     return _result(check, "passed", measured=measured)
 
 
-@runner("path_parameter_value")
+@runner("quiet_ms")
 def run_one_live_connector(check: LevelCheck, product: RunningProduct) -> CheckResult:
     decl, plan = product.declaration, product.plan
     if product.connector_receiver is None:
@@ -933,16 +1018,18 @@ def run_one_live_connector(check: LevelCheck, product: RunningProduct) -> CheckR
     route = _route(plan, decl.notify_route)
     if route is None:
         return _result(check, "failed", measured=f"declared notify route {decl.notify_route} is not in the plan")
-    before, why = received_count(product.connector_receiver, product.timeout)
+    headers = _auth(decl, product.callers[0])
+    # The record the notify route is about is stored BEFORE the count is
+    # read, and the count must stand still: a notification the create sends
+    # is not the notify route's.
+    path, why_path = Records(product, product.base_url, headers).path(route)
+    if path is None:
+        return _result(check, "not_checked", reason=f"owed: {decl.notify_route} could not be called: {why_path}")
+    before, why = settled_count(product.connector_receiver, product.timeout, int(check.params["quiet_ms"]) / 1000)
     if before is None:
         return _result(check, "not_checked",
                        reason=f"owed: no delivery count from the receiver before the notification: {why}")
-    headers = _auth(decl, product.callers[0])
-    pp, why_path = path_value(check, product, headers, route, {})
-    if pp is None:
-        return _result(check, "not_checked", reason=f"owed: {decl.notify_route} could not be called: {why_path}")
-    body = (decl.request_samples or {}).get(decl.notify_route)
-    fired = call(product.base_url, route.method.value, fill_path(route, pp), headers, body, product.timeout)
+    fired = send(product, product.base_url, route, path, headers, (decl.request_samples or {}).get(decl.notify_route))
     after, why2 = count_after(product.connector_receiver, before, product.timeout)
     if after is None:
         return _result(check, "not_checked",
