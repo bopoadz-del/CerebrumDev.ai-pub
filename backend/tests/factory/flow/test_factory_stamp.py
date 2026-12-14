@@ -193,5 +193,5 @@ def test_a_link_is_recorded_as_a_link_and_never_followed(tmp_path, name):
     try:
         inside.symlink_to(outside)
     except OSError:
-        pytest.skip("this host cannot make links")
+        pytest.skip(reason="this host cannot make links")
     assert [line.split(":")[0] for line in owned_changes(ws, record)] == [f"vendor/blocks/alpha/{name} was modified"]
