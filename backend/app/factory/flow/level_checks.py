@@ -878,11 +878,11 @@ def count_after(receiver: str, before: int, timeout: float, pause: float = 0.1) 
     last count when ``timeout`` seconds pass without a rise: a notification
     sent after the route has answered is still a delivery."""
     deadline = time.monotonic() + timeout
-    while True:
-        count, why = received_count(receiver, timeout)
-        if count is None or count > before or time.monotonic() >= deadline:
-            return count, why
+    count, why = received_count(receiver, timeout)
+    while count is not None and count <= before and time.monotonic() < deadline:
         time.sleep(pause)
+        count, why = received_count(receiver, timeout)
+    return count, why
 
 
 def _planned_request_routes(plan: WorkPlan) -> List[PlannedRoute]:

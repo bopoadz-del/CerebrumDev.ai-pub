@@ -1341,6 +1341,25 @@ def test_an_id_of_zero_is_an_id(body, expected):
     assert lc.created_id(lc.Answer(201, JSON, 1, body), "id") == expected
 
 
+@pytest.mark.parametrize("status", [404, 409, 422, 500])
+def test_a_refused_create_gives_no_id_even_when_its_answer_carries_one(status):
+    assert lc.created_id(lc.Answer(status, JSON, 1, {"id": 5}), "id") == (None, f"the create was refused ({status})")
+
+
+@pytest.mark.parametrize("fields,expected", [
+    ({"title": "t", "project_id": 0}, {"title": "t", "project_id": 3}),   # the made-up parent becomes a stored one
+    ({"title": "t"}, {"title": "t"}),                                     # a field left out stays out
+    ({}, {}),
+    (None, None),
+])
+def test_a_field_that_names_a_record_is_filled_only_where_it_is_sent(serve, tmp_path, fields, expected):
+    product = _by_body_product(serve, tmp_path)
+    records = lc.Records(product, product.base_url, lc._auth(product.declaration, "tok-a"))
+    route = next(r for r in product.plan.routes if r.key() == "POST /v1/tasks")
+    assert records.fields(route, fields) == (expected, "")
+    assert len(records.ids) == (1 if fields and "project_id" in fields else 0)
+
+
 def _echo():
     def respond(method, path, headers, body):
         seen = {"method": method, "path": path, "type": headers.get_content_type() if headers.get("Content-Type") else None,
@@ -1404,7 +1423,7 @@ def _moving_receiver(moves):
 @pytest.mark.parametrize("moves,timeout,expected", [
     (0, 2.0, (1, "")),                                                        # still from the start
     (3, 2.0, (4, "")),                                                        # moves three times, then stands still
-    (500, 0.2, (None, "the receiver's delivery count did not stand still")),  # never stands still in the time allowed
+    (40, 0.2, (None, "the receiver's delivery count did not stand still")),   # still moving when the time allowed ends
 ])
 def test_the_count_before_a_notification_must_stand_still(serve, moves, timeout, expected):
     assert lc.settled_count(serve(_moving_receiver(moves)), timeout, 0.02) == expected
