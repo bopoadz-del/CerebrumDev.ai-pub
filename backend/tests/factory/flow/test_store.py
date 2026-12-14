@@ -79,3 +79,78 @@ def test_an_unreadable_manifest_is_never_skipped(tmp_path, body, reason):
     root = _store(tmp_path, {"good": {"id": "good"}, "bad": body})
     with pytest.raises(store.StoreReadError, match=reason):
         store.block_lines(root)
+
+
+def _packs(root, packs):
+    for folder, manifest in packs.items():
+        path = root / store.PACKS / folder
+        path.mkdir(parents=True)
+        body = manifest if isinstance(manifest, str) else json.dumps(manifest)
+        (path / store.PACK_MANIFEST).write_text(body, encoding="utf-8")
+    return root
+
+
+@pytest.mark.parametrize(
+    "packs, expected",
+    [
+        ({"zeta_pack": {"id": "zeta_pack", "name": "Z"}, "alpha_pack": {"id": "alpha_pack"}}, ["alpha_pack", "zeta_pack"]),
+        ({"folder_named": {"description": "d"}}, ["folder_named"]),
+    ],
+)
+def test_read_packs_reads_each_packs_own_manifest(tmp_path, packs, expected):
+    root = _packs(_store(tmp_path, {"b": {"id": "b"}}), packs)
+    read = store.read_packs(root)
+    assert sorted(read) == expected
+    for pid in expected:
+        folder, manifest = read[pid]
+        assert folder == root / store.PACKS / pid
+        assert manifest.get("id", pid) == pid
+
+
+@pytest.mark.parametrize("blocks", [{"b": {"id": "b"}}, {"a": {"id": "a"}, "z": {"id": "z"}}])
+def test_a_store_without_a_packs_folder_simply_has_no_packs(tmp_path, blocks):
+    assert store.read_packs(_store(tmp_path, blocks)) == {}
+
+
+@pytest.mark.parametrize("body, reason", [("{broken", "cannot be read"), ("[1, 2]", "not a JSON object")])
+def test_an_unreadable_pack_manifest_is_never_skipped(tmp_path, body, reason):
+    root = _packs(_store(tmp_path, {"good": {"id": "good"}}), {"fine": {"id": "fine"}, "bad": body})
+    with pytest.raises(store.StoreReadError, match=reason):
+        store.read_packs(root)
+
+
+@pytest.mark.parametrize(
+    "manifest, expected",
+    [
+        (
+            {"name": " Console  Floor ", "description": "one page,  discovered", "tags": ["floor", " console "]},
+            "- p1 (pack): Console Floor | for: one page, discovered | tags: floor, console",
+        ),
+        (
+            {},
+            "- p1 (pack): (not declared) | for: (not declared) | tags: (none declared)",
+        ),
+    ],
+)
+def test_pack_index_line_never_guesses_a_blank_field(manifest, expected):
+    assert store.pack_index_line("p1", manifest) == expected
+
+
+@pytest.mark.parametrize(
+    "blocks, packs, expected",
+    [
+        (
+            {"beta": {"id": "beta", "description": "b"}, "alpha": {"id": "alpha", "description": "a"}},
+            {"floor": {"id": "floor", "name": "Floor", "description": "the console", "tags": ["ui"]}},
+            ["- alpha: for: a", "- beta: for: b", "- floor (pack): Floor"],
+        ),
+        (
+            {"omega": {"id": "omega"}},
+            {"z_pack": {"id": "z_pack"}, "a_pack": {"id": "a_pack"}},
+            ["- omega: for: (not declared)", "- a_pack (pack): (not declared)", "- z_pack (pack): (not declared)"],
+        ),
+    ],
+)
+def test_block_lines_lists_packs_beside_blocks(tmp_path, blocks, packs, expected):
+    lines = store.block_lines(_packs(_store(tmp_path, blocks), packs))
+    assert [line.split(" | ")[0] for line in lines] == expected

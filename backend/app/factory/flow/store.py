@@ -1,10 +1,15 @@
 """The Store as the Architect reads it: one index line per block, from each
-block's own ``block.json`` under ``<store_root>/block_registry/``.
+block's own ``block.json`` under ``<store_root>/block_registry/``, and one
+index line per pack, from each pack's own ``manifest.json`` under
+``<store_root>/block_store/packs/``. A pack is marked ``(pack)`` on its line
+so it is never taken for a block.
 
 Copied from the old catalogue (``store_catalog.catalogue_entry`` and
 ``index_line``) and stripped: no Factory shelf, no dual registration, no kit
-lines. A ``block.json`` that cannot be read is a typed error, never skipped,
-so the Architect is never shown a Store with a block silently missing.
+lines. A ``block.json`` or pack ``manifest.json`` that cannot be read is a
+typed error, never skipped, so the Architect is never shown a Store with an
+artifact silently missing. A Store without a packs folder simply has no
+packs.
 """
 
 from __future__ import annotations
@@ -15,6 +20,8 @@ from typing import Any, Dict, List, Tuple
 
 REGISTRY = "block_registry"
 MANIFEST = "block.json"
+PACKS = "block_store/packs"
+PACK_MANIFEST = "manifest.json"
 #: Field names shown on one index line, so the line stays one line.
 INDEX_FIELDS = 12
 NOT_DECLARED = "(not declared)"
@@ -66,6 +73,41 @@ def read_manifests(store_root: Path) -> Dict[str, Dict[str, Any]]:
     return {bid: manifest for bid, (_, manifest) in read_blocks(store_root).items()}
 
 
+def _plain_names(values: Any) -> List[str]:
+    """The stripped strings of a plain list, in order; anything that is not
+    a list of strings gives the names it has, never a guess."""
+    if not isinstance(values, list):
+        return []
+    return [v.strip() for v in values if isinstance(v, str) and v.strip()]
+
+
+def pack_index_line(pack_id: str, manifest: Dict[str, Any]) -> str:
+    """The pack as the one line the Architect reads, marked ``(pack)`` so it
+    is never taken for a block: what it is called, what it is for and its
+    tags. A blank field reads "(not declared)", never a guess."""
+    return (
+        f"- {pack_id} (pack): {_words(manifest.get('name')) or NOT_DECLARED}"
+        f" | for: {_words(manifest.get('description')) or NOT_DECLARED}"
+        f" | tags: {_names_line(_plain_names(manifest.get('tags')))}"
+    )
+
+
+def read_packs(store_root: Path) -> Dict[str, Tuple[Path, Dict[str, Any]]]:
+    """pack id -> (its folder in the Store, its ``manifest.json``). A Store
+    without a packs folder simply has no packs; a manifest that cannot be
+    read is a typed error, never skipped."""
+    out: Dict[str, Tuple[Path, Dict[str, Any]]] = {}
+    for path in sorted((Path(store_root) / PACKS).glob(f"*/{PACK_MANIFEST}")):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise StoreReadError(f"{path.parent.name}/{PACK_MANIFEST} cannot be read: {exc}") from exc
+        if not isinstance(data, dict):
+            raise StoreReadError(f"{path.parent.name}/{PACK_MANIFEST} is not a JSON object")
+        out[str(data.get("id") or path.parent.name)] = (path.parent, data)
+    return out
+
+
 def read_blocks(store_root: Path) -> Dict[str, Tuple[Path, Dict[str, Any]]]:
     """block id -> (its folder in the Store, its ``block.json``)."""
     registry = Path(store_root) / REGISTRY
@@ -84,6 +126,10 @@ def read_blocks(store_root: Path) -> Dict[str, Tuple[Path, Dict[str, Any]]]:
 
 
 def block_lines(store_root: Path) -> List[str]:
-    """Every Store block as its index line, ordered by block id."""
+    """Every Store block as its index line, ordered by block id, then every
+    pack as its index line, ordered by pack id."""
     manifests = read_manifests(store_root)
-    return [index_line(bid, manifests[bid]) for bid in sorted(manifests)]
+    packs = read_packs(store_root)
+    return [index_line(bid, manifests[bid]) for bid in sorted(manifests)] + [
+        pack_index_line(pid, packs[pid][1]) for pid in sorted(packs)
+    ]

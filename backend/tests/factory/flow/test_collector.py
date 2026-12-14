@@ -9,7 +9,7 @@ import pytest
 
 import app.factory.flow.collector as collector
 from app.factory.flow.architect_order import validate_order
-from app.factory.flow.store import MANIFEST, REGISTRY
+from app.factory.flow.store import MANIFEST, PACK_MANIFEST, PACKS, REGISTRY
 
 
 def _store(root, blocks):
@@ -112,12 +112,57 @@ def test_tree_hash_changes_with_any_file(tmp_path, first, second):
     assert hashes[0] != hashes[1]
 
 
-@pytest.mark.parametrize("caps", [[("c1", [("alpha", "whole", ""), ("ghost", "whole", "")])], [("c1", [])]])
+def _packs(root, packs):
+    for pid, files in packs.items():
+        folder = root / PACKS / pid
+        folder.mkdir(parents=True)
+        (folder / PACK_MANIFEST).write_text(json.dumps({"id": pid, "name": f"the {pid}"}), encoding="utf-8")
+        for name, body in files.items():
+            (folder / name).write_text(body, encoding="utf-8")
+    return root
+
+
+@pytest.mark.parametrize(
+    "caps, packs_pulled, scratch",
+    [
+        ([("c1", [("floor", "whole", "the console"), ("alpha", "whole", ""), ("ghost", "partial", "make it")])],
+         ["floor"], ["ghost"]),
+        ([("c1", [("floor", "partial", "restyle it"), ("floor", "whole", "")]),
+          ("c2", [("unused_pack", "none", "not needed")])],
+         ["floor"], []),
+    ],
+)
+def test_a_suggested_pack_is_pulled_like_a_block(tmp_path, caps, packs_pulled, scratch):
+    store = _store(tmp_path / "store", {"alpha": {"block.py": "A = 1\n"}})
+    _packs(store, {
+        "floor": {"run.py": "import missing_lib\n", "page.html": "<html>floor</html>\n"},
+        "unused_pack": {"page.html": "<html>unused</html>\n"},
+    })
+    ws = tmp_path / "ws"
+    got = collector.collect(_order(caps), store, ws)
+    assert sorted(got.packs) == packs_pulled
+    assert "floor" not in got.pulled
+    assert got.from_scratch == scratch
+    dest = ws / collector.PACKS_VENDOR_RELPATH / "floor"
+    assert (dest / "page.html").read_text(encoding="utf-8") == "<html>floor</html>\n"
+    assert got.packs["floor"]["sha256"] == collector.tree_sha256(store / PACKS / "floor")
+    assert got.packs["floor"]["path"] == "vendor/packs/floor"
+    assert got.packs["floor"]["manifest"]["name"] == "the floor"
+    assert got.packs["floor"]["imports_outside"] == ["missing_lib"]
+    saved = json.loads((ws / collector.COLLECTION_RELPATH).read_text(encoding="utf-8"))
+    assert saved["packs"] == got.packs
+    assert sorted(p.name for p in (ws / collector.PACKS_VENDOR_RELPATH).glob("*")) == packs_pulled
+
+
+@pytest.mark.parametrize("caps", [
+    [("c1", [("alpha", "whole", ""), ("ghost", "whole", ""), ("floor", "whole", "the console")])],
+    [("c1", [])],
+])
 def test_load_collection_reads_back_what_collect_wrote(tmp_path, caps):
-    store = _store(tmp_path / "store", {"alpha": {}})
+    store = _packs(_store(tmp_path / "store", {"alpha": {}}), {"floor": {"page.html": "<html/>\n"}})
     wrote = collector.collect(_order(caps), store, tmp_path / "ws")
     read = collector.load_collection(tmp_path / "ws")
-    assert (read.pulled, read.from_scratch) == (wrote.pulled, wrote.from_scratch)
+    assert (read.pulled, read.packs, read.from_scratch) == (wrote.pulled, wrote.packs, wrote.from_scratch)
 
 
 @pytest.mark.parametrize("body, reason", [(None, "cannot be read"), ("{bad", "cannot be read"), ("[1]", "not a JSON object")])

@@ -3,11 +3,15 @@ Architect suggested against the Store and pull the ones it has.
 
 A suggested block the Store has is copied whole into
 ``<workspace>/vendor/blocks/<id>/`` with the hash of its files, so the Store
-gate can later prove it was not changed. A suggested block the Store does not
-have goes on the "Build from Scratch" list; nothing halts. A block marked
-``none`` is listed in the manifest and never pulled. At this stage every
-Store block counts as accepted. For each pulled block the collection also
-records, as facts, what its Python files import from outside its folder.
+gate can later prove it was not changed. A suggested pack the Store has is
+copied the same way into ``<workspace>/vendor/packs/<id>/`` and recorded
+under ``packs``: a pack is suggested like any block and pulled like any
+block, never forced by code. A suggestion the Store holds neither as a block
+nor as a pack goes on the "Build from Scratch" list; nothing halts. A block
+marked ``none`` is listed in the manifest and never pulled. At this stage
+every Store block counts as accepted. For each pulled block or pack the
+collection also records, as facts, what its Python files import from outside
+its folder.
 """
 
 from __future__ import annotations
@@ -22,9 +26,10 @@ from pathlib import Path
 from typing import Any, Dict, List
 
 from app.factory.flow.architect_order import ArchitectOrder, Usage
-from app.factory.flow.store import read_blocks
+from app.factory.flow.store import read_blocks, read_packs
 
 VENDOR_RELPATH = Path("vendor") / "blocks"
+PACKS_VENDOR_RELPATH = Path("vendor") / "packs"
 COLLECTION_RELPATH = Path("docs") / "BLOCKS_COLLECTED.json"
 NO_SUGGESTION = "(none given)"
 NOT_IN_STORE = "(Not in the Store: it is on the Build from Scratch list.)"
@@ -53,6 +58,7 @@ class BlockUse:
 class Collection:
     uses: List[BlockUse]
     pulled: Dict[str, Dict[str, Any]] = field(default_factory=dict)
+    packs: Dict[str, Dict[str, Any]] = field(default_factory=dict)
     from_scratch: List[str] = field(default_factory=list)
 
     def manifest_lines(self) -> List[str]:
@@ -66,6 +72,7 @@ class Collection:
     def as_json(self) -> Dict[str, Any]:
         return {
             "pulled": self.pulled,
+            "packs": self.packs,
             "from_scratch": self.from_scratch,
             "manifest": self.manifest_lines(),
         }
@@ -127,37 +134,49 @@ def import_facts(folder: Path) -> Dict[str, List[str]]:
     return {"imports_outside": sorted(outside), "unread": unread}
 
 
-def _pull(block_id: str, source: Path, workspace: Path) -> Path:
-    dest = Path(workspace) / VENDOR_RELPATH / block_id
+def _pull(suggestion_id: str, source: Path, workspace: Path, vendor_relpath: Path) -> Path:
+    dest = Path(workspace) / vendor_relpath / suggestion_id
     if dest.exists():
         shutil.rmtree(dest)
     try:
         shutil.copytree(source, dest)
     except OSError as exc:
-        raise CollectError(f"block {block_id} could not be copied from the Store: {exc}") from exc
+        raise CollectError(f"{suggestion_id} could not be copied from the Store: {exc}") from exc
     return dest
 
 
 def collect(order: ArchitectOrder, store_root: Path, workspace: Path) -> Collection:
-    """Pull every block suggested ``whole`` or ``partial`` that the Store has;
-    list the rest as Build from Scratch. Writes ``COLLECTION_RELPATH``."""
+    """Pull every block or pack suggested ``whole`` or ``partial`` that the
+    Store has; list the rest as Build from Scratch. Writes
+    ``COLLECTION_RELPATH``."""
     store = read_blocks(Path(store_root))
+    packs = read_packs(Path(store_root))
     collection = Collection(uses=block_uses(order))
     for use in collection.uses:
-        if use.usage is Usage.none or use.block_id in collection.pulled:
+        if use.usage is Usage.none or use.block_id in collection.pulled or use.block_id in collection.packs:
             continue
-        if use.block_id not in store:
-            if use.block_id not in collection.from_scratch:
-                collection.from_scratch.append(use.block_id)
+        if use.block_id in store:
+            source, manifest = store[use.block_id]
+            dest = _pull(use.block_id, source, workspace, VENDOR_RELPATH)
+            collection.pulled[use.block_id] = {
+                "path": (VENDOR_RELPATH / use.block_id).as_posix(),
+                "sha256": tree_sha256(dest),
+                "block": manifest,
+                **import_facts(dest),
+            }
             continue
-        source, manifest = store[use.block_id]
-        dest = _pull(use.block_id, source, workspace)
-        collection.pulled[use.block_id] = {
-            "path": (VENDOR_RELPATH / use.block_id).as_posix(),
-            "sha256": tree_sha256(dest),
-            "block": manifest,
-            **import_facts(dest),
-        }
+        if use.block_id in packs:
+            source, manifest = packs[use.block_id]
+            dest = _pull(use.block_id, source, workspace, PACKS_VENDOR_RELPATH)
+            collection.packs[use.block_id] = {
+                "path": (PACKS_VENDOR_RELPATH / use.block_id).as_posix(),
+                "sha256": tree_sha256(dest),
+                "manifest": manifest,
+                **import_facts(dest),
+            }
+            continue
+        if use.block_id not in collection.from_scratch:
+            collection.from_scratch.append(use.block_id)
     path = Path(workspace) / COLLECTION_RELPATH
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(collection.as_json(), indent=2, sort_keys=True) + "\n", encoding="utf-8")
@@ -177,5 +196,6 @@ def load_collection(workspace: Path) -> Collection:
     return Collection(
         uses=[],
         pulled=dict(data.get("pulled") or {}),
+        packs=dict(data.get("packs") or {}),
         from_scratch=list(data.get("from_scratch") or []),
     )
