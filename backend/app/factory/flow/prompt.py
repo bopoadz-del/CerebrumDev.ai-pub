@@ -78,6 +78,7 @@ back (files written, tests added, anything it could not do).
 - When it returns, read what it wrote before you build on it: a helper's \
 "done" is a claim, not a result."""
 
+FACTORY_FILES_HEADER = "## Factory files (use them; never create, edit or delete them)"
 LEVEL_CHECKS_HEADER = "## Level checks (the product must meet each of these)"
 
 TWO_FAILS_ALERT = (
@@ -126,11 +127,13 @@ def compile_writer_prompt(
     system_alerts: List[str],
     facts: List[str],
     level_checks: Sequence[str] = (),
+    factory_files: Sequence[str] = (),
 ) -> WriterPrompt:
     """The Writer's prompt for one build turn: its teaching (rules, how a pass
     runs, the process rules, how a helper is briefed), the
     blind sentence, every system alert word for word, the level checks'
     requirement text (``level_checks``; empty means no level-checks section),
+    what to do with the stamped files (``factory_files``; empty means none),
     the facts (on a retry, the QA feedback as the failed behaviour only), then
     the build brief.
 
@@ -144,9 +147,12 @@ def compile_writer_prompt(
     alerts = _texts("system_alerts", system_alerts)
     checks = _texts("level_checks", level_checks)
     known = _texts("facts", facts)
+    stamped = _texts("factory_files", factory_files)
     parts = [WRITER_TEACHING, "", PASS_RULES, "", PROCESS_RULES, "", HELPER_BRIEFING, "", BLIND_SENTENCE]
     if alerts:
         parts += ["", *alerts]
+    if stamped:
+        parts += ["", FACTORY_FILES_HEADER, *(f"- {text}" for text in stamped)]
     if checks:
         parts += ["", LEVEL_CHECKS_HEADER, *(f"- {text}" for text in checks)]
     if known:

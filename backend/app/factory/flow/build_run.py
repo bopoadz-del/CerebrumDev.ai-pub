@@ -26,6 +26,7 @@ from app.factory.flow.build_facts import BRIEF_RELPATH, PLAN_JSON_RELPATH, plan_
 from app.factory.flow.build_receipt import BuildReceipt, EnvironmentEntry, StartSpec, make_receipt, write_receipt
 from app.factory.flow.build_referee import LEDGER_RELPATH, FailLedger
 from app.factory.flow.build_selftest import run_selftest
+from app.factory.flow.factory_stamp import writer_lines
 from app.factory.flow.level_checks import Fact, ProductIntake, checks_for, facts_of
 from app.factory.flow.plan_review import PLAN_RELPATH, PlanReview, require_approved
 from app.factory.flow.work_plan import parse_plan
@@ -83,6 +84,7 @@ def writer_prompt(root: Path | str, *, facts: list[str]) -> str:
         system_alerts=[two_fails_alert(a) for a in agents],
         facts=facts,
         level_checks=level_check_lines(root, review.level),
+        factory_files=writer_lines(root),
     )
 
 
