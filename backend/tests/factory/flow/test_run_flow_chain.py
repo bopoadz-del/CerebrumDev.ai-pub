@@ -109,10 +109,15 @@ def test_a_run_with_no_host_boots_every_round_as_a_plain_process(tmp_path, monke
     assert record == {"outcome": "store_green"}
 
 
-@pytest.mark.parametrize("timeouts", [{}, {"boot_timeout_s": 30}, {"http_timeout_s": 5}])
-def test_a_run_with_no_host_and_a_missing_timeout_is_refused_before_any_step(tmp_path, monkeypatch, timeouts):
+@pytest.mark.parametrize("timeouts, named", [
+    ({}, "boot_timeout_s"),
+    ({"boot_timeout_s": 30}, "http_timeout_s"),
+    ({"boot_timeout_s": 0, "http_timeout_s": 5}, "boot_timeout_s"),
+    ({"boot_timeout_s": 30, "http_timeout_s": float("nan")}, "http_timeout_s"),
+])
+def test_a_run_with_no_host_and_an_unusable_timeout_is_refused_before_any_step(tmp_path, monkeypatch, timeouts, named):
     calls = _wire(monkeypatch)
-    with pytest.raises(ValueError, match="without a host_boot, give boot_timeout_s and http_timeout_s"):
+    with pytest.raises(ValueError, match=f"{named} must be a positive number"):
         _run(tmp_path, None, **timeouts)
     assert calls == []
 

@@ -36,7 +36,7 @@ from typing import Any, Dict, List, Optional
 
 from app.factory.flow import build_round, flow_run, roles, runner
 from app.factory.flow.llm import Post
-from app.factory.flow.product_host import HostBoot
+from app.factory.flow.product_host import HostBoot, _positive_number
 
 
 def run_flow(
@@ -61,8 +61,8 @@ def run_flow(
         )
     given = (boot_timeout_s, http_timeout_s)
     if host_boot is None:
-        if None in given:
-            raise ValueError("without a host_boot, give boot_timeout_s and http_timeout_s: no step ran")
+        for name, value in zip(("boot_timeout_s", "http_timeout_s"), given):
+            _positive_number(name, value)
     else:
         if given != (None, None):
             raise ValueError("the host's limits set the step-8 timeouts, so give none: no step ran")
