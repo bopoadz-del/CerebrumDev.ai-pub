@@ -846,7 +846,7 @@ PILOT_CASES = [
     ("missing_field_422", {"decl": _pilot_decl(path_records={"PATCH /v1/items/{item_id}": {"other": "POST /v1/items"}})},
      "not_checked", "is declared for its path parameter item_id"),
     ("missing_field_422", {"decl": _pilot_decl(path_records={"PATCH /v1/items/{item_id}": "POST /v1/notify"})},
-     "not_checked", "no record could be stored on POST /v1/notify for its path parameter: the create answered no id"),
+     "not_checked", "no record could be stored on POST /v1/notify: the create answered no id"),
     ("missing_field_422", {"callers": ()}, "not_checked", "owed: no signed-in caller"),
     ("missing_field_422", {"decl": _pilot_decl(request_samples={"POST /nowhere": {"a": 1}})}, "failed",
      "sample routes not in the plan: POST /nowhere"),
@@ -1146,7 +1146,7 @@ def _shaped_product(serve, tmp_path, *, leave_out=(), flags=None, **decl_changes
     samples = {key: sample for key, sample in samples.items() if key not in leave_out}
     fields = {"request_samples": samples, "enum_values": {"GET /v1/projects": {"kind": "zzz"}}, "create_route": _TASKS,
               "read_route": _TASK, "notify_route": _PROJECT_NOTIFY, "path_records": _SHAPED_PAIRS,
-              "form_routes": ["POST /v1/session"], **decl_changes}
+              "sent_as": {"POST /v1/session": "form"}, **decl_changes}
     first, other = ({}, {}), ({}, {})
     url = lambda stores: serve(_shaped(receiver, stores, **(flags or {})))  # noqa: E731
     return RunningProduct(plan=plan, declaration=_pilot_decl(**fields), folder=_folder(tmp_path), base_url=url(first),
@@ -1157,7 +1157,7 @@ def _shaped_product(serve, tmp_path, *, leave_out=(), flags=None, **decl_changes
 @pytest.mark.parametrize("check_id,changes,status,fragment", [
     # fifth grade F2: a GET's fields go in the query string and a form sign-in gets a form
     ("missing_field_422", {"leave_out": ("GET /v1/projects",)}, "passed", "across 5 planned request route(s)"),
-    ("missing_field_422", {"leave_out": ("GET /v1/projects",), "form_routes": None}, "failed",
+    ("missing_field_422", {"leave_out": ("GET /v1/projects",), "sent_as": None}, "failed",
      "POST /v1/session refused a complete request (422)"),
     # an optional filter left out is accepted: owed and named, as for any route
     ("missing_field_422", {}, "not_checked", "GET /v1/projects without kind was accepted (200)"),
@@ -1165,13 +1165,22 @@ def _shaped_product(serve, tmp_path, *, leave_out=(), flags=None, **decl_changes
     # fifth grade F3: a record under a parent, on the two checks that store and read one
     ("cross_tenant_404", {}, "passed", "the second caller reading it answered 404"),
     ("postgres_boot_200", {}, "passed", "answered 404 before anything was stored there"),
-    ("cross_tenant_404", {"path_records": {_TASK: {"project_id": "POST /v1/projects"}}}, "failed",
-     "could not store a record on POST /v1/projects/{project_id}/tasks: no planned create route"),
+    # sixth grade, note 4: a parameter with no pairing is a gap in the declaration, owed and named on every
+    # check alike; only a create the product refused is the product's fault
+    ("cross_tenant_404", {"path_records": {_TASK: {"project_id": "POST /v1/projects"}}}, "not_checked",
+     "could not be called on a stored record: no planned create route with a sample and an id field is declared"),
+    ("postgres_boot_200", {"path_records": {_TASK: {"project_id": "POST /v1/projects"}}}, "not_checked",
+     "is declared for its path parameter project_id"),
     ("cross_tenant_404", {"path_records": {_TASKS: "POST /v1/projects"}}, "not_checked",
-     "could not be called: no planned create route with a sample and an id field is declared for its path parameter"),
+     "could not be called on a stored record: no planned create route with a sample and an id field is declared"),
     ("postgres_boot_200", {"path_records": {_TASKS: "POST /v1/projects"}}, "not_checked", "could not be called"),
     # a create route paired with itself is not a way to store a record
-    ("cross_tenant_404", {"path_records": {_TASKS: _TASKS}}, "failed", "is not a planned create route with a sample"),
+    ("cross_tenant_404", {"path_records": {_TASKS: _TASKS}}, "not_checked", "is not a planned create route with a sample"),
+    # a create the product refuses is its fault: the parent's sample is not one it accepts
+    ("cross_tenant_404", {"request_samples": {"POST /v1/projects": {"nome": "n"}, _TASKS: {"title": "t"}}}, "failed",
+     "could not store a record on POST /v1/projects/{project_id}/tasks: no record could be stored on POST /v1/projects"),
+    ("postgres_boot_200", {"request_samples": {"POST /v1/projects": {"nome": "n"}, _TASKS: {"title": "t"}}}, "failed",
+     "a record could not be stored on the first store: no record could be stored on POST /v1/projects"),
     # fifth grade F1: a notification the create sends is not the notify route's
     ("one_live_connector", {"flags": {"create_notifies": True}}, "passed", "observed 1 new delivery(ies)"),
     ("one_live_connector", {"flags": {"create_notifies": True, "notify_sends": False}}, "failed", "observed 0 new"),
@@ -1185,44 +1194,151 @@ def test_the_pilot_checks_on_a_product_with_parents_forms_and_query_fields(serve
     assert (result.status, fragment in (result.measured or result.reason)) == (status, True), result
 
 
-def _closing():
-    """POST /v1/items stores an item; DELETE /v1/items/{id} looks the item up
-    first (404 when gone), then needs a ``reason`` and removes it."""
+def _closing(accept_bare_delete=False):
+    """POST /v1/items stores an item (ids from 0); PATCH and DELETE on one
+    item look it up first (404 when gone). PATCH needs a ``title``; DELETE
+    needs a ``reason`` and removes the item."""
     items = {}
 
     def respond(method, path, headers, body):
         url = urllib.parse.urlsplit(path)
+        body = body if isinstance(body, dict) else {}
         if (method, url.path) == ("POST", "/v1/items"):
-            if not isinstance(body, dict) or "name" not in body:
+            if "name" not in body:
                 return 422, JSON, b"{}"
-            items[str(len(items) + 5)] = body
-            return 201, JSON, json.dumps({"id": str(len(items) + 4)}).encode("utf-8")
-        if method == "DELETE" and url.path.rsplit("/", 1)[1] in items:
+            items[len(items)] = body
+            return 201, JSON, json.dumps({"id": len(items) - 1}).encode("utf-8")
+        found = url.path.rsplit("/", 1)[1]
+        if not found.isdigit() or int(found) not in items:
+            return 404, JSON, b"{}"
+        if method == "PATCH":
+            return (200 if body.get("title") in ("a", "b") else 422), JSON, b"{}"
+        if method == "DELETE":
             given = dict(urllib.parse.parse_qsl(url.query)).get("reason")
-            if given not in ("done", "wrong"):
+            if given not in ("done", "wrong") and not (accept_bare_delete and given is None):
                 return 422, JSON, b"{}"
-            del items[url.path.rsplit("/", 1)[1]]
+            del items[int(found)]
             return 204, JSON, b""
         return 404, JSON, b"{}"
 
     return respond
 
 
-@pytest.mark.parametrize("check_id,fragment", [
-    ("missing_field_422", "2 requests each missing one planned field were refused with 422"),
-    ("enum_422", "1 out-of-set values were refused with 422"),
-])
-def test_a_route_that_removes_its_record_is_asked_the_bad_requests_first(serve, tmp_path, check_id, fragment):
-    remove = "DELETE /v1/items/{item_id}"
+_CHANGE, _REMOVE = "PATCH /v1/items/{item_id}", "DELETE /v1/items/{item_id}"
+
+
+def _closing_product(serve, tmp_path, order, **flags):
+    fields = {"POST /v1/items": ["name"], _CHANGE: ["title"], _REMOVE: ["reason"]}
     plan = WorkPlan(files=[PlannedFile(path="app/main.py", purpose="p")],
-                    routes=[_route("POST", "/v1/items", ["name"]), _route("DELETE", "/v1/items/{item_id}", ["reason"])],
+                    routes=[_route(*key.split(" "), fields[key]) for key in order],
                     capabilities=[CapabilityPlan(capability_id="items", approach="a")])
-    decl = _pilot_decl(request_samples={"POST /v1/items": {"name": "x"}, remove: {"reason": "done"}},
-                       enum_values={remove: {"reason": "zzz"}}, path_records={remove: "POST /v1/items"})
-    product = RunningProduct(plan=plan, declaration=decl, folder=_folder(tmp_path), base_url=serve(_closing()),
-                             store_down_url=None, timeout=2.0, callers=("tok-a",))
-    result = lc.run_check(_check(check_id), product)
+    samples = {"POST /v1/items": {"name": "x"}, _CHANGE: {"title": "a"}, _REMOVE: {"reason": "done"}}
+    decl = _pilot_decl(request_samples={key: samples[key] for key in order},
+                       enum_values={key: value for key, value in {_REMOVE: {"reason": "zzz"}, _CHANGE: {"title": "zzz"}}.items()
+                                    if key in order},
+                       path_records={_REMOVE: "POST /v1/items", _CHANGE: "POST /v1/items"})
+    return RunningProduct(plan=plan, declaration=decl, folder=_folder(tmp_path), base_url=serve(_closing(**flags)),
+                          store_down_url=None, timeout=2.0, callers=("tok-a",))
+
+
+@pytest.mark.parametrize("order", [
+    ("POST /v1/items", _CHANGE, _REMOVE), ("POST /v1/items", _REMOVE, _CHANGE), (_REMOVE, _CHANGE, "POST /v1/items"),
+    ("POST /v1/items", _REMOVE),
+])
+@pytest.mark.parametrize("check_id,fragment", [
+    ("missing_field_422", "requests each missing one planned field were refused with 422"),
+    ("enum_422", "out-of-set values were refused with 422"),
+])
+def test_the_verdict_does_not_depend_on_the_order_the_plan_lists_the_routes_in(serve, tmp_path, order, check_id, fragment):
+    # sixth grade F1: a route that removes its record, listed before or after another route on the same record
+    result = lc.run_check(_check(check_id), _closing_product(serve, tmp_path, order))
     assert (result.status, fragment in (result.measured or "")) == ("passed", True), result
+
+
+@pytest.mark.parametrize("order", [("POST /v1/items", _CHANGE, _REMOVE), ("POST /v1/items", _REMOVE, _CHANGE)])
+def test_a_bad_request_that_removed_the_record_does_not_fail_the_next_route(serve, tmp_path, order):
+    # the remove route accepts a request with no reason: owed and named, and the change route still gets a record
+    result = lc.run_check(_check("missing_field_422"), _closing_product(serve, tmp_path, order, accept_bare_delete=True))
+    assert result.status == "not_checked"
+    assert result.reason == ("owed: planned request routes or fields not measured: DELETE /v1/items/{item_id} without "
+                             "reason was accepted (204); the plan does not say whether reason is required")
+
+
+def _by_body(stores=None):
+    """Tasks name their project in the BODY; a task is read with a required
+    ``view`` query field. Each caller sees only its own records."""
+    projects, tasks = stores if stores is not None else ({}, {})
+
+    def respond(method, path, headers, body):
+        url = urllib.parse.urlsplit(path)
+        body, token = (body if isinstance(body, dict) else {}), headers.get("Authorization", "")
+        if (method, url.path) == ("POST", "/v1/projects"):
+            projects[len(projects) + 3] = token
+            return 201, JSON, json.dumps({"id": len(projects) + 2}).encode("utf-8")
+        if (method, url.path) == ("POST", "/v1/tasks"):
+            if "title" not in body or "project_id" not in body:
+                return 422, JSON, b"{}"
+            if projects.get(body["project_id"]) != token:
+                return 404, JSON, b"{}"
+            tasks[str(len(tasks) + 50)] = token
+            return 201, JSON, json.dumps({"id": str(len(tasks) + 49)}).encode("utf-8")
+        if method == "GET" and url.path.startswith("/v1/tasks/"):
+            if dict(urllib.parse.parse_qsl(url.query)).get("view") not in ("short", "full"):
+                return 422, JSON, b"{}"
+            found = url.path.rsplit("/", 1)[1]
+            return (200, JSON, json.dumps({"id": found}).encode("utf-8")) if tasks.get(found) == token else (404, JSON, b"{}")
+        return 404, JSON, b"{}"
+
+    return respond
+
+
+def _by_body_product(serve, tmp_path, **decl_changes):
+    read = "GET /v1/tasks/{task_id}"
+    plan = WorkPlan(files=[PlannedFile(path="app/main.py", purpose="p")],
+                    routes=[_route("POST", "/v1/projects", ["name"]), _route("POST", "/v1/tasks", ["title", "project_id"]),
+                            _route("GET", "/v1/tasks/{task_id}", ["view"])],
+                    capabilities=[CapabilityPlan(capability_id="tasks", approach="a")])
+    fields = {"request_samples": {"POST /v1/projects": {"name": "n"}, "POST /v1/tasks": {"title": "t", "project_id": 0},
+                                  read: {"view": "short"}},
+              "enum_values": {read: {"view": "zzz"}}, "create_route": "POST /v1/tasks", "read_route": read,
+              "body_records": {"POST /v1/tasks": {"project_id": "POST /v1/projects"}}, "path_records": None, **decl_changes}
+    first, other = ({}, {}), ({}, {})
+    return RunningProduct(plan=plan, declaration=_pilot_decl(**fields), folder=_folder(tmp_path),
+                          base_url=serve(_by_body(first)), store_down_url=None, timeout=2.0, callers=("tok-a", "tok-b"),
+                          store_swapped_url=serve(_by_body(other)), store_same_url=serve(_by_body(first)))
+
+
+@pytest.mark.parametrize("check_id,changes,status,fragment", [
+    # sixth grade F2: the read route is sent its declared fields; note 1: a parent named in the body
+    ("cross_tenant_404", {}, "passed", "the second caller reading it answered 404"),
+    ("postgres_boot_200", {}, "passed", "answered 404 before anything was stored there"),
+    ("enum_422", {}, "passed", "1 out-of-set values were refused with 422"),
+    ("missing_field_422", {}, "not_checked", "POST /v1/projects without name was accepted (201)"),
+    # without the body pairing the sample's made-up project is not there: the product refuses, and it is named
+    ("cross_tenant_404", {"body_records": None}, "failed",
+     "could not store a record on POST /v1/tasks: no record could be stored on POST /v1/tasks: the create was refused (404)"),
+    ("postgres_boot_200", {"body_records": None}, "failed", "the create was refused (404)"),
+    # a body pairing with a route that is not a create route: a gap in the declaration
+    ("cross_tenant_404", {"body_records": {"POST /v1/tasks": {"project_id": "POST /nowhere"}}}, "not_checked",
+     "POST /nowhere is not a planned create route with a sample and an id field"),
+    # without the read route's sample its required field is not sent: owed, as before
+    ("cross_tenant_404", {"request_samples": {"POST /v1/projects": {"name": "n"},
+                                              "POST /v1/tasks": {"title": "t", "project_id": 0}}}, "not_checked",
+     "could not read its own GET /v1/tasks/{task_id} record (422)"),
+])
+def test_the_pilot_checks_on_a_parent_named_in_the_body_and_a_read_with_fields(serve, tmp_path, check_id, changes, status,
+                                                                             fragment):
+    result = lc.run_check(_check(check_id), _by_body_product(serve, tmp_path, **changes))
+    assert (result.status, fragment in (result.measured or result.reason)) == (status, True), result
+
+
+@pytest.mark.parametrize("body,expected", [
+    ({"id": 0}, ("0", "")), ({"id": "a b"}, ("a b", "")), ({"id": 7}, ("7", "")),
+    ({"id": None}, (None, "the create answered no id")), ({"id": ""}, (None, "the create answered no id")),
+    ({}, (None, "the create answered no id")), ([1], (None, "the create answered no id")),
+])
+def test_an_id_of_zero_is_an_id(body, expected):
+    assert lc.created_id(lc.Answer(201, JSON, 1, body), "id") == expected
 
 
 def _echo():
@@ -1239,14 +1355,20 @@ def _echo():
     ("DELETE /x", {"a": ["p", "q"]}, None, {"method": "DELETE", "path": "/x?a=p&a=q", "type": None, "body": None}),
     ("GET /x", {}, None, {"method": "GET", "path": "/x", "type": None, "body": None}),
     ("GET /x", None, None, {"method": "GET", "path": "/x", "type": None, "body": None}),
-    ("POST /x", None, ["POST /x"], {"method": "POST", "path": "/x", "type": None, "body": None}),
-    ("POST /x", {"a": 1, "b": "t u"}, ["POST /x"],
+    ("POST /x", None, {"POST /x": "form"}, {"method": "POST", "path": "/x", "type": None, "body": None}),
+    ("POST /x", {"a": 1, "b": "t u"}, {"POST /x": "form"},
      {"method": "POST", "path": "/x", "type": "application/x-www-form-urlencoded", "body": {FORM: {"a": "1", "b": "t u"}}}),
-    ("PUT /x", {"a": 1}, ["POST /x"], {"method": "PUT", "path": "/x", "type": JSON, "body": {"a": 1}}),
+    ("PUT /x", {"a": 1}, {"POST /x": "form"}, {"method": "PUT", "path": "/x", "type": JSON, "body": {"a": 1}}),
+    # sixth grade, note 2: the declaration can say a DELETE takes a JSON body or a POST takes query fields,
+    # and a value that is not text is written as JSON writes it
+    ("DELETE /x", {"a": 1}, {"DELETE /x": "json"}, {"method": "DELETE", "path": "/x", "type": JSON, "body": {"a": 1}}),
+    ("POST /x", {"a": 1}, {"POST /x": "query"}, {"method": "POST", "path": "/x?a=1", "type": None, "body": None}),
+    ("GET /x", {"a": True, "b": None, "c": [False, 2]}, None,
+     {"method": "GET", "path": "/x?a=true&b=null&c=false&c=2", "type": None, "body": None}),
 ])
 def test_a_routes_fields_are_sent_the_way_the_route_takes_them(serve, tmp_path, key, fields, forms, expected):
     product = _pilot_running(serve, tmp_path)
-    product = dataclasses.replace(product, declaration=_pilot_decl(form_routes=forms))
+    product = dataclasses.replace(product, declaration=_pilot_decl(sent_as=forms))
     route = _route(*key.split(" "), list(fields or {}))
     assert lc.send(product, serve(_echo()), route, "/x", {}, fields).body == expected
 
@@ -1263,6 +1385,9 @@ def test_a_path_parameter_takes_the_id_of_a_record_stored_in_this_run(serve, tmp
     assert records.path(route)[0] == expected
     # asked again, the same record is used: nothing more is stored
     assert (records.path(route)[0], len(records.ids)) == (expected, 1 if expected and expected.endswith("1") else 0)
+    # forgotten, a fresh record is stored and the route is asked about that one
+    records.forget()
+    assert records.path(route)[0] == (expected.replace("/1", "/2") if expected else None)
 
 
 def _moving_receiver(moves):
