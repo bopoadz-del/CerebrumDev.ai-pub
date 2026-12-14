@@ -80,8 +80,8 @@ PAIRS = [
         ("coder_subagent", "deepseek", "host-b.invalid", "model-b", "key-b"),
     ),
     (
-        ("architect", "claude", "host-c.invalid", "model-c", "key-c"),
-        ("grader", "cursor", "host-d.invalid", "model-d", "key-d"),
+        ("writer", "claude", "host-c.invalid", "model-c", "key-c"),
+        ("coder_subagent", "cursor", "host-d.invalid", "model-d", "key-d"),
     ),
 ]
 
@@ -106,8 +106,8 @@ def test_two_roles_reach_the_transport_with_their_own_settings(first, second):
     [
         ("writer", "MODEL"),
         ("coder_subagent", "BASE_URL"),
-        ("grader", "PROVIDER"),
-        ("architect", "API_KEY"),
+        ("coder_subagent", "PROVIDER"),
+        ("writer", "API_KEY"),
     ],
 )
 def test_a_missing_setting_is_refused_by_name_with_shared_slots_set(role, name):
@@ -125,7 +125,7 @@ def test_a_missing_setting_is_refused_by_name_with_shared_slots_set(role, name):
     assert "shared-model" not in text
 
 
-@pytest.mark.parametrize("role", ["writer", "grader"])
+@pytest.mark.parametrize("role", ["writer", "coder_subagent"])
 def test_an_unset_role_never_falls_through_to_the_shared_slots(role):
     with pytest.raises(roles.RoleNotConfigured) as err:
         roles.role_config(role, env=dict(SHARED_SLOTS))
@@ -152,8 +152,13 @@ def test_a_provider_outside_the_call_table_is_refused_by_name(provider):
     assert f"FLOW_WRITER_LLM_PROVIDER={provider}" in str(err.value)
 
 
-@pytest.mark.parametrize("role", ["tester", "Writer"])
+@pytest.mark.parametrize("role", ["tester", "Writer", "architect", "grader"])
 def test_a_name_that_is_not_a_role_is_refused(role):
-    env = _settings("writer", "deepseek", "host-a.invalid", "model-a", "key-a")
+    """The Architect is the chat's LLM and the Grader is the independent grader
+    setting: neither is a flow role, even with ``FLOW_<ROLE>_LLM_*`` keys set."""
+    env = {
+        **_settings("writer", "deepseek", "host-a.invalid", "model-a", "key-a"),
+        **{f"FLOW_{role.upper()}_LLM_{name}": "set" for name in roles.REQUIRED},
+    }
     with pytest.raises(roles.UnknownRole):
         roles.role_config(role, env=env)

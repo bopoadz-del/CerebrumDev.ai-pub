@@ -9,7 +9,11 @@ settings, so a provider refusal fails the call plainly as ``ModelUnavailable``
 naming the role (the type the steps already handle). The transport
 is the one ``JsonCall`` already holds; this module writes none.
 
-The Tester is code and has no model, so it is not a role here.
+The roles are the Writer and its coder sub-agents. The Tester is code and has
+no model. The Architect (and its plan review) is the chat's own LLM, on
+``CEREBRUM_FACTORY_LLM_*`` through ``llm.architect_llm``. The Grader is the
+independent grader setting, ``CEREBRUM_GRADER_LLM_*``, through
+``grader.grader_call``. None of those three is a role here.
 """
 
 from __future__ import annotations
@@ -22,7 +26,7 @@ from app.core.model_ladder import ModelUnavailable, Rung
 
 from .llm import JsonCall, Messages, Post
 
-ROLES = ("architect", "writer", "coder_subagent", "grader")
+ROLES = ("writer", "coder_subagent")
 REQUIRED = ("PROVIDER", "BASE_URL", "MODEL", "API_KEY")
 
 

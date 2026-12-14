@@ -14,15 +14,26 @@ breach of the build's level. Code produces the facts and checks the reply:
 
 A breach of the level fails the Grader even when the list did not name it;
 other findings off the list are recorded as advisory.
+
+The Grader's model is the independent grader setting, ``CEREBRUM_GRADER_LLM_*``,
+read by the one reader in ``app.core.grader_independence`` (:func:`grader_call`).
+An unset setting is refused by name; a setting that is the Writer's model, or
+its model family, is refused by name: the Writer's model never grades its own
+product.
 """
 
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Mapping, Sequence
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence
+from urllib.parse import urlparse
 
-from app.factory.flow import levels
+from app.core import grader_independence as independent
+from app.core.model_ladder import ModelUnavailable, Rung
+from app.factory.flow import levels, roles
+from app.factory.flow.llm import JsonCall, Post
 from app.factory.flow.qa_brief import GradingItem
 from app.factory.flow.qa_receipts import GraderReceipt, ItemVerdict, write_grader_receipt
 from app.factory.flow.tester import BuiltProduct, require_build_ended
@@ -41,6 +52,75 @@ class EvidenceTooLarge(RuntimeError):
 
 class GraderRefused(RuntimeError):
     """The model's reply failed a check after the allowed returns."""
+
+
+class GraderNotConfigured(RuntimeError):
+    """The independent grader setting is not all set; ``str(err)`` names the
+    missing setting keys, never a value."""
+
+
+class GraderNotIndependent(RuntimeError):
+    """The grader setting names the Writer's model; ``str(err)`` names both settings."""
+
+
+GRADER_SETTINGS = (
+    independent.GRADER_LLM_KEY_ENV,
+    independent.GRADER_LLM_BASE_URL_ENV,
+    independent.GRADER_LLM_MODEL_ENV,
+)
+
+
+def _identity(base_url: str, model: str, version: str = "") -> str:
+    host = urlparse(base_url).hostname or ""
+    return independent._norm_identity(independent._provider_token(host), model, version)
+
+
+class GraderCall(JsonCall):
+    """``JsonCall`` with one rung, the grader setting's own, on the
+    chat-completions wire the setting has always been called on."""
+
+    def _rungs(self) -> List[Rung]:
+        cfg = self.config
+        return [
+            Rung(
+                provider=independent._provider_token(urlparse(cfg["base_url"]).hostname or ""),
+                base_url=str(cfg["base_url"]),
+                api_key=str(cfg["api_key"]),
+                model=str(cfg["model"]),
+            )
+        ]
+
+    def __call__(self, messages: Messages) -> Dict[str, Any]:
+        try:
+            return super().__call__(messages)
+        except ModelUnavailable as exc:
+            raise ModelUnavailable(exc.kind, f"grader ({independent.GRADER_LLM_MODEL_ENV}): {exc}", exc.attempts) from exc
+
+
+def grader_call(
+    *,
+    env: Optional[Mapping[str, str]] = None,
+    post: Optional[Post] = None,
+    should_stop: Callable[[], bool] = lambda: False,
+) -> GraderCall:
+    """The Grader's model call from ``CEREBRUM_GRADER_LLM_*``, refused by name
+    before any call when the setting is not all set or is the Writer's model."""
+    source = os.environ if env is None else env
+    cfg = independent.grader_llm_config(source)
+    if cfg is None:
+        missing = [key for key in GRADER_SETTINGS if not str(source.get(key, "")).strip()]
+        raise GraderNotConfigured(
+            f"no grader configured: {', '.join(missing)} not set; "
+            "the Writer's model may not grade its own product"
+        )
+    writer = roles.role_config("writer", source)
+    refusal = independent.independence_refusal(_identity(writer["base_url"], writer["model"]), cfg)
+    if refusal:
+        raise GraderNotIndependent(
+            f"{independent.GRADER_LLM_MODEL_ENV} may not be the Writer's model "
+            f"({roles.setting_key('writer', 'MODEL')}): {refusal}"
+        )
+    return GraderCall(config=cfg, post=post, should_stop=should_stop)
 
 
 def collect_evidence(product_root: Path, *, max_bytes: int, skip_dirs: Sequence[str] = ()) -> Dict[str, str]:
