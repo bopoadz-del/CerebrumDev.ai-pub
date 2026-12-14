@@ -19,7 +19,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple, Type, TypeVar
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple, Type, TypeVar
 
 from app.core.model_ladder import ModelUnavailable
 from app.factory.flow.architect_draft import (
@@ -34,7 +34,8 @@ from app.factory.flow.architect_order import ArchitectOrder, OrderError, load_or
 from app.factory.flow.brief_compiler import BRIEF_RELPATH, write_brief
 from app.factory.flow.collector import CollectError, Collection, collect, load_collection
 from app.factory.flow.ledger import Ledger, StepEvent
-from app.factory.flow.llm import CallStopped, CallTimedOut, NoJsonObject
+from app.factory.flow import roles
+from app.factory.flow.llm import CallStopped, CallTimedOut, NoJsonObject, Post
 from app.factory.flow.store import StoreReadError, block_lines
 from app.factory.flow.work_plan import (
     BriefMissing,
@@ -149,13 +150,20 @@ def run(
     *,
     workspace: Path,
     store_root: Path,
-    llm: LlmCall | None,
-    writer_llm: LlmCall | None = None,
     through: int = WRITER_STEP,
+    env: Optional[Mapping[str, str]] = None,
+    post: Optional[Post] = None,
 ) -> FlowResult:
-    """Run steps 2 to *through* from the chat brief."""
+    """Run steps 2 to *through* from the chat brief.
+
+    The Architect (step 2) and the Writer (step 4) are each called from
+    their own role setting (``roles.role_call``); the caller chooses no
+    model. A role the run needs and that is unset is refused by name before
+    any step runs."""
     if through not in STEPS:
         raise UnknownStep(f"the flow runs through steps {STEPS}, not {through!r}")
+    llm = roles.role_call("architect", env=env, post=post)
+    writer_llm = roles.role_call("writer", env=env, post=post) if through >= WRITER_STEP else None
     workspace, store_root = Path(workspace), Path(store_root)
     ledger = Ledger(workspace)
 

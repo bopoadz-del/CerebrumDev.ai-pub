@@ -8,6 +8,9 @@ import json
 
 import pytest
 
+from app.factory.flow.roles import RoleNotConfigured
+from tests.factory.flow.role_post import RolePost, role_env
+
 import app.factory.flow.levels as levels
 from app.factory.flow.architect_draft import MAX_RETRIES
 from app.factory.flow.brief_compiler import BRIEF_RELPATH
@@ -97,12 +100,22 @@ def _events(ws, step=None):
     return [(r["step"], r["event"]) for r in Ledger(ws).read() if step is None or r["step"] == step]
 
 
+@pytest.mark.parametrize("drop", [("writer",), ("architect", "writer")])
+def test_an_unset_role_is_refused_by_name_before_step2(tmp_path, store_root, drop):
+    """Steps 2 to 4 read the Architect and the Writer from their own settings only."""
+    ws = tmp_path / "ws"
+    with pytest.raises(RoleNotConfigured, match=f"for role {drop[0]}: FLOW_{drop[0].upper()}_LLM_PROVIDER"):
+        run(_chat_brief(LEVELS[0]), workspace=ws, store_root=store_root,
+            env=role_env(drop=drop), post=RolePost(architect=Scripted(_order(LEVELS[0])), writer=Scripted(PLAN)))
+    assert Ledger(ws).read() == []
+
+
 @pytest.mark.parametrize("level_id", LEVELS)
 def test_step4_writes_the_work_plan_after_steps_2_and_3(tmp_path, store_root, level_id):
     ws = tmp_path / "ws"
     writer = Scripted(PLAN)
     result = run(_chat_brief(level_id), workspace=ws, store_root=store_root,
-                 llm=Scripted(_order(level_id)), writer_llm=writer)
+                 env=role_env(), post=RolePost(architect=Scripted(_order(level_id)), writer=writer))
 
     assert result.plan_path == ws / PLAN_RELPATH
     text = (ws / PLAN_RELPATH).read_text(encoding="utf-8")
@@ -126,7 +139,7 @@ def test_a_plan_that_never_maps_every_capability_is_refused(tmp_path, store_root
     bad = {**PLAN, "capabilities": PLAN["capabilities"][:1]}
     with pytest.raises(PlanRefused, match="not mapped: export"):
         run(_chat_brief(level_id), workspace=ws, store_root=store_root,
-            llm=Scripted(_order(level_id)), writer_llm=Scripted(*[bad] * (MAX_RETRIES + 1)))
+            env=role_env(), post=RolePost(architect=Scripted(_order(level_id)), writer=Scripted(*[bad] * (MAX_RETRIES + 1))))
     assert not (ws / PLAN_RELPATH).exists()
     assert _events(ws, WRITER_STEP) == [(WRITER_STEP, "STEP_STARTED"), (WRITER_STEP, "STEP_REFUSED")]
 
@@ -137,12 +150,12 @@ def _no_json():
     return Scripted(NoJsonObject("the reply is empty"))
 
 
-@pytest.mark.parametrize("make_writer, error", [(lambda: None, WriterUnavailable), (_no_json, WriterProviderFailure)])
+@pytest.mark.parametrize("make_writer, error", [(_no_json, WriterProviderFailure)])
 def test_no_writer_plans_nothing(tmp_path, store_root, make_writer, error):
     ws = tmp_path / "ws"
     with pytest.raises(error):
         run(_chat_brief(LEVELS[0]), workspace=ws, store_root=store_root,
-            llm=Scripted(_order(LEVELS[0])), writer_llm=make_writer())
+            env=role_env(), post=RolePost(architect=Scripted(_order(LEVELS[0])), writer=make_writer()))
     assert not (ws / PLAN_RELPATH).exists()
     assert (ws / BRIEF_RELPATH).exists()
     assert _events(ws, WRITER_STEP)[-1] == (WRITER_STEP, "STEP_REFUSED")
@@ -163,14 +176,14 @@ def test_the_writer_cannot_plan_before_step3_has_written_the_brief(tmp_path, sto
     ws = tmp_path / "ws"
     writer = Scripted(PLAN)
     with pytest.raises(BriefMissing):
-        run(_chat_brief(level_id), workspace=ws, store_root=store_root, llm=Scripted(_order(level_id)), writer_llm=writer)
+        run(_chat_brief(level_id), workspace=ws, store_root=store_root, env=role_env(), post=RolePost(architect=Scripted(_order(level_id)), writer=writer))
     assert writer.seen == []
 
 
 @pytest.mark.parametrize("through", [1, 5])
 def test_the_runner_refuses_a_step_it_does_not_have(tmp_path, store_root, through):
     with pytest.raises(UnknownStep):
-        run(_chat_brief(LEVELS[0]), workspace=tmp_path / "ws", store_root=store_root, llm=None, through=through)
+        run(_chat_brief(LEVELS[0]), workspace=tmp_path / "ws", store_root=store_root, env=role_env(drop=("architect",)), post=RolePost(), through=through)
     assert Ledger(tmp_path / "ws").read() == []
 
 
@@ -182,7 +195,7 @@ REVISED = {**PLAN, "files": PLAN["files"] + [{"path": "app/health.py", "purpose"
 def _planned(tmp_path, store_root, level_id):
     ws = tmp_path / "ws"
     run(_chat_brief(level_id), workspace=ws, store_root=store_root,
-        llm=Scripted(_order(level_id)), writer_llm=Scripted(PLAN))
+        env=role_env(), post=RolePost(architect=Scripted(_order(level_id)), writer=Scripted(PLAN)))
     return ws
 
 
@@ -223,7 +236,7 @@ def test_a_refused_revision_keeps_the_old_plan(tmp_path, store_root, feedback, w
 def test_there_is_nothing_to_revise_before_step_4(tmp_path, store_root, level_id):
     ws = tmp_path / "ws"
     run(_chat_brief(level_id), workspace=ws, store_root=store_root,
-        llm=Scripted(_order(level_id)), through=COLLECT_STEP)
+        env=role_env(), post=RolePost(architect=Scripted(_order(level_id))), through=COLLECT_STEP)
     with pytest.raises(PlanMissing):
         revise(ws, "add a health page", writer_llm=Scripted(REVISED))
     assert not (ws / PLAN_RELPATH).exists()

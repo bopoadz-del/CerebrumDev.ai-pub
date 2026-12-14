@@ -15,10 +15,10 @@ The Tester is code and has no model, so it is not a role here.
 from __future__ import annotations
 
 import os
-from typing import Any, Callable, Dict, List, Mapping, Optional
+from typing import Any, Callable, Dict, Mapping, Optional
 
 from app.core.llm_config import HTTP_CALL_PROVIDERS
-from app.core.model_ladder import ModelUnavailable, Rung
+from app.core.model_ladder import ModelUnavailable
 
 from .llm import JsonCall, Messages, Post
 
@@ -66,22 +66,12 @@ def role_config(role: str, env: Optional[Mapping[str, str]] = None) -> Dict[str,
 
 
 class RoleCall(JsonCall):
-    """``JsonCall`` with one rung, the role's own: no shared fallback leg."""
+    """``JsonCall`` on the role's own settings (one rung, no shared fallback
+    leg: that is ``JsonCall`` itself); a refusal names the role."""
 
     def __init__(self, role: str, config: Mapping[str, Any], **kwargs: Any) -> None:
         super().__init__(config=config, **kwargs)
         self.role = role
-
-    def _rungs(self) -> List[Rung]:
-        cfg = self.config
-        return [
-            Rung(
-                provider=str(cfg["provider"]),
-                base_url=str(cfg["base_url"]),
-                api_key=str(cfg["api_key"]),
-                model=str(cfg["model"]),
-            )
-        ]
 
     def __call__(self, messages: Messages) -> Dict[str, Any]:
         try:

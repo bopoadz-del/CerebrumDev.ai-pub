@@ -9,8 +9,10 @@ import shutil
 
 import pytest
 
+from app.factory.flow.roles import RoleNotConfigured
+from tests.factory.flow.role_post import RolePost, role_env
+
 import app.factory.flow.levels as levels
-from app.factory.flow.architect_draft import ArchitectUnavailable
 from app.factory.flow.brief_compiler import BRIEF_RELPATH, quoted
 from app.factory.flow.chat_brief import Citation, build_chat_brief
 from app.factory.flow.collector import VENDOR_RELPATH, CollectError, tree_sha256
@@ -68,7 +70,7 @@ def _events(workspace):
 @pytest.mark.parametrize("level_id", LEVELS)
 def test_step3_pulls_what_the_store_has_and_lists_the_rest(tmp_path, store_root, level_id):
     ws = tmp_path / "ws"
-    result = run(_chat_brief(level_id), workspace=ws, store_root=store_root, llm=ScriptedLlm(_draft(level_id)), through=COLLECT_STEP)
+    result = run(_chat_brief(level_id), workspace=ws, store_root=store_root, env=role_env(), post=RolePost(architect=ScriptedLlm(_draft(level_id))), through=COLLECT_STEP)
 
     assert sorted(result.collection.pulled) == ["neutral_alpha"]
     assert result.collection.from_scratch == ["not_in_store"]
@@ -84,7 +86,7 @@ def test_step3_pulls_what_the_store_has_and_lists_the_rest(tmp_path, store_root,
 @pytest.mark.parametrize("level_id", LEVELS)
 def test_the_brief_carries_the_users_words_and_the_manifest(tmp_path, store_root, level_id):
     ws = tmp_path / "ws"
-    run(_chat_brief(level_id), workspace=ws, store_root=store_root, llm=ScriptedLlm(_draft(level_id)), through=COLLECT_STEP)
+    run(_chat_brief(level_id), workspace=ws, store_root=store_root, env=role_env(), post=RolePost(architect=ScriptedLlm(_draft(level_id))), through=COLLECT_STEP)
     brief = (ws / BRIEF_RELPATH).read_text(encoding="utf-8")
 
     for turn in TURNS[1:]:
@@ -106,10 +108,21 @@ def test_the_brief_carries_the_users_words_and_the_manifest(tmp_path, store_root
 @pytest.mark.parametrize("level_id", LEVELS)
 def test_a_refused_step2_never_starts_step3(tmp_path, store_root, level_id):
     ws = tmp_path / "ws"
-    with pytest.raises(ArchitectUnavailable):
-        run(_chat_brief(level_id), workspace=ws, store_root=store_root, llm=None, through=COLLECT_STEP)
-    assert all(step == ARCHITECT_STEP for step, _ in _events(ws))
+    with pytest.raises(RoleNotConfigured, match="for role architect"):
+        run(_chat_brief(level_id), workspace=ws, store_root=store_root, env=role_env(drop=("architect",)), post=RolePost(), through=COLLECT_STEP)
+    assert Ledger(ws).read() == []
     assert not (ws / BRIEF_RELPATH).exists()
+
+
+@pytest.mark.parametrize("through, last", [(ARCHITECT_STEP, ARCHITECT_STEP), (COLLECT_STEP, COLLECT_STEP)])
+def test_a_run_that_stops_before_the_writer_needs_no_writer_role(tmp_path, store_root, through, last):
+    """Steps 2 and 3 read the Architect's role only: an unset Writer role does not refuse them."""
+    ws = tmp_path / "ws"
+    result = run(_chat_brief(LEVELS[0]), workspace=ws, store_root=store_root, env=role_env(drop=("writer",)),
+                 post=RolePost(architect=ScriptedLlm(_draft(LEVELS[0]))), through=through)
+    assert result.order_path.exists()
+    assert _events(ws)[-1] == (last, "STEP_DONE")
+    assert (result.brief_path is not None) == (through >= COLLECT_STEP)
 
 
 @pytest.mark.parametrize("reason", ["disk full", "read-only"])
@@ -120,6 +133,6 @@ def test_a_failed_copy_refuses_step3_and_writes_no_brief(tmp_path, store_root, m
     monkeypatch.setattr(shutil, "copytree", refuse)
     ws = tmp_path / "ws"
     with pytest.raises(CollectError, match=reason):
-        run(_chat_brief(LEVELS[0]), workspace=ws, store_root=store_root, llm=ScriptedLlm(_draft(LEVELS[0])), through=COLLECT_STEP)
+        run(_chat_brief(LEVELS[0]), workspace=ws, store_root=store_root, env=role_env(), post=RolePost(architect=ScriptedLlm(_draft(LEVELS[0]))), through=COLLECT_STEP)
     assert _events(ws)[-1] == (COLLECT_STEP, "STEP_REFUSED")
     assert not (ws / BRIEF_RELPATH).exists()

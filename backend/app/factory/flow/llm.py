@@ -21,7 +21,6 @@ from app.core.llm_config import (
     HTTP_CALL_PROVIDERS,
     _is_cursor_chat_host,
     _is_openrouter_base,
-    get_factory_llm_config,
 )
 from app.core.model_ladder import (
     BAD_REQUEST,
@@ -30,7 +29,6 @@ from app.core.model_ladder import (
     ModelUnavailable,
     Rung,
     classify,
-    rungs_from_config,
     run_ladder,
 )
 
@@ -44,7 +42,6 @@ MAX_TOKENS_CEILING_ENV = "ARCHITECT_LLM_MAX_TOKENS_CEILING"
 RETRY_ALLOWANCE_FACTOR = 2
 CALL_TIMEOUT_ENV = "ARCHITECT_CALL_TIMEOUT_S"
 CALL_TIMEOUT_DEFAULT_S = 300.0
-DRAFTING_ENV = "ARCHITECT_LLM_DRAFTING_ENABLED"
 
 
 class NoJsonObject(ValueError):
@@ -89,18 +86,6 @@ def call_timeout_s() -> float:
     except ValueError:
         return CALL_TIMEOUT_DEFAULT_S
     return value if value > 0 else CALL_TIMEOUT_DEFAULT_S
-
-
-def drafting_enabled() -> bool:
-    """The Architect drafts when factory credentials exist, unless the setting
-    says off. Off is ``ArchitectUnavailable`` at the caller: nothing drafted."""
-    raw = os.getenv(DRAFTING_ENV, "").strip().lower()
-    if raw in {"0", "false", "no", "off"}:
-        return False
-    cfg = get_factory_llm_config()
-    if cfg.get("error") or cfg.get("mock"):
-        return False
-    return bool(cfg.get("api_key"))
 
 
 def extract_json(text: Any) -> Dict[str, Any]:
@@ -209,35 +194,46 @@ def _reply_json(rung: Rung, data: Mapping[str, Any], model: str, allowance: int)
 
 
 class JsonCall:
-    """One JSON call down the ladder. *post* is the transport (``httpx.post``
+    """One JSON call on the one rung of its own settings. *post* is the transport (``httpx.post``
     by default); *should_stop* is the owner's stop; *clock* is monotonic time."""
 
     def __init__(
         self,
         *,
-        config: Optional[Mapping[str, Any]] = None,
+        config: Mapping[str, Any],
         post: Optional[Post] = None,
         should_stop: Callable[[], bool] = lambda: False,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
-        self.config = dict(config) if config is not None else get_factory_llm_config()
+        if not isinstance(config, Mapping):
+            raise TypeError(f"config must be a role's settings mapping, got a {type(config).__name__}")
+        self.config = dict(config)
         self.post = post or httpx.post
         self.should_stop = should_stop
         self.clock = clock
 
     def _rungs(self) -> List[Rung]:
+        """The one rung of this call's own settings: no shared fallback leg
+        and no setting of the old engine."""
         cfg = self.config
         if cfg.get("mock"):
             raise ModelUnavailable(NOT_CONFIGURED, "the provider is in mock mode")
         if _is_cursor_chat_host(str(cfg.get("base_url", ""))):
             raise ModelUnavailable(NOT_CONFIGURED, "api.cursor.com has no chat-completions API")
-        primary_ok = not cfg.get("error") and cfg.get("provider") in HTTP_CALL_PROVIDERS
-        if cfg.get("error") and (os.getenv("LLM_PROVIDER", "").strip() or cfg.get("config_error")):
+        if cfg.get("error"):
             raise ModelUnavailable(NOT_CONFIGURED, str(cfg["error"]))
-        rungs = rungs_from_config(cfg if primary_ok else None)
-        if not rungs:
-            raise ModelUnavailable(NOT_CONFIGURED, str(cfg.get("error") or "no LLM provider configured"))
-        return rungs
+        if cfg.get("provider") not in HTTP_CALL_PROVIDERS or not cfg.get("base_url") or not cfg.get("api_key"):
+            raise ModelUnavailable(NOT_CONFIGURED, "no LLM provider configured")
+        return [
+            Rung(
+                provider=str(cfg["provider"]),
+                base_url=str(cfg["base_url"]),
+                api_key=str(cfg["api_key"]),
+                model=str(cfg.get("model") or ""),
+                fallback_model=str(cfg.get("fallback_model") or ""),
+                temperature=cfg.get("temperature"),
+            )
+        ]
 
     def _post(self, rung: Rung, messages: Messages, model: str, allowance: int, deadline: float) -> Dict[str, Any]:
         if self.should_stop():
@@ -282,13 +278,3 @@ class JsonCall:
                 return self._attempt(rung, messages, fallback, deadline)
 
         return run_ladder(rungs, _rung)
-
-
-def architect_llm(
-    *, post: Optional[Post] = None, should_stop: Callable[[], bool] = lambda: False
-) -> Optional[JsonCall]:
-    """The Architect's call when drafting is on, else ``None`` (the runner then
-    refuses the step as ``ArchitectUnavailable``; nothing is drafted)."""
-    if not drafting_enabled():
-        return None
-    return JsonCall(post=post, should_stop=should_stop)
