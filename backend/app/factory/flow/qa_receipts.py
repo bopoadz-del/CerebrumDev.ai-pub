@@ -118,13 +118,20 @@ class GraderReceipt(_Form):
         return self
 
 
+PLAIN_PROCESS = "plain process"
+"""``BootReceipt.host`` when the product was started as a plain process (no host given)."""
+
+
 class BootReceipt(_Form):
     """The fact of whether the Writer's declared start command booted the
     product. ``dockerfile_sha256`` is ``None`` when the product has no
-    Dockerfile; the store gate judges that, this record only states it."""
+    Dockerfile; the store gate judges that, this record only states it.
+    ``host`` names what booted it: ``PLAIN_PROCESS`` when step 8 was given no
+    host, otherwise the host's own class name (``DockerHost``)."""
 
     build_id: str = Field(min_length=1)
     booted: bool
+    host: str = Field(min_length=1)
     start_argv: List[str]
     dockerfile_sha256: Optional[str] = None
     health: str

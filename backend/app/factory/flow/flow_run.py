@@ -1,10 +1,10 @@
-"""The run through steps 5 to 9: the run record (``docs/FLOW_RUN.json``).
+"""The run through steps 2 to 9: the run record (``docs/FLOW_RUN.json``).
 
 The record is the fact of where one build stands: the build id minted once
 per build, the outcome, and one entry per step that ran, in order. A step may
 appear only after the step before it has appeared (the sequential gates of the
-spec): each entry is the step right after the one before it (5 first, then
-6, 7, 8, 9), so a step never runs twice and never runs again once a later step
+spec): each entry is the step right after the one before it (2 first, then
+3 to 9), so a step never runs twice and never runs again once a later step
 has run. The one exception is the retry the spec names: after step 8, step 7
 runs again, then step 8 again on the SAME lists. The retry is capped: once
 ``max_rounds`` step-8 rounds have run, step 7 does not come back (the step 8
@@ -17,7 +17,9 @@ names the Tester's and the Grader's receipts, every other step one file).
 Any other key is refused: no seed and no QA item text can be carried here
 (the Blind Rule).
 
-The step calls join this module as each step lands on master. Step 5
+Steps 2 to 4 (``runner.run``, through step 4) are recorded by
+``record_planned`` from the files they wrote: the Architect's order, the
+build brief and the Writer's work plan. Step 5
 (``plan_review.review_plan``) is called by ``run_step5`` and step 6
 (``qa_brief.write_qa_brief``) by ``run_step6``. The step-7 round that
 ``build_run.close_build`` closed is recorded by ``record_step7`` from its
@@ -29,16 +31,18 @@ the Writer at step 7 (``build_run.run_build`` and each later
 from __future__ import annotations
 
 import json
+import shutil
 import uuid
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from app.factory.flow import architect_order, build_facts, build_receipt, build_run, grader, plan_review, qa_brief
-from app.factory.flow import qa_receipts, qa_round, store_gate
+from app.factory.flow import brief_compiler, qa_receipts, qa_round, store_gate, work_plan
+from app.factory.flow.product_host import HostBoot
 
 FLOW_RUN_RELPATH = Path("docs") / "FLOW_RUN.json"
 SCHEMA = "flow_run.v1"
-FIRST_STEP = 5
+FIRST_STEP = 2
 LAST_STEP = 9
 OUTCOMES = ("running", "plan_blocked", "held_qa", "not_ready", "store_green")
 ENTRY_KEYS = frozenset({"step", "status", "files"})
@@ -46,6 +50,14 @@ FILE_KEYS = frozenset({"file", "sha256"})
 REPLY_RETURNS = 2  # orders section 11 item 11: the run passes 2 to every step
 MAX_ROUNDS = 2  # the step 8 rule (orders sections 11 and 12): HOLD after at most 2 rounds
 RETRY = (8, 7)  # the spec's retry: after step 8, step 7 runs again
+ROUNDS_DIR = "rounds"  # qa_root/rounds/<n>/: each step-8 round's receipts, kept
+ROUND_RECEIPTS = (qa_receipts.BOOT_FILE, qa_receipts.TESTER_FILE, qa_receipts.GRADER_FILE)
+# Steps 2 to 4 and the one file each writes in the product root (runner.run through step 4).
+PLANNED = (
+    (2, architect_order.ORDER_RELPATH),
+    (3, brief_compiler.BRIEF_RELPATH),
+    (4, work_plan.PLAN_RELPATH),
+)
 
 
 class FlowRunNotFound(FileNotFoundError):
@@ -83,7 +95,7 @@ def mint_build_id() -> str:
 
 def check_steps(steps: List[Dict[str, Any]], *, max_rounds: int) -> None:
     """Refuse an entry with a foreign key, or a step that is not the one right
-    after the step before it (the first is step 5). The only step back is the
+    after the step before it (the first is step 2). The only step back is the
     retry 8 -> 7, and it is refused once ``max_rounds`` step-8 rounds ran."""
     previous = FIRST_STEP - 1
     rounds = 0
@@ -164,6 +176,23 @@ def start_run(product_root: Path) -> Dict[str, Any]:
     record = flow_run_record(mint_build_id(), "running", [])
     write_flow_run(product_root, record)
     return record
+
+
+def record_planned(product_root: Path) -> Dict[str, Any]:
+    """Record steps 2 to 4 of a started run, from the files ``runner.run``
+    (through step 4) wrote: each entry names its one file with its sha256.
+    A step whose file is not there is refused by name and nothing is
+    recorded: the record keeps all three steps or none."""
+    root = Path(product_root)
+    record = load_flow_run(root)
+    steps = list(record["steps"])
+    for step, relpath in PLANNED:  # the step order is checked once, by flow_run_record below
+        if not (root / relpath).is_file():
+            raise StepOutOfTurn(f"step {step} wrote no {Path(relpath).as_posix()}: steps 2 to 4 are not recorded")
+        steps.append({"step": step, "status": "written", "files": _named(root, relpath)})
+    updated = flow_run_record(record["build_id"], "running", steps)
+    write_flow_run(root, updated)
+    return updated
 
 
 def run_step5(product_root: Path, *, reviewer: Any, writer_revise: Any) -> Dict[str, Any]:
@@ -273,6 +302,7 @@ def run_step8(
     evidence_max_bytes: int,
     boot_timeout_s: float,
     http_timeout_s: float,
+    host_boot: Optional[HostBoot] = None,
 ) -> Tuple[Dict[str, Any], qa_round.RoundOutcome]:
     """Run one step-8 round under this run's build id: the Tester and the
     Grader on the SAME lists step 6 sealed, against the product step 7 built.
@@ -286,7 +316,11 @@ def run_step8(
     step-7 turn may get as facts; its ``reasons`` are for the user and never
     go into the product root. When the round writes nothing (the build is not
     BUILT, the evidence is too large, the Grader refused), its error goes up
-    and the record is left as it was."""
+    and the record is left as it was.
+
+    ``host_boot`` (``product_host.HostBoot``) is where the Tester boots the
+    product; with none it starts as a plain process. The round's
+    ``BOOT_RECEIPT.json`` names which."""
     root, qa = Path(product_root), Path(qa_root)
     record = load_flow_run(root)
     require_next(record, 8, max_rounds=MAX_ROUNDS)
@@ -311,7 +345,9 @@ def run_step8(
         max_rounds=MAX_ROUNDS,
         boot_timeout_s=boot_timeout_s,
         http_timeout_s=http_timeout_s,
+        host_boot=host_boot,
     )
+    keep_round(qa, _rounds(record) + 1)
     entry = {
         "step": 8,
         "status": outcome.status,
@@ -320,6 +356,19 @@ def run_step8(
     updated = flow_run_record(record["build_id"], "held_qa" if outcome.status == "HOLD" else "running", record["steps"] + [entry])
     write_flow_run(root, updated)
     return updated, outcome
+
+
+def keep_round(qa_root: Path, round_: int) -> Path:
+    """Copy the receipts step 8 round ``round_`` wrote (boot, Tester, Grader)
+    to ``qa_root/rounds/<round_>/``, so a later round, which writes the same
+    names again, does not erase them. A round that ran again before it was
+    recorded (its error went up) overwrites its own copy only."""
+    qa = Path(qa_root)
+    kept = qa / ROUNDS_DIR / str(round_)
+    kept.mkdir(parents=True, exist_ok=True)
+    for name in ROUND_RECEIPTS:
+        shutil.copyfile(qa / name, kept / name)
+    return kept
 
 
 def run_step9(product_root: Path, qa_root: Path, store_root: Path) -> Tuple[Dict[str, Any], store_gate.StoreGateResult]:

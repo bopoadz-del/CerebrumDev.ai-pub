@@ -11,20 +11,25 @@ import textwrap
 import pytest
 
 import app.factory.flow.flow_run as flow_run
+import app.factory.flow.product_host as product_host
 import app.factory.flow.levels as levels
 import app.factory.flow.qa_brief as qa_brief
 from app.factory.flow.architect_order import ArchitectOrder, write_order
 from app.factory.flow.build_receipt import RECEIPT_RELPATH, BuildReceipt
 from app.factory.flow.build_selftest import SelfTestResult
-from app.factory.flow.qa_receipts import GRADER_FILE, TESTER_FILE
+from app.factory.flow.qa_receipts import GRADER_FILE, PLAIN_PROCESS, TESTER_FILE, load_boot_receipt
+from tests.factory.flow.test_step8_tester_chain import ProcessHost
 
 
 def _entry(step, status):
     return {"step": step, "status": status, "files": [{"file": "f", "sha256": f"{step:064x}"}]}
 
 
+PLANNED = [(2, "written"), (3, "written"), (4, "written")]
+
+
 def _run(tmp_path, steps):
-    record = {"build_id": "b" * 32, "outcome": "running", "steps": [_entry(s, st) for s, st in steps]}
+    record = {"build_id": "b" * 32, "outcome": "running", "steps": [_entry(s, st) for s, st in PLANNED + steps]}
     flow_run.write_flow_run(tmp_path, record)
     return (tmp_path / flow_run.FLOW_RUN_RELPATH).read_bytes()
 
@@ -159,6 +164,10 @@ def test_run_step8_records_the_round_on_the_sealed_lists(tmp_path, probe_path, r
         {"file": TESTER_FILE, "sha256": flow_run.plan_review.sha256_of(qa / TESTER_FILE)},
         {"file": GRADER_FILE, "sha256": flow_run.plan_review.sha256_of(qa / GRADER_FILE)}]}
     assert flow_run.load_flow_run(product) == record
+    kept = qa / flow_run.ROUNDS_DIR / str(round_.round)
+    assert sorted(p.name for p in kept.iterdir()) == sorted(flow_run.ROUND_RECEIPTS)
+    for name in flow_run.ROUND_RECEIPTS:
+        assert (kept / name).read_bytes() == (qa / name).read_bytes()
     assert round_.feedback == ([] if status == "PASS" else [REQUIREMENT])
     assert (round_.reasons != []) == (status == "HOLD")
     on_disk = (product / flow_run.FLOW_RUN_RELPATH).read_text(encoding="utf-8")
@@ -170,6 +179,58 @@ def test_run_step8_records_the_round_on_the_sealed_lists(tmp_path, probe_path, r
         flow_run.check_blind(on_disk, qa, product)
     with pytest.raises(flow_run.BlindRuleBroken, match=r"p1: path appears in the Writer prompt"):
         flow_run.check_blind(on_disk + probe_path, qa, product)
+
+
+@pytest.mark.parametrize("fixed,second_status", [(False, "HOLD"), (True, "PASS")])
+def test_run_step8_keeps_each_rounds_receipts_apart(tmp_path, fixed, second_status):
+    """Round 1 RETRY, then step 7 again, then round 2: rounds/1 still holds
+    round 1's receipts after round 2 wrote the same names again."""
+    product, qa = _world(tmp_path, "/missing", [(5, "approved"), (6, "written"), (7, "BUILT")])
+    _, first = flow_run.run_step8(product, qa, llm=_met, evidence_max_bytes=100_000, boot_timeout_s=20, http_timeout_s=5)
+    assert first.status == "RETRY"
+    round1 = {name: (qa / name).read_bytes() for name in flow_run.ROUND_RECEIPTS}
+    # Round 2: the product now serves the probed path (the retry fixed it) or still does not.
+    port = _port()
+    receipt = json.loads((product / RECEIPT_RELPATH).read_text(encoding="utf-8"))
+    receipt.update(round=2, start={"argv": [sys.executable, "server.py", str(port)], "port": port, "health": "/health"})
+    (product / RECEIPT_RELPATH).write_text(json.dumps(receipt), encoding="utf-8")
+    flow_run.record_step7(product)
+    brief = json.loads((qa / qa_brief.QA_BRIEF_NAME).read_text(encoding="utf-8"))
+    assert brief["testing"][0]["probe"]["path"] == "/missing"
+    if fixed:
+        (product / "server.py").write_text(SERVER.replace('"/ping"', '"/missing"'), encoding="utf-8")
+    record, second = flow_run.run_step8(product, qa, llm=_met, evidence_max_bytes=100_000, boot_timeout_s=20, http_timeout_s=5)
+    assert (second.round, second.status, [e["step"] for e in record["steps"]]) == (2, second_status, [2, 3, 4, 5, 6, 7, 8, 7, 8])
+    for name in flow_run.ROUND_RECEIPTS:
+        assert (qa / flow_run.ROUNDS_DIR / "1" / name).read_bytes() == round1[name]
+        assert (qa / flow_run.ROUNDS_DIR / "2" / name).read_bytes() == (qa / name).read_bytes()
+    assert (qa / flow_run.ROUNDS_DIR / "2" / flow_run.qa_receipts.BOOT_FILE).read_bytes() != round1[flow_run.qa_receipts.BOOT_FILE]
+
+
+def _write_receipts(qa, tag):
+    for name in flow_run.ROUND_RECEIPTS:
+        (qa / name).write_text(json.dumps({"name": name, "tag": tag}), encoding="utf-8")
+
+
+@pytest.mark.parametrize("again", [1, 2])
+def test_a_round_kept_again_overwrites_only_its_own_copy(tmp_path, again):
+    """A round that runs again before it is recorded (its error went up) keeps
+    its receipts again: its own rounds/<n>/ copy takes the new receipts and
+    every other round's copy stays as it was."""
+    qa = tmp_path / "qa"
+    qa.mkdir()
+    for round_ in (1, 2):
+        _write_receipts(qa, f"round {round_}")
+        flow_run.keep_round(qa, round_)
+    _write_receipts(qa, f"round {again}, run again")
+    kept = flow_run.keep_round(qa, again)
+    assert kept == qa / flow_run.ROUNDS_DIR / str(again)
+    for round_ in (1, 2):
+        tag = f"round {again}, run again" if round_ == again else f"round {round_}"
+        for name in flow_run.ROUND_RECEIPTS:
+            held = json.loads((qa / flow_run.ROUNDS_DIR / str(round_) / name).read_text(encoding="utf-8"))
+            assert held == {"name": name, "tag": tag}
+    assert sorted(p.name for p in (qa / flow_run.ROUNDS_DIR).iterdir()) == ["1", "2"]
 
 
 # --- step 9 as a chain: step 9's own real world (Store, Collector, plan, receipts), the record out ---
@@ -199,7 +260,7 @@ def test_run_step9_refuses_a_gate_for_another_build(tmp_path, level_at, run_id):
     from tests.factory.flow.test_store_gate_chain import LEVELS, _env_build
     product, qa, store, _ids = _env_build(tmp_path, LEVELS[level_at])
     record = {"build_id": run_id, "outcome": "running",
-              "steps": [_entry(s, st) for s, st in [(5, "approved"), (6, "written"), (7, "BUILT"), (8, "PASS")]]}
+              "steps": [_entry(s, st) for s, st in PLANNED + [(5, "approved"), (6, "written"), (7, "BUILT"), (8, "PASS")]]}
     flow_run.write_flow_run(product, record)
     before = (product / flow_run.FLOW_RUN_RELPATH).read_bytes()
     with pytest.raises(flow_run.StepOutOfTurn, match=f"the QA brief is for build {'b' * 32}, not this run's build"):
@@ -224,3 +285,31 @@ def test_run_step8_refuses_a_brief_or_receipt_for_another_build(tmp_path, which,
         flow_run.run_step8(product, qa, llm=_met, evidence_max_bytes=100_000, boot_timeout_s=20, http_timeout_s=5)
     assert (product / flow_run.FLOW_RUN_RELPATH).read_bytes() == before
     assert not (qa / TESTER_FILE).exists() and not (qa / GRADER_FILE).exists()
+
+
+@pytest.mark.parametrize("probe_path,ran,status,outcome", STEP8[:2])
+def test_run_step8_boots_the_product_on_the_host_it_is_given(tmp_path, probe_path, ran, status, outcome):
+    """The host passed to run_step8 reaches the Tester: the product is built and
+    started on it, its container is removed after the probes, and the round's
+    boot receipt (kept in rounds/<n>/) names the host."""
+    product, qa = _world(tmp_path, probe_path, ran)
+    (product / "Dockerfile").write_text('CMD ["python", "server.py"]\n', encoding="utf-8")
+    start = json.loads((product / RECEIPT_RELPATH).read_text(encoding="utf-8"))["start"]
+    host = ProcessHost(start["argv"])
+    boot = product_host.HostBoot(host, product_host.HostLimits(30, 20, 5, 5), poll_s=0.05, tail_chars=200)
+    record, round_ = flow_run.run_step8(
+        product, qa, llm=_met, evidence_max_bytes=100_000, boot_timeout_s=20, http_timeout_s=5, host_boot=boot)
+    assert (round_.status, record["outcome"]) == (status, outcome)
+    assert [c[0] for c in host.calls] == ["build", "start", "stop"]
+    assert host.calls[1] == ("start", f"flow-{BUILD_ID}", start["port"])
+    assert load_boot_receipt(qa).host == "ProcessHost"
+    kept = json.loads((qa / flow_run.ROUNDS_DIR / "1" / "BOOT_RECEIPT.json").read_text(encoding="utf-8"))
+    assert (kept["booted"], kept["host"]) == (True, "ProcessHost")
+
+
+@pytest.mark.parametrize("probe_path,ran,status,outcome", STEP8[:2])
+def test_run_step8_with_no_host_starts_a_plain_process(tmp_path, probe_path, ran, status, outcome):
+    product, qa = _world(tmp_path, probe_path, ran)
+    _, round_ = flow_run.run_step8(product, qa, llm=_met, evidence_max_bytes=100_000, boot_timeout_s=20, http_timeout_s=5)
+    assert round_.status == status
+    assert (load_boot_receipt(qa).booted, load_boot_receipt(qa).host) == (True, PLAIN_PROCESS)
