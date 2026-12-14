@@ -1194,13 +1194,14 @@ def test_the_pilot_checks_on_a_product_with_parents_forms_and_query_fields(serve
     assert (result.status, fragment in (result.measured or result.reason)) == (status, True), result
 
 
-def _closing(accept_bare_delete=False, unique=False, any_title=False):
+def _closing(accept_bare_delete=False, unique=False, any_title=False, keep_on_cancel=False, no_title=422):
     """POST /v1/items stores an item (ids from 0; ``unique`` refuses a second
     with the same name); PATCH and DELETE on one item look it up first (404
     when gone). PATCH needs a ``title`` (from a fixed set unless
     ``any_title``); DELETE needs a ``reason`` and removes the item; POST
     /v1/cancel names its item in the body, takes an optional ``note``, and
-    removes the item."""
+    removes the item (``keep_on_cancel``: it only marks it and keeps it).
+    ``no_title`` is what PATCH answers a body with no title."""
     items, made = {}, []
 
     def respond(method, path, headers, body):
@@ -1217,12 +1218,18 @@ def _closing(accept_bare_delete=False, unique=False, any_title=False):
         if (method, url.path) == ("POST", "/v1/cancel"):
             if "item_id" not in body:
                 return 422, JSON, b"{}"
-            return (204, JSON, b"") if items.pop(body["item_id"], None) is not None else (404, JSON, b"{}")
+            if body["item_id"] not in items:
+                return 404, JSON, b"{}"
+            if not keep_on_cancel:
+                del items[body["item_id"]]
+            return 204, JSON, b""
         found = url.path.rsplit("/", 1)[1]
         if not found.isdigit() or int(found) not in items:
             return 404, JSON, b"{}"
         if method == "PATCH":
-            return (200 if "title" in body and (any_title or body["title"] in ("a", "b")) else 422), JSON, b"{}"
+            if "title" not in body:
+                return no_title, JSON, b"{}"
+            return (200 if any_title or body["title"] in ("a", "b") else 422), JSON, b"{}"
         if method == "DELETE":
             given = dict(urllib.parse.parse_qsl(url.query)).get("reason")
             if given not in ("done", "wrong") and not (accept_bare_delete and given is None):
@@ -1240,7 +1247,7 @@ _CHANGE, _REMOVE = "PATCH /v1/items/{item_id}", "DELETE /v1/items/{item_id}"
 _CANCEL = "POST /v1/cancel"
 
 
-def _closing_product(serve, tmp_path, order, **flags):
+def _closing_product(serve, tmp_path, order, pairs=None, **flags):
     fields = {"POST /v1/items": ["name"], _CHANGE: ["title"], _REMOVE: ["reason"], _CANCEL: ["item_id", "note"]}
     plan = WorkPlan(files=[PlannedFile(path="app/main.py", purpose="p")],
                     routes=[_route(*key.split(" "), fields[key]) for key in order],
@@ -1250,7 +1257,7 @@ def _closing_product(serve, tmp_path, order, **flags):
     decl = _pilot_decl(request_samples={key: samples[key] for key in order},
                        enum_values={key: value for key, value in {_REMOVE: {"reason": "zzz"}, _CHANGE: {"title": "zzz"}}.items()
                                     if key in order},
-                       path_records={_REMOVE: "POST /v1/items", _CHANGE: "POST /v1/items"},
+                       path_records={_REMOVE: "POST /v1/items", _CHANGE: "POST /v1/items"} if pairs is None else pairs,
                        body_records={_CANCEL: {"item_id": "POST /v1/items"}})
     return RunningProduct(plan=plan, declaration=decl, folder=_folder(tmp_path), base_url=serve(_closing(**flags)),
                           store_down_url=None, timeout=2.0, callers=("tok-a",))
@@ -1314,6 +1321,29 @@ def test_an_accepted_bad_request_is_named_whether_or_not_a_record_can_be_stored_
     product = _closing_product(serve, tmp_path, ("POST /v1/items", _REMOVE, _CHANGE), unique=unique, accept_bare_delete=True)
     result = lc.run_check(_check("missing_field_422"), product)
     assert (result.status, fragment in result.reason, "PATCH" in result.reason) == (status, True, False)
+
+
+@pytest.mark.parametrize("no_title,status,fragment", [
+    # the cancel route accepts a request without its note and keeps the record, so on a product that refuses a
+    # second record the change route cannot be called again: named, and what it had already answered is judged
+    (400, "failed", "PATCH /v1/items/{item_id} without title answered 400"),
+    (422, "not_checked", "PATCH /v1/items/{item_id} (no record could be stored on POST /v1/items: the create was refused (409))"),
+])
+def test_what_a_route_answered_before_it_could_not_be_called_again_is_still_judged(serve, tmp_path, no_title, status,
+                                                                                   fragment):
+    product = _closing_product(serve, tmp_path, ("POST /v1/items", _CHANGE, _CANCEL), unique=True, keep_on_cancel=True,
+                               no_title=no_title)
+    result = lc.run_check(_check("missing_field_422"), product)
+    assert (result.status, fragment in (result.measured or result.reason)) == (status, True), result
+
+
+@pytest.mark.parametrize("pairs,fragment", [
+    ({_REMOVE: "POST /v1/items"}, "PATCH /v1/items/{item_id} (no planned create route with a sample and an id field"),
+    ({_CHANGE: "POST /v1/items"}, "DELETE /v1/items/{item_id} (no planned create route with a sample and an id field"),
+])
+def test_an_enum_route_that_cannot_be_called_is_owed_and_named(serve, tmp_path, pairs, fragment):
+    result = lc.run_check(_check("enum_422"), _closing_product(serve, tmp_path, ("POST /v1/items", _CHANGE, _REMOVE), pairs))
+    assert (result.status, fragment in (result.reason or "")) == ("not_checked", True), result
 
 
 def _by_body(stores=None):
