@@ -1,0 +1,166 @@
+{
+  "schema": "level_checks.v1",
+  "note": "The checks a product must pass at each build level. A level includes every level below it (order from build_levels.json). A check applies only when every fact in applies_when holds for the product; no check applies to every product. stands_on names the words of build_levels.json, at the check's own level, that the check holds the product to. needs names the fields of the Writer's close declaration the check reads. params are the values the check measures with. Read by app/factory/flow/level_checks.py.",
+  "checks": [
+    {
+      "id": "no_token_401",
+      "level": "prototype",
+      "applies_when": ["routes"],
+      "requirement": "Every route that you did not declare open refuses a request that carries no sign-in with HTTP 401.",
+      "measures": "Each planned route not declared open is called once with no sign-in; each answer's status is recorded and compared with the refusal status.",
+      "stands_on": {"part": "People", "words": "simple sign-in"},
+      "needs": ["open_routes"],
+      "params": {"refusal_status": 401, "path_parameter_value": "0"}
+    },
+    {
+      "id": "ui_served_200",
+      "level": "prototype",
+      "applies_when": ["capabilities"],
+      "requirement": "The page you declared is served by the running product with HTTP 200 as an HTML page with a body.",
+      "measures": "The declared page route is called on the running product; its status, media type and body size are recorded.",
+      "stands_on": {"part": "Screens", "words": "one working screen per feature, from the real page"},
+      "needs": ["page_route"],
+      "params": {"status": 200, "media_type": "text/html"}
+    },
+    {
+      "id": "health_fail_closed",
+      "level": "prototype",
+      "applies_when": ["routes"],
+      "requirement": "The health route you declared answers healthy only when the product's own store answers. Started with the store setting you declared pointing at a store that cannot be reached, it answers unhealthy.",
+      "measures": "The declared health route is called on the running product and on a second running copy started with its store unreachable; healthy means a 2xx status.",
+      "stands_on": {"part": "docker_boot", "words": "boots cleanly"},
+      "needs": ["health_route", "store_setting", "start_command"],
+      "params": {}
+    },
+    {
+      "id": "no_token_literal",
+      "level": "prototype",
+      "applies_when": ["routes"],
+      "requirement": "No fixed token or password written in the product's code or files is accepted as a sign-in. Sign-in secrets come from the deploy environment only.",
+      "measures": "Every string constant without whitespace of at least the minimum length, read from the syntax of every planned file that parses as Python, is sent as the declared credential to the first planned route that is neither open nor the sign-in, and as every request field of the sign-in route; an answer other than the refusal status (token) or a 2xx (sign-in) is an acceptance.",
+      "stands_on": {"part": "People", "words": "simple sign-in"},
+      "needs": ["sign_in_route", "credential_header", "credential_prefix", "open_routes"],
+      "params": {"refusal_status": 401, "path_parameter_value": "0", "min_literal_length": 6}
+    },
+    {
+      "id": "ci_present_and_full_suite",
+      "level": "prototype",
+      "applies_when": ["files"],
+      "requirement": "The product carries its own CI file, and one of its run steps is your declared test command, which runs the whole suite rather than chosen files.",
+      "measures": "The declared CI file is read as YAML; the command lines of its run steps are compared, as argument lists, with the declared test command; any argument that is a file in the product folder is recorded.",
+      "stands_on": {"part": "Features", "words": "the core ones the user named"},
+      "needs": ["ci_file", "test_command"],
+      "params": {"step_key": "run"}
+    },
+    {
+      "id": "docker_health_200",
+      "level": "prototype",
+      "applies_when": ["routes"],
+      "requirement": "The product carries the Dockerfile you declared; its image builds, boots and answers its health route.",
+      "measures": "Only that the declared Dockerfile is in the product folder. The image is not built or booted here; that is owed after the push.",
+      "stands_on": {"part": "docker_boot", "words": "Dockerized"},
+      "needs": ["dockerfile"],
+      "params": {}
+    },
+    {
+      "id": "missing_field_422",
+      "level": "pilot",
+      "applies_when": ["request_fields"],
+      "requirement": "A request missing a required field is refused with HTTP 422 naming the field; a partial record is never stored.",
+      "measures": "For each planned route with request fields, a request with one required field left out; the status and whether a record was stored.",
+      "stands_on": {"part": "Money", "words": "Bad input refused."},
+      "needs": [],
+      "params": {}
+    },
+    {
+      "id": "enum_422",
+      "level": "pilot",
+      "applies_when": ["request_fields"],
+      "requirement": "A field with a fixed set of values refuses a value outside the set with HTTP 422.",
+      "measures": "For each request field with a fixed set of values, a request with a value outside it; the status.",
+      "stands_on": {"part": "Money", "words": "Bad input refused."},
+      "needs": [],
+      "params": {}
+    },
+    {
+      "id": "cross_tenant_404",
+      "level": "pilot",
+      "applies_when": ["routes"],
+      "requirement": "A record of another customer is invisible: reading it answers 404, never 403 and never the record. The customer comes from the signed-in caller, never from the request body.",
+      "measures": "A record made by one customer is read by a second customer; the status and the body.",
+      "stands_on": {"part": "People", "words": "two customers kept apart"},
+      "needs": [],
+      "params": {}
+    },
+    {
+      "id": "postgres_boot_200",
+      "level": "pilot",
+      "applies_when": ["files"],
+      "requirement": "A setting the product reads is used: a store setting that is read and then ignored fails.",
+      "measures": "The product booted with its store setting changed; whether the store it uses follows the setting.",
+      "stands_on": {"part": "env_settings", "words": "Environment settings present and valid."},
+      "needs": [],
+      "params": {}
+    },
+    {
+      "id": "one_live_connector",
+      "level": "pilot",
+      "applies_when": ["routes"],
+      "requirement": "One outbound notification is really delivered (email, SMS or webhook), observed at the receiving end, not mocked.",
+      "measures": "A notification sent by the product is observed at a receiver the check runs.",
+      "stands_on": {"part": "Comms", "words": "one outbound notification delivered"},
+      "needs": [],
+      "params": {}
+    },
+    {
+      "id": "rag_roundtrip_hit",
+      "level": "production",
+      "applies_when": ["documents"],
+      "requirement": "A document uploaded through the product is found again when a question is asked about it, and the answer cites it.",
+      "measures": "A document is uploaded and a question about its content is asked; whether the answer cites that document.",
+      "stands_on": {"part": "Documents", "words": "with grounded Q&A"},
+      "needs": [],
+      "params": {}
+    },
+    {
+      "id": "concurrent_writes_hold",
+      "level": "production",
+      "applies_when": ["write_routes", "stated_size"],
+      "requirement": "Every write route holds under the load of the user's stated size: simultaneous writes all succeed with their own stored id, and all are stored.",
+      "measures": "Simultaneous writes on each write route, as many as the user's stated size; the answers and the count stored.",
+      "stands_on": {"part": "Scale", "words": "load testing, performance"},
+      "needs": [],
+      "params": {}
+    },
+    {
+      "id": "bench_p95",
+      "level": "production",
+      "applies_when": ["routes", "stated_size"],
+      "requirement": "The product answers fast enough at the user's stated size; the 95th percentile answer time is measured, never estimated.",
+      "measures": "Concurrent requests at the user's stated size; the 95th percentile answer time.",
+      "stands_on": {"part": "Scale", "words": "load testing, performance"},
+      "needs": [],
+      "params": {}
+    },
+    {
+      "id": "audit_clean",
+      "level": "production",
+      "applies_when": ["files"],
+      "requirement": "The product's dependencies carry no known advisory, and its code carries no high-severity finding of a static security scan.",
+      "measures": "A dependency audit of the product's requirements and a static security scan of its code; the findings.",
+      "stands_on": {"part": "Security", "words": "dependency audit"},
+      "needs": [],
+      "params": {}
+    },
+    {
+      "id": "metrics_served",
+      "level": "production",
+      "applies_when": ["routes"],
+      "requirement": "The running product serves its request count and answer times for monitoring.",
+      "measures": "The product's declared metrics route on the running product; its status and whether the counts move after requests.",
+      "stands_on": {"part": "Ops", "words": "monitoring"},
+      "needs": [],
+      "params": {}
+    }
+  ]
+}

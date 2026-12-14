@@ -1,0 +1,383 @@
+"""level_checks (module app.factory.flow.level_checks): parse_checks,
+load_checks, facts_of, checks_for, run_checks, run_check, CheckResult, call,
+fill_path, code_literals, ci_commands, RUNNERS and the six Prototype runners
+run_no_token_401, run_ui_served_200, run_health_fail_closed,
+run_no_token_literal, run_ci_present_and_full_suite and run_docker_health_200.
+
+The products under check are tiny real HTTP servers from the standard
+library, started on 127.0.0.1 by the tests; the module never starts one.
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+import secrets
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pytest
+from pydantic import ValidationError
+
+from app.factory.flow import level_checks as lc
+from app.factory.flow.level_checks import (
+    CheckResult,
+    CloseDeclaration,
+    Fact,
+    LevelChecksError,
+    ProductIntake,
+    RunningProduct,
+)
+from app.factory.flow.work_plan import CapabilityPlan, PlannedFile, PlannedRoute, WorkPlan
+
+JSON = "application/json"
+PROTOTYPE = ["no_token_401", "ui_served_200", "health_fail_closed", "no_token_literal",
+             "ci_present_and_full_suite", "docker_health_200"]
+OWED = ["missing_field_422", "enum_422", "cross_tenant_404", "postgres_boot_200", "one_live_connector",
+        "rag_roundtrip_hit", "concurrent_writes_hold", "bench_p95", "audit_clean", "metrics_served"]
+CI_TEXT = "jobs:\n  test:\n    steps:\n      - run: |\n          pip install -r requirements.txt\n          python -m pytest -q tests\n"
+TEST_COMMAND = ["python", "-m", "pytest", "-q", "tests"]
+
+
+def _route(method, path, request=()):
+    return PlannedRoute(method=method, path=path, file="app/main.py", purpose="p", request=list(request))
+
+
+def _plan(routes=True, capabilities=True, ci_file="ci/pipeline.yml"):
+    files = [PlannedFile(path=p, purpose="p") for p in ("app/main.py", "Dockerfile", ci_file, "tests/test_items.py")]
+    planned = [
+        _route("POST", "/v1/session", ["user", "password"]), _route("GET", "/health"), _route("GET", "/"),
+        _route("GET", "/v1/items/{item_id}"), _route("POST", "/v1/items", ["name"]),
+    ] if routes else []
+    caps = [CapabilityPlan(capability_id="items", approach="a")] if capabilities else []
+    return WorkPlan(files=files, routes=planned, capabilities=caps)
+
+
+def _declaration(ci_file="ci/pipeline.yml", **changes):
+    fields = dict(
+        sign_in_route="POST /v1/session", credential_header="Authorization", credential_prefix="Bearer ",
+        health_route="GET /health", page_route="GET /",
+        open_routes=["POST /v1/session", "GET /health", "GET /"],
+        start_command=["uvicorn", "app.main:app"], store_setting="STORAGE_PATH",
+        ci_file=ci_file, test_command=TEST_COMMAND, dockerfile="Dockerfile",
+    )
+    fields.update(changes)
+    return CloseDeclaration(**fields)
+
+
+def _folder(tmp_path, main="import os\nSECRET = os.environ['PLATFORM_TOKEN']\nROUTE = '/v1/items'\n",
+            ci_file="ci/pipeline.yml", ci_text=CI_TEXT, dockerfile=True):
+    files = {"app/main.py": main, ci_file: ci_text, "tests/test_items.py": "def test_a():\n    pass\n"}
+    if dockerfile:
+        files["Dockerfile"] = "FROM python:3.12-slim\n"
+    for rel, text in files.items():
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text(text, encoding="utf-8")
+    return tmp_path
+
+
+def _responder(secret, baked=None, baked_password=None, unguarded=(), page=(200, "text/html", b"<html>x</html>"),
+               health=200):
+    """A product's answers: the sign-in accepts the deploy secret (and
+    ``baked_password``), every guarded route the deploy secret (and ``baked``)."""
+
+    def respond(method, path, headers, body):
+        key = f"{method} {path}"
+        if key == "POST /v1/session":
+            ok = isinstance(body, dict) and body.get("password") in {secret, baked_password} - {None}
+            return (200 if ok else 401), JSON, b"{}"
+        if key == "GET /health":
+            return health, JSON, b"{}"
+        if key == "GET /":
+            return page
+        allowed = {f"Bearer {secret}"} | ({f"Bearer {baked}"} if baked else set())
+        if key in unguarded or headers.get("Authorization") in allowed:
+            return 200, JSON, b"{}"
+        return 401, JSON, b"{}"
+
+    return respond
+
+
+@pytest.fixture
+def serve():
+    servers = []
+
+    def start(respond):
+        class Handler(BaseHTTPRequestHandler):
+            def answer(self):
+                size = int(self.headers.get("Content-Length") or 0)
+                raw = self.rfile.read(size)
+                body = json.loads(raw) if raw and self.headers.get_content_type() == JSON else None
+                status, ctype, data = respond(self.command, self.path, self.headers, body)
+                self.send_response(status)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = answer
+
+            def log_message(self, *args):
+                return None
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        servers.append(server)
+        return f"http://127.0.0.1:{server.server_port}"
+
+    yield start
+    for server in servers:
+        server.shutdown()
+        server.server_close()
+
+
+def _running(serve, tmp_path, *, ci_file="ci/pipeline.yml", decl=None, folder_kw=None, up=None, down=None,
+             with_down=True):
+    secret = secrets.token_hex(16)
+    folder = _folder(tmp_path, ci_file=ci_file, **(folder_kw or {}))
+    base = serve((up or _responder)(secret))
+    down_url = serve((down or (lambda s: _responder(s, health=503)))(secret)) if with_down else None
+    return RunningProduct(plan=_plan(ci_file=ci_file), declaration=decl or _declaration(ci_file=ci_file),
+                          folder=folder, base_url=base, store_down_url=down_url, timeout=5.0)
+
+
+def _check(check_id):
+    return next(check for check in lc.load_checks() if check.id == check_id)
+
+
+def _raw():
+    return json.loads(lc.CHECKS_PATH.read_text(encoding="utf-8"))
+
+
+# ------------------------------------------------------------- selection
+
+FACTS_A = frozenset({Fact.ROUTES, Fact.FILES})
+FACTS_B = frozenset(Fact)
+
+
+@pytest.mark.parametrize("facts,count", [(FACTS_A, 5), (FACTS_B, 6)])
+def test_a_prototype_product_never_gets_pilot_or_production_checks(facts, count):
+    proto = lc.checks_for("prototype", facts)
+    assert {check.level for check in proto} == {"prototype"}
+    assert len(proto) == count
+    assert {check.level for check in lc.checks_for("production", facts)} != {"prototype"}
+
+
+@pytest.mark.parametrize("higher,lower", [("pilot", "prototype"), ("production", "pilot"), ("production", "prototype")])
+def test_a_higher_level_includes_the_lower_ones(higher, lower):
+    up = [check.id for check in lc.checks_for(higher, FACTS_B)]
+    down = [check.id for check in lc.checks_for(lower, FACTS_B)]
+    assert set(down) < set(up)
+    assert not set(up) <= set(down)
+
+
+@pytest.mark.parametrize("facts,absent", [
+    (frozenset({Fact.ROUTES}), {"rag_roundtrip_hit", "concurrent_writes_hold", "ci_present_and_full_suite"}),
+    (frozenset({Fact.FILES, Fact.DOCUMENTS}), {"no_token_401", "bench_p95", "metrics_served"}),
+])
+def test_a_check_applies_only_when_its_facts_hold(facts, absent):
+    ids = {check.id for check in lc.checks_for("production", facts)}
+    assert ids & absent == set()
+    assert ids
+
+
+@pytest.mark.parametrize("level_id", ["staging", "Prototype"])
+def test_an_unknown_level_is_refused_naming_it(level_id):
+    with pytest.raises(LevelChecksError, match=repr(level_id)):
+        lc.checks_for(level_id, FACTS_B)
+
+
+@pytest.mark.parametrize("plan,intake,expected", [
+    (_plan(), ProductIntake(has_documents=True, stated_size=40), frozenset(Fact)),
+    (_plan(routes=False, capabilities=False), ProductIntake(has_documents=False, stated_size=None),
+     frozenset({Fact.FILES})),
+])
+def test_facts_of_reads_the_plan_and_the_intake(plan, intake, expected):
+    assert lc.facts_of(plan, intake) == expected
+
+
+# ------------------------------------------------------------- the file
+
+
+@pytest.mark.parametrize("index", [0, 15])
+def test_the_file_holds_sixteen_checks_none_universal(index):
+    checks = lc.load_checks()
+    assert len(checks) == 16
+    assert checks[index].applies_when != []
+    assert all(check.applies_when for check in checks)
+
+
+def _mutated(change):
+    raw = _raw()
+    change(raw)
+    return raw
+
+
+@pytest.mark.parametrize("change,cause", [
+    (lambda r: r["checks"][1].pop("measures"), "measures"),
+    (lambda r: r["checks"].append(copy.deepcopy(r["checks"][0])), "repeats check id no_token_401"),
+    (lambda r: r["checks"][2].update(level="beta"), "unknown level 'beta'"),
+    (lambda r: r.update(schema="level_checks.v0"), "not schema"),
+    (lambda r: r["checks"][0]["stands_on"].update(words="roles and permissions"), "'roles and permissions' is not in"),
+    (lambda r: r["checks"][6]["stands_on"].update(part="Screens2"), "does not have"),
+    (lambda r: r["checks"][0]["needs"].append("password"), "not a field of the close declaration"),
+    (lambda r: r["checks"][3]["params"].pop("min_literal_length"), "no param 'min_literal_length'"),
+    (lambda r: r["checks"][4].update(applies_when=[]), "applies_when"),
+    (lambda r: r["checks"][5].update(applies_when=["everything"]), "applies_when"),
+])
+def test_a_malformed_file_is_refused_with_the_cause_named(change, cause):
+    with pytest.raises(LevelChecksError, match=cause):
+        lc.parse_checks(_mutated(change))
+    assert len(lc.parse_checks(_raw())) == 16
+
+
+@pytest.mark.parametrize("check_id", PROTOTYPE[:3] + PROTOTYPE[3:])
+def test_every_runner_is_a_prototype_check_of_the_file(check_id):
+    assert _check(check_id).level == "prototype"
+    assert check_id in lc.RUNNERS
+    assert set(lc.RUNNERS) == set(PROTOTYPE)
+
+
+# ------------------------------------------------------------- results
+
+
+@pytest.mark.parametrize("fields", [
+    dict(status="passed", reason="r"), dict(status="failed"), dict(status="not_checked", measured="m"),
+    dict(status="not_checked"), dict(status="passed", measured="m", reason="r"),
+])
+def test_a_result_carries_one_account_only(fields):
+    with pytest.raises(ValidationError):
+        CheckResult(check_id="x", level="prototype", **fields)
+    assert CheckResult(check_id="x", level="prototype", status="failed", measured="m").reason is None
+
+
+@pytest.mark.parametrize("check_id", OWED)
+def test_a_check_with_no_runner_is_not_checked_owed(serve, tmp_path, check_id):
+    result = lc.run_check(_check(check_id), _running(serve, tmp_path))
+    assert result.status == "not_checked"
+    assert result.reason.startswith("owed")
+    assert lc.run_check(_check("no_token_401"), _running(serve, tmp_path / "b")).status == "passed"
+
+
+@pytest.mark.parametrize("check_id,field", [
+    ("no_token_401", "open_routes"), ("health_fail_closed", "store_setting"),
+    ("no_token_literal", "credential_prefix"), ("docker_health_200", "dockerfile"),
+])
+def test_a_missing_declaration_is_a_failed_check_naming_it(serve, tmp_path, check_id, field):
+    product = _running(serve, tmp_path, decl=_declaration(**{field: None}))
+    result = lc.run_check(_check(check_id), product)
+    assert result.status == "failed"
+    assert result.measured == f"the close declaration names no {field}"
+
+
+@pytest.mark.parametrize("level_id,statuses", [
+    ("prototype", {"passed": 5, "not_checked": 1}),
+    ("pilot", {"passed": 5, "not_checked": 6}),
+])
+def test_run_checks_gives_one_result_per_applying_check(serve, tmp_path, level_id, statuses):
+    intake = ProductIntake(has_documents=False, stated_size=None)
+    results = lc.run_checks(level_id, _running(serve, tmp_path), intake)
+    counted = {}
+    for result in results:
+        counted[result.status] = counted.get(result.status, 0) + 1
+    assert counted == statuses
+    assert all(result.status != "passed" for result in results if result.check_id not in lc.RUNNERS)
+
+
+@pytest.mark.parametrize("check_id", ["no_token_401", "ui_served_200"])
+def test_a_product_that_does_not_answer_fails_with_the_fact(serve, tmp_path, check_id):
+    product = _running(serve, tmp_path)
+    gone = RunningProduct(plan=product.plan, declaration=product.declaration, folder=product.folder,
+                          base_url="http://127.0.0.1:9", store_down_url=None, timeout=2.0)
+    result = lc.run_check(_check(check_id), gone)
+    assert result.status == "failed"
+    assert "got no answer" in result.measured
+
+
+# ------------------------------------------------------------- the Prototype checks
+
+CASES = [
+    # (check, product changes, status, a fragment of the measured fact or reason)
+    ("no_token_401", {}, "passed", "2 routes refused a request with no sign-in with 401"),
+    ("no_token_401", {"up": lambda s: _responder(s, unguarded={"GET /v1/items/0"})}, "failed",
+     "GET /v1/items/{item_id} answered 200"),
+    ("no_token_401", {"decl": _declaration(open_routes=["GET /nowhere"])}, "failed", "not in the plan: GET /nowhere"),
+    ("no_token_401", {"decl": _declaration(open_routes=[r.key() for r in _plan().routes])}, "failed",
+     "all 5 planned routes are declared open"),
+    ("ui_served_200", {}, "passed", "GET / answered 200, text/html, 14 bytes"),
+    ("ui_served_200", {"up": lambda s: _responder(s, page=(200, JSON, b"{}"))}, "failed", "200, application/json"),
+    ("ui_served_200", {"up": lambda s: _responder(s, page=(404, "text/html", b"no"))}, "failed", "answered 404"),
+    ("ui_served_200", {"decl": _declaration(page_route="GET /home")}, "failed", "GET /home is not in the plan"),
+    ("health_fail_closed", {}, "passed", "answered 200 with the store up and 503 with STORAGE_PATH unreachable"),
+    ("health_fail_closed", {"down": lambda s: _responder(s, health=200)}, "failed", "and 200 with STORAGE_PATH"),
+    ("health_fail_closed", {"up": lambda s: _responder(s, health=500)}, "failed", "answered 500 with the store up"),
+    ("health_fail_closed", {"with_down": False}, "not_checked", "owed: no running copy with STORAGE_PATH"),
+    ("health_fail_closed", {"decl": _declaration(health_route="GET /ready")}, "failed", "GET /ready is not in the plan"),
+    ("no_token_literal", {}, "passed", "none accepted as a sign-in"),
+    ("no_token_literal", {"folder_kw": {"main": "TOKEN = 'baked-token-1234'\n"},
+                          "up": lambda s: _responder(s, baked="baked-token-1234")}, "failed",
+     "app/main.py:1 accepted as the credential on GET /v1/items/{item_id} (200)"),
+    ("no_token_literal", {"folder_kw": {"main": "ADMIN = {'password': 'hunter2-pass'}\n"},
+                          "up": lambda s: _responder(s, baked_password="hunter2-pass")}, "failed",
+     "app/main.py:1 accepted as the sign-in on POST /v1/session (200)"),
+    ("no_token_literal", {"decl": _declaration(sign_in_route="POST /login")}, "failed", "not in the plan: POST /login"),
+    ("ci_present_and_full_suite", {}, "passed", "runs the declared test command over no chosen file"),
+    ("ci_present_and_full_suite", {"ci_file": ".github/workflows/ci.yml"}, "passed", ".github/workflows/ci.yml runs"),
+    ("ci_present_and_full_suite", {"decl": _declaration(test_command=["python", "-m", "pytest", "tests/test_items.py"]),
+                                   "folder_kw": {"ci_text": "steps:\n  - run: python -m pytest tests/test_items.py\n"}},
+     "failed", "runs chosen files: tests/test_items.py"),
+    ("ci_present_and_full_suite", {"folder_kw": {"ci_text": "steps:\n  - run: echo hi\n"}}, "failed",
+     "no run step of ci/pipeline.yml is the declared test command"),
+    ("ci_present_and_full_suite", {"folder_kw": {"ci_text": "steps: [run: 'a\n"}}, "failed", "does not parse"),
+    ("ci_present_and_full_suite", {"decl": _declaration(ci_file="../outside.yml")}, "failed",
+     "declared CI file ../outside.yml is not in the product folder"),
+    ("docker_health_200", {}, "not_checked", "Dockerfile present at Dockerfile; image boot not checked, owed after the push"),
+    ("docker_health_200", {"folder_kw": {"dockerfile": False}}, "failed", "declared Dockerfile Dockerfile is not in"),
+]
+
+
+@pytest.mark.parametrize("check_id,changes,status,fragment", CASES)
+def test_each_prototype_check_on_a_compliant_and_a_non_compliant_product(serve, tmp_path, check_id, changes,
+                                                                         status, fragment):
+    result = lc.run_check(_check(check_id), _running(serve, tmp_path, **changes))
+    assert result.status == status
+    assert fragment in (result.measured or result.reason)
+
+
+# ------------------------------------------------------------- helpers
+
+
+@pytest.mark.parametrize("path,value,expected", [
+    ("/v1/items/{item_id}", "0", "/v1/items/0"), ("/a/{x}/b/{y:int}", "7", "/a/7/b/7"), ("/plain", "0", "/plain"),
+])
+def test_fill_path_sets_every_path_parameter(path, value, expected):
+    assert lc.fill_path(_route("GET", path), value) == expected
+
+
+@pytest.mark.parametrize("document,key,expected", [
+    ({"jobs": {"t": {"steps": [{"run": "a b\n\nc 'd e'"}]}}}, "run", [["a", "b"], ["c", "d e"]]),
+    ([{"run": "x"}, {"uses": "y"}], "uses", [["y"]]),
+    ({"steps": [{"run": 3}]}, "run", []),
+])
+def test_ci_commands_reads_every_step_line(document, key, expected):
+    assert sorted(lc.ci_commands(document, key)) == sorted(expected)
+
+
+@pytest.mark.parametrize("main,min_length,found,unread", [
+    ("A = 'abcdef'\nB = 'two words'\nC = 'abc'\n", 6, {"abcdef": "app/main.py:1"}, ["Dockerfile", "ci/pipeline.yml"]),
+    ("def f(:\n", 3, {}, ["app/main.py", "Dockerfile", "ci/pipeline.yml"]),
+])
+def test_code_literals_reads_constants_from_files_that_parse(serve, tmp_path, main, min_length, found, unread):
+    product = _running(serve, tmp_path, folder_kw={"main": main, "ci_text": "a: [\n"})
+    literals, skipped = lc.code_literals(product, min_length)
+    assert literals == found
+    assert skipped == unread
+
+
+@pytest.mark.parametrize("method,status", [("GET", 200), ("POST", 401)])
+def test_call_returns_any_status_as_an_answer(serve, method, status):
+    base = serve(lambda m, p, h, b: ((200 if m == "GET" else 401), "text/plain", b"abc"))
+    answer = lc.call(base, method, "/x", {}, None if method == "GET" else {"a": 1}, 5.0)
+    assert (answer.status, answer.media_type, answer.size) == (status, "text/plain", 3)
+    with pytest.raises(lc.ProbeFailed, match="got no answer"):
+        lc.call("http://127.0.0.1:9", method, "/x", {}, None, 2.0)
