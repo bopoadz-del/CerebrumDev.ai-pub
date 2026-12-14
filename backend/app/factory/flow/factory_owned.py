@@ -3,11 +3,13 @@
 
 The Factory owns what it stamps and what it pulls: ``factory_stamped/``, the
 pulled Store blocks and the pulled packs. ``owned_record`` takes the record
-right after stamping and pulling; ``owned_changes`` compares the product with
-it after a pass and names every file created, modified or deleted there. The
-record is returned to the caller and is not written into the product, so a
-pass cannot rewrite what it is compared with. Nothing is restored or repaired
-here: the change is refused and named.
+before the Writer's first turn and ``owned_copy`` keeps what each file held;
+``refuse_changes`` compares the product with the record after a pass, names
+every file created, modified or deleted there and takes the change back: a
+created file is removed, any other is written as it was. Left in place, the
+change would be part of the next round's record and pass as the Factory's own.
+Record and copy stay with the caller and are not written into the product, so a
+pass cannot rewrite what it is compared with.
 
 Python's own byte-code cache is not counted: running a test writes it.
 """
@@ -16,8 +18,9 @@ from __future__ import annotations
 
 import hashlib
 import os
+import shutil
 from pathlib import Path
-from typing import Dict, List
+from typing import Dict, List, Tuple, Union
 
 from app.factory.flow.collector import PACKS_VENDOR_RELPATH, VENDOR_RELPATH
 from app.factory.flow.factory_stamp import STAMPED_RELPATH
@@ -52,14 +55,59 @@ def owned_record(workspace: Path) -> Dict[str, str]:
     return record
 
 
-def owned_changes(workspace: Path, record: Dict[str, str]) -> List[str]:
-    """One refusal line for each Factory-owned file that no longer matches
-    *record*, naming the path; empty when none was touched."""
+def owned_copy(workspace: Path, record: Dict[str, str]) -> Dict[str, Union[bytes, str]]:
+    """What each recorded entry holds: a file's bytes, a link's target."""
+    root = Path(workspace)
+    return {
+        rel: os.readlink(root / rel) if (root / rel).is_symlink() else (root / rel).read_bytes()
+        for rel in record
+    }
+
+
+def _changed(workspace: Path, record: Dict[str, str]) -> List[Tuple[str, str]]:
     now = owned_record(workspace)
-    lines: List[str] = []
+    changed: List[Tuple[str, str]] = []
     for rel in sorted(set(record) | set(now)):
         if record.get(rel) == now.get(rel):
             continue
         how = "created" if rel not in record else "deleted" if rel not in now else "modified"
-        lines.append(f"{rel} was {how}: it is Factory-owned, leave it as the Factory made it")
-    return lines
+        changed.append((rel, how))
+    return changed
+
+
+def _line(rel: str, how: str) -> str:
+    return f"{rel} was {how}: it is Factory-owned, leave it as the Factory made it"
+
+
+def owned_changes(workspace: Path, record: Dict[str, str]) -> List[str]:
+    """One refusal line for each Factory-owned file that no longer matches
+    *record*, naming the path; empty when none was touched."""
+    return [_line(rel, how) for rel, how in _changed(workspace, record)]
+
+
+def _remove(path: Path) -> None:
+    if path.is_dir() and not path.is_symlink():
+        shutil.rmtree(path)
+    else:
+        path.unlink(missing_ok=True)
+
+
+def refuse_changes(workspace: Path, record: Dict[str, str], copy: Dict[str, Union[bytes, str]]) -> List[str]:
+    """``owned_changes``, with each named change taken back from the product."""
+    root = Path(workspace)
+    changed = _changed(root, record)
+    for rel, how in changed:  # created first: one may stand where a folder was
+        if how == "created":
+            _remove(root / rel)
+    for rel, how in changed:
+        if how == "created":
+            continue
+        path = root / rel
+        _remove(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        held = copy[rel]
+        if isinstance(held, str):
+            path.symlink_to(held)
+        else:
+            path.write_bytes(held)
+    return [f"{_line(rel, how)} (the change was taken back)" for rel, how in changed]

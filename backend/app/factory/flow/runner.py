@@ -35,6 +35,7 @@ from app.factory.flow.brief_compiler import BRIEF_RELPATH, write_brief
 from app.factory.flow.collector import CollectError, Collection, collect, load_collection
 from app.factory.flow.ledger import Ledger, StepEvent
 from app.factory.flow import roles
+from app.factory.flow.factory_stamp import StampError
 from app.factory.flow.llm import CallStopped, CallTimedOut, NoJsonObject, Post
 from app.factory.flow.store import StoreReadError, block_lines
 from app.factory.flow.work_plan import (
@@ -68,7 +69,7 @@ _REFUSALS: Dict[int, Tuple[Type[BaseException], ...]] = {
         StoreReadError,
         *_PROVIDER_REFUSALS,
     ),
-    COLLECT_STEP: (OrderError, StoreReadError, CollectError),
+    COLLECT_STEP: (OrderError, StoreReadError, CollectError, StampError),
     WRITER_STEP: (
         OrderError,
         CollectError,

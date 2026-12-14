@@ -1,7 +1,15 @@
 {
   "schema": "factory_stamp.v1",
-  "note": "What the Factory stamps into a product before the Writer's first pass. 'pins' is the closed set of framework versions (every distribution the stack resolves to). Money files are stamped at 'money_from_level' and every level above it.",
+  "note": "What the Factory stamps into a product before the Writer's first pass. 'pins' is the set of framework versions (every distribution the stack resolves to). 'pinned_together' groups the distributions that are pinned together: a requirement that does not accept one member's pin drops the pins of every group that member is in. Money files are stamped at 'money_from_level' and every level above it.",
   "money_from_level": "pilot",
+  "pinned_together": [
+    ["fastapi", "starlette", "pydantic", "pydantic-core", "annotated-doc", "annotated-types", "typing-inspection", "typing-extensions", "opentelemetry-api", "anyio", "idna"],
+    ["uvicorn", "click", "h11", "colorama"],
+    ["sqlalchemy", "alembic", "mako", "markupsafe", "typing-extensions"],
+    ["psycopg", "psycopg-binary", "tzdata", "typing-extensions"],
+    ["httpx", "httpcore", "h11", "certifi", "anyio", "idna"],
+    ["pytest", "iniconfig", "packaging", "pluggy", "pygments", "colorama"]
+  ],
   "pins": {
     "fastapi": "0.143.2",
     "starlette": "1.7.0",

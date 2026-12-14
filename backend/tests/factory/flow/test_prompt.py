@@ -21,6 +21,7 @@ import pytest
 import app.factory.flow.flow_run as flow_run
 import app.factory.flow.plan_review as plan_review
 import app.factory.flow.qa_brief as qa_brief
+from app.factory.flow import factory_stamp
 from app.factory.flow import build_loop, build_run, level_checks
 from app.factory.flow.prompt import (
     BLIND_SENTENCE,
@@ -229,8 +230,10 @@ def _built(kind, tmp_path, given):
     brief, teaching = given["{brief}"], given["{teaching}"]
     roots = {"product_root": tmp_path, "qa_root": tmp_path.parent}
     if kind == "build":
+        factory_stamp.stamp(tmp_path, "pilot")
         return compile_writer_prompt(brief, system_alerts=[two_fails_alert(given["{agent}"])],
-                                     facts=[given["{fact}"]], level_checks=[given["{check}"]])
+                                     facts=[given["{fact}"]], level_checks=[given["{check}"]],
+                                     factory_files=factory_stamp.writer_lines(tmp_path))
     if kind == "plan_pass":
         return plan_pass_prompt(brief, plan_teaching=teaching, **roots)
     return plan_revise_prompt(brief, plan_teaching=teaching, feedback=[given["{fact}"]], **roots)
