@@ -19,6 +19,7 @@ Writer did not give is a failed check naming the field.
 from __future__ import annotations
 
 import ast
+import fnmatch
 import http.client
 import itertools
 import json
@@ -29,7 +30,7 @@ import urllib.request
 from dataclasses import dataclass
 from enum import Enum
 from functools import lru_cache
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Annotated, Any, Callable, Dict, FrozenSet, Iterator, List, Literal, Optional, Tuple, Union
 
 import yaml
@@ -77,6 +78,7 @@ class LevelCheck(_Strict):
     stands_on: StandsOn
     needs: List[str]
     params: Dict[str, Union[int, str]]
+    runner: Optional[str]
 
 
 class _ChecksFile(_Strict):
@@ -187,8 +189,9 @@ def _check_entry(check: LevelCheck) -> Iterator[str]:
     for name in check.needs:
         if name not in CloseDeclaration.model_fields:
             yield f"check {check.id!r} needs {name!r}, which is not a field of the close declaration"
-    runner = RUNNERS.get(check.id)
-    for key in runner[1] if runner else ():
+    if check.runner is not None and check.runner not in REGISTRY:
+        yield f"check {check.id!r} names runner {check.runner!r}, which is not defined"
+    for key in REGISTRY[check.runner][1] if check.runner in REGISTRY else ():
         if key not in check.params:
             yield f"check {check.id!r} has no param {key!r}, which its runner measures with"
 
@@ -206,6 +209,8 @@ def parse_checks(raw: Any) -> Tuple[LevelCheck, ...]:
     if repeated:
         raise LevelChecksError(f"level checks file repeats check id {', '.join(repeated)}")
     faults = [fault for check in parsed.checks for fault in _check_entry(check)]
+    named = {check.runner for check in parsed.checks}
+    faults += [f"runner {name!r} is named by no check" for name in sorted(set(REGISTRY) - named)]
     if faults:
         raise LevelChecksError("; ".join(faults))
     return tuple(parsed.checks)
@@ -254,7 +259,7 @@ def run_checks(level_id: str, product: RunningProduct, intake: ProductIntake) ->
 
 
 def run_check(check: LevelCheck, product: RunningProduct) -> CheckResult:
-    runner = RUNNERS.get(check.id)
+    runner = REGISTRY.get(check.runner) if check.runner is not None else None
     if runner is None:
         return _result(check, "not_checked", reason="owed: this check has no runner yet")
     missing = [name for name in check.needs if getattr(product.declaration, name) is None]
@@ -320,7 +325,24 @@ def _healthy(answer: Answer) -> bool:
 
 # ---------------------------------------------------------------- runners
 
+Runner = Callable[[LevelCheck, RunningProduct], CheckResult]
 
+#: The runner functions by name, with the params each one measures with. The
+#: data file names a check's runner; a check that names none is "not checked,
+#: owed". Filled by ``runner`` as the functions below are defined.
+REGISTRY: Dict[str, Tuple[Runner, Tuple[str, ...]]] = {}
+
+
+def runner(*params: str) -> Callable[[Runner], Runner]:
+    """Register a runner under its function name, with the params it reads."""
+    def register(function: Runner) -> Runner:
+        REGISTRY[function.__name__] = (function, params)
+        return function
+    return register
+
+
+
+@runner("refusal_status", "path_parameter_value")
 def run_no_token_401(check: LevelCheck, product: RunningProduct) -> CheckResult:
     decl, plan = product.declaration, product.plan
     unknown = _unplanned(plan, decl.open_routes)
@@ -341,6 +363,7 @@ def run_no_token_401(check: LevelCheck, product: RunningProduct) -> CheckResult:
     return _result(check, "passed", measured=f"{len(probed)} routes refused a request with no sign-in with {refusal}")
 
 
+@runner("status", "media_type")
 def run_ui_served_200(check: LevelCheck, product: RunningProduct) -> CheckResult:
     route = _route(product.plan, product.declaration.page_route)
     if route is None:
@@ -351,6 +374,7 @@ def run_ui_served_200(check: LevelCheck, product: RunningProduct) -> CheckResult
     return _result(check, "passed" if good else "failed", measured=measured)
 
 
+@runner()
 def run_health_fail_closed(check: LevelCheck, product: RunningProduct) -> CheckResult:
     decl = product.declaration
     route = _route(product.plan, decl.health_route)
@@ -390,6 +414,7 @@ def code_literals(product: RunningProduct, min_length: int) -> Tuple[Dict[str, s
     return found, unread
 
 
+@runner("refusal_status", "path_parameter_value", "min_literal_length", "max_sign_in_tries")
 def run_no_token_literal(check: LevelCheck, product: RunningProduct) -> CheckResult:
     decl, plan = product.declaration, product.plan
     unknown = _unplanned(plan, decl.open_routes + [decl.sign_in_route])
@@ -448,6 +473,8 @@ def ci_commands(document: Any, step_key: str) -> List[List[str]]:
     return found
 
 
+@runner("step_key", "selection_options", "node_separator", "module_option",
+        "runner_programs", "runner_modules", "value_options", "flag_options", "test_file_globs")
 def run_ci_present_and_full_suite(check: LevelCheck, product: RunningProduct) -> CheckResult:
     decl = product.declaration
     path = _file(product, decl.ci_file)
@@ -459,49 +486,84 @@ def run_ci_present_and_full_suite(check: LevelCheck, product: RunningProduct) ->
         return _result(check, "failed", measured=f"{decl.ci_file} does not parse: {type(exc).__name__}")
     if decl.test_command not in commands:
         return _result(check, "failed", measured=f"no run step of {decl.ci_file} is the declared test command")
-    chosen = suite_selections(product, decl.test_command, check.params)
+    chosen, unread = suite_selections(product, decl.test_command, check.params)
     if chosen:
         return _result(check, "failed", measured="the test command selects part of the suite: " + ", ".join(chosen))
+    if unread:
+        return _result(check, "not_checked", reason="owed: " + "; ".join(unread))
     return _result(check, "passed", measured=f"{decl.ci_file} runs the declared test command with no selection")
 
 
-def suite_selections(product: RunningProduct, command: List[str], params: Dict[str, Union[int, str]]) -> List[str]:
-    """The arguments of a test command that select part of the suite: a
-    declared selection option, a test id (it holds the declared node
-    separator), or a path to a file or folder of the product other than the
-    product folder itself. The launcher (the program, and the module the
-    declared module option names after it) is not read as the runner's."""
-    start = 3 if len(command) > 2 and command[1] == params["module_option"] else 1
-    options = [option for option in str(params["selection_options"]).split(",") if option]
-    chosen = []
-    for arg in command[start:]:
+def _listed(value: Union[int, str]) -> List[str]:
+    return [item for item in str(value).split(",") if item]
+
+
+def runner_arguments(command: List[str], params: Dict[str, Union[int, str]]) -> Optional[List[str]]:
+    """The arguments the test runner itself reads: everything after a
+    declared runner program, or after the module option that names a
+    declared runner module when only the launcher's own options (and their
+    values) come before it. None when the command runs no declared runner."""
+    if PurePosixPath(command[0]).name in _listed(params["runner_programs"]):
+        return command[1:]
+    for index in range(1, len(command) - 1):
+        arg = command[index]
+        if arg == params["module_option"] and command[index + 1] in _listed(params["runner_modules"]):
+            return command[index + 2:]
+        if not arg.startswith("-") and not command[index - 1].startswith("-"):
+            return None
+    return None
+
+
+def planned_tests(product: RunningProduct, params: Dict[str, Union[int, str]]) -> List[Path]:
+    """The planned files the runner collects as tests (by its declared file
+    globs), as paths inside the product folder."""
+    root = product.folder.resolve()
+    globs = _listed(params["test_file_globs"])
+    return [(root / planned.path).resolve() for planned in product.plan.files
+            if any(fnmatch.fnmatchcase(PurePosixPath(planned.path).name, glob) for glob in globs)]
+
+
+def suite_selections(product: RunningProduct, command: List[str],
+                     params: Dict[str, Union[int, str]]) -> Tuple[List[str], List[str]]:
+    """The arguments of a test command that select part of the suite, and
+    what could not be read. A selection is a declared selection option, a
+    test id (it holds the declared node separator), or a path of the product
+    that leaves a planned test file outside it. The value of an option
+    declared as taking one is not a path. A path that leaves tests out right
+    after an option declared neither as a flag nor as taking a value may be
+    that option's value, so it is not read; nor is a command whose runner is
+    not declared."""
+    args = runner_arguments(command, params)
+    if args is None:
+        return [], [f"{command[0]} runs no declared test runner, so which tests it runs is not read"]
+    options, takes = _listed(params["selection_options"]), set(_listed(params["value_options"]))
+    flags, tests = set(_listed(params["flag_options"])), planned_tests(product, params)
+    chosen: List[str] = []
+    unread: List[str] = []
+    previous: Optional[str] = None
+    for arg in args:
+        if previous in takes:
+            previous = None
+            continue
         if any(arg == opt or arg.startswith(opt + "=") or (not opt.startswith("--") and arg.startswith(opt))
                for opt in options):
             chosen.append(arg)
-        elif not arg.startswith("-") and (str(params["node_separator"]) in arg
-                                          or _inside(product, arg) is not None):
+        elif not arg.startswith("-") and str(params["node_separator"]) in arg:
             chosen.append(arg)
-    return chosen
+        elif not arg.startswith("-"):
+            path = _inside(product, arg)
+            left_out = [test for test in tests if path is not None and test != path and path not in test.parents]
+            if left_out and previous and previous.startswith("-") and "=" not in previous and previous not in flags:
+                unread.append(f"{arg} follows {previous}, which is declared neither a flag nor an option with a value")
+            elif left_out:
+                chosen.append(f"{arg} (leaves {len(left_out)} planned test files out)")
+        previous = arg
+    return chosen, unread
 
 
+@runner()
 def run_docker_health_200(check: LevelCheck, product: RunningProduct) -> CheckResult:
     dockerfile = product.declaration.dockerfile
     if _file(product, dockerfile) is None:
         return _result(check, "failed", measured=f"declared Dockerfile {dockerfile} is not in the product folder")
     return _result(check, "not_checked", reason=f"Dockerfile present at {dockerfile}; image boot not checked, owed after the push")
-
-
-Runner = Callable[[LevelCheck, RunningProduct], CheckResult]
-
-#: The checks that have a runner, with the params each runner measures with.
-#: A check not listed here is "not checked, owed".
-RUNNERS: Dict[str, Tuple[Runner, Tuple[str, ...]]] = {
-    "no_token_401": (run_no_token_401, ("refusal_status", "path_parameter_value")),
-    "ui_served_200": (run_ui_served_200, ("status", "media_type")),
-    "health_fail_closed": (run_health_fail_closed, ()),
-    "no_token_literal": (run_no_token_literal, ("refusal_status", "path_parameter_value", "min_literal_length",
-                                                "max_sign_in_tries")),
-    "ci_present_and_full_suite": (run_ci_present_and_full_suite, ("step_key", "selection_options",
-                                                                  "node_separator", "module_option")),
-    "docker_health_200": (run_docker_health_200, ()),
-}

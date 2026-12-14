@@ -1,6 +1,6 @@
 {
   "schema": "level_checks.v1",
-  "note": "The checks a product must pass at each build level. A level includes every level below it (order from build_levels.json). A check applies only when every fact in applies_when holds for the product; no check applies to every product. stands_on names the words of build_levels.json, at the check's own level, that the check holds the product to. needs names the fields of the Writer's close declaration the check reads. params are the values the check measures with. Read by app/factory/flow/level_checks.py.",
+  "note": "The checks a product must pass at each build level. A level includes every level below it (order from build_levels.json). A check applies only when every fact in applies_when holds for the product; no check applies to every product. stands_on names the words of build_levels.json, at the check's own level, that the check holds the product to. needs names the fields of the Writer's close declaration the check reads. params are the values the check measures with. runner names the function of level_checks.py that runs the check; a check whose runner is null is not checked, owed. Read by app/factory/flow/level_checks.py.",
   "checks": [
     {
       "id": "no_token_401",
@@ -10,7 +10,8 @@
       "measures": "Each planned route not declared open is called once with no sign-in; each answer's status is recorded and compared with the refusal status.",
       "stands_on": {"part": "People", "words": "simple sign-in"},
       "needs": ["open_routes"],
-      "params": {"refusal_status": 401, "path_parameter_value": "0"}
+      "params": {"refusal_status": 401, "path_parameter_value": "0"},
+      "runner": "run_no_token_401"
     },
     {
       "id": "ui_served_200",
@@ -20,7 +21,8 @@
       "measures": "The declared page route is called on the running product; its status, media type and body size are recorded.",
       "stands_on": {"part": "Screens", "words": "one working screen per feature, from the real page"},
       "needs": ["page_route"],
-      "params": {"status": 200, "media_type": "text/html"}
+      "params": {"status": 200, "media_type": "text/html"},
+      "runner": "run_ui_served_200"
     },
     {
       "id": "health_fail_closed",
@@ -30,7 +32,8 @@
       "measures": "The declared health route is called on the running product and on a second running copy started with its store unreachable; healthy means a 2xx status.",
       "stands_on": {"part": "docker_boot", "words": "boots cleanly"},
       "needs": ["health_route", "store_setting", "start_command"],
-      "params": {}
+      "params": {},
+      "runner": "run_health_fail_closed"
     },
     {
       "id": "no_token_literal",
@@ -40,7 +43,8 @@
       "measures": "Every string constant of at least the minimum length that is a value (not a bare expression statement such as a docstring), read from the syntax of every planned file that parses as Python, is sent as the declared credential to the first planned route that is neither open nor the sign-in; the sign-in route is sent every assignment of those constants to its request fields, up to the maximum number of sign-in tries. An answer other than the refusal status (credential) or a 2xx (sign-in) is an acceptance; more assignments than the maximum leaves the sign-in side not checked, owed.",
       "stands_on": {"part": "People", "words": "simple sign-in"},
       "needs": ["sign_in_route", "credential_header", "credential_prefix", "open_routes"],
-      "params": {"refusal_status": 401, "path_parameter_value": "0", "min_literal_length": 6, "max_sign_in_tries": 10000}
+      "params": {"refusal_status": 401, "path_parameter_value": "0", "min_literal_length": 6, "max_sign_in_tries": 10000},
+      "runner": "run_no_token_literal"
     },
     {
       "id": "ci_present_and_full_suite",
@@ -50,7 +54,8 @@
       "measures": "The declared CI file is read as YAML; the command lines of its run steps are compared, as argument lists, with the declared test command. After the launcher, any argument that is a selection option, holds the node separator, or names a file or folder inside the product folder other than the folder itself is recorded as a selection.",
       "stands_on": {"part": "Features", "words": "the core ones the user named"},
       "needs": ["ci_file", "test_command"],
-      "params": {"step_key": "run", "selection_options": "-k,-m,--deselect,--ignore,--ignore-glob,--lf,--last-failed,--sw,--stepwise,--co,--collect-only,--pyargs", "node_separator": "::", "module_option": "-m"}
+      "params": {"step_key": "run", "selection_options": "-k,-m,--deselect,--ignore,--ignore-glob,--lf,--last-failed,--sw,--stepwise,--co,--collect-only,--pyargs", "node_separator": "::", "module_option": "-m", "runner_programs": "pytest,py.test", "runner_modules": "pytest", "value_options": "-c,-p,-o,-W,-r,-n,--rootdir,--confcutdir,--basetemp,--cov,--cov-report,--cov-config,--junitxml,--junit-xml,--maxfail,--tb,--durations,--log-file,--log-level,--import-mode,--override-ini,--config-file,--capture,--color,--timeout", "flag_options": "-q,-qq,-v,-vv,-vvv,-x,-s,-l,--quiet,--verbose,--exitfirst,--strict-markers,--strict-config,--no-header,--disable-warnings,--showlocals", "test_file_globs": "test_*.py,*_test.py"},
+      "runner": "run_ci_present_and_full_suite"
     },
     {
       "id": "docker_health_200",
@@ -60,7 +65,8 @@
       "measures": "Only that the declared Dockerfile is in the product folder. The image is not built or booted here; that is owed after the push.",
       "stands_on": {"part": "docker_boot", "words": "Dockerized"},
       "needs": ["dockerfile"],
-      "params": {}
+      "params": {},
+      "runner": "run_docker_health_200"
     },
     {
       "id": "missing_field_422",
@@ -70,7 +76,8 @@
       "measures": "For each planned route with request fields, a request with one required field left out; the status and whether a record was stored.",
       "stands_on": {"part": "Money", "words": "Bad input refused."},
       "needs": [],
-      "params": {}
+      "params": {},
+      "runner": null
     },
     {
       "id": "enum_422",
@@ -80,7 +87,8 @@
       "measures": "For each request field with a fixed set of values, a request with a value outside it; the status.",
       "stands_on": {"part": "Money", "words": "Bad input refused."},
       "needs": [],
-      "params": {}
+      "params": {},
+      "runner": null
     },
     {
       "id": "cross_tenant_404",
@@ -90,7 +98,8 @@
       "measures": "A record made by one customer is read by a second customer; the status and the body.",
       "stands_on": {"part": "People", "words": "two customers kept apart"},
       "needs": [],
-      "params": {}
+      "params": {},
+      "runner": null
     },
     {
       "id": "postgres_boot_200",
@@ -100,7 +109,8 @@
       "measures": "The product booted with its store setting changed; whether the store it uses follows the setting.",
       "stands_on": {"part": "env_settings", "words": "Environment settings present and valid."},
       "needs": [],
-      "params": {}
+      "params": {},
+      "runner": null
     },
     {
       "id": "one_live_connector",
@@ -110,7 +120,8 @@
       "measures": "A notification sent by the product is observed at a receiver the check runs.",
       "stands_on": {"part": "Comms", "words": "one outbound notification delivered"},
       "needs": [],
-      "params": {}
+      "params": {},
+      "runner": null
     },
     {
       "id": "rag_roundtrip_hit",
@@ -120,7 +131,8 @@
       "measures": "A document is uploaded and a question about its content is asked; whether the answer cites that document.",
       "stands_on": {"part": "Documents", "words": "with grounded Q&A"},
       "needs": [],
-      "params": {}
+      "params": {},
+      "runner": null
     },
     {
       "id": "concurrent_writes_hold",
@@ -130,7 +142,8 @@
       "measures": "Simultaneous writes on each write route, as many as the user's stated size; the answers and the count stored.",
       "stands_on": {"part": "Scale", "words": "load testing, performance"},
       "needs": [],
-      "params": {}
+      "params": {},
+      "runner": null
     },
     {
       "id": "bench_p95",
@@ -140,7 +153,8 @@
       "measures": "Concurrent requests at the user's stated size; the 95th percentile answer time.",
       "stands_on": {"part": "Scale", "words": "load testing, performance"},
       "needs": [],
-      "params": {}
+      "params": {},
+      "runner": null
     },
     {
       "id": "audit_clean",
@@ -150,7 +164,8 @@
       "measures": "A dependency audit of the product's requirements and a static security scan of its code; the findings.",
       "stands_on": {"part": "Security", "words": "dependency audit"},
       "needs": [],
-      "params": {}
+      "params": {},
+      "runner": null
     },
     {
       "id": "metrics_served",
@@ -160,7 +175,8 @@
       "measures": "The product's declared metrics route on the running product; its status and whether the counts move after requests.",
       "stands_on": {"part": "Ops", "words": "monitoring"},
       "needs": [],
-      "params": {}
+      "params": {},
+      "runner": null
     }
   ]
 }

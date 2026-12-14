@@ -1,7 +1,8 @@
 """level_checks (module app.factory.flow.level_checks): parse_checks,
 load_checks, facts_of, checks_for, run_checks, run_check, CheckResult,
 CloseDeclaration, call, fill_path, code_literals, ci_commands,
-suite_selections, RUNNERS and the six Prototype runners
+suite_selections, runner_arguments, planned_tests, runner and REGISTRY,
+and the six Prototype runners
 run_no_token_401, run_ui_served_200, run_health_fail_closed,
 run_no_token_literal, run_ci_present_and_full_suite and run_docker_health_200.
 
@@ -46,7 +47,8 @@ def _route(method, path, request=()):
 
 
 def _plan(routes=True, capabilities=True, ci_file="ci/pipeline.yml"):
-    files = [PlannedFile(path=p, purpose="p") for p in ("app/main.py", "Dockerfile", ci_file, "tests/test_items.py")]
+    files = [PlannedFile(path=p, purpose="p")
+             for p in ("app/main.py", "Dockerfile", ci_file, "tests/test_items.py", "tests/unit/test_unit.py")]
     planned = [
         _route("POST", "/v1/session", ["user", "password"]), _route("GET", "/health"), _route("GET", "/"),
         _route("GET", "/v1/items/{item_id}"), _route("POST", "/v1/items", ["name"]),
@@ -221,7 +223,7 @@ def _mutated(change):
 
 
 @pytest.mark.parametrize("field", ["id", "level", "applies_when", "requirement", "measures", "stands_on",
-                                   "needs", "params"])
+                                   "needs", "params", "runner"])
 def test_a_check_missing_any_required_field_is_refused_naming_it(field):
     with pytest.raises(LevelChecksError, match=rf"checks\.1\.{field}\s+Field required"):
         lc.parse_checks(_mutated(lambda r: r["checks"][1].pop(field)))
@@ -237,6 +239,9 @@ def test_a_check_missing_any_required_field_is_refused_naming_it(field):
     (lambda r: r["checks"][6]["stands_on"].update(part="Screens2"), "does not have"),
     (lambda r: r["checks"][0]["needs"].append("password"), "not a field of the close declaration"),
     (lambda r: r["checks"][3]["params"].pop("min_literal_length"), "no param 'min_literal_length'"),
+    (lambda r: r["checks"][7].update(runner="run_enum_422"), "names runner 'run_enum_422', which is not defined"),
+    (lambda r: r["checks"][1].update(runner=None), "runner 'run_ui_served_200' is named by no check"),
+    (lambda r: r["checks"][5].update(runner="run_no_token_401"), "runner 'run_docker_health_200' is named by no"),
     (lambda r: r["checks"][4].update(applies_when=[]), "applies_when"),
     (lambda r: r["checks"][5].update(applies_when=["everything"]), "applies_when"),
 ])
@@ -249,8 +254,24 @@ def test_a_malformed_file_is_refused_with_the_cause_named(change, cause):
 @pytest.mark.parametrize("check_id", PROTOTYPE[:3] + PROTOTYPE[3:])
 def test_every_runner_is_a_prototype_check_of_the_file(check_id):
     assert _check(check_id).level == "prototype"
-    assert check_id in lc.RUNNERS
-    assert set(lc.RUNNERS) == set(PROTOTYPE)
+    assert _check(check_id).runner in lc.REGISTRY
+    assert {check.id for check in lc.load_checks() if check.runner is not None} == set(PROTOTYPE)
+    assert {check.runner for check in lc.load_checks()} - {None} == set(lc.REGISTRY)
+
+
+@pytest.mark.parametrize("params", [("a",), ("b", "c")])
+def test_runner_registers_a_function_under_its_name_with_its_params(params):
+    def run_made_up(check, product):
+        return None
+
+    try:
+        assert lc.runner(*params)(run_made_up) is run_made_up
+        assert lc.REGISTRY["run_made_up"] == (run_made_up, params)
+        with pytest.raises(LevelChecksError, match="runner 'run_made_up' is named by no check"):
+            lc.parse_checks(_raw())
+    finally:
+        lc.REGISTRY.pop("run_made_up", None)
+    assert len(lc.parse_checks(_raw())) == 16
 
 
 # ------------------------------------------------------------- results
@@ -296,7 +317,7 @@ def test_run_checks_gives_one_result_per_applying_check(serve, tmp_path, level_i
     for result in results:
         counted[result.status] = counted.get(result.status, 0) + 1
     assert counted == statuses
-    assert all(result.status != "passed" for result in results if result.check_id not in lc.RUNNERS)
+    assert all(result.status != "passed" for result in results if result.check_id not in PROTOTYPE)
 
 
 @pytest.mark.parametrize("check_id", ["no_token_401", "ui_served_200"])
@@ -372,8 +393,15 @@ CASES += [
     ("ci_present_and_full_suite", _narrowed(["pytest", "tests/unit"]), "failed", "selects part of the suite: tests/unit"),
     ("ci_present_and_full_suite", _narrowed(["pytest", "tests/test_items.py::test_a"]), "failed",
      "selects part of the suite: tests/test_items.py::test_a"),
-    ("ci_present_and_full_suite", _narrowed(["python", "-m", "pytest", "-q", "tests"]), "failed",
-     "selects part of the suite: tests"),
+    ("ci_present_and_full_suite", _narrowed(["python", "-m", "pytest", "-q", "tests"]), "passed",
+     "runs the declared test command with no selection"),
+    ("ci_present_and_full_suite", _narrowed(["pytest", "-q", "tests/"]), "passed", "with no selection"),
+    ("ci_present_and_full_suite", _narrowed(["python3", "-X", "dev", "-m", "pytest", "--cov", "app"]), "passed",
+     "with no selection"),
+    ("ci_present_and_full_suite", _narrowed(["make", "test"]), "not_checked",
+     "owed: make runs no declared test runner"),
+    ("ci_present_and_full_suite", _narrowed(["pytest", "--made-up", "tests/unit"]), "not_checked",
+     "owed: tests/unit follows --made-up, which is declared neither a flag nor an option with a value"),
     ("ci_present_and_full_suite", _narrowed(["python", "-m", "pytest", "-m", "slow", "--deselect=x"]), "failed",
      "selects part of the suite: -m, --deselect=x"),
     ("ci_present_and_full_suite", _narrowed(["pytest", "-p", "no:cacheprovider", "."]), "passed",
@@ -430,16 +458,52 @@ def test_call_returns_any_status_as_an_answer(serve, method, status):
         lc.call("http://127.0.0.1:9", method, "/x", {}, None, 2.0)
 
 
-@pytest.mark.parametrize("command,chosen", [
-    (["python", "-m", "pytest", "-q"], []),
-    (["python", "-m", "pytest", "-kfast", "--lf", "tests/unit"], ["-kfast", "--lf", "tests/unit"]),
-    (["pytest", "-x", "--ignore-glob=*e2e*", "a.py::t"], ["--ignore-glob=*e2e*", "a.py::t"]),
-    (["pytest", "missing_folder", "-p", "no:x"], []),
+@pytest.mark.parametrize("command,tests,chosen,unread", [
+    (["python", "-m", "pytest", "-q"], None, [], []),
+    (["python", "-m", "pytest", "-kfast", "--lf", "tests/unit"], None,
+     ["-kfast", "--lf"], ["tests/unit follows --lf, which is declared neither a flag nor an option with a value"]),
+    (["pytest", "-x", "--ignore-glob=*e2e*", "a.py::t"], None, ["--ignore-glob=*e2e*", "a.py::t"], []),
+    (["pytest", "missing_folder", "-p", "no:x"], None, [], []),
+    (["pytest", "tests/unit"], ["tests/unit/test_unit.py"], [], []),
+    (["pytest", "tests"], None, [], []),
+    (["pytest", "-c", "tests/unit", "--rootdir", "tests/unit", "-v", "tests/unit"], None,
+     ["tests/unit (leaves 1 planned test files out)"], []),
+    (["python3", "-W", "ignore", "-m", "pytest", "-m", "slow"], None, ["-m"], []),
+    (["npm", "test"], None, [], ["npm runs no declared test runner, so which tests it runs is not read"]),
+    (["python", "script.py", "-m", "pytest"], None, [],
+     ["python runs no declared test runner, so which tests it runs is not read"]),
 ])
-def test_suite_selections_names_each_selecting_argument(serve, tmp_path, command, chosen):
+def test_suite_selections_names_each_selecting_argument(serve, tmp_path, command, tests, chosen, unread):
     product = _running(serve, tmp_path)
-    assert lc.suite_selections(product, command, _check("ci_present_and_full_suite").params) == chosen
+    if tests is not None:
+        plan = product.plan.model_copy(update={"files": [PlannedFile(path=p, purpose="p") for p in tests]})
+        product = RunningProduct(plan=plan, declaration=product.declaration, folder=product.folder,
+                                 base_url=product.base_url, store_down_url=None, timeout=5.0)
+    assert lc.suite_selections(product, command, _check("ci_present_and_full_suite").params) == (chosen, unread)
 
+
+@pytest.mark.parametrize("command,arguments", [
+    (["pytest", "-q", "tests"], ["-q", "tests"]),
+    (["/usr/bin/python3", "-X", "dev", "-W", "error", "-m", "pytest", "-x"], ["-x"]),
+    (["python", "-m", "pip", "install"], None),
+    (["make", "test"], None),
+])
+def test_runner_arguments_reads_past_the_launcher_only(command, arguments):
+    assert lc.runner_arguments(command, _check("ci_present_and_full_suite").params) == arguments
+
+
+@pytest.mark.parametrize("files,expected", [
+    (["app/main.py", "tests/test_a.py", "tests/b_test.py"], ["tests/test_a.py", "tests/b_test.py"]),
+    (["test/test_x.py", "docs/testing.md"], ["test/test_x.py"]),
+    (["app/main.py"], []),
+])
+def test_planned_tests_are_the_planned_files_the_runner_collects(serve, tmp_path, files, expected):
+    product = _running(serve, tmp_path)
+    plan = product.plan.model_copy(update={"files": [PlannedFile(path=p, purpose="p") for p in files]})
+    product = RunningProduct(plan=plan, declaration=product.declaration, folder=product.folder,
+                             base_url=product.base_url, store_down_url=None, timeout=5.0)
+    root = tmp_path.resolve()
+    assert lc.planned_tests(product, _check("ci_present_and_full_suite").params) == [root / p for p in expected]
 
 def _outside(tmp_path):
     outside = tmp_path.parent / f"{tmp_path.name}-outside.yml"
@@ -466,8 +530,20 @@ def test_a_declared_file_that_leaves_the_product_folder_is_refused(serve, tmp_pa
 def test_sign_in_assignments_past_the_bound_are_not_checked_owed(serve, tmp_path, bound, status):
     check = _check("no_token_literal")
     check = check.model_copy(update={"params": {**check.params, "max_sign_in_tries": bound}})
-    result = lc.run_check(check, _running(serve, tmp_path))
+    sign_ins = []
+
+    def counting(secret):
+        respond = _responder(secret)
+
+        def record(method, path, headers, body):
+            if f"{method} {path}" == "POST /v1/session":
+                sign_ins.append(body)
+            return respond(method, path, headers, body)
+        return record
+
+    result = lc.run_check(check, _running(serve, tmp_path, up=counting))
     assert result.status == status
+    assert len(sign_ins) == (0 if status == "not_checked" else 4)
     assert "2 constants tried as the credential" in (result.reason or result.measured)
     if status == "not_checked":
         assert result.reason.startswith(f"owed: 4 sign-in assignments exceed the bound of {bound}")
