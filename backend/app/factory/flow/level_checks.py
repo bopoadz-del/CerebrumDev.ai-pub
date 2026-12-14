@@ -669,6 +669,29 @@ def received_count(receiver: str, timeout: float) -> Tuple[Optional[int], str]:
     return None, "the receiver answered no integer delivery count"
 
 
+def _got_past_input(answer: Answer, refusal: int) -> bool:
+    """Whether a complete request got past the product's input check: any
+    answer but the refusal status or a server error. A sign-in that refuses
+    credentials it does not know and a change that is not allowed both got
+    past it, and a correct product gives such answers."""
+    return answer.status != refusal and answer.status < 500
+
+
+def path_value(check: LevelCheck, product: RunningProduct, headers: Dict[str, str]) -> str:
+    """What a path parameter is filled with: the id of a record stored in this
+    run through the declared create route, so a route on one record is asked
+    about a record that exists; the check's fixed value when no record could
+    be stored (no create route, sample or id field declared, or the create
+    answered no id)."""
+    decl, fixed = product.declaration, str(check.params["path_parameter_value"])
+    create = _route(product.plan, decl.create_route or "")
+    sample = (decl.request_samples or {}).get(decl.create_route or "")
+    if create is None or sample is None or decl.id_field is None:
+        return fixed
+    made = call(product.base_url, create.method.value, fill_path(create, fixed), headers, sample, product.timeout)
+    return created_id(made, decl.id_field)[0] or fixed
+
+
 def _planned_request_routes(plan: WorkPlan) -> List[PlannedRoute]:
     """Every planned route that carries request fields: what a bad-input check
     must cover, read from the plan, not from what the declaration sampled."""
@@ -684,7 +707,7 @@ def run_missing_field_422(check: LevelCheck, product: RunningProduct) -> CheckRe
     if unknown:
         return _result(check, "failed", measured="sample routes not in the plan: " + ", ".join(unknown))
     headers, refusal = _auth(decl, product.callers[0]), check.params["refusal_status"]
-    pp = str(check.params["path_parameter_value"])
+    pp = path_value(check, product, headers)
     must_cover = _planned_request_routes(plan)
     wrong: List[str] = []
     uncovered: List[str] = []
@@ -696,7 +719,7 @@ def run_missing_field_422(check: LevelCheck, product: RunningProduct) -> CheckRe
             uncovered.append(f"{key} (planned request fields, no sample)")
             continue
         whole = call(product.base_url, route.method.value, fill_path(route, pp), headers, body, product.timeout)
-        if not _healthy(whole):
+        if not _got_past_input(whole, refusal):
             wrong.append(f"{key} refused a complete request ({whole.status})")
             continue
         for field in route.request:
@@ -715,8 +738,8 @@ def run_missing_field_422(check: LevelCheck, product: RunningProduct) -> CheckRe
                        reason="owed: planned request routes or fields no sample covers: " + "; ".join(uncovered))
     if checked == 0:
         return _result(check, "not_checked", reason="owed: no planned request field could be left out and checked")
-    return _result(check, "passed", measured=f"each route's complete request was accepted, then {checked} requests each "
-                                             f"missing one planned field were refused with {refusal}, across "
+    return _result(check, "passed", measured=f"each route's complete request got past the input check, then {checked} requests "
+                                             f"each missing one planned field were refused with {refusal}, across "
                                              f"{len(must_cover)} planned request route(s)")
 
 
@@ -729,7 +752,7 @@ def run_enum_422(check: LevelCheck, product: RunningProduct) -> CheckResult:
     if unknown:
         return _result(check, "failed", measured="enum routes not in the plan: " + ", ".join(unknown))
     headers, refusal = _auth(decl, product.callers[0]), check.params["refusal_status"]
-    pp = str(check.params["path_parameter_value"])
+    pp = path_value(check, product, headers)
     samples = decl.request_samples or {}
     wrong: List[str] = []
     uncovered: List[str] = []
@@ -741,7 +764,7 @@ def run_enum_422(check: LevelCheck, product: RunningProduct) -> CheckResult:
             uncovered.append(f"{key} (enum route, no request sample)")
             continue
         whole = call(product.base_url, route.method.value, fill_path(route, pp), headers, sample, product.timeout)
-        if not _healthy(whole):
+        if not _got_past_input(whole, refusal):
             wrong.append(f"{key} refused a complete request ({whole.status})")
             continue
         for field, outside in fields.items():
@@ -760,7 +783,7 @@ def run_enum_422(check: LevelCheck, product: RunningProduct) -> CheckResult:
                        reason="owed: enum routes or fields no sample covers: " + "; ".join(uncovered))
     if checked == 0:
         return _result(check, "not_checked", reason="owed: no enum field had a request sample to vary")
-    return _result(check, "passed", measured=f"each route's complete request was accepted, then {checked} out-of-set "
+    return _result(check, "passed", measured=f"each route's complete request got past the input check, then {checked} out-of-set "
                                              f"values were refused with {refusal}")
 
 
@@ -827,6 +850,14 @@ def run_postgres_boot_200(check: LevelCheck, product: RunningProduct) -> CheckRe
         return _result(check, "failed", measured=f"a record stored with {decl.store_setting} at the first store did not "
                                                  f"survive to a copy with the same store ({same.status}); the store "
                                                  f"setting is not honored")
+    # The first record is looked for on the swapped copy BEFORE anything is
+    # stored there: a fresh store numbers its records from the start, so a
+    # record stored there first could carry the same id.
+    seen = call(product.store_swapped_url, read.method.value, fill_path(read, record_id), headers, None, product.timeout)
+    if _reads_back(seen, decl.id_field, record_id):
+        return _result(check, "failed", measured=f"a record stored with {decl.store_setting} at the first store was "
+                                                 f"read on the store-swapped copy (answered {seen.status}) before "
+                                                 f"anything was stored there; the store setting is read and ignored")
     opened = call(product.store_swapped_url, create.method.value, fill_path(create, pp), headers, sample, product.timeout)
     other_id, why2 = created_id(opened, decl.id_field)
     if other_id is None:
@@ -836,12 +867,10 @@ def run_postgres_boot_200(check: LevelCheck, product: RunningProduct) -> CheckRe
     if not _reads_back(alive, decl.id_field, other_id):
         return _result(check, "not_checked", reason="owed: the store-swapped copy did not return its own record, so "
                                                     "isolation could not be measured")
-    seen = call(product.store_swapped_url, read.method.value, fill_path(read, record_id), headers, None, product.timeout)
-    leaked = _reads_back(seen, decl.id_field, record_id)
-    measured = (f"a record stored with {decl.store_setting} at the first store survived to a same-store copy, the "
-                f"store-swapped copy served its own record, and reading the first record on the swapped copy answered "
-                f"{seen.status}")
-    return _result(check, "failed" if leaked else "passed", measured=measured)
+    measured = (f"a record stored with {decl.store_setting} at the first store survived to a same-store copy; reading "
+                f"it on the store-swapped copy answered {seen.status} before anything was stored there; that copy then "
+                f"stored and served a record of its own")
+    return _result(check, "passed", measured=measured)
 
 
 @runner("path_parameter_value")
@@ -867,4 +896,4 @@ def run_one_live_connector(check: LevelCheck, product: RunningProduct) -> CheckR
         return _result(check, "not_checked",
                        reason=f"owed: no delivery count from the receiver after the notification: {why2}")
     measured = f"{decl.notify_route} answered {fired.status}; the receiver observed {after - before} new delivery(ies)"
-    return _result(check, "passed" if after > before else "failed", measured=measured)
+    return _result(check, "passed" if after > before and _healthy(fired) else "failed", measured=measured)
