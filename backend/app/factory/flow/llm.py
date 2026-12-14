@@ -29,7 +29,6 @@ from app.core.model_ladder import (
     ModelUnavailable,
     Rung,
     classify,
-    rungs_from_config,
     run_ladder,
 )
 
@@ -195,7 +194,7 @@ def _reply_json(rung: Rung, data: Mapping[str, Any], model: str, allowance: int)
 
 
 class JsonCall:
-    """One JSON call down the ladder. *post* is the transport (``httpx.post``
+    """One JSON call on the one rung of its own settings. *post* is the transport (``httpx.post``
     by default); *should_stop* is the owner's stop; *clock* is monotonic time."""
 
     def __init__(
@@ -214,18 +213,27 @@ class JsonCall:
         self.clock = clock
 
     def _rungs(self) -> List[Rung]:
+        """The one rung of this call's own settings: no shared fallback leg
+        and no setting of the old engine."""
         cfg = self.config
         if cfg.get("mock"):
             raise ModelUnavailable(NOT_CONFIGURED, "the provider is in mock mode")
         if _is_cursor_chat_host(str(cfg.get("base_url", ""))):
             raise ModelUnavailable(NOT_CONFIGURED, "api.cursor.com has no chat-completions API")
-        primary_ok = not cfg.get("error") and cfg.get("provider") in HTTP_CALL_PROVIDERS
-        if cfg.get("error") and (os.getenv("LLM_PROVIDER", "").strip() or cfg.get("config_error")):
+        if cfg.get("error"):
             raise ModelUnavailable(NOT_CONFIGURED, str(cfg["error"]))
-        rungs = rungs_from_config(cfg if primary_ok else None)
-        if not rungs:
-            raise ModelUnavailable(NOT_CONFIGURED, str(cfg.get("error") or "no LLM provider configured"))
-        return rungs
+        if cfg.get("provider") not in HTTP_CALL_PROVIDERS or not cfg.get("base_url") or not cfg.get("api_key"):
+            raise ModelUnavailable(NOT_CONFIGURED, "no LLM provider configured")
+        return [
+            Rung(
+                provider=str(cfg["provider"]),
+                base_url=str(cfg["base_url"]),
+                api_key=str(cfg["api_key"]),
+                model=str(cfg.get("model") or ""),
+                fallback_model=str(cfg.get("fallback_model") or ""),
+                temperature=cfg.get("temperature"),
+            )
+        ]
 
     def _post(self, rung: Rung, messages: Messages, model: str, allowance: int, deadline: float) -> Dict[str, Any]:
         if self.should_stop():

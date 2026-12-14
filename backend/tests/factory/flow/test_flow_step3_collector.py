@@ -110,8 +110,19 @@ def test_a_refused_step2_never_starts_step3(tmp_path, store_root, level_id):
     ws = tmp_path / "ws"
     with pytest.raises(RoleNotConfigured, match="for role architect"):
         run(_chat_brief(level_id), workspace=ws, store_root=store_root, env=role_env(drop=("architect",)), post=RolePost(), through=COLLECT_STEP)
-    assert all(step == ARCHITECT_STEP for step, _ in _events(ws))
+    assert Ledger(ws).read() == []
     assert not (ws / BRIEF_RELPATH).exists()
+
+
+@pytest.mark.parametrize("through, last", [(ARCHITECT_STEP, ARCHITECT_STEP), (COLLECT_STEP, COLLECT_STEP)])
+def test_a_run_that_stops_before_the_writer_needs_no_writer_role(tmp_path, store_root, through, last):
+    """Steps 2 and 3 read the Architect's role only: an unset Writer role does not refuse them."""
+    ws = tmp_path / "ws"
+    result = run(_chat_brief(LEVELS[0]), workspace=ws, store_root=store_root, env=role_env(drop=("writer",)),
+                 post=RolePost(architect=ScriptedLlm(_draft(LEVELS[0]))), through=through)
+    assert result.order_path.exists()
+    assert _events(ws)[-1] == (last, "STEP_DONE")
+    assert (result.brief_path is not None) == (through >= COLLECT_STEP)
 
 
 @pytest.mark.parametrize("reason", ["disk full", "read-only"])

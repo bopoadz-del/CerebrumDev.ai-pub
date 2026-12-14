@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 import app.factory.flow.run_flow as run_flow
-from app.factory.flow import build_round, flow_run, product_host, roles
+from app.factory.flow import build_round, flow_run, product_host, roles, runner
 
 
 def _roles_env(tag="a", drop=()):
@@ -182,6 +182,20 @@ def test_each_llm_step_gets_its_own_roles_call_built_by_the_run(tmp_path, monkey
     assert grader_llm.config["model"] == f"model-{tag}-grader"
     assert reviewer.post == grader_llm.post == post
     assert callable(by_step[5][2])
+
+
+@pytest.mark.parametrize("tag", ["a", "b"])
+def test_the_step5_revise_calls_the_writers_own_role(tmp_path, monkeypatch, tag):
+    """The plan reviewer's revise entry reaches the Writer's role call, never another role's."""
+    calls = _wire(monkeypatch)
+    seen = []
+    monkeypatch.setattr(runner, "revise", lambda workspace, feedback, *, writer_llm: seen.append((workspace, feedback, writer_llm)))
+    _run(tmp_path, _docker_host("1g"), env=_roles_env(tag))
+    writer_revise = {c[0]: c for c in calls}[5][2]
+    writer_revise(f"feedback-{tag}")
+    assert [(workspace, feedback) for workspace, feedback, _ in seen] == [(tmp_path / "product", f"feedback-{tag}")]
+    writer_llm = seen[0][2]
+    assert (writer_llm.role, writer_llm.config["model"]) == ("writer", f"model-{tag}-writer")
 
 
 @pytest.mark.parametrize("role", roles.ROLES)

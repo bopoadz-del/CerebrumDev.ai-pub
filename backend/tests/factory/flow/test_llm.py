@@ -113,7 +113,8 @@ def test_a_json_call_with_no_settings_mapping_is_refused(config):
 
 def test_the_flow_call_reads_no_old_engine_setting():
     """The module names no old-engine reader and no Architect fallback."""
-    for name in ("get_factory_llm_config", "get_llm_config", "architect_llm", "drafting_enabled"):
+    for name in ("get_factory_llm_config", "get_llm_config", "architect_llm", "drafting_enabled",
+                 "rungs_from_config", "get_factory_fallback_leg"):
         assert not hasattr(llm, name), name
 
 
@@ -193,6 +194,9 @@ def test_call_refuses_a_chat_reply_without_choices(data):
         ({**CONFIGS[1], "provider": "cursor", "base_url": "https://api.cursor.com/v1"}, "api.cursor.com"),
         ({}, "no LLM provider configured"),
         ({"error": "key missing"}, "key missing"),
+        ({**CONFIGS[0], "provider": "not-an-http-provider"}, "no LLM provider configured"),
+        ({**CONFIGS[0], "api_key": ""}, "no LLM provider configured"),
+        ({**CONFIGS[1], "base_url": ""}, "no LLM provider configured"),
     ],
 )
 def test_call_refuses_when_no_provider_can_be_called(config, reason):
@@ -203,13 +207,25 @@ def test_call_refuses_when_no_provider_can_be_called(config, reason):
 
 
 @pytest.mark.parametrize("provider", ["deepseek", "claude"])
-def test_a_named_provider_with_an_error_does_not_fall_to_the_fallback_leg(monkeypatch, provider):
-    monkeypatch.setenv("LLM_PROVIDER", provider)
+def test_a_config_with_an_error_does_not_fall_to_the_fallback_leg(monkeypatch, provider):
     monkeypatch.setattr(llm_config, "get_factory_fallback_leg", lambda: dict(CONFIGS[1]))
     transport = Transport(chat(json.dumps(GOOD)))
     with pytest.raises(ModelUnavailable, match="bad base url"):
         llm.JsonCall(config={**CONFIGS[0], "provider": provider, "error": "bad base url"}, post=transport)(MESSAGES)
     assert transport.calls == []
+
+
+@pytest.mark.parametrize("config, leg", [(CONFIGS[0], CONFIGS[1]), (CONFIGS[1], CONFIGS[0])])
+def test_a_failing_call_never_reaches_the_shared_fallback_leg(monkeypatch, config, leg):
+    """One rung, the call's own: an armed fallback leg and a named old-engine
+    provider change nothing, and every request goes to the call's own endpoint."""
+    monkeypatch.setenv("LLM_PROVIDER", str(leg["provider"]))
+    monkeypatch.setattr(llm_config, "get_factory_fallback_leg", lambda: dict(leg))
+    transport = Transport(Reply(402, {}), chat(json.dumps(GOOD)))
+    with pytest.raises(ModelUnavailable):
+        llm.JsonCall(config=config, post=transport)(MESSAGES)
+    assert [c["url"] for c in transport.calls] == [f"{config['base_url']}/chat/completions"]
+    assert [rung.base_url for rung in llm.JsonCall(config=config, post=transport)._rungs()] == [config["base_url"]]
 
 
 @pytest.mark.parametrize("config", CONFIGS)
