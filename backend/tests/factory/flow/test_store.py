@@ -107,6 +107,28 @@ def test_read_packs_reads_each_packs_own_manifest(tmp_path, packs, expected):
         assert manifest.get("id", pid) == pid
 
 
+@pytest.mark.parametrize("folder, pack_id", [("stored_as_x", "x_pack"), ("stored_as_y", "y_pack")])
+def test_the_pack_id_is_read_from_the_manifest_not_the_folder(tmp_path, folder, pack_id):
+    root = _packs(_store(tmp_path, {"b": {"id": "b"}}), {folder: {"id": pack_id}})
+    read = store.read_packs(root)
+    assert sorted(read) == [pack_id]
+    assert read[pack_id][0] == root / store.PACKS / folder
+
+
+@pytest.mark.parametrize("shared", ["floor", "console"])
+def test_a_pack_id_that_equals_a_block_id_is_refused(tmp_path, shared):
+    root = _packs(_store(tmp_path, {shared: {"id": shared}}), {shared: {"id": shared}})
+    with pytest.raises(store.StoreReadError, match=shared):
+        store.block_lines(root)
+
+
+@pytest.mark.parametrize("block_id, pack_id", [("floor", "floor_pack"), ("console", "console_pack")])
+def test_a_store_without_a_shared_id_still_reads(tmp_path, block_id, pack_id):
+    root = _packs(_store(tmp_path, {block_id: {"id": block_id}}), {pack_id: {"id": pack_id}})
+    lines = store.block_lines(root)
+    assert [line.split(":")[0] for line in lines] == [f"- {block_id}", f"- {pack_id} (pack)"]
+
+
 @pytest.mark.parametrize("blocks", [{"b": {"id": "b"}}, {"a": {"id": "a"}, "z": {"id": "z"}}])
 def test_a_store_without_a_packs_folder_simply_has_no_packs(tmp_path, blocks):
     assert store.read_packs(_store(tmp_path, blocks)) == {}

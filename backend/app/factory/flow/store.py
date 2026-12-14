@@ -8,8 +8,9 @@ Copied from the old catalogue (``store_catalog.catalogue_entry`` and
 ``index_line``) and stripped: no Factory shelf, no dual registration, no kit
 lines. A ``block.json`` or pack ``manifest.json`` that cannot be read is a
 typed error, never skipped, so the Architect is never shown a Store with an
-artifact silently missing. A Store without a packs folder simply has no
-packs.
+artifact silently missing. A Store in which a pack id equals a block id is
+refused with the id named, so nothing that reads the Store ever has to
+choose between the two. A Store without a packs folder simply has no packs.
 """
 
 from __future__ import annotations
@@ -108,6 +109,14 @@ def read_packs(store_root: Path) -> Dict[str, Tuple[Path, Dict[str, Any]]]:
     return out
 
 
+def refuse_shared_ids(blocks: Dict[str, Any], packs: Dict[str, Any]) -> None:
+    """A Store in which a pack id equals a block id is refused, with the id
+    named: nothing that reads the Store then has to choose between the two."""
+    shared = sorted(set(blocks) & set(packs))
+    if shared:
+        raise StoreReadError(f"the Store holds {', '.join(shared)} as both a block and a pack")
+
+
 def read_blocks(store_root: Path) -> Dict[str, Tuple[Path, Dict[str, Any]]]:
     """block id -> (its folder in the Store, its ``block.json``)."""
     registry = Path(store_root) / REGISTRY
@@ -130,6 +139,7 @@ def block_lines(store_root: Path) -> List[str]:
     pack as its index line, ordered by pack id."""
     manifests = read_manifests(store_root)
     packs = read_packs(store_root)
+    refuse_shared_ids(manifests, packs)
     return [index_line(bid, manifests[bid]) for bid in sorted(manifests)] + [
         pack_index_line(pid, packs[pid][1]) for pid in sorted(packs)
     ]

@@ -9,7 +9,7 @@ import pytest
 
 import app.factory.flow.collector as collector
 from app.factory.flow.architect_order import validate_order
-from app.factory.flow.store import MANIFEST, PACK_MANIFEST, PACKS, REGISTRY
+from app.factory.flow.store import MANIFEST, PACK_MANIFEST, PACKS, REGISTRY, StoreReadError
 
 
 def _store(root, blocks):
@@ -152,6 +152,27 @@ def test_a_suggested_pack_is_pulled_like_a_block(tmp_path, caps, packs_pulled, s
     saved = json.loads((ws / collector.COLLECTION_RELPATH).read_text(encoding="utf-8"))
     assert saved["packs"] == got.packs
     assert sorted(p.name for p in (ws / collector.PACKS_VENDOR_RELPATH).glob("*")) == packs_pulled
+
+
+@pytest.mark.parametrize("folder, pack_id", [("stored_one", "pack_one"), ("stored_two", "pack_two")])
+def test_a_pack_is_vendored_under_its_manifest_id(tmp_path, folder, pack_id):
+    store = _store(tmp_path / "store", {"alpha": {}})
+    pack_dir = store / PACKS / folder
+    pack_dir.mkdir(parents=True)
+    (pack_dir / PACK_MANIFEST).write_text(json.dumps({"id": pack_id, "name": f"the {pack_id}"}), encoding="utf-8")
+    (pack_dir / "page.html").write_text("<html/>\n", encoding="utf-8")
+    ws = tmp_path / "ws"
+    got = collector.collect(_order([("c1", [(pack_id, "whole", "")])]), store, ws)
+    assert sorted(got.packs) == [pack_id]
+    assert got.packs[pack_id]["path"] == f"vendor/packs/{pack_id}"
+    assert (ws / collector.PACKS_VENDOR_RELPATH / pack_id / "page.html").is_file()
+
+
+@pytest.mark.parametrize("shared", ["floor", "console"])
+def test_a_store_that_holds_one_id_as_block_and_pack_is_refused(tmp_path, shared):
+    store = _packs(_store(tmp_path / "store", {shared: {}}), {shared: {}})
+    with pytest.raises(StoreReadError, match=shared):
+        collector.collect(_order([("c1", [(shared, "whole", "")])]), store, tmp_path / "ws")
 
 
 @pytest.mark.parametrize("caps", [

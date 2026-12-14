@@ -8,10 +8,12 @@ copied the same way into ``<workspace>/vendor/packs/<id>/`` and recorded
 under ``packs``: a pack is suggested like any block and pulled like any
 block, never forced by code. A suggestion the Store holds neither as a block
 nor as a pack goes on the "Build from Scratch" list; nothing halts. A block
-marked ``none`` is listed in the manifest and never pulled. At this stage
-every Store block counts as accepted. For each pulled block or pack the
-collection also records, as facts, what its Python files import from outside
-its folder.
+marked ``none`` is listed in the manifest and never pulled. A Store that
+holds one id as both a block and a pack is refused by the Store reader
+before anything is pulled, so the Collector never has to choose between the
+two. At this stage every Store block counts as accepted. For each pulled
+block or pack the collection also records, as facts, what its Python files
+import from outside its folder.
 """
 
 from __future__ import annotations
@@ -26,7 +28,7 @@ from pathlib import Path
 from typing import Any, Dict, List
 
 from app.factory.flow.architect_order import ArchitectOrder, Usage
-from app.factory.flow.store import read_blocks, read_packs
+from app.factory.flow.store import read_blocks, read_packs, refuse_shared_ids
 
 VENDOR_RELPATH = Path("vendor") / "blocks"
 PACKS_VENDOR_RELPATH = Path("vendor") / "packs"
@@ -151,6 +153,7 @@ def collect(order: ArchitectOrder, store_root: Path, workspace: Path) -> Collect
     ``COLLECTION_RELPATH``."""
     store = read_blocks(Path(store_root))
     packs = read_packs(Path(store_root))
+    refuse_shared_ids(store, packs)
     collection = Collection(uses=block_uses(order))
     for use in collection.uses:
         if use.usage is Usage.none or use.block_id in collection.pulled or use.block_id in collection.packs:
