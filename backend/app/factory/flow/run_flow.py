@@ -22,12 +22,11 @@ writes, as the spec's workflow says:
 The cap on rounds belongs to the record (``flow_run.require_next``) and to
 the round (``qa_round``), not to this loop.
 
-``host_boot`` (``product_host.HostBoot``) is where every step-8 round boots
-the product, and each round's ``BOOT_RECEIPT.json`` names that host. A run
-always has one: anything that is not a ``HostBoot``, ``None`` included, is
-refused before any step runs, so a run never boots the product as a plain
-process. The boot and http timeouts of step 8 are the host's own
-(``host_boot.limits``); the run takes them from there and nowhere else.
+A run needs no host. Without ``host_boot`` every step-8 round boots the
+product as a plain process, and the caller gives ``boot_timeout_s`` and
+``http_timeout_s``. With a ``host_boot`` (``product_host.HostBoot``) every
+round boots on it under its own limits (``host_boot.limits``), and the caller
+gives no timeout. Each round's ``BOOT_RECEIPT.json`` names where it booted.
 """
 
 from __future__ import annotations
@@ -45,7 +44,9 @@ def run_flow(
     qa_root: Path | str,
     store_root: Path | str,
     *,
-    host_boot: HostBoot,
+    host_boot: Optional[HostBoot] = None,
+    boot_timeout_s: Optional[float] = None,
+    http_timeout_s: Optional[float] = None,
     max_turns: int,
     selftest_argv: List[str],
     timeout_s: float,
@@ -54,10 +55,19 @@ def run_flow(
     post: Optional[Post] = None,
 ) -> Dict[str, Any]:
     """Run steps 5 to 9 and return the last run record written."""
-    if not isinstance(host_boot, HostBoot):
+    if host_boot is not None and not isinstance(host_boot, HostBoot):
         raise ValueError(
             f"host_boot must be a HostBoot, got a {type(host_boot).__name__}: no step ran"
         )
+    given = (boot_timeout_s, http_timeout_s)
+    if host_boot is None:
+        if None in given:
+            raise ValueError("without a host_boot, give boot_timeout_s and http_timeout_s: no step ran")
+    else:
+        if given != (None, None):
+            raise ValueError("the host's limits set the step-8 timeouts, so give none: no step ran")
+        boot_timeout_s = host_boot.limits.boot_timeout_s
+        http_timeout_s = host_boot.limits.http_timeout_s
     calls = {role: roles.role_call(role, env=env, post=post) for role in roles.ROLES}
     root, qa = Path(product_root), Path(qa_root)
     record = flow_run.run_step5(
@@ -85,8 +95,8 @@ def run_flow(
             qa,
             llm=calls["grader"],
             evidence_max_bytes=evidence_max_bytes,
-            boot_timeout_s=host_boot.limits.boot_timeout_s,
-            http_timeout_s=host_boot.limits.http_timeout_s,
+            boot_timeout_s=boot_timeout_s,
+            http_timeout_s=http_timeout_s,
             host_boot=host_boot,
         )
         if outcome.status != "RETRY":

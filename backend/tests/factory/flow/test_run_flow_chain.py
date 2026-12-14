@@ -100,9 +100,33 @@ def test_every_step8_round_boots_on_the_host_the_run_was_given(tmp_path, monkeyp
     assert record == {"outcome": "store_green"}
 
 
-@pytest.mark.parametrize("bad", [None, product_host.HostLimits(1, 1, 1, 1), "docker"])
-def test_a_run_without_a_host_boot_is_refused_before_any_step(tmp_path, monkeypatch, bad):
-    """A run never boots the product as a plain process: no host, no step."""
+@pytest.mark.parametrize("boot_s, http_s", [(30, 5), (90.0, 12.5)])
+def test_a_run_with_no_host_boots_every_round_as_a_plain_process(tmp_path, monkeypatch, boot_s, http_s):
+    calls = _wire(monkeypatch, rounds=("RETRY", "PASS"))
+    record = _run(tmp_path, None, boot_timeout_s=boot_s, http_timeout_s=http_s)
+    rounds = [c for c in calls if c[0] == 8]
+    assert [(c[2], c[4], c[5]) for c in rounds] == [(None, boot_s, http_s)] * 2
+    assert record == {"outcome": "store_green"}
+
+
+@pytest.mark.parametrize("timeouts", [{}, {"boot_timeout_s": 30}, {"http_timeout_s": 5}])
+def test_a_run_with_no_host_and_a_missing_timeout_is_refused_before_any_step(tmp_path, monkeypatch, timeouts):
+    calls = _wire(monkeypatch)
+    with pytest.raises(ValueError, match="without a host_boot, give boot_timeout_s and http_timeout_s"):
+        _run(tmp_path, None, **timeouts)
+    assert calls == []
+
+
+@pytest.mark.parametrize("timeouts", [{"boot_timeout_s": 30}, {"http_timeout_s": 5}])
+def test_a_timeout_beside_a_host_is_refused_before_any_step(tmp_path, monkeypatch, timeouts):
+    calls = _wire(monkeypatch)
+    with pytest.raises(ValueError, match="the host's limits set the step-8 timeouts"):
+        _run(tmp_path, _docker_host("1g"), **timeouts)
+    assert calls == []
+
+
+@pytest.mark.parametrize("bad", [product_host.HostLimits(1, 1, 1, 1), "docker"])
+def test_a_host_boot_of_another_type_is_refused_before_any_step(tmp_path, monkeypatch, bad):
     calls = _wire(monkeypatch)
     with pytest.raises(
         ValueError, match=f"host_boot must be a HostBoot, got a {type(bad).__name__}: no step ran"

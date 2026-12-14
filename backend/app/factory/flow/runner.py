@@ -132,14 +132,23 @@ def _collect(store_root: Path, workspace: Path) -> Tuple[ArchitectOrder, Collect
     return order, collection, write_brief(workspace, order, collection)
 
 
-def _writer(workspace: Path, llm: LlmCall | None) -> Tuple[WorkPlan, Path]:
+def _reasks(ledger: Ledger) -> Callable[[int, str], None]:
+    """Each re-ask of the Writer is a step 4 start in the ledger, with what was wrong."""
+
+    def record(number: int, reason: str) -> None:
+        ledger.append(WRITER_STEP, StepEvent.started, f"re-ask {number}: {reason}")
+
+    return record
+
+
+def _writer(workspace: Path, llm: LlmCall | None, ledger: Ledger) -> Tuple[WorkPlan, Path]:
     brief_file = workspace / BRIEF_RELPATH
     if not brief_file.is_file():
         raise BriefMissing(f"step 3 has not written {BRIEF_RELPATH}; the Writer cannot plan")
     order = load_order(workspace)
     collection = load_collection(workspace)
     try:
-        plan = draft_plan(brief_file.read_text(encoding="utf-8"), order, collection, llm)
+        plan = draft_plan(brief_file.read_text(encoding="utf-8"), order, collection, llm, _reasks(ledger))
     except NoJsonObject as err:
         raise WriterProviderFailure(f"the Writer's provider sent no JSON object: {err}") from err
     return plan, write_plan(workspace, plan, order)
@@ -178,16 +187,16 @@ def run(
         ledger.append(COLLECT_STEP, StepEvent.done, str(result.brief_path.relative_to(workspace)))
 
     if through >= WRITER_STEP:
-        result.plan, result.plan_path = _step(ledger, WRITER_STEP, lambda: _writer(workspace, writer_llm))
+        result.plan, result.plan_path = _step(ledger, WRITER_STEP, lambda: _writer(workspace, writer_llm, ledger))
         ledger.append(WRITER_STEP, StepEvent.done, str(result.plan_path.relative_to(workspace)))
 
     result.ledger = ledger.read()
     return result
 
 
-def _revise(workspace: Path, feedback: str, llm: LlmCall | None) -> Tuple[WorkPlan, Path]:
+def _revise(workspace: Path, feedback: str, llm: LlmCall | None, ledger: Ledger) -> Tuple[WorkPlan, Path]:
     try:
-        plan = revise_plan(workspace, feedback, llm)
+        plan = revise_plan(workspace, feedback, llm, _reasks(ledger))
     except NoJsonObject as err:
         raise WriterProviderFailure(f"the Writer's provider sent no JSON object: {err}") from err
     return plan, workspace / PLAN_RELPATH
@@ -199,7 +208,7 @@ def revise(workspace: Path, feedback: str, *, writer_llm: LlmCall | None) -> Wor
     step 4 run (``revise`` in the detail); a refusal leaves the old plan."""
     workspace = Path(workspace)
     ledger = Ledger(workspace)
-    plan, path = _step(ledger, WRITER_STEP, lambda: _revise(workspace, feedback, writer_llm))
+    plan, path = _step(ledger, WRITER_STEP, lambda: _revise(workspace, feedback, writer_llm, ledger))
     ledger.append(WRITER_STEP, StepEvent.done, f"revise: {path.relative_to(workspace)}")
     return plan
 

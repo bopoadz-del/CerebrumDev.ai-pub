@@ -49,7 +49,7 @@ class NoJsonObject(ValueError):
 
 
 class AllowanceExhausted(NoJsonObject):
-    """The provider stopped at the completion allowance with no content."""
+    """The provider stopped at the completion allowance: the reply is cut."""
 
 
 class CallTimedOut(RuntimeError):
@@ -134,12 +134,9 @@ def extract_json(text: Any) -> Dict[str, Any]:
 
 
 def allowance_exhausted(choice: Any) -> bool:
-    """True when a chat-completions choice stopped at the length limit with no
-    content. Decided only by what the provider reports."""
-    if not isinstance(choice, dict) or choice.get("finish_reason") != "length":
-        return False
-    content = (choice.get("message") or {}).get("content")
-    return not (isinstance(content, str) and content.strip())
+    """True when a chat-completions choice stopped at the length limit, with
+    or without partial content. Decided only by what the provider reports."""
+    return isinstance(choice, dict) and choice.get("finish_reason") == "length"
 
 
 def anthropic_request(rung: Rung, messages: Messages, model: str, allowance: int) -> tuple[str, Dict[str, Any], Dict[str, str]]:
@@ -183,13 +180,15 @@ def chat_request(rung: Rung, messages: Messages, model: str, allowance: int) -> 
 
 def _reply_json(rung: Rung, data: Mapping[str, Any], model: str, allowance: int) -> Dict[str, Any]:
     if rung.provider == "claude":
+        if data.get("stop_reason") == "max_tokens":
+            raise AllowanceExhausted(f"{model} stopped at max_tokens={allowance}: the reply is cut")
         return extract_json(anthropic_text(data))
     choices = data.get("choices")
     if not isinstance(choices, list) or not choices:
         raise NoJsonObject("the chat reply carries no choices")
     choice = choices[0]
     if allowance_exhausted(choice):
-        raise AllowanceExhausted(f"{model} stopped at max_tokens={allowance} with no content")
+        raise AllowanceExhausted(f"{model} stopped at max_tokens={allowance}: the reply is cut")
     return extract_json(((choice or {}).get("message") or {}).get("content"))
 
 
