@@ -37,8 +37,9 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from app.factory.flow import architect_order, build_facts, build_receipt, build_run, grader, plan_review, qa_brief
-from app.factory.flow import brief_compiler, level_checks, prompt, qa_receipts, qa_round, store_gate, work_plan
+from app.factory.flow import brief_compiler, qa_receipts, qa_round, store_gate, work_plan
 from app.factory.flow.product_host import HostBoot
+from app.factory.flow.prompt import WriterPrompt
 
 FLOW_RUN_RELPATH = Path("docs") / "FLOW_RUN.json"
 SCHEMA = "flow_run.v1"
@@ -401,9 +402,7 @@ def held_text(product_root: Path) -> str:
     """The texts the Writer is entitled to hold (orders section 23): its
     docs/BUILD_BRIEF.md, its own docs/WORK_PLAN.md, and the texts of
     ``qa_brief.coverage_targets`` for the order and its level, which are the
-    user's own order and level texts that step 8's feedback sends by design;
-    and the Factory's own prompt text: its fixed teaching and the requirement
-    text of the level checks, which ``flow/prompt.py`` sends by design."""
+    user's own order and level texts that step 8's feedback sends by design."""
     root = Path(product_root)
     order = architect_order.load_order(root)
     texts = [
@@ -411,18 +410,21 @@ def held_text(product_root: Path) -> str:
         (root / qa_brief.WORK_PLAN_RELPATH).read_text(encoding="utf-8"),
     ]
     texts += [target.text for target in qa_brief.coverage_targets(order, order.level)]
-    texts += [check.requirement for check in level_checks.checks_for(order.level, frozenset(level_checks.Fact))]
-    texts.append(prompt.FIXED_TEXT)
     return "\n".join(texts)
 
 
 def check_blind(prompt: str, qa_root: Path, product_root: Path) -> str:
     """Give the prompt back only when it carries the blind sentence and no
-    text found only in the sealed QA lists. The check is
+    text found only in the sealed QA lists. A ``WriterPrompt`` also says what
+    the Factory wrote into it (``held``), which the Writer holds by being sent
+    it; a plain text has no such part. The check is
     ``qa_brief.blind_leaks``; this code compares strings and does not judge.
     A leak refuses the prompt with every leak named."""
     sealed = qa_brief.sealed_root(product_root, qa_root)
-    leaks = qa_brief.blind_leaks(prompt, sealed, held_text(product_root))
+    held = held_text(product_root)
+    if isinstance(prompt, WriterPrompt):
+        held = f"{held}\n\0\n{prompt.held}"
+    leaks = qa_brief.blind_leaks(prompt, sealed, held)
     if leaks:
         raise BlindRuleBroken("; ".join(leaks))
     return prompt

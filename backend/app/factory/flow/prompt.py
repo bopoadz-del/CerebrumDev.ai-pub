@@ -13,8 +13,9 @@ it leaves through ``check_blind`` as the build prompts do.
 
 The teaching below carries the meaning the spec names from the old Writer's
 prompt, written for the new engine: rules 1 and 2 with the fixed two-fails
-alert, the blind sentence, how a pass runs, the process rules, how a helper
-is briefed, and the progress log. Nothing names a product frame: no fixed
+alert, the blind sentence, how a pass runs, the process rules, and how a
+helper is briefed. No progress log is ordered here: step 7 writes only the
+approved file manifest. Nothing names a product frame: no fixed
 file layout, no fixed specialist list, no Factory-written check command.
 
 Every input is text the caller already holds. Nothing here opens a product
@@ -22,6 +23,10 @@ file, so no QA file or QA folder can reach the Writer through this door; a
 path or any non-text input is refused. The level checks' requirement text
 (spec W3) is passed in by ``build_run.writer_prompt``, which reads it from
 ``flow/standards/level_checks.json``.
+
+Every prompt made here is a ``WriterPrompt``: its ``held`` text is that same
+prompt with only the caller's facts or feedback lines blanked, so the Blind
+Rule allows what the Factory sends in this prompt and nothing it does not send.
 """
 
 from __future__ import annotations
@@ -73,21 +78,7 @@ back (files written, tests added, anything it could not do).
 - When it returns, read what it wrote before you build on it: a helper's \
 "done" is a claim, not a result."""
 
-PROGRESS_LOG = """PROGRESS LOG:
-After EVERY completed step -- before starting the next -- append exactly one \
-line to docs/writer_progress.log in this format:
-
-    STEP <n>: <one-line summary of what you just did>
-
-Start at STEP 1 and number strictly upward. A silent pass looks like a hang, \
-so update it even for small steps."""
-
 LEVEL_CHECKS_HEADER = "## Level checks (the product must meet each of these)"
-
-# Everything above is the Factory's own wording, the same in every build.
-FIXED_TEXT = "\n\n".join(
-    [WRITER_TEACHING, PASS_RULES, PROCESS_RULES, HELPER_BRIEFING, PROGRESS_LOG, BLIND_SENTENCE, LEVEL_CHECKS_HEADER]
-)
 
 TWO_FAILS_ALERT = (
     "[SYSTEM ALERT: Sub-agent {name} has failed twice. "
@@ -97,6 +88,20 @@ TWO_FAILS_ALERT = (
 
 class WriterPromptError(TypeError):
     """An input to the Writer's prompt is not text."""
+
+
+class WriterPrompt(str):
+    """A Writer prompt. ``held`` is the same text with every checked line (a
+    fact, a line of the auditor's feedback) replaced by a gap."""
+
+    held: str
+
+
+def _compose(before: List[str], checked: List[str], after: List[str]) -> WriterPrompt:
+    """One list of lines makes both the prompt and its ``held`` text."""
+    prompt = WriterPrompt("\n".join([*before, *(f"- {line}" for line in checked), *after]) + "\n")
+    prompt.held = "\n".join([*before, *("- \0" for _ in checked), *after]) + "\n"
+    return prompt
 
 
 def two_fails_alert(sub_agent: str) -> str:
@@ -121,9 +126,9 @@ def compile_writer_prompt(
     system_alerts: List[str],
     facts: List[str],
     level_checks: Sequence[str] = (),
-) -> str:
+) -> WriterPrompt:
     """The Writer's prompt for one build turn: its teaching (rules, how a pass
-    runs, the process rules, how a helper is briefed, the progress log), the
+    runs, the process rules, how a helper is briefed), the
     blind sentence, every system alert word for word, the level checks'
     requirement text (``level_checks``; empty means no level-checks section),
     the facts (on a retry, the QA feedback as the failed behaviour only), then
@@ -139,18 +144,17 @@ def compile_writer_prompt(
     alerts = _texts("system_alerts", system_alerts)
     checks = _texts("level_checks", level_checks)
     known = _texts("facts", facts)
-    parts = [WRITER_TEACHING, "", PASS_RULES, "", PROCESS_RULES, "", HELPER_BRIEFING, "", PROGRESS_LOG, "", BLIND_SENTENCE]
+    parts = [WRITER_TEACHING, "", PASS_RULES, "", PROCESS_RULES, "", HELPER_BRIEFING, "", BLIND_SENTENCE]
     if alerts:
         parts += ["", *alerts]
     if checks:
         parts += ["", LEVEL_CHECKS_HEADER, *(f"- {text}" for text in checks)]
     if known:
-        parts += ["", "## Facts", *(f"- {fact}" for fact in known)]
-    parts += ["", build_brief_md.rstrip("\n")]
-    return "\n".join(parts) + "\n"
+        parts += ["", "## Facts"]
+    return _compose(parts, known, ["", build_brief_md.rstrip("\n")])
 
 
-def plan_pass_prompt(build_brief_md: str, *, plan_teaching: str, product_root: Path, qa_root: Path) -> str:
+def plan_pass_prompt(build_brief_md: str, *, plan_teaching: str, product_root: Path, qa_root: Path) -> WriterPrompt:
     """The Writer's prompt for the plan pass (spec W2: the Writer writes the
     work plan itself): the plan teaching the caller holds, the blind sentence,
     then the build brief. Where QA lists exist it leaves through
@@ -165,7 +169,7 @@ def plan_revise_prompt(
     feedback: List[str],
     product_root: Path,
     qa_root: Path,
-) -> str:
+) -> WriterPrompt:
     """The Writer's prompt for the plan revise after a round-1 audit: the same
     plan pass, with the auditor's feedback as facts, under the same blind check."""
     return _plan_prompt(
@@ -180,7 +184,7 @@ def _plan_prompt(
     feedback: List[str],
     product_root: Path,
     qa_root: Path,
-) -> str:
+) -> WriterPrompt:
     if not isinstance(plan_teaching, str) or not plan_teaching.strip():
         raise WriterPromptError("the plan teaching must be passed as its text")
     if not isinstance(build_brief_md, str) or not build_brief_md.strip():
@@ -188,9 +192,8 @@ def _plan_prompt(
     notes = _texts("feedback", feedback)
     parts = [plan_teaching.rstrip("\n"), "", BLIND_SENTENCE]
     if notes:
-        parts += ["", "## The auditor's feedback (answer every line)", *(f"- {note}" for note in notes)]
-    parts += ["", build_brief_md.rstrip("\n")]
-    prompt = "\n".join(parts) + "\n"
+        parts += ["", "## The auditor's feedback (answer every line)"]
+    prompt = _compose(parts, notes, ["", build_brief_md.rstrip("\n")])
     # deferred: flow_run and qa_brief import this module through brief_compiler
     from app.factory.flow import flow_run, qa_brief
 
