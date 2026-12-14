@@ -274,3 +274,20 @@ def test_each_reask_of_a_revision_is_in_the_ledger(tmp_path, store_root, reason)
     revise(ws, "add a health page", writer_llm=Scripted(NoJsonObject(reason), REVISED))
     details = [r["detail"] for r in Ledger(ws).read() if r["step"] == WRITER_STEP]
     assert f"re-ask 1: {reason}" in details
+
+
+@pytest.mark.parametrize("reason", ["the reply is empty", "the reply is cut"])
+def test_a_revision_with_no_recorder_keeps_each_reask_on_the_plan(tmp_path, store_root, reason):
+    """The revise door called with no recorder: the re-asks ride on the plan it returns."""
+    from app.factory.flow.llm import NoJsonObject
+    from app.factory.flow.work_plan import PlanRefused, revise_plan
+
+    ws = _planned(tmp_path, store_root, LEVELS[0])
+    got = revise_plan(ws, "add a health page", Scripted(NoJsonObject(reason), REVISED))
+    assert got.reasks == ((1, reason),)
+    assert revise_plan(ws, "add a second page", Scripted(REVISED)).reasks == ()
+
+    with pytest.raises(PlanRefused) as refused:
+        revise_plan(ws, "add a third page", Scripted(NoJsonObject(reason), "{not json", "{not json"))
+    assert [n for n, _ in refused.value.reasks] == [1, 2]
+    assert refused.value.reasks[0] == (1, reason)
