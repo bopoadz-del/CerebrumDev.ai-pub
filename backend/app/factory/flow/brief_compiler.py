@@ -164,68 +164,14 @@ def write_brief(workspace: Path, order: ArchitectOrder, collection: Collection) 
     return path
 
 
-# ---- the Writer's prompt: the one door from the brief to the Writer --------
-
-BLIND_SENTENCE = "You do not have access to the test cases. Build the feature as described."
-
-WRITER_TEACHING = """You are the Writer of a software Factory. Your two rules:
-1. No stubs and no placeholders. Every file you write does its job for real; \
-never ship an empty function, a canned return, a TODO or a feature wired to nothing.
-2. Two fails, then take over. When a sub-agent you gave a piece to has failed \
-it twice, write that code yourself and do not delegate it again.
-A Build from Scratch item named by a block id (the Store holds no such \
-block) is a block: when you build it new, it ships its own \
-scratch_blocks/<name>/block.json in the Store's block.json form (inputs, \
-outputs, reads, writes, never, acceptance), listed in the WORK_PLAN file \
-manifest, and it is not done without it. An item named by a capability (no \
-Store block was suggested for it, or every one is marked none) is ordinary \
-product code, not a Store block: plan its files under that capability and \
-ship no block.json for it."""
-
-TWO_FAILS_ALERT = (
-    "[SYSTEM ALERT: Sub-agent {name} has failed twice. "
-    "Take over and write this code yourself. Do not delegate again.]"
+# ---- the Writer's prompt ---------------------------------------------------
+# The prompt itself is built in ``flow/prompt.py`` (spec W1: the one door).
+# These names stay importable here so existing callers do not change.
+from app.factory.flow.prompt import (  # noqa: F401
+    BLIND_SENTENCE,
+    TWO_FAILS_ALERT,
+    WRITER_TEACHING,
+    WriterPromptError,
+    compile_writer_prompt,
+    two_fails_alert,
 )
-
-
-class WriterPromptError(TypeError):
-    """An input to the Writer's prompt is not text."""
-
-
-def two_fails_alert(sub_agent: str) -> str:
-    """The two-fails alert for *sub_agent*, in its fixed words."""
-    name = sub_agent.strip()
-    if not name:
-        raise WriterPromptError("the two-fails alert needs the sub-agent's name")
-    return TWO_FAILS_ALERT.format(name=name)
-
-
-def _texts(label: str, values: object) -> List[str]:
-    if isinstance(values, (str, bytes)) or not isinstance(values, (list, tuple)):
-        raise WriterPromptError(f"{label} must be a list of text lines")
-    if not all(isinstance(v, str) for v in values):
-        raise WriterPromptError(f"every item of {label} must be text")
-    return [v for v in values if v.strip()]
-
-
-def compile_writer_prompt(build_brief_md: str, *, system_alerts: List[str], facts: List[str]) -> str:
-    """The Writer's prompt for one turn: its teaching, the blind sentence, every
-    system alert word for word, the facts (on a retry, the QA feedback as the
-    failed behaviour only), then the build brief.
-
-    Every input is text the caller already holds. Nothing here opens a file,
-    so no QA file or QA folder can reach the Writer through this door; a path
-    or any non-text input is refused."""
-    if not isinstance(build_brief_md, str):
-        raise WriterPromptError("the build brief must be passed as its text, never as a path")
-    if not build_brief_md.strip():
-        raise WriterPromptError("the build brief is empty")
-    alerts = _texts("system_alerts", system_alerts)
-    known = _texts("facts", facts)
-    parts = [WRITER_TEACHING, "", BLIND_SENTENCE]
-    if alerts:
-        parts += ["", *alerts]
-    if known:
-        parts += ["", "## Facts", *(f"- {fact}" for fact in known)]
-    parts += ["", build_brief_md.rstrip("\n")]
-    return "\n".join(parts) + "\n"

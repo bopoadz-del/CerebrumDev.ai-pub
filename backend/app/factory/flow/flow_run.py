@@ -34,7 +34,7 @@ import json
 import shutil
 import uuid
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from app.factory.flow import architect_order, build_facts, build_receipt, build_run, grader, plan_review, qa_brief
 from app.factory.flow import brief_compiler, qa_receipts, qa_round, store_gate, work_plan
@@ -424,22 +424,31 @@ def check_blind(prompt: str, qa_root: Path, product_root: Path) -> str:
     return prompt
 
 
-def step7_prompt(product_root: Path, qa_root: Path, *, facts: List[str]) -> str:
+def step7_prompt(
+    product_root: Path, qa_root: Path, *, facts: List[str], level_checks: Sequence[str] = ()
+) -> str:
     """The Writer's first step-7 prompt: ``build_run.run_build`` (behind the
     one approval gate), passed through ``check_blind``. Step 7 comes next
     only after step 6, or after step 8 for the retry; a retry's QA feedback
-    reaches the Writer only through ``facts``."""
+    reaches the Writer only through ``facts``. ``level_checks`` is the level
+    checks' requirement text (spec W3), passed through unchanged."""
     require_next(load_flow_run(product_root), 7, max_rounds=MAX_ROUNDS)
-    return check_blind(build_run.run_build(product_root, facts=facts), qa_root, product_root)
+    return check_blind(
+        build_run.run_build(product_root, facts=facts, level_checks=level_checks), qa_root, product_root
+    )
 
 
-def writer_turn_prompt(product_root: Path, qa_root: Path, *, facts: List[str]) -> str:
+def writer_turn_prompt(
+    product_root: Path, qa_root: Path, *, facts: List[str], level_checks: Sequence[str] = ()
+) -> str:
     """Every later Writer prompt of a step-7 round (``build_run.writer_prompt``,
     with its two-fails alerts, behind the same approval gate), passed through
     ``check_blind``. It is made only while the run is running and its last
-    recorded step is 7."""
+    recorded step is 7. ``level_checks`` is passed through unchanged."""
     require_current(load_flow_run(product_root), 7)
-    return check_blind(build_run.writer_prompt(product_root, facts=facts), qa_root, product_root)
+    return check_blind(
+        build_run.writer_prompt(product_root, facts=facts, level_checks=level_checks), qa_root, product_root
+    )
 
 
 def blind_compiler(compiler: Callable[..., str], qa_root: Path, product_root: Path) -> Callable[..., str]:

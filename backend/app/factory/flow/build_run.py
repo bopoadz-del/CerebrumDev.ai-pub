@@ -48,7 +48,7 @@ def open_ledger(root: Path | str) -> FailLedger:
     return FailLedger(manifest)
 
 
-def writer_prompt(root: Path | str, *, facts: list[str]) -> str:
+def writer_prompt(root: Path | str, *, facts: list[str], level_checks: list[str] | tuple[str, ...] = ()) -> str:
     root = Path(root)
     review = require_approved(root)
     brief = (root / BRIEF_RELPATH).read_text(encoding="utf-8").rstrip("\n")
@@ -57,7 +57,9 @@ def writer_prompt(root: Path | str, *, facts: list[str]) -> str:
     for item in open_ledger(root).takeovers():
         if item["agent"] not in agents:
             agents.append(item["agent"])
-    return compile_writer_prompt(brief, system_alerts=[two_fails_alert(a) for a in agents], facts=facts)
+    return compile_writer_prompt(
+        brief, system_alerts=[two_fails_alert(a) for a in agents], facts=facts, level_checks=level_checks
+    )
 
 
 def close_build(
@@ -88,8 +90,10 @@ def close_build(
     return receipt
 
 
-def run_build(root: Path | str, *, facts: list[str]) -> str:
+def run_build(root: Path | str, *, facts: list[str], level_checks: list[str] | tuple[str, ...] = ()) -> str:
     """The entry of step 7: the Writer's first prompt. ``writer_prompt`` holds
     the one gate (``plan_review.require_approved``): without an approved plan
-    nothing is returned and ``PlanNotApproved`` is raised."""
-    return writer_prompt(root, facts=facts)
+    nothing is returned and ``PlanNotApproved`` is raised. ``level_checks`` is
+    the level checks' requirement text (spec W3; its source is
+    ``flow/standards/level_checks.json``), passed through to the prompt."""
+    return writer_prompt(root, facts=facts, level_checks=level_checks)

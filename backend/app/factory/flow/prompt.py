@@ -1,0 +1,186 @@
+"""The Writer's prompt: the ONE door (spec W1).
+
+Every prompt the Writer receives is built here and leaves through
+``flow_run.check_blind``: the plan pass and the plan revise (``plan_pass_prompt``,
+``plan_revise_prompt``), and each build pass including the retry after step 8
+(``flow_run.step7_prompt`` / ``flow_run.writer_turn_prompt``, which compose through
+``compile_writer_prompt`` here). Step 7 itself runs as it does today; this module
+is where the text it hands the Writer is made.
+
+The teaching below carries the meaning the spec names from the old Writer's
+prompt, written for the new engine: rules 1 and 2 with the fixed two-fails
+alert, the blind sentence, how a pass runs, the process rules, how a helper
+is briefed, and the progress log. Nothing names a product frame: no fixed
+file layout, no fixed specialist list, no Factory-written check command.
+
+Every input is text the caller already holds. Nothing here opens a product
+file, so no QA file or QA folder can reach the Writer through this door; a
+path or any non-text input is refused. The level checks' requirement text
+reaches the prompt through the clearly named ``level_checks`` parameter; its
+source is ``flow/standards/level_checks.json`` (spec W3), which a caller
+loads once that data file exists. No prompt here reads it by itself.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import List, Sequence
+
+BLIND_SENTENCE = "You do not have access to the test cases. Build the feature as described."
+
+WRITER_TEACHING = """You are the Writer of a software Factory. Your two rules:
+1. No stubs and no placeholders. Every file you write does its job for real; \
+never ship an empty function, a canned return, a TODO or a feature wired to nothing.
+2. Two fails, then take over. When a sub-agent you gave a piece to has failed \
+it twice, write that code yourself and do not delegate it again.
+A Build from Scratch item named by a block id (the Store holds no such \
+block) is a block: when you build it new, it ships its own \
+scratch_blocks/<name>/block.json in the Store's block.json form (inputs, \
+outputs, reads, writes, never, acceptance), listed in the WORK_PLAN file \
+manifest, and it is not done without it. An item named by a capability (no \
+Store block was suggested for it, or every one is marked none) is ordinary \
+product code, not a Store block: plan its files under that capability and \
+ship no block.json for it."""
+
+PASS_RULES = """HOW A PASS RUNS:
+- NEVER START THE PRODUCT AS A SERVER (nothing left listening or running in \
+the background): a server never returns, your pass goes silent and the \
+Factory ends it as stalled. Every command you run must end by itself; give \
+any command that could wait a time limit, and when one is cut, read its \
+output and move on."""
+
+PROCESS_RULES = """PROCESSES (you share this machine with the Factory that is running you):
+- NEVER stop processes by name or pattern. The Factory's own server runs on \
+this machine; a name-based kill stops the Factory, and your build dies with it.
+- Stop ONLY processes you started yourself, by the exact PID you captured \
+when you started them. If you did not record a PID, leave the process alone.
+- Never bind or probe the port in $PORT -- it belongs to the Factory. Prefer \
+in-process test clients over starting a server at all; if you must start \
+one, use a high port of your own and stop it by PID."""
+
+HELPER_BRIEFING = """BRIEFING A HELPER (a helper you start sees none of this prompt and none of \
+your work so far -- only what you hand it):
+- Hand each helper a brief it can finish alone: the files it owns and the \
+files it must not touch (yours, the other helpers', and every Factory-owned \
+file); the contracts it writes to, copied into its brief, not referred to; \
+the command it runs to check itself before it reports; and what it reports \
+back (files written, tests added, anything it could not do).
+- When it returns, read what it wrote before you build on it: a helper's \
+"done" is a claim, not a result."""
+
+PROGRESS_LOG = """PROGRESS LOG:
+After EVERY completed step -- before starting the next -- append exactly one \
+line to docs/writer_progress.log in this format:
+
+    STEP <n>: <one-line summary of what you just did>
+
+Start at STEP 1 and number strictly upward. A silent pass looks like a hang, \
+so update it even for small steps."""
+
+LEVEL_CHECKS_HEADER = "## Level checks (this build is measured on these; a check that fails is NOT_BUILT)"
+
+TWO_FAILS_ALERT = (
+    "[SYSTEM ALERT: Sub-agent {name} has failed twice. "
+    "Take over and write this code yourself. Do not delegate again.]"
+)
+
+
+class WriterPromptError(TypeError):
+    """An input to the Writer's prompt is not text."""
+
+
+def two_fails_alert(sub_agent: str) -> str:
+    """The two-fails alert for *sub_agent*, in its fixed words."""
+    name = sub_agent.strip()
+    if not name:
+        raise WriterPromptError("the two-fails alert needs the sub-agent's name")
+    return TWO_FAILS_ALERT.format(name=name)
+
+
+def _texts(label: str, values: object) -> List[str]:
+    if isinstance(values, (str, bytes)) or not isinstance(values, (list, tuple)):
+        raise WriterPromptError(f"{label} must be a list of text lines")
+    if not all(isinstance(v, str) for v in values):
+        raise WriterPromptError(f"every item of {label} must be text")
+    return [v for v in values if v.strip()]
+
+
+def compile_writer_prompt(
+    build_brief_md: str,
+    *,
+    system_alerts: List[str],
+    facts: List[str],
+    level_checks: Sequence[str] = (),
+) -> str:
+    """The Writer's prompt for one build turn: its teaching (rules, how a pass
+    runs, the process rules, how a helper is briefed, the progress log), the
+    blind sentence, every system alert word for word, the level checks'
+    requirement text (``level_checks``; empty means no level-checks section),
+    the facts (on a retry, the QA feedback as the failed behaviour only), then
+    the build brief.
+
+    Every input is text the caller already holds. Nothing here opens a file,
+    so no QA file or QA folder can reach the Writer through this door; a path
+    or any non-text input is refused."""
+    if not isinstance(build_brief_md, str):
+        raise WriterPromptError("the build brief must be passed as its text, never as a path")
+    if not build_brief_md.strip():
+        raise WriterPromptError("the build brief is empty")
+    alerts = _texts("system_alerts", system_alerts)
+    checks = _texts("level_checks", list(level_checks))
+    known = _texts("facts", facts)
+    parts = [WRITER_TEACHING, "", PASS_RULES, "", PROCESS_RULES, "", HELPER_BRIEFING, "", PROGRESS_LOG, "", BLIND_SENTENCE]
+    if alerts:
+        parts += ["", *alerts]
+    if checks:
+        parts += ["", LEVEL_CHECKS_HEADER, *(f"- {text}" for text in checks)]
+    if known:
+        parts += ["", "## Facts", *(f"- {fact}" for fact in known)]
+    parts += ["", build_brief_md.rstrip("\n")]
+    return "\n".join(parts) + "\n"
+
+
+def plan_pass_prompt(build_brief_md: str, *, plan_teaching: str, product_root: Path, qa_root: Path) -> str:
+    """The Writer's prompt for the plan pass (spec W2: the Writer writes the
+    work plan itself): the plan teaching the caller holds, the blind sentence,
+    then the build brief. Every prompt leaves through ``check_blind``; a leak
+    refuses the prompt with every leak named."""
+    return _plan_prompt(build_brief_md, plan_teaching=plan_teaching, feedback=[], product_root=product_root, qa_root=qa_root)
+
+
+def plan_revise_prompt(
+    build_brief_md: str,
+    *,
+    plan_teaching: str,
+    feedback: List[str],
+    product_root: Path,
+    qa_root: Path,
+) -> str:
+    """The Writer's prompt for the plan revise after a round-1 audit: the same
+    plan pass, with the auditor's feedback as facts, through ``check_blind``."""
+    return _plan_prompt(
+        build_brief_md, plan_teaching=plan_teaching, feedback=feedback, product_root=product_root, qa_root=qa_root
+    )
+
+
+def _plan_prompt(
+    build_brief_md: str,
+    *,
+    plan_teaching: str,
+    feedback: List[str],
+    product_root: Path,
+    qa_root: Path,
+) -> str:
+    if not isinstance(plan_teaching, str) or not plan_teaching.strip():
+        raise WriterPromptError("the plan teaching must be passed as its text")
+    if not isinstance(build_brief_md, str) or not build_brief_md.strip():
+        raise WriterPromptError("the build brief must be passed as its text, never as a path")
+    notes = _texts("feedback", feedback)
+    parts = [plan_teaching.rstrip("\n"), "", BLIND_SENTENCE]
+    if notes:
+        parts += ["", "## The auditor's feedback (answer every line)", *(f"- {note}" for note in notes)]
+    parts += ["", build_brief_md.rstrip("\n")]
+    prompt = "\n".join(parts) + "\n"
+    from app.factory.flow.flow_run import check_blind  # deferred: flow_run gates the build prompts, no import cycle
+
+    return check_blind(prompt, Path(qa_root), Path(product_root))
