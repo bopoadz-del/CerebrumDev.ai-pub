@@ -21,7 +21,7 @@ CLAUDE = {"provider": "claude", "base_url": "https://claude.test", "api_key": "c
 
 @pytest.fixture(autouse=True)
 def _clean_env(monkeypatch):
-    for name in (llm.MAX_TOKENS_ENV, llm.MAX_TOKENS_CEILING_ENV, llm.CALL_TIMEOUT_ENV, llm.DRAFTING_ENV, "LLM_PROVIDER"):
+    for name in (llm.MAX_TOKENS_ENV, llm.MAX_TOKENS_CEILING_ENV, llm.CALL_TIMEOUT_ENV, "LLM_PROVIDER"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(llm_config, "get_factory_fallback_leg", lambda: None)
 
@@ -104,38 +104,17 @@ def test_call_timeout_reads_a_positive_number(monkeypatch, raw, expected):
     assert llm.call_timeout_s() == expected
 
 
-@pytest.mark.parametrize(
-    "setting, config, expected",
-    [
-        (None, CONFIGS[0], True),
-        ("off", CONFIGS[0], False),
-        ("0", CONFIGS[1], False),
-        (None, {**CONFIGS[0], "error": "bad key"}, False),
-        (None, {**CONFIGS[1], "mock": True}, False),
-        (None, {**CONFIGS[0], "api_key": ""}, False),
-    ],
-)
-def test_drafting_enabled_needs_credentials_and_no_off_setting(monkeypatch, setting, config, expected):
-    if setting is not None:
-        monkeypatch.setenv(llm.DRAFTING_ENV, setting)
-    monkeypatch.setattr(llm, "get_factory_llm_config", lambda: dict(config))
-    assert llm.drafting_enabled() == expected
+@pytest.mark.parametrize("config", [None, "deepseek-v4-pro"])
+def test_a_json_call_with_no_settings_mapping_is_refused(config):
+    """No shared slot behind the call: without a role's settings there is no call."""
+    with pytest.raises(TypeError, match=f"got a {type(config).__name__}"):
+        llm.JsonCall(config=config, post=Transport(chat(json.dumps(GOOD))))
 
 
-@pytest.mark.parametrize("setting, config", [("off", CONFIGS[0]), ("no", CONFIGS[1])])
-def test_architect_llm_is_none_when_drafting_is_off(monkeypatch, setting, config):
-    monkeypatch.setenv(llm.DRAFTING_ENV, setting)
-    monkeypatch.setattr(llm, "get_factory_llm_config", lambda: dict(config))
-    assert llm.architect_llm() is None
-
-
-@pytest.mark.parametrize("config", CONFIGS)
-def test_architect_llm_calls_the_configured_model(monkeypatch, config):
-    monkeypatch.setattr(llm, "get_factory_llm_config", lambda: dict(config))
-    transport = Transport(chat(json.dumps(GOOD)))
-    call = llm.architect_llm(post=transport)
-    assert call(MESSAGES) == GOOD
-    assert transport.calls[0]["body"]["model"] == config["model"]
+def test_the_flow_call_reads_no_old_engine_setting():
+    """The module names no old-engine reader and no Architect fallback."""
+    for name in ("get_factory_llm_config", "get_llm_config", "architect_llm", "drafting_enabled"):
+        assert not hasattr(llm, name), name
 
 
 # -- requests ----------------------------------------------------------------

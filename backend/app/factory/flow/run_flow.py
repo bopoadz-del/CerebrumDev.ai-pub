@@ -6,6 +6,13 @@
 Writer's and the coder sub-agent's calls built from their own role settings.
 Step 8 is ``flow_run.run_step8`` and step 9 is ``flow_run.run_step9``.
 
+Every model call of the run is built here from its own role setting
+(``roles.role_call``, ``FLOW_<ROLE>_LLM_*``) and from nothing else: step 5's
+plan review and step 6's QA lists are the Architect's, step 5's revise is the
+Writer's, step 8's Grader is the grader's. The caller chooses no model; it
+passes only ``env`` and ``post``. All four roles are read before any step
+runs, so an unset role is refused by name and no step ran.
+
 The driver decides nothing of its own. It follows the typed outcome each step
 writes, as the spec's workflow says:
 - a step-5 plan that is not approved ends the run;
@@ -28,7 +35,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from app.factory.flow import build_round, flow_run
+from app.factory.flow import build_round, flow_run, roles, runner
 from app.factory.flow.llm import Post
 from app.factory.flow.product_host import HostBoot
 
@@ -38,10 +45,6 @@ def run_flow(
     qa_root: Path | str,
     store_root: Path | str,
     *,
-    reviewer: Any,
-    writer_revise: Any,
-    qa_llm: Any,
-    grader_llm: Any,
     host_boot: HostBoot,
     max_turns: int,
     selftest_argv: List[str],
@@ -55,11 +58,16 @@ def run_flow(
         raise ValueError(
             f"host_boot must be a HostBoot, got a {type(host_boot).__name__}: no step ran"
         )
+    calls = {role: roles.role_call(role, env=env, post=post) for role in roles.ROLES}
     root, qa = Path(product_root), Path(qa_root)
-    record = flow_run.run_step5(root, reviewer=reviewer, writer_revise=writer_revise)
+    record = flow_run.run_step5(
+        root,
+        reviewer=calls["architect"],
+        writer_revise=runner.writer_reviser(root, calls["writer"]),
+    )
     if record["outcome"] != "running":
         return record
-    flow_run.run_step6(root, qa, llm=qa_llm)
+    flow_run.run_step6(root, qa, llm=calls["architect"])
     retry = None
     while True:
         build_round.run_step7_from_roles(
@@ -75,7 +83,7 @@ def run_flow(
         record, outcome = flow_run.run_step8(
             root,
             qa,
-            llm=grader_llm,
+            llm=calls["grader"],
             evidence_max_bytes=evidence_max_bytes,
             boot_timeout_s=host_boot.limits.boot_timeout_s,
             http_timeout_s=host_boot.limits.http_timeout_s,

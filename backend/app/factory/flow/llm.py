@@ -21,7 +21,6 @@ from app.core.llm_config import (
     HTTP_CALL_PROVIDERS,
     _is_cursor_chat_host,
     _is_openrouter_base,
-    get_factory_llm_config,
 )
 from app.core.model_ladder import (
     BAD_REQUEST,
@@ -44,7 +43,6 @@ MAX_TOKENS_CEILING_ENV = "ARCHITECT_LLM_MAX_TOKENS_CEILING"
 RETRY_ALLOWANCE_FACTOR = 2
 CALL_TIMEOUT_ENV = "ARCHITECT_CALL_TIMEOUT_S"
 CALL_TIMEOUT_DEFAULT_S = 300.0
-DRAFTING_ENV = "ARCHITECT_LLM_DRAFTING_ENABLED"
 
 
 class NoJsonObject(ValueError):
@@ -89,18 +87,6 @@ def call_timeout_s() -> float:
     except ValueError:
         return CALL_TIMEOUT_DEFAULT_S
     return value if value > 0 else CALL_TIMEOUT_DEFAULT_S
-
-
-def drafting_enabled() -> bool:
-    """The Architect drafts when factory credentials exist, unless the setting
-    says off. Off is ``ArchitectUnavailable`` at the caller: nothing drafted."""
-    raw = os.getenv(DRAFTING_ENV, "").strip().lower()
-    if raw in {"0", "false", "no", "off"}:
-        return False
-    cfg = get_factory_llm_config()
-    if cfg.get("error") or cfg.get("mock"):
-        return False
-    return bool(cfg.get("api_key"))
 
 
 def extract_json(text: Any) -> Dict[str, Any]:
@@ -215,12 +201,14 @@ class JsonCall:
     def __init__(
         self,
         *,
-        config: Optional[Mapping[str, Any]] = None,
+        config: Mapping[str, Any],
         post: Optional[Post] = None,
         should_stop: Callable[[], bool] = lambda: False,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
-        self.config = dict(config) if config is not None else get_factory_llm_config()
+        if not isinstance(config, Mapping):
+            raise TypeError(f"config must be a role's settings mapping, got a {type(config).__name__}")
+        self.config = dict(config)
         self.post = post or httpx.post
         self.should_stop = should_stop
         self.clock = clock
@@ -282,13 +270,3 @@ class JsonCall:
                 return self._attempt(rung, messages, fallback, deadline)
 
         return run_ladder(rungs, _rung)
-
-
-def architect_llm(
-    *, post: Optional[Post] = None, should_stop: Callable[[], bool] = lambda: False
-) -> Optional[JsonCall]:
-    """The Architect's call when drafting is on, else ``None`` (the runner then
-    refuses the step as ``ArchitectUnavailable``; nothing is drafted)."""
-    if not drafting_enabled():
-        return None
-    return JsonCall(post=post, should_stop=should_stop)

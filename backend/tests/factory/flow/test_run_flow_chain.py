@@ -9,7 +9,23 @@ from types import SimpleNamespace
 import pytest
 
 import app.factory.flow.run_flow as run_flow
-from app.factory.flow import build_round, flow_run, product_host
+from app.factory.flow import build_round, flow_run, product_host, roles
+
+
+def _roles_env(tag="a", drop=()):
+    """Only the flow's own role settings; no CEREBRUM_* and no LLM_* key."""
+    env = {}
+    for role in roles.ROLES:
+        if role in drop:
+            continue
+        for name, value in (
+            ("PROVIDER", "deepseek"),
+            ("BASE_URL", f"https://{tag}.{role}.example/v1"),
+            ("MODEL", f"model-{tag}-{role}"),
+            ("API_KEY", f"key-{tag}"),
+        ):
+            env[roles.setting_key(role, name)] = value
+    return env
 
 
 def _docker_host(memory, limits=(30, 20, 5, 5)):
@@ -61,16 +77,12 @@ def _wire(monkeypatch, *, plan="approved", rounds=("PASS",)):
 
 def _run(tmp_path, host_boot, **over):
     kwargs = dict(
-        reviewer="the-reviewer",
-        writer_revise="the-revise",
-        qa_llm="the-qa-llm",
-        grader_llm="the-grader-llm",
         host_boot=host_boot,
         max_turns=6,
         selftest_argv=["python", "-m", "pytest"],
         timeout_s=40.0,
         evidence_max_bytes=4096,
-        env={"K": "v"},
+        env=_roles_env(),
         post="the-post",
     )
     kwargs.update(over)
@@ -128,18 +140,17 @@ def test_a_retry_hands_the_rounds_own_outcome_to_the_next_step7(tmp_path, monkey
     "over, limits",
     [
         ({}, (30, 20, 5, 5)),
-        ({"max_turns": 3, "timeout_s": 9.0, "env": {"X": "y"}, "post": "p2"}, (40, 17, 3, 8)),
+        ({"max_turns": 3, "timeout_s": 9.0, "env": _roles_env("b"), "post": "p2"}, (40, 17, 3, 8)),
     ],
 )
 def test_each_step_gets_its_own_inputs(tmp_path, monkeypatch, over, limits):
     """Step 8's boot and http timeouts are the host's own limits, from no other place."""
     calls = _wire(monkeypatch)
     _run(tmp_path, _docker_host("1g", limits), **over)
-    want = dict(max_turns=6, timeout_s=40.0, env={"K": "v"}, post="the-post")
+    want = dict(max_turns=6, timeout_s=40.0, env=_roles_env(), post="the-post")
     want.update(over)
     by_step = {c[0]: c for c in calls}
-    assert by_step[5][1:] == ("the-reviewer", "the-revise")
-    assert by_step[6][1:] == ("the-qa-llm",)
+    assert by_step[5][1].role == by_step[6][1].role == "architect"
     assert by_step[7][2:] == (
         want["max_turns"],
         ["python", "-m", "pytest"],
@@ -147,7 +158,7 @@ def test_each_step_gets_its_own_inputs(tmp_path, monkeypatch, over, limits):
         want["env"],
         want["post"],
     )
-    assert by_step[8][1] == "the-grader-llm" and by_step[8][3:] == (4096, limits[1], limits[2])
+    assert by_step[8][1].role == "grader" and by_step[8][3:] == (4096, limits[1], limits[2])
     assert by_step[9][1] == tmp_path / "store"
 
 
@@ -157,3 +168,32 @@ def test_a_plan_not_approved_ends_the_run_after_step5(tmp_path, monkeypatch, pla
     record = _run(tmp_path, _docker_host("512m"))
     assert [c[0] for c in calls] == [5]
     assert record["outcome"] == plan
+
+
+@pytest.mark.parametrize("tag, post", [("a", "the-post"), ("b", "p2")])
+def test_each_llm_step_gets_its_own_roles_call_built_by_the_run(tmp_path, monkeypatch, tag, post):
+    """Step 5 review and step 6 lists: architect. Step 8 Grader: grader. The caller passes env and post only."""
+    calls = _wire(monkeypatch)
+    _run(tmp_path, _docker_host("1g"), env=_roles_env(tag), post=post)
+    by_step = {c[0]: c for c in calls}
+    reviewer, qa_llm, grader_llm = by_step[5][1], by_step[6][1], by_step[8][1]
+    assert (reviewer.role, qa_llm.role, grader_llm.role) == ("architect", "architect", "grader")
+    assert reviewer.config["model"] == f"model-{tag}-architect"
+    assert grader_llm.config["model"] == f"model-{tag}-grader"
+    assert reviewer.post == grader_llm.post == post
+    assert callable(by_step[5][2])
+
+
+@pytest.mark.parametrize("role", roles.ROLES)
+def test_an_unset_role_is_refused_by_name_before_any_step(tmp_path, monkeypatch, role):
+    calls = _wire(monkeypatch)
+    with pytest.raises(roles.RoleNotConfigured, match=f"for role {role}: FLOW_{role.upper()}_LLM_PROVIDER"):
+        _run(tmp_path, _docker_host("1g"), env=_roles_env(drop=(role,)))
+    assert calls == []
+
+
+@pytest.mark.parametrize("caller_model", ["reviewer", "qa_llm", "grader_llm", "writer_revise"])
+def test_the_caller_cannot_choose_a_model(tmp_path, monkeypatch, caller_model):
+    _wire(monkeypatch)
+    with pytest.raises(TypeError, match=caller_model):
+        _run(tmp_path, _docker_host("1g"), **{caller_model: "a-model"})
