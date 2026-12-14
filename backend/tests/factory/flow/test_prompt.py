@@ -9,12 +9,14 @@ the level checks' requirement text only through the clearly named
 in the sealed QA lists refuses the prompt."""
 from __future__ import annotations
 
+import json
+
 import pytest
 
 import app.factory.flow.flow_run as flow_run
 import app.factory.flow.plan_review as plan_review
 import app.factory.flow.qa_brief as qa_brief
-from app.factory.flow import build_run
+from app.factory.flow import build_run, level_checks
 from app.factory.flow.prompt import (
     BLIND_SENTENCE,
     HELPER_BRIEFING,
@@ -23,9 +25,11 @@ from app.factory.flow.prompt import (
     PROCESS_RULES,
     PROGRESS_LOG,
     WRITER_TEACHING,
+    WriterPromptError,
     compile_writer_prompt,
     plan_pass_prompt,
     plan_revise_prompt,
+    two_fails_alert,
 )
 
 from .build_root import make_root
@@ -84,13 +88,76 @@ def test_level_checks_reach_the_prompt_only_through_the_parameter(checks):
     assert LEVEL_CHECKS_HEADER not in compile_writer_prompt(BRIEF_A, system_alerts=[], facts=[])
 
 
-@pytest.mark.parametrize("level,check", [("prototype", "sign-in refuses a bad token"), ("pilot", "two customers are kept apart")])
-def test_step7_prompt_passes_the_level_checks_through(tmp_path, level, check):
+def _requirements(level):
+    facts = frozenset(level_checks.Fact)
+    return {c.id: c.requirement for c in level_checks.checks_for(level, facts)}
+
+
+@pytest.mark.parametrize("level,carried,absent", [
+    ("prototype", ["ui_served_200", "ci_present_and_full_suite"], ["no_token_401", "postgres_boot_200"]),
+    ("pilot", ["ui_served_200", "postgres_boot_200"], ["cross_tenant_404", "audit_clean"]),
+])
+def test_step7_prompt_carries_the_level_checks_of_its_level(tmp_path, level, carried, absent):
     product, qa = _product(tmp_path, level=level)
     _seal(qa, HIDDEN)
-    prompt = flow_run.step7_prompt(product, qa, facts=[], level_checks=[check])
-    assert prompt == build_run.run_build(product, facts=[], level_checks=[check])
-    assert f"- {check}" in prompt
+    prompt = flow_run.step7_prompt(product, qa, facts=[])
+    every = _requirements("production")
+    assert LEVEL_CHECKS_HEADER in prompt
+    for check_id in carried:
+        assert f"- {every[check_id]}\n" in prompt
+    for check_id in absent:
+        assert every[check_id] not in prompt
+
+
+@pytest.mark.parametrize("check_id,condition", [
+    ("rag_roundtrip_hit", "documents"),
+    ("bench_p95", "stated size"),
+])
+def test_a_check_the_plan_cannot_decide_names_its_condition(tmp_path, check_id, condition):
+    product, _ = _product(tmp_path, level="production")
+    plan_file = product / "docs" / "WORK_PLAN.json"
+    plan = json.loads(plan_file.read_text(encoding="utf-8"))
+    plan["routes"] = [{"method": "GET", "path": "/a", "file": "svc/a.py", "purpose": "x"}]
+    plan_file.write_text(json.dumps(plan), encoding="utf-8")
+    lines = build_run.level_check_lines(product, "production")
+    every = _requirements("production")
+    assert f"{every[check_id]} (only if the product has: {condition})" in lines
+    assert every["audit_clean"] in lines  # decided by the plan: no condition
+    assert every["enum_422"] not in lines  # the plan has no request field
+
+
+@pytest.mark.parametrize("criterion", ["one of its run steps is your declared test command", "a server never returns"])
+def test_the_factorys_own_text_is_not_a_leak(tmp_path, criterion):
+    product, qa = _product(tmp_path)
+    _seal(qa, criterion)
+    assert criterion in flow_run.step7_prompt(product, qa, facts=[])
+
+
+@pytest.mark.parametrize("brief", [BRIEF_A, BRIEF_B])
+def test_the_plan_pass_prompt_is_made_before_any_plan_or_list_exists(tmp_path, brief):
+    product, qa = tmp_path / "product", tmp_path / "qa"
+    product.mkdir()
+    qa.mkdir()
+    prompt = plan_pass_prompt(brief, plan_teaching=PLAN_TEACHING, product_root=product, qa_root=qa)
+    assert prompt == f"{PLAN_TEACHING}\n\n{BLIND_SENTENCE}\n\n{brief}"
+
+
+@pytest.mark.parametrize("name", ["", "   "])
+def test_an_alert_with_no_sub_agent_is_refused(name):
+    with pytest.raises(WriterPromptError, match="sub-agent's name"):
+        two_fails_alert(name)
+
+
+@pytest.mark.parametrize("facts,why", [("one fact", "list of text lines"), (["a", 3], "must be text")])
+def test_lines_that_are_not_a_list_of_text_are_refused(facts, why):
+    with pytest.raises(WriterPromptError, match=why):
+        compile_writer_prompt(BRIEF_A, system_alerts=[], facts=facts)
+
+
+@pytest.mark.parametrize("brief,why", [(None, "never as a path"), ("  \n", "is empty")])
+def test_a_brief_that_is_not_text_is_refused(brief, why):
+    with pytest.raises(WriterPromptError, match=why):
+        compile_writer_prompt(brief, system_alerts=[], facts=[])
 
 
 @pytest.mark.parametrize("brief", [BRIEF_A, BRIEF_B])

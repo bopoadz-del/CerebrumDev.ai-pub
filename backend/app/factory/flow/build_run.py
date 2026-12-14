@@ -7,7 +7,8 @@ at the product root; nothing here asks a model.
 - ``writer_prompt``: the Writer's next prompt, only for an approved plan
   (``require_approved``, the one gate of every coding prompt). The brief is read from
   ``docs/BUILD_BRIEF.md``, followed by the approved ``docs/WORK_PLAN.md``
-  (``approved_plan_section``); one two-fails alert (the compiler's own text) per
+  (``approved_plan_section``); the requirement text of the level checks
+  (``level_check_lines``); one two-fails alert (the compiler's own text) per
   agent that holds a closed work item; ``facts`` are passed through.
 - ``close_build``: the Writer says the round is done. The self-test is run
   HERE (the caller cannot hand in a result), the receipt is made from the
@@ -25,10 +26,30 @@ from app.factory.flow.build_facts import BRIEF_RELPATH, PLAN_JSON_RELPATH, plan_
 from app.factory.flow.build_receipt import BuildReceipt, EnvironmentEntry, StartSpec, make_receipt, write_receipt
 from app.factory.flow.build_referee import LEDGER_RELPATH, FailLedger
 from app.factory.flow.build_selftest import run_selftest
+from app.factory.flow.level_checks import Fact, ProductIntake, checks_for, facts_of
 from app.factory.flow.plan_review import PLAN_RELPATH, PlanReview, require_approved
+from app.factory.flow.work_plan import parse_plan
 
 APPROVED_PLAN_HEADER = "APPROVED WORK PLAN (build these files and routes):"
 APPROVED_PLAN_RULE = "Build the approved plan's files and routes; a change to a route is a change to the plan."
+# Facts the plan does not show: only the user's intake knows them.
+INTAKE_FACTS = frozenset({Fact.DOCUMENTS, Fact.STATED_SIZE})
+
+
+def level_check_lines(root: Path, level_id: str) -> list[str]:
+    """The requirement text of every level check the approved plan brings in at
+    *level_id* (spec W3, from ``standards/level_checks.json``). Whether the
+    product has documents or a stated size is not in the plan, so a check that
+    turns on one of those is listed with that condition named, for the Writer
+    to judge; it is neither dropped nor stated as owed outright."""
+    plan = parse_plan((root / PLAN_JSON_RELPATH).read_bytes())
+    held = facts_of(plan, ProductIntake(has_documents=False, stated_size=None))
+    lines = []
+    for check in checks_for(level_id, held | INTAKE_FACTS):
+        unknown = [fact.value.replace("_", " ") for fact in check.applies_when if fact in INTAKE_FACTS]
+        condition = f" (only if the product has: {', '.join(unknown)})" if unknown else ""
+        lines.append(check.requirement + condition)
+    return lines
 
 
 def approved_plan_section(root: Path, review: PlanReview) -> str:
@@ -48,7 +69,7 @@ def open_ledger(root: Path | str) -> FailLedger:
     return FailLedger(manifest)
 
 
-def writer_prompt(root: Path | str, *, facts: list[str], level_checks: list[str] | tuple[str, ...] = ()) -> str:
+def writer_prompt(root: Path | str, *, facts: list[str]) -> str:
     root = Path(root)
     review = require_approved(root)
     brief = (root / BRIEF_RELPATH).read_text(encoding="utf-8").rstrip("\n")
@@ -58,7 +79,10 @@ def writer_prompt(root: Path | str, *, facts: list[str], level_checks: list[str]
         if item["agent"] not in agents:
             agents.append(item["agent"])
     return compile_writer_prompt(
-        brief, system_alerts=[two_fails_alert(a) for a in agents], facts=facts, level_checks=level_checks
+        brief,
+        system_alerts=[two_fails_alert(a) for a in agents],
+        facts=facts,
+        level_checks=level_check_lines(root, review.level),
     )
 
 
@@ -90,10 +114,8 @@ def close_build(
     return receipt
 
 
-def run_build(root: Path | str, *, facts: list[str], level_checks: list[str] | tuple[str, ...] = ()) -> str:
+def run_build(root: Path | str, *, facts: list[str]) -> str:
     """The entry of step 7: the Writer's first prompt. ``writer_prompt`` holds
     the one gate (``plan_review.require_approved``): without an approved plan
-    nothing is returned and ``PlanNotApproved`` is raised. ``level_checks`` is
-    the level checks' requirement text (spec W3; its source is
-    ``flow/standards/level_checks.json``), passed through to the prompt."""
-    return writer_prompt(root, facts=facts, level_checks=level_checks)
+    nothing is returned and ``PlanNotApproved`` is raised."""
+    return writer_prompt(root, facts=facts)

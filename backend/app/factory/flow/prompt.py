@@ -7,6 +7,10 @@ Every prompt the Writer receives is built here and leaves through
 ``compile_writer_prompt`` here). Step 7 itself runs as it does today; this module
 is where the text it hands the Writer is made.
 
+A plan prompt is made before step 6, when no QA list exists yet: with no
+list file in the sealed root there is nothing to compare, and with one there
+it leaves through ``check_blind`` as the build prompts do.
+
 The teaching below carries the meaning the spec names from the old Writer's
 prompt, written for the new engine: rules 1 and 2 with the fixed two-fails
 alert, the blind sentence, how a pass runs, the process rules, how a helper
@@ -16,9 +20,8 @@ file layout, no fixed specialist list, no Factory-written check command.
 Every input is text the caller already holds. Nothing here opens a product
 file, so no QA file or QA folder can reach the Writer through this door; a
 path or any non-text input is refused. The level checks' requirement text
-reaches the prompt through the clearly named ``level_checks`` parameter; its
-source is ``flow/standards/level_checks.json`` (spec W3), which a caller
-loads once that data file exists. No prompt here reads it by itself.
+(spec W3) is passed in by ``build_run.writer_prompt``, which reads it from
+``flow/standards/level_checks.json``.
 """
 
 from __future__ import annotations
@@ -30,7 +33,9 @@ BLIND_SENTENCE = "You do not have access to the test cases. Build the feature as
 
 WRITER_TEACHING = """You are the Writer of a software Factory. Your two rules:
 1. No stubs and no placeholders. Every file you write does its job for real; \
-never ship an empty function, a canned return, a TODO or a feature wired to nothing.
+never ship an empty function, a canned return, a TODO or a feature wired to nothing. \
+No hardwiring: no fixed answer and no fake data stands in for a real path, in your \
+own work or in what you accept from a sub-agent.
 2. Two fails, then take over. When a sub-agent you gave a piece to has failed \
 it twice, write that code yourself and do not delegate it again.
 A Build from Scratch item named by a block id (the Store holds no such \
@@ -77,7 +82,12 @@ line to docs/writer_progress.log in this format:
 Start at STEP 1 and number strictly upward. A silent pass looks like a hang, \
 so update it even for small steps."""
 
-LEVEL_CHECKS_HEADER = "## Level checks (this build is measured on these; a check that fails is NOT_BUILT)"
+LEVEL_CHECKS_HEADER = "## Level checks (the product must meet each of these)"
+
+# Everything above is the Factory's own wording, the same in every build.
+FIXED_TEXT = "\n\n".join(
+    [WRITER_TEACHING, PASS_RULES, PROCESS_RULES, HELPER_BRIEFING, PROGRESS_LOG, BLIND_SENTENCE, LEVEL_CHECKS_HEADER]
+)
 
 TWO_FAILS_ALERT = (
     "[SYSTEM ALERT: Sub-agent {name} has failed twice. "
@@ -127,7 +137,7 @@ def compile_writer_prompt(
     if not build_brief_md.strip():
         raise WriterPromptError("the build brief is empty")
     alerts = _texts("system_alerts", system_alerts)
-    checks = _texts("level_checks", list(level_checks))
+    checks = _texts("level_checks", level_checks)
     known = _texts("facts", facts)
     parts = [WRITER_TEACHING, "", PASS_RULES, "", PROCESS_RULES, "", HELPER_BRIEFING, "", PROGRESS_LOG, "", BLIND_SENTENCE]
     if alerts:
@@ -143,8 +153,8 @@ def compile_writer_prompt(
 def plan_pass_prompt(build_brief_md: str, *, plan_teaching: str, product_root: Path, qa_root: Path) -> str:
     """The Writer's prompt for the plan pass (spec W2: the Writer writes the
     work plan itself): the plan teaching the caller holds, the blind sentence,
-    then the build brief. Every prompt leaves through ``check_blind``; a leak
-    refuses the prompt with every leak named."""
+    then the build brief. Where QA lists exist it leaves through
+    ``check_blind``; a leak refuses the prompt with every leak named."""
     return _plan_prompt(build_brief_md, plan_teaching=plan_teaching, feedback=[], product_root=product_root, qa_root=qa_root)
 
 
@@ -157,7 +167,7 @@ def plan_revise_prompt(
     qa_root: Path,
 ) -> str:
     """The Writer's prompt for the plan revise after a round-1 audit: the same
-    plan pass, with the auditor's feedback as facts, through ``check_blind``."""
+    plan pass, with the auditor's feedback as facts, under the same blind check."""
     return _plan_prompt(
         build_brief_md, plan_teaching=plan_teaching, feedback=feedback, product_root=product_root, qa_root=qa_root
     )
@@ -181,6 +191,10 @@ def _plan_prompt(
         parts += ["", "## The auditor's feedback (answer every line)", *(f"- {note}" for note in notes)]
     parts += ["", build_brief_md.rstrip("\n")]
     prompt = "\n".join(parts) + "\n"
-    from app.factory.flow.flow_run import check_blind  # deferred: flow_run gates the build prompts, no import cycle
+    # deferred: flow_run and qa_brief import this module through brief_compiler
+    from app.factory.flow import flow_run, qa_brief
 
-    return check_blind(prompt, Path(qa_root), Path(product_root))
+    sealed = qa_brief.sealed_root(Path(product_root), Path(qa_root))
+    if not (sealed / qa_brief.QA_BRIEF_NAME).is_file():
+        return prompt
+    return flow_run.check_blind(prompt, sealed, Path(product_root))
