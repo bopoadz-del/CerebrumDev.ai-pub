@@ -532,7 +532,8 @@ def suite_selections(product: RunningProduct, command: List[str],
     declared as taking one is not a path. A path that leaves tests out right
     after an option declared neither as a flag nor as taking a value may be
     that option's value, so it is not read; nor is a command whose runner is
-    not declared."""
+    not declared, a path that is not inside the product folder, or a path
+    when the plan lists no test file to measure it against."""
     args = runner_arguments(command, params)
     if args is None:
         return [], [f"{command[0]} runs no declared test runner, so which tests it runs is not read"]
@@ -553,7 +554,12 @@ def suite_selections(product: RunningProduct, command: List[str],
         elif not arg.startswith("-"):
             path = _inside(product, arg)
             left_out = [test for test in tests if path is not None and test != path and path not in test.parents]
-            if left_out and previous and previous.startswith("-") and "=" not in previous and previous not in flags:
+            if (product.folder / arg).resolve() == product.folder.resolve():
+                pass  # the product folder itself: the whole suite
+            elif path is None or not tests:
+                unread.append(f"{arg} is not measured: " + ("it is not a path inside the product folder"
+                                                            if path is None else "the plan lists no test file"))
+            elif left_out and previous and previous.startswith("-") and "=" not in previous and previous not in flags:
                 unread.append(f"{arg} follows {previous}, which is declared neither a flag nor an option with a value")
             elif left_out:
                 chosen.append(f"{arg} (leaves {len(left_out)} planned test files out)")
