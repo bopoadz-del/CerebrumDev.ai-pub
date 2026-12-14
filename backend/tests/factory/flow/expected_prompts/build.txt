@@ -19,6 +19,11 @@ You do not have access to the test cases. Build the feature as described.
 
 [SYSTEM ALERT: Sub-agent {agent} has failed twice. Take over and write this code yourself. Do not delegate again.]
 
+## Factory files (use them; never create, edit or delete them)
+- Install with `pip install -c factory_stamped/constraints.txt -r requirements.txt`, in the Dockerfile too, and declare a pinned framework package without a version bound of your own.
+- Read country, currency, tax rate and every other rate from factory_stamped/money_settings.py (country(), currency(), tax_rate(), rate(name)); never type one into code. tax_rate() is a fraction (0.15 is 15 per cent). When it raises MoneySettingMissing, answer the request with an error naming the setting, never with a figure.
+- Copy factory_stamped/ into the product image.
+
 ## Level checks (the product must meet each of these)
 - {check}
 

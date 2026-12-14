@@ -15,6 +15,10 @@ refused (``BuildNotClosed``), never looped. ``check_prompt`` is the caller's
 check of every compiled prompt before it reaches the Writer (the run passes the
 Blind Rule check, ``flow_run.check_blind``); a prompt it refuses raises and no
 call is made. Nothing here reads anything of QA.
+
+After every turn, and after the self-test that ``close_build`` runs, a change
+to a Factory-owned file is refused and named (``factory_owned``): the turn's
+close does not run, and a receipt already written is removed.
 """
 
 from __future__ import annotations
@@ -32,9 +36,10 @@ from app.factory.flow.build_actions import (
     apply_turn,
     parse_turn,
 )
-from app.factory.flow.build_receipt import BuildReceipt
+from app.factory.flow.build_receipt import RECEIPT_RELPATH, BuildReceipt
 from app.factory.flow.build_referee import FailLedger
 from app.factory.flow.build_run import close_build, open_ledger, writer_prompt
+from app.factory.flow.factory_owned import owned_copy, owned_record, refuse_changes
 from app.factory.flow.llm import NoJsonObject
 
 CATALOGUE_PATH = Path(__file__).resolve().parent / "standards" / "writer_actions.json"
@@ -91,6 +96,8 @@ def run_writer_loop(
         raise ValueError("max_turns must be a whole number of at least 1")
     root = Path(root)
     hints = action_facts()
+    record = owned_record(root)
+    kept = owned_copy(root, record)
     last: List[str] = []
     for _ in range(max_turns):
         prompt = check_prompt(writer_prompt(root, facts=[*hints, *facts, *last]))
@@ -100,7 +107,11 @@ def run_writer_loop(
             last = [f"your last reply was refused: {exc}"]
             continue
         ledger = open_ledger(root)
-        result = apply_turn(root, ledger, turn, subagent=subagent)
+        try:
+            result = apply_turn(root, ledger, turn, subagent=subagent)
+        finally:
+            refused = refuse_changes(root, record, kept)
+        result.facts.extend(refused)
         last = _turn_facts(result)
         close: Optional[CloseAction] = result.close
         if close is None:
@@ -109,13 +120,22 @@ def run_writer_loop(
         if blocked:
             last.append(f"close not run: {blocked}")
             continue
-        return close_build(
-            root,
-            build_id=build_id,
-            round=round,
-            start=close.start,
-            environment=list(close.environment),
-            selftest_argv=selftest_argv,
-            timeout_s=timeout_s,
-        )
+        # The self-test runs inside the close and may change a Factory file
+        # before the close stops with an error: the guard runs either way.
+        try:
+            receipt = close_build(
+                root,
+                build_id=build_id,
+                round=round,
+                start=close.start,
+                environment=list(close.environment),
+                selftest_argv=selftest_argv,
+                timeout_s=timeout_s,
+            )
+        finally:
+            refused = refuse_changes(root, record, kept)
+        if not refused:
+            return receipt
+        (root / RECEIPT_RELPATH).unlink()
+        last.extend(refused)
     raise BuildNotClosed(f"the Writer did not close the build in {max_turns} turn(s)")
