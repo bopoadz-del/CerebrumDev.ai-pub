@@ -95,7 +95,17 @@ class CloseDeclaration(_Strict):
     (None) is a field the Writer did not declare; a declared text or command
     is never empty. Route fields hold a route key, ``"METHOD /path"``, as
     ``PlannedRoute.key()`` gives it; file fields hold a path relative to the
-    product folder. ``credential_prefix`` alone may be empty (a bare token)."""
+    product folder. ``credential_prefix`` alone may be empty (a bare token).
+
+    The Pilot fields (``request_samples`` down) are the extra declarations the
+    Pilot checks read. ``request_samples`` maps a route key to a request body
+    the route accepts whole, so a check can change one thing and know the rest
+    is valid. ``enum_values`` maps a route key to each of its fields that has a
+    fixed set of values, each paired with one value outside the set.
+    ``create_route`` and ``read_route`` are the routes that store a record and
+    read it back (``read_route`` carries a path parameter for the id);
+    ``id_field`` is the reply field that carries the stored record's id.
+    ``notify_route`` is the route that sends one outbound notification."""
 
     sign_in_route: Optional[Text] = None
     credential_header: Optional[Text] = None
@@ -108,6 +118,12 @@ class CloseDeclaration(_Strict):
     ci_file: Optional[Text] = None
     test_command: Optional[List[Text]] = Field(default=None, min_length=1)
     dockerfile: Optional[Text] = None
+    request_samples: Optional[Dict[Text, Dict[str, Any]]] = None
+    enum_values: Optional[Dict[Text, Dict[str, Any]]] = None
+    create_route: Optional[Text] = None
+    read_route: Optional[Text] = None
+    id_field: Optional[Text] = None
+    notify_route: Optional[Text] = None
 
 
 class ProductIntake(_Strict):
@@ -138,7 +154,17 @@ class CheckResult(_Strict):
 class RunningProduct:
     """A product already running at ``base_url``. ``store_down_url`` is a
     second running copy started with its declared store setting pointing at a
-    store that cannot be reached, or None when no such copy was started."""
+    store that cannot be reached, or None when no such copy was started.
+
+    The Pilot checks need facts a static plan cannot carry, so the caller that
+    started the product supplies them; a check whose fact is absent is not
+    checked, owed, never a pass. ``callers`` are the credential values of
+    distinct signed-in callers (``callers[0]`` the first, ``callers[1]`` a
+    second customer kept apart from the first); each goes in the declared
+    credential header. ``store_swapped_url`` is a second running copy started
+    with its declared store setting pointing at a different reachable store.
+    ``connector_receiver`` is the base URL of a receiver the check runs, which
+    answers ``GET /received`` with ``{"count": <int>}`` deliveries seen."""
 
     plan: WorkPlan
     declaration: CloseDeclaration
@@ -146,6 +172,9 @@ class RunningProduct:
     base_url: str
     store_down_url: Optional[str]
     timeout: float
+    callers: Tuple[str, ...] = ()
+    store_swapped_url: Optional[str] = None
+    connector_receiver: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -153,6 +182,7 @@ class Answer:
     status: int
     media_type: str
     size: int
+    body: Optional[Any] = None
 
 
 class ProbeFailed(RuntimeError):
@@ -276,17 +306,30 @@ def run_check(check: LevelCheck, product: RunningProduct) -> CheckResult:
 _OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
+def _json_body(raw: bytes) -> Optional[Any]:
+    """The answer's decoded JSON body, or None when it is empty or does not
+    decode. The declared media type is not read: a body is JSON when it parses
+    as JSON, and a check that reads a field guards on the shape it needs."""
+    try:
+        return json.loads(raw) if raw else None
+    except ValueError:
+        return None
+
+
 def call(base_url: str, method: str, path: str, headers: Dict[str, str], body: Optional[dict], timeout: float) -> Answer:
-    """One request to the running product; any HTTP status is an answer."""
+    """One request to the running product; any HTTP status is an answer. A JSON
+    answer body is decoded onto ``Answer.body`` for the checks that read it."""
     data = None if body is None else json.dumps(body).encode("utf-8")
     request = urllib.request.Request(base_url.rstrip("/") + path, data=data, method=method, headers=dict(headers))
     if data is not None:
         request.add_header("Content-Type", "application/json")
     try:
         with _OPENER.open(request, timeout=timeout) as reply:
-            return Answer(reply.status, reply.headers.get_content_type(), len(reply.read()))
+            raw = reply.read()
+            return Answer(reply.status, reply.headers.get_content_type(), len(raw), _json_body(raw))
     except urllib.error.HTTPError as exc:
-        return Answer(exc.code, exc.headers.get_content_type(), len(exc.read()))
+        raw = exc.read()
+        return Answer(exc.code, exc.headers.get_content_type(), len(raw), _json_body(raw))
     except (urllib.error.URLError, OSError) as exc:
         raise ProbeFailed(f"{method} {path} on {base_url} got no answer: {type(exc).__name__}") from exc
     except (http.client.HTTPException, ValueError) as exc:
@@ -573,3 +616,171 @@ def run_docker_health_200(check: LevelCheck, product: RunningProduct) -> CheckRe
     if _file(product, dockerfile) is None:
         return _result(check, "failed", measured=f"declared Dockerfile {dockerfile} is not in the product folder")
     return _result(check, "not_checked", reason=f"Dockerfile present at {dockerfile}; image boot not checked, owed after the push")
+
+
+# ------------------------------------------------------------ the Pilot checks
+#
+# A Pilot check reaches a route the caller is signed in for, so it needs a
+# working credential; a static plan cannot carry one, so ``RunningProduct``
+# supplies it (``callers``), as it supplies the second copies and the receiver.
+# A check whose fact is absent is not checked, owed; it never passes on one it
+# could not run.
+
+
+def _auth(declaration: CloseDeclaration, caller: str) -> Dict[str, str]:
+    """The credential header a signed-in caller sends."""
+    return {declaration.credential_header: (declaration.credential_prefix or "") + caller}
+
+
+def created_id(answer: Answer, id_field: str) -> Tuple[Optional[str], str]:
+    """The id a create answer carries under ``id_field`` (as text), or None and
+    why not: the create was refused, or it answered no such id."""
+    if not _healthy(answer):
+        return None, f"the create was refused ({answer.status})"
+    body = answer.body
+    if not isinstance(body, dict) or not body.get(id_field):
+        return None, f"the create answered no {id_field}"
+    return str(body[id_field]), ""
+
+
+def received_count(receiver: str, timeout: float) -> int:
+    """How many deliveries the check's receiver has observed, from its
+    ``GET /received`` answer; a receiver that answers no count reads as zero."""
+    body = call(receiver, "GET", "/received", {}, None, timeout).body
+    return body["count"] if isinstance(body, dict) and isinstance(body.get("count"), int) else 0
+
+
+@runner("refusal_status", "path_parameter_value")
+def run_missing_field_422(check: LevelCheck, product: RunningProduct) -> CheckResult:
+    decl, plan = product.declaration, product.plan
+    if not product.callers:
+        return _result(check, "not_checked", reason="owed: no signed-in caller was given to send a request")
+    unknown = _unplanned(plan, list(decl.request_samples))
+    if unknown:
+        return _result(check, "failed", measured="sample routes not in the plan: " + ", ".join(unknown))
+    headers, refusal = _auth(decl, product.callers[0]), check.params["refusal_status"]
+    pp = str(check.params["path_parameter_value"])
+    wrong: List[str] = []
+    checked = 0
+    for key, body in decl.request_samples.items():
+        route = _route(plan, key)
+        whole = call(product.base_url, route.method.value, fill_path(route, pp), headers, body, product.timeout)
+        if not _healthy(whole):
+            wrong.append(f"{key} refused a complete request ({whole.status})")
+            continue
+        for field in [name for name in route.request if name in body]:
+            short = {name: value for name, value in body.items() if name != field}
+            answer = call(product.base_url, route.method.value, fill_path(route, pp), headers, short, product.timeout)
+            checked += 1
+            if answer.status != refusal:
+                wrong.append(f"{key} without {field} answered {answer.status}")
+    if checked == 0:
+        return _result(check, "not_checked", reason="owed: no declared sample omits a planned request field")
+    if wrong:
+        return _result(check, "failed", measured="; ".join(wrong))
+    return _result(check, "passed", measured=f"{checked} requests each missing one planned field were refused with "
+                                             f"{refusal} across {len(decl.request_samples)} routes")
+
+
+@runner("refusal_status", "path_parameter_value")
+def run_enum_422(check: LevelCheck, product: RunningProduct) -> CheckResult:
+    decl, plan = product.declaration, product.plan
+    if not product.callers:
+        return _result(check, "not_checked", reason="owed: no signed-in caller was given to send a request")
+    unknown = _unplanned(plan, list(decl.enum_values))
+    if unknown:
+        return _result(check, "failed", measured="enum routes not in the plan: " + ", ".join(unknown))
+    headers, refusal = _auth(decl, product.callers[0]), check.params["refusal_status"]
+    pp = str(check.params["path_parameter_value"])
+    samples = decl.request_samples or {}
+    wrong: List[str] = []
+    no_sample: List[str] = []
+    checked = 0
+    for key, fields in decl.enum_values.items():
+        if key not in samples:
+            no_sample.append(key)
+            continue
+        route = _route(plan, key)
+        for field, outside in fields.items():
+            body = {**samples[key], field: outside}
+            answer = call(product.base_url, route.method.value, fill_path(route, pp), headers, body, product.timeout)
+            checked += 1
+            if answer.status != refusal:
+                wrong.append(f"{key}.{field}={outside!r} answered {answer.status}")
+    if wrong:
+        return _result(check, "failed", measured="; ".join(wrong))
+    if checked == 0:
+        return _result(check, "not_checked", reason="owed: no enum field had a request sample to vary: "
+                                                    + ", ".join(no_sample))
+    owed = f"; routes with no sample, not checked: {', '.join(no_sample)}" if no_sample else ""
+    return _result(check, "passed", measured=f"{checked} out-of-set values refused with {refusal}" + owed)
+
+
+@runner("isolation_status", "path_parameter_value")
+def run_cross_tenant_404(check: LevelCheck, product: RunningProduct) -> CheckResult:
+    decl, plan = product.declaration, product.plan
+    if len(product.callers) < 2:
+        return _result(check, "not_checked", reason="owed: fewer than two signed-in callers were given to keep apart")
+    unknown = _unplanned(plan, [decl.create_route, decl.read_route])
+    if unknown:
+        return _result(check, "failed", measured="declared routes not in the plan: " + ", ".join(unknown))
+    sample = decl.request_samples.get(decl.create_route)
+    if sample is None:
+        return _result(check, "failed", measured=f"no request sample for the create route {decl.create_route}")
+    create, read = _route(plan, decl.create_route), _route(plan, decl.read_route)
+    pp = str(check.params["path_parameter_value"])
+    made = call(product.base_url, create.method.value, fill_path(create, pp),
+                _auth(decl, product.callers[0]), sample, product.timeout)
+    record_id, why = created_id(made, decl.id_field)
+    if record_id is None:
+        return _result(check, "failed", measured=f"the first caller could not store a record on {decl.create_route}: {why}")
+    seen = call(product.base_url, read.method.value, fill_path(read, record_id),
+                _auth(decl, product.callers[1]), None, product.timeout)
+    isolation = check.params["isolation_status"]
+    measured = f"the second caller reading the first caller's {decl.read_route} record answered {seen.status}"
+    return _result(check, "passed" if seen.status == isolation else "failed", measured=measured)
+
+
+@runner("path_parameter_value")
+def run_postgres_boot_200(check: LevelCheck, product: RunningProduct) -> CheckResult:
+    decl, plan = product.declaration, product.plan
+    if product.store_swapped_url is None:
+        return _result(check, "not_checked",
+                       reason=f"owed: no running copy with {decl.store_setting} at a different store was given")
+    if not product.callers:
+        return _result(check, "not_checked", reason="owed: no signed-in caller was given to store a record")
+    unknown = _unplanned(plan, [decl.create_route, decl.read_route])
+    if unknown:
+        return _result(check, "failed", measured="declared routes not in the plan: " + ", ".join(unknown))
+    sample = decl.request_samples.get(decl.create_route)
+    if sample is None:
+        return _result(check, "failed", measured=f"no request sample for the create route {decl.create_route}")
+    create, read = _route(plan, decl.create_route), _route(plan, decl.read_route)
+    headers, pp = _auth(decl, product.callers[0]), str(check.params["path_parameter_value"])
+    made = call(product.base_url, create.method.value, fill_path(create, pp), headers, sample, product.timeout)
+    record_id, why = created_id(made, decl.id_field)
+    if record_id is None:
+        return _result(check, "failed", measured=f"a record could not be stored on the first store: {why}")
+    seen = call(product.store_swapped_url, read.method.value, fill_path(read, record_id), headers, None, product.timeout)
+    leaked = _healthy(seen) and isinstance(seen.body, dict) and str(seen.body.get(decl.id_field)) == record_id
+    measured = (f"a record stored with {decl.store_setting} at the first store answered {seen.status} on the copy "
+                f"with {decl.store_setting} at a different store")
+    return _result(check, "failed" if leaked else "passed", measured=measured)
+
+
+@runner()
+def run_one_live_connector(check: LevelCheck, product: RunningProduct) -> CheckResult:
+    decl, plan = product.declaration, product.plan
+    if product.connector_receiver is None:
+        return _result(check, "not_checked", reason="owed: no receiver was given to observe a delivery")
+    if not product.callers:
+        return _result(check, "not_checked", reason="owed: no signed-in caller was given to send a notification")
+    route = _route(plan, decl.notify_route)
+    if route is None:
+        return _result(check, "failed", measured=f"declared notify route {decl.notify_route} is not in the plan")
+    before = received_count(product.connector_receiver, product.timeout)
+    body = (decl.request_samples or {}).get(decl.notify_route)
+    fired = call(product.base_url, route.method.value, route.path, _auth(decl, product.callers[0]), body, product.timeout)
+    after = received_count(product.connector_receiver, product.timeout)
+    measured = f"{decl.notify_route} answered {fired.status}; the receiver observed {after - before} new delivery(ies)"
+    return _result(check, "passed" if after > before else "failed", measured=measured)

@@ -73,55 +73,55 @@
       "level": "pilot",
       "applies_when": ["request_fields"],
       "requirement": "A request missing a required field is refused with HTTP 422 naming the field; a partial record is never stored.",
-      "measures": "For each planned route with request fields, a request with one required field left out; the status and whether a record was stored.",
+      "measures": "For each declared request sample, the complete body is sent signed-in and must be accepted; then each planned request field present in the sample is left out once, and that answer's status is compared with the refusal status. Whether the refusal names the field, and whether a partial record was stored, are not read here.",
       "stands_on": {"part": "Money", "words": "Bad input refused."},
-      "needs": [],
-      "params": {},
-      "runner": null
+      "needs": ["credential_header", "request_samples"],
+      "params": {"refusal_status": 422, "path_parameter_value": "0"},
+      "runner": "run_missing_field_422"
     },
     {
       "id": "enum_422",
       "level": "pilot",
       "applies_when": ["request_fields"],
       "requirement": "A field with a fixed set of values refuses a value outside the set with HTTP 422.",
-      "measures": "For each request field with a fixed set of values, a request with a value outside it; the status.",
+      "measures": "For each declared enum field, the route's request sample is sent signed-in with that one field set to the declared out-of-set value; the answer's status is compared with the refusal status. An enum route the declaration gives no request sample for is not checked, owed.",
       "stands_on": {"part": "Money", "words": "Bad input refused."},
-      "needs": [],
-      "params": {},
-      "runner": null
+      "needs": ["credential_header", "request_samples", "enum_values"],
+      "params": {"refusal_status": 422, "path_parameter_value": "0"},
+      "runner": "run_enum_422"
     },
     {
       "id": "cross_tenant_404",
       "level": "pilot",
       "applies_when": ["routes"],
       "requirement": "A record of another customer is invisible: reading it answers 404, never 403 and never the record. The customer comes from the signed-in caller, never from the request body.",
-      "measures": "A record made by one customer is read by a second customer; the status and the body.",
+      "measures": "The first caller stores a record through the declared create route with its request sample; the second caller reads it through the declared read route by its stored id; the read's status is compared with the isolation status. Each caller is told apart only by its own credential; the read's body is not read.",
       "stands_on": {"part": "People", "words": "two customers kept apart"},
-      "needs": [],
-      "params": {},
-      "runner": null
+      "needs": ["credential_header", "create_route", "read_route", "id_field", "request_samples"],
+      "params": {"isolation_status": 404, "path_parameter_value": "0"},
+      "runner": "run_cross_tenant_404"
     },
     {
       "id": "postgres_boot_200",
       "level": "pilot",
       "applies_when": ["files"],
       "requirement": "A setting the product reads is used: a store setting that is read and then ignored fails.",
-      "measures": "The product booted with its store setting changed; whether the store it uses follows the setting.",
+      "measures": "A record is stored through the declared create route on the running product, then read by its stored id on a second copy started with the store setting pointing at a different store. The store follows the setting when that second copy does not return the record; it is read and ignored when the record is there.",
       "stands_on": {"part": "env_settings", "words": "Environment settings present and valid."},
-      "needs": [],
-      "params": {},
-      "runner": null
+      "needs": ["credential_header", "store_setting", "create_route", "read_route", "id_field", "request_samples"],
+      "params": {"path_parameter_value": "0"},
+      "runner": "run_postgres_boot_200"
     },
     {
       "id": "one_live_connector",
       "level": "pilot",
       "applies_when": ["routes"],
       "requirement": "One outbound notification is really delivered (email, SMS or webhook), observed at the receiving end, not mocked.",
-      "measures": "A notification sent by the product is observed at a receiver the check runs.",
+      "measures": "The receiver's delivery count is read; the declared notify route is called signed-in; the receiver's count is read again. A delivery is observed when the count rose. Which channel carried it is not read.",
       "stands_on": {"part": "Comms", "words": "one outbound notification delivered"},
-      "needs": [],
+      "needs": ["credential_header", "notify_route"],
       "params": {},
-      "runner": null
+      "runner": "run_one_live_connector"
     },
     {
       "id": "rag_roundtrip_hit",

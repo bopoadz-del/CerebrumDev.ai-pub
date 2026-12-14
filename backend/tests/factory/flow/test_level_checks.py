@@ -1,10 +1,13 @@
 """level_checks (module app.factory.flow.level_checks): parse_checks,
 load_checks, facts_of, checks_for, run_checks, run_check, CheckResult,
-CloseDeclaration, call, fill_path, code_literals, ci_commands,
+CloseDeclaration, call, _json_body, fill_path, code_literals, ci_commands,
 suite_selections, runner_arguments, planned_tests, runner and REGISTRY,
-and the six Prototype runners
+the six Prototype runners
 run_no_token_401, run_ui_served_200, run_health_fail_closed,
-run_no_token_literal, run_ci_present_and_full_suite and run_docker_health_200.
+run_no_token_literal, run_ci_present_and_full_suite and run_docker_health_200,
+and the five Pilot runners run_missing_field_422, run_enum_422,
+run_cross_tenant_404, run_postgres_boot_200 and run_one_live_connector with
+their helpers _auth, created_id and received_count.
 
 The products under check are tiny real HTTP servers from the standard
 library, started on 127.0.0.1 by the tests; the module never starts one.
@@ -36,8 +39,8 @@ from app.factory.flow.work_plan import CapabilityPlan, PlannedFile, PlannedRoute
 JSON = "application/json"
 PROTOTYPE = ["no_token_401", "ui_served_200", "health_fail_closed", "no_token_literal",
              "ci_present_and_full_suite", "docker_health_200"]
-OWED = ["missing_field_422", "enum_422", "cross_tenant_404", "postgres_boot_200", "one_live_connector",
-        "rag_roundtrip_hit", "concurrent_writes_hold", "bench_p95", "audit_clean", "metrics_served"]
+PILOT = ["missing_field_422", "enum_422", "cross_tenant_404", "postgres_boot_200", "one_live_connector"]
+OWED = ["rag_roundtrip_hit", "concurrent_writes_hold", "bench_p95", "audit_clean", "metrics_served"]
 CI_TEXT = "jobs:\n  test:\n    steps:\n      - run: |\n          pip install -r requirements.txt\n          python -m pytest -q\n"
 TEST_COMMAND = ["python", "-m", "pytest", "-q"]
 
@@ -239,7 +242,7 @@ def test_a_check_missing_any_required_field_is_refused_naming_it(field):
     (lambda r: r["checks"][6]["stands_on"].update(part="Screens2"), "does not have"),
     (lambda r: r["checks"][0]["needs"].append("password"), "not a field of the close declaration"),
     (lambda r: r["checks"][3]["params"].pop("min_literal_length"), "no param 'min_literal_length'"),
-    (lambda r: r["checks"][7].update(runner="run_enum_422"), "names runner 'run_enum_422', which is not defined"),
+    (lambda r: r["checks"][7].update(runner="run_made_up_runner"), "names runner 'run_made_up_runner', which is not defined"),
     (lambda r: r["checks"][1].update(runner=None), "runner 'run_ui_served_200' is named by no check"),
     (lambda r: r["checks"][5].update(runner="run_no_token_401"), "runner 'run_docker_health_200' is named by no"),
     (lambda r: r["checks"][4].update(applies_when=[]), "applies_when"),
@@ -251,11 +254,11 @@ def test_a_malformed_file_is_refused_with_the_cause_named(change, cause):
     assert len(lc.parse_checks(_raw())) == 16
 
 
-@pytest.mark.parametrize("check_id", PROTOTYPE[:3] + PROTOTYPE[3:])
-def test_every_runner_is_a_prototype_check_of_the_file(check_id):
-    assert _check(check_id).level == "prototype"
+@pytest.mark.parametrize("check_id,level", [(c, "prototype") for c in PROTOTYPE] + [(c, "pilot") for c in PILOT])
+def test_every_runner_is_a_prototype_or_pilot_check_of_the_file(check_id, level):
+    assert _check(check_id).level == level
     assert _check(check_id).runner in lc.REGISTRY
-    assert {check.id for check in lc.load_checks() if check.runner is not None} == set(PROTOTYPE)
+    assert {check.id for check in lc.load_checks() if check.runner is not None} == set(PROTOTYPE) | set(PILOT)
     assert {check.runner for check in lc.load_checks()} - {None} == set(lc.REGISTRY)
 
 
@@ -308,7 +311,7 @@ def test_a_missing_declaration_is_a_failed_check_naming_it(serve, tmp_path, chec
 
 @pytest.mark.parametrize("level_id,statuses", [
     ("prototype", {"passed": 5, "not_checked": 1}),
-    ("pilot", {"passed": 5, "not_checked": 6}),
+    ("pilot", {"passed": 5, "not_checked": 1, "failed": 5}),
 ])
 def test_run_checks_gives_one_result_per_applying_check(serve, tmp_path, level_id, statuses):
     intake = ProductIntake(has_documents=False, stated_size=None)
@@ -600,3 +603,197 @@ def test_call_turns_an_unsendable_request_or_unreadable_answer_into_a_failed_pro
     finally:
         listener.close()
         good_listener.close()
+
+
+# ------------------------------------------------------------- the Pilot checks
+#
+# The product under check is a tiny real server that signs callers in by a
+# bearer token (the token is the customer), stores records per customer, and
+# can be built with a specific defect so each check has a compliant and a
+# non-compliant product. A second server stands in for the receiver the
+# connector check runs.
+
+TOKENS = {"tok-a", "tok-b"}
+
+
+def _receiver():
+    """A receiver the one_live_connector check runs: it counts deliveries and
+    answers GET /received with the running count."""
+    state = {"count": 0}
+
+    def respond(method, path, headers, body):
+        if method == "POST" and path == "/deliver":
+            state["count"] += 1
+            return 201, JSON, b"{}"
+        if method == "GET" and path == "/received":
+            return 200, JSON, json.dumps({"count": state["count"]}).encode("utf-8")
+        return 404, JSON, b"{}"
+
+    return respond
+
+
+def _pilot_respond(store, receiver, *, accept_missing=False, accept_enum=False, leak_tenant=False,
+                   deliver=True, required=("name", "kind"), enum_field="kind", enum_allowed=("a", "b")):
+    """A Pilot-grade product. POST /v1/items creates a record for the signed-in
+    customer (refusing a missing required field or an out-of-set enum with 422
+    unless told to accept it); GET /v1/items/{id} reads it back only for the
+    customer that owns it (unless ``leak_tenant``); POST /v1/notify delivers to
+    the receiver (unless ``deliver`` is False). ``store`` is the record store,
+    shared between two servers to stand for a store setting read and ignored."""
+
+    def respond(method, path, headers, body):
+        token = (headers.get("Authorization") or "").removeprefix("Bearer ")
+        if token not in TOKENS:
+            return 401, JSON, b"{}"
+        body = body if isinstance(body, dict) else {}
+        key = f"{method} {path}"
+        if key == "POST /v1/items":
+            missing = [f for f in required if f not in body]
+            bad_enum = enum_field in body and body[enum_field] not in enum_allowed
+            if (missing and not accept_missing) or (bad_enum and not accept_enum):
+                return 422, JSON, json.dumps({"detail": missing or [enum_field]}).encode("utf-8")
+            seq = store.get("_seq", 0) + 1
+            store["_seq"] = seq
+            store[str(seq)] = {"id": str(seq), "tenant": token, **body}
+            return 201, JSON, json.dumps({"id": str(seq)}).encode("utf-8")
+        if method == "GET" and path.startswith("/v1/items/"):
+            record = store.get(path.rsplit("/", 1)[1])
+            if record is None or (not leak_tenant and record["tenant"] != token):
+                return 404, JSON, b"{}"
+            return 200, JSON, json.dumps(record).encode("utf-8")
+        if key == "POST /v1/notify":
+            if deliver and receiver is not None:
+                try:
+                    lc.call(receiver, "POST", "/deliver", {}, {}, 5.0)
+                except lc.ProbeFailed:
+                    pass
+            return 200, JSON, b"{}"
+        return 404, JSON, b"{}"
+
+    return respond
+
+
+def _pilot_plan():
+    routes = [
+        _route("POST", "/v1/session", ["user", "password"]), _route("GET", "/health"), _route("GET", "/"),
+        _route("POST", "/v1/items", ["name", "kind"]), _route("GET", "/v1/items/{item_id}"),
+        _route("POST", "/v1/notify", ["text"]),
+    ]
+    return WorkPlan(files=[PlannedFile(path="app/main.py", purpose="p")], routes=routes,
+                    capabilities=[CapabilityPlan(capability_id="items", approach="a")])
+
+
+def _pilot_decl(**changes):
+    fields = dict(
+        credential_header="Authorization", credential_prefix="Bearer ", store_setting="STORAGE_PATH",
+        request_samples={"POST /v1/items": {"name": "x", "kind": "a"}},
+        enum_values={"POST /v1/items": {"kind": "zzz"}},
+        create_route="POST /v1/items", read_route="GET /v1/items/{item_id}",
+        id_field="id", notify_route="POST /v1/notify",
+    )
+    fields.update(changes)
+    return CloseDeclaration(**fields)
+
+
+def _pilot_running(serve, tmp_path, *, decl=None, callers=("tok-a", "tok-b"), with_swapped=True,
+                   share_store=False, with_receiver=True, deliver=True, base_flags=None):
+    store = {}
+    receiver = serve(_receiver()) if with_receiver else None
+    base = serve(_pilot_respond(store, receiver, deliver=deliver, **(base_flags or {})))
+    swapped = serve(_pilot_respond(store if share_store else {}, receiver)) if with_swapped else None
+    return RunningProduct(plan=_pilot_plan(), declaration=decl or _pilot_decl(), folder=_folder(tmp_path),
+                          base_url=base, store_down_url=None, timeout=5.0, callers=tuple(callers),
+                          store_swapped_url=swapped, connector_receiver=receiver)
+
+
+PILOT_CASES = [
+    # (check, _pilot_running kwargs, status, a fragment of the measured fact or reason)
+    ("missing_field_422", {}, "passed", "requests each missing one planned field were refused with 422"),
+    ("missing_field_422", {"base_flags": {"accept_missing": True}}, "failed", "without name answered 201"),
+    ("missing_field_422", {"callers": ()}, "not_checked", "owed: no signed-in caller"),
+    ("missing_field_422", {"decl": _pilot_decl(request_samples={"POST /nowhere": {"a": 1}})}, "failed",
+     "sample routes not in the plan: POST /nowhere"),
+    ("missing_field_422", {"decl": _pilot_decl(request_samples={"POST /v1/notify": {}})}, "not_checked",
+     "owed: no declared sample omits a planned request field"),
+    ("enum_422", {}, "passed", "out-of-set values refused with 422"),
+    ("enum_422", {"base_flags": {"accept_enum": True}}, "failed", "answered 201"),
+    ("enum_422", {"callers": ()}, "not_checked", "owed: no signed-in caller"),
+    ("enum_422", {"decl": _pilot_decl(enum_values={"POST /v1/notify": {"text": "zzz"}})}, "not_checked",
+     "owed: no enum field had a request sample"),
+    ("enum_422", {"decl": _pilot_decl(enum_values={"POST /nowhere": {"k": "z"}})}, "failed",
+     "enum routes not in the plan: POST /nowhere"),
+    ("cross_tenant_404", {}, "passed", "answered 404"),
+    ("cross_tenant_404", {"base_flags": {"leak_tenant": True}}, "failed", "answered 200"),
+    ("cross_tenant_404", {"callers": ("tok-a",)}, "not_checked", "owed: fewer than two signed-in callers"),
+    ("cross_tenant_404", {"decl": _pilot_decl(create_route="POST /nowhere")}, "failed",
+     "declared routes not in the plan: POST /nowhere"),
+    ("cross_tenant_404", {"decl": _pilot_decl(request_samples={})}, "failed",
+     "no request sample for the create route POST /v1/items"),
+    ("postgres_boot_200", {}, "passed", "answered 404 on the copy"),
+    ("postgres_boot_200", {"share_store": True}, "failed", "answered 200 on the copy"),
+    ("postgres_boot_200", {"with_swapped": False}, "not_checked", "owed: no running copy with STORAGE_PATH"),
+    ("postgres_boot_200", {"callers": ()}, "not_checked", "owed: no signed-in caller"),
+    ("one_live_connector", {}, "passed", "observed 1 new delivery(ies)"),
+    ("one_live_connector", {"deliver": False}, "failed", "observed 0 new delivery(ies)"),
+    ("one_live_connector", {"with_receiver": False}, "not_checked", "owed: no receiver"),
+    ("one_live_connector", {"callers": ()}, "not_checked", "owed: no signed-in caller"),
+    ("one_live_connector", {"decl": _pilot_decl(notify_route="POST /nowhere")}, "failed",
+     "declared notify route POST /nowhere is not in the plan"),
+]
+
+
+@pytest.mark.parametrize("check_id,changes,status,fragment", PILOT_CASES)
+def test_each_pilot_check_on_a_compliant_and_a_non_compliant_product(serve, tmp_path, check_id, changes,
+                                                                     status, fragment):
+    result = lc.run_check(_check(check_id), _pilot_running(serve, tmp_path, **changes))
+    assert result.status == status
+    assert fragment in (result.measured or result.reason)
+
+
+@pytest.mark.parametrize("check_id,field", [
+    ("missing_field_422", "request_samples"), ("enum_422", "enum_values"),
+    ("cross_tenant_404", "create_route"), ("cross_tenant_404", "id_field"),
+    ("postgres_boot_200", "read_route"), ("one_live_connector", "notify_route"),
+])
+def test_a_pilot_missing_declaration_is_a_failed_check_naming_it(serve, tmp_path, check_id, field):
+    product = _pilot_running(serve, tmp_path, decl=_pilot_decl(**{field: None}))
+    result = lc.run_check(_check(check_id), product)
+    assert result.status == "failed"
+    assert result.measured == f"the close declaration names no {field}"
+
+
+@pytest.mark.parametrize("answer,expected", [
+    (lc.Answer(201, JSON, 2, {"id": "7"}), ("7", "")),
+    (lc.Answer(500, JSON, 0, None), (None, "the create was refused (500)")),
+    (lc.Answer(201, JSON, 2, {}), (None, "the create answered no id")),
+    (lc.Answer(200, JSON, 9, {"id": 7}), ("7", "")),
+])
+def test_created_id_reads_the_stored_id_or_says_why_not(answer, expected):
+    assert lc.created_id(answer, "id") == expected
+
+
+@pytest.mark.parametrize("deliveries", [0, 3])
+def test_received_count_reads_the_receivers_running_count(serve, deliveries):
+    receiver = serve(_receiver())
+    for _ in range(deliveries):
+        lc.call(receiver, "POST", "/deliver", {}, {}, 5.0)
+    assert lc.received_count(receiver, 5.0) == deliveries
+
+
+@pytest.mark.parametrize("prefix,caller,expected", [
+    ("Bearer ", "tok-a", {"Authorization": "Bearer tok-a"}),
+    ("", "tok-b", {"Authorization": "tok-b"}),
+])
+def test__auth_builds_the_credential_header(prefix, caller, expected):
+    decl = CloseDeclaration(credential_header="Authorization", credential_prefix=prefix)
+    assert lc._auth(decl, caller) == expected
+
+
+@pytest.mark.parametrize("ctype,data,expected", [
+    (JSON, b'{"id": "5"}', {"id": "5"}),
+    ("text/plain", b"not json", None),
+    (JSON, b"not json", None),
+])
+def test_call_decodes_a_json_answer_body(serve, ctype, data, expected):
+    base = serve(lambda m, p, h, b: (200, ctype, data))
+    assert lc.call(base, "GET", "/x", {}, None, 5.0).body == expected
