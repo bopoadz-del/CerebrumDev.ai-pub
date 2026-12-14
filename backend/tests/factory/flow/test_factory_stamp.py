@@ -82,9 +82,11 @@ def test_a_bound_the_pin_misses_drops_its_whole_group_and_no_other(tmp_path, req
     assert got and all(got[name] == data["pins"][name] for name in got)
 
 
-def test_every_pin_is_in_a_group_and_every_group_member_is_a_pin():
+@pytest.mark.parametrize("have,need", [("pins", "grouped"), ("grouped", "pins")])
+def test_every_pin_is_in_a_group_and_every_group_member_is_a_pin(have, need):
     data = _stamp_data()
-    assert set(data["pins"]) == {member for group in data["pinned_together"] for member in group}
+    names = {"pins": set(data["pins"]), "grouped": {m for group in data["pinned_together"] for m in group}}
+    assert names[have] and names[have] - names[need] == set()
 
 
 @pytest.mark.parametrize("requirement", ["pydantic>=2\nunknown-thing<1\n", "uvicorn\n"])
