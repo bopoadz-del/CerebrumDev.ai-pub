@@ -311,3 +311,26 @@ def test_unreadable_and_failed_plans_share_one_limit(bad):
     with pytest.raises(NoJsonObject, match="second"):
         wp.draft_plan("brief", ORDER, COLLECTION, llm, lambda n, why: asks.append(n))
     assert asks == [1, 2] and len(llm.seen) == 3
+
+
+@pytest.mark.parametrize("bad, reason", [
+    (NoJsonObject("the reply is cut"), "the reply is cut"),
+    ("{not json", "the plan is not valid JSON"),
+])
+def test_a_caller_with_no_recorder_still_gets_each_reask_on_the_plan(bad, reason):
+    got = wp.draft_plan("brief", ORDER, COLLECTION, Llm(bad, plan()))
+    assert [n for n, _ in got.reasks] == [1]
+    assert got.reasks[0][1].startswith(reason)
+    assert wp.draft_plan("brief", ORDER, COLLECTION, Llm(plan())).reasks == ()
+
+
+@pytest.mark.parametrize("last, error", [
+    (NoJsonObject("third"), NoJsonObject),
+    ("{not json", wp.PlanRefused),
+    (TimeoutError("the provider went away"), TimeoutError),
+])
+def test_an_error_after_reasks_carries_each_of_them(last, error):
+    llm = Llm(NoJsonObject("first"), NoJsonObject("second"), last)
+    with pytest.raises(error) as raised:
+        wp.draft_plan("brief", ORDER, COLLECTION, llm)
+    assert raised.value.reasks == ((1, "first"), (2, "second"))

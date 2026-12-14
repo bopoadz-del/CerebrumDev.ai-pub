@@ -18,9 +18,9 @@ import json
 from collections import Counter
 from enum import Enum
 from pathlib import Path, PurePosixPath
-from typing import Any, Callable, Dict, Iterator, List, Optional
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationError
 
 from app.factory.flow.architect_draft import MAX_RETRIES, LlmCall, Messages
 from app.factory.flow.architect_order import ArchitectOrder, Usage, load_order
@@ -136,13 +136,16 @@ class WorkPlan(_Strict):
     capabilities: List[CapabilityPlan]
     blocks: List[BlockPlan] = Field(default_factory=list)
 
+    _reasks: Tuple[Tuple[int, str], ...] = PrivateAttr(default=())
+
+    @property
+    def reasks(self) -> Tuple[Tuple[int, str], ...]:
+        """The re-asks it took to get this plan: (number, what was wrong)."""
+        return self._reasks
+
 
 # Told of each re-ask: which one it is and what was wrong with the last reply.
 OnReask = Callable[[int, str], None]
-
-
-def _unrecorded(number: int, reason: str) -> None:
-    """The default ``OnReask``: the caller keeps no record."""
 
 
 class PlanError(ValueError):
@@ -349,11 +352,37 @@ def draft_plan(
     order: ArchitectOrder,
     collection: Collection,
     llm: LlmCall | None,
-    on_reask: OnReask = _unrecorded,
+    on_reask: Optional[OnReask] = None,
 ) -> WorkPlan:
     if llm is None:
         raise WriterUnavailable("no Writer LLM is configured; nothing was planned")
-    return _plan_loop(plan_messages(brief, collection), order, collection, llm, on_reask)
+    return _kept_plan_loop(plan_messages(brief, collection), order, collection, llm, on_reask)
+
+
+def _kept_plan_loop(
+    messages: Messages,
+    order: ArchitectOrder,
+    collection: Collection,
+    llm: LlmCall,
+    on_reask: Optional[OnReask],
+) -> WorkPlan:
+    """``_plan_loop`` with every re-ask kept here: on the plan it returns
+    (``plan.reasks``) or on the error it raises (``err.reasks``). ``on_reask``
+    is also told of each one as it happens."""
+    asked: List[Tuple[int, str]] = []
+
+    def keep(number: int, reason: str) -> None:
+        asked.append((number, reason))
+        if on_reask is not None:
+            on_reask(number, reason)
+
+    try:
+        plan = _plan_loop(messages, order, collection, llm, keep)
+    except Exception as err:
+        setattr(err, "reasks", tuple(asked))
+        raise
+    plan._reasks = tuple(asked)
+    return plan
 
 
 def _plan_loop(
@@ -483,7 +512,7 @@ def revise_plan(
     workspace: Path,
     feedback: str,
     llm: LlmCall | None,
-    on_reask: OnReask = _unrecorded,
+    on_reask: Optional[OnReask] = None,
 ) -> WorkPlan:
     """Send the Writer its last plan and the reviewer's feedback; the revised
     plan passes the same checks (at most ``MAX_RETRIES`` returns) and replaces
@@ -510,6 +539,6 @@ def revise_plan(
             "Send the whole plan again, revised.",
         },
     ]
-    plan = _plan_loop(messages, order, collection, llm, on_reask)
+    plan = _kept_plan_loop(messages, order, collection, llm, on_reask)
     write_plan(root, plan, order)
     return plan
