@@ -159,16 +159,17 @@ def test_run_flow_builds_every_roles_call_from_the_process_environment_alone(
     assert models == {f"model-{tag}-architect", f"model-{tag}-grader"}
 
 
+@pytest.mark.parametrize("drop", ["grader", "architect"])
 def test_run_flow_with_one_role_missing_from_the_process_environment_runs_no_step(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, drop
 ):
     from tests.factory.flow.test_run_flow_chain import _docker_host, _run, _wire
 
     _only_flow_env(monkeypatch, "gone")
     for key in list(os.environ):
-        if key.startswith("FLOW_GRADER_"):
+        if key.startswith(f"FLOW_{drop.upper()}_"):
             monkeypatch.delenv(key)
     calls = _wire(monkeypatch)
-    with pytest.raises(br.roles.RoleNotConfigured, match="role grader"):
+    with pytest.raises(br.roles.RoleNotConfigured, match=f"role {drop}"):
         _run(tmp_path, _docker_host("1g"), env=None)
     assert calls == []
