@@ -141,13 +141,14 @@ def test_a_plan_that_never_maps_every_capability_is_refused(tmp_path, store_root
         run(_chat_brief(level_id), workspace=ws, store_root=store_root,
             env=role_env(), post=RolePost(architect=Scripted(_order(level_id)), writer=Scripted(*[bad] * (MAX_RETRIES + 1))))
     assert not (ws / PLAN_RELPATH).exists()
-    assert _events(ws, WRITER_STEP) == [(WRITER_STEP, "STEP_STARTED"), (WRITER_STEP, "STEP_REFUSED")]
+    started = [(WRITER_STEP, "STEP_STARTED")] * (MAX_RETRIES + 1)  # the step, then each re-ask
+    assert _events(ws, WRITER_STEP) == [*started, (WRITER_STEP, "STEP_REFUSED")]
 
 
 def _no_json():
     from app.factory.flow.llm import NoJsonObject
 
-    return Scripted(NoJsonObject("the reply is empty"))
+    return Scripted(*[NoJsonObject("the reply is empty")] * (MAX_RETRIES + 1))
 
 
 @pytest.mark.parametrize("make_writer, error", [(_no_json, WriterProviderFailure)])
@@ -250,3 +251,43 @@ def test_a_revision_with_no_json_is_the_providers_failure(tmp_path, store_root, 
         revise(ws, "add a health page", writer_llm=_no_json())
     assert (ws / PLAN_RELPATH).read_text(encoding="utf-8") == before
     assert _events(ws, WRITER_STEP)[-1] == (WRITER_STEP, "STEP_REFUSED")
+
+
+@pytest.mark.parametrize("reason", ["the reply is empty", "the reply is cut"])
+def test_each_reask_of_the_writer_is_in_the_ledger_with_what_was_wrong(tmp_path, store_root, reason):
+    from app.factory.flow.llm import NoJsonObject
+
+    ws = tmp_path / "ws"
+    writer = Scripted(*[NoJsonObject(reason)] * (MAX_RETRIES + 1))
+    with pytest.raises(WriterProviderFailure, match=reason):
+        run(_chat_brief(LEVELS[0]), workspace=ws, store_root=store_root,
+            env=role_env(), post=RolePost(architect=Scripted(_order(LEVELS[0])), writer=writer))
+    started = [r["detail"] for r in Ledger(ws).read() if r["step"] == WRITER_STEP and r["event"] == "STEP_STARTED"]
+    assert started == ["", *(f"re-ask {n}: {reason}" for n in range(1, MAX_RETRIES + 1))]
+
+
+@pytest.mark.parametrize("reason", ["the reply is empty", "the reply is cut"])
+def test_each_reask_of_a_revision_is_in_the_ledger(tmp_path, store_root, reason):
+    from app.factory.flow.llm import NoJsonObject
+
+    ws = _planned(tmp_path, store_root, LEVELS[0])
+    revise(ws, "add a health page", writer_llm=Scripted(NoJsonObject(reason), REVISED))
+    details = [r["detail"] for r in Ledger(ws).read() if r["step"] == WRITER_STEP]
+    assert f"re-ask 1: {reason}" in details
+
+
+@pytest.mark.parametrize("reason", ["the reply is empty", "the reply is cut"])
+def test_a_revision_with_no_recorder_keeps_each_reask_on_the_plan(tmp_path, store_root, reason):
+    """The revise door called with no recorder: the re-asks ride on the plan it returns."""
+    from app.factory.flow.llm import NoJsonObject
+    from app.factory.flow.work_plan import PlanRefused, revise_plan
+
+    ws = _planned(tmp_path, store_root, LEVELS[0])
+    got = revise_plan(ws, "add a health page", Scripted(NoJsonObject(reason), REVISED))
+    assert got.reasks == ((1, reason),)
+    assert revise_plan(ws, "add a second page", Scripted(REVISED)).reasks == ()
+
+    with pytest.raises(PlanRefused) as refused:
+        revise_plan(ws, "add a third page", Scripted(NoJsonObject(reason), "{not json", "{not json"))
+    assert [n for n, _ in refused.value.reasks] == [1, 2]
+    assert refused.value.reasks[0] == (1, reason)

@@ -5,8 +5,10 @@ the Collector pulled (from the Store's own ``block.json``), and returns a JSON
 plan: a file manifest, a route map, a capability mapping and the block
 execution. The Writer decides what to use and how; the blocks reach it as
 suggestions only. Code checks the plan against the order and the collection;
-a plan that fails a check goes back to the Writer with the reason, at most
-``MAX_RETRIES`` times, then ``PlanRefused``. The plan is written to
+a plan that fails a check goes back to the Writer with the reason, and a reply
+that cannot be read (no JSON object, or cut at the length limit) is asked for
+again. The two share one limit of ``MAX_RETRIES`` re-asks; then the run stops
+with ``PlanRefused``, or the reply's own ``NoJsonObject``. The plan is written to
 ``docs/WORK_PLAN.json`` and rendered to ``docs/WORK_PLAN.md``.
 """
 
@@ -16,14 +18,15 @@ import json
 from collections import Counter
 from enum import Enum
 from pathlib import Path, PurePosixPath
-from typing import Any, Dict, Iterator, List, Optional
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationError
 
 from app.factory.flow.architect_draft import MAX_RETRIES, LlmCall, Messages
 from app.factory.flow.architect_order import ArchitectOrder, Usage, load_order
 from app.factory.flow.brief_compiler import BRIEF_RELPATH
 from app.factory.flow.collector import VENDOR_RELPATH, Collection, block_uses, load_collection
+from app.factory.flow.llm import NoJsonObject
 from app.factory.flow.paths import inside_root
 
 PLAN_JSON_RELPATH = Path("docs") / "WORK_PLAN.json"
@@ -132,6 +135,17 @@ class WorkPlan(_Strict):
     routes: List[PlannedRoute] = Field(default_factory=list)
     capabilities: List[CapabilityPlan]
     blocks: List[BlockPlan] = Field(default_factory=list)
+
+    _reasks: Tuple[Tuple[int, str], ...] = PrivateAttr(default=())
+
+    @property
+    def reasks(self) -> Tuple[Tuple[int, str], ...]:
+        """The re-asks it took to get this plan: (number, what was wrong)."""
+        return self._reasks
+
+
+# Told of each re-ask: which one it is and what was wrong with the last reply.
+OnReask = Callable[[int, str], None]
 
 
 class PlanError(ValueError):
@@ -333,23 +347,70 @@ def plan_messages(brief: str, collection: Collection) -> Messages:
     return [{"role": "system", "content": system}, {"role": "user", "content": brief}]
 
 
-def draft_plan(brief: str, order: ArchitectOrder, collection: Collection, llm: LlmCall | None) -> WorkPlan:
+def draft_plan(
+    brief: str,
+    order: ArchitectOrder,
+    collection: Collection,
+    llm: LlmCall | None,
+    on_reask: Optional[OnReask] = None,
+) -> WorkPlan:
     if llm is None:
         raise WriterUnavailable("no Writer LLM is configured; nothing was planned")
-    return _plan_loop(plan_messages(brief, collection), order, collection, llm)
+    return _kept_plan_loop(plan_messages(brief, collection), order, collection, llm, on_reask)
 
 
-def _plan_loop(messages: Messages, order: ArchitectOrder, collection: Collection, llm: LlmCall) -> WorkPlan:
+def _kept_plan_loop(
+    messages: Messages,
+    order: ArchitectOrder,
+    collection: Collection,
+    llm: LlmCall,
+    on_reask: Optional[OnReask],
+) -> WorkPlan:
+    """``_plan_loop`` with every re-ask kept here: on the plan it returns
+    (``plan.reasks``) or on the error it raises (``err.reasks``). ``on_reask``
+    is also told of each one as it happens."""
+    asked: List[Tuple[int, str]] = []
+
+    def keep(number: int, reason: str) -> None:
+        asked.append((number, reason))
+        if on_reask is not None:
+            on_reask(number, reason)
+
+    try:
+        plan = _plan_loop(messages, order, collection, llm, keep)
+    except Exception as err:
+        setattr(err, "reasks", tuple(asked))
+        raise
+    plan._reasks = tuple(asked)
+    return plan
+
+
+def _plan_loop(
+    messages: Messages,
+    order: ArchitectOrder,
+    collection: Collection,
+    llm: LlmCall,
+    on_reask: OnReask,
+) -> WorkPlan:
     failed = 0
     while True:
-        raw = llm(messages)
         try:
+            raw = llm(messages)
             plan = parse_plan(raw)
             check_plan(plan, order, collection)
+        except NoJsonObject as err:
+            failed += 1
+            if failed > MAX_RETRIES:
+                raise
+            on_reask(failed, str(err))
+            ask = f"Your reply could not be read: {err}. Send the whole plan again as one JSON object."
+            messages = messages + [{"role": "user", "content": ask}]
+            continue
         except PlanError as err:
             failed += 1
             if failed > MAX_RETRIES:
                 raise PlanRefused(failed, err) from err
+            on_reask(failed, str(err))
             reply = raw if isinstance(raw, str) else json.dumps(raw)
             messages = messages + [
                 {"role": "assistant", "content": reply},
@@ -447,7 +508,12 @@ class FeedbackEmpty(ValueError):
     """The review feedback is empty; nothing to revise against."""
 
 
-def revise_plan(workspace: Path, feedback: str, llm: LlmCall | None) -> WorkPlan:
+def revise_plan(
+    workspace: Path,
+    feedback: str,
+    llm: LlmCall | None,
+    on_reask: Optional[OnReask] = None,
+) -> WorkPlan:
     """Send the Writer its last plan and the reviewer's feedback; the revised
     plan passes the same checks (at most ``MAX_RETRIES`` returns) and replaces
     ``docs/WORK_PLAN.json`` and ``docs/WORK_PLAN.md``. Nothing is written when
@@ -473,6 +539,6 @@ def revise_plan(workspace: Path, feedback: str, llm: LlmCall | None) -> WorkPlan
             "Send the whole plan again, revised.",
         },
     ]
-    plan = _plan_loop(messages, order, collection, llm)
+    plan = _kept_plan_loop(messages, order, collection, llm, on_reask)
     write_plan(root, plan, order)
     return plan

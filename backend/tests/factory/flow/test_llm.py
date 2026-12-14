@@ -155,7 +155,8 @@ def test_anthropic_text_refuses_a_reply_without_content_blocks(data):
     "choice, expected",
     [
         ({"finish_reason": "length", "message": {"content": ""}}, True),
-        ({"finish_reason": "length", "message": {"content": "{}"}}, False),
+        ({"finish_reason": "length", "message": {"content": "{}"}}, True),
+        ({"finish_reason": "length", "message": {"content": '{"a": 1'}}, True),
         ({"finish_reason": "stop", "message": {"content": ""}}, False),
         ("not a choice", False),
     ],
@@ -309,3 +310,21 @@ def test_a_payment_refusal_does_not_try_the_fallback_model(config):
     with pytest.raises(ModelUnavailable):
         llm.JsonCall(config=config, post=transport)(MESSAGES)
     assert len(transport.calls) == 1
+
+
+@pytest.mark.parametrize("partial", [json.dumps(GOOD), '{"a": 1'])
+def test_a_cut_reply_with_partial_content_is_asked_again_larger(monkeypatch, partial):
+    monkeypatch.setenv(llm.MAX_TOKENS_ENV, "100")
+    transport = Transport(chat(partial, finish="length"), chat(json.dumps(GOOD)))
+    assert llm.JsonCall(config=CONFIGS[0], post=transport)(MESSAGES) == GOOD
+    assert [c["body"]["max_tokens"] for c in transport.calls] == [100, 200]
+
+
+@pytest.mark.parametrize("partial", [json.dumps(GOOD), "half a reply"])
+def test_a_cut_messages_reply_is_asked_again_larger(monkeypatch, partial):
+    monkeypatch.setenv(llm.MAX_TOKENS_ENV, "100")
+    cut = Reply(200, {"content": [{"type": "text", "text": partial}], "stop_reason": "max_tokens"})
+    whole = Reply(200, {"content": [{"type": "text", "text": json.dumps(GOOD)}], "stop_reason": "end_turn"})
+    transport = Transport(cut, whole)
+    assert llm.JsonCall(config=CLAUDE, post=transport)(MESSAGES) == GOOD
+    assert [c["body"]["max_tokens"] for c in transport.calls] == [100, 200]

@@ -8,6 +8,7 @@ import pytest
 
 import app.factory.flow.work_plan as wp
 from app.factory.flow.architect_draft import MAX_RETRIES
+from app.factory.flow.llm import NoJsonObject
 from app.factory.flow.architect_order import validate_order
 from app.factory.flow.collector import Collection
 
@@ -57,7 +58,10 @@ class Llm:
 
     def __call__(self, messages):
         self.seen.append(messages)
-        return self.replies.pop(0)
+        reply = self.replies.pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
 
 
 @pytest.mark.parametrize("raw", [plan(), json.dumps(plan(routes=[], capabilities=[
@@ -289,3 +293,44 @@ def test_a_block_line_on_a_capability_or_a_none_block_comes_back_saying_what_it_
 def test_the_writer_is_taught_a_none_block_gets_no_line(pulled):
     system = wp.plan_messages("brief", Collection(uses=[], pulled=pulled, from_scratch=[]))[0]["content"]
     assert 'A block the brief marks "Usage: none" was not pulled: give it no line in "blocks".' in system
+
+
+@pytest.mark.parametrize("reason", ["the reply is empty", "the reply is cut"])
+def test_an_unreadable_reply_is_asked_again_and_reported(reason):
+    llm, asks = Llm(NoJsonObject(reason), plan()), []
+    got = wp.draft_plan("brief", ORDER, COLLECTION, llm, lambda n, why: asks.append((n, why)))
+    assert len(got.files) == len(plan()["files"])
+    assert asks == [(1, reason)]
+    assert llm.seen[1][-1]["content"].startswith(f"Your reply could not be read: {reason}.")
+
+
+@pytest.mark.parametrize("bad", ["{not json", plan(capabilities=[])])
+def test_unreadable_and_failed_plans_share_one_limit(bad):
+    llm, asks = Llm(bad, NoJsonObject("first"), NoJsonObject("second")), []
+    assert MAX_RETRIES == 2
+    with pytest.raises(NoJsonObject, match="second"):
+        wp.draft_plan("brief", ORDER, COLLECTION, llm, lambda n, why: asks.append(n))
+    assert asks == [1, 2] and len(llm.seen) == 3
+
+
+@pytest.mark.parametrize("bad, reason", [
+    (NoJsonObject("the reply is cut"), "the reply is cut"),
+    ("{not json", "the plan is not valid JSON"),
+])
+def test_a_caller_with_no_recorder_still_gets_each_reask_on_the_plan(bad, reason):
+    got = wp.draft_plan("brief", ORDER, COLLECTION, Llm(bad, plan()))
+    assert [n for n, _ in got.reasks] == [1]
+    assert got.reasks[0][1].startswith(reason)
+    assert wp.draft_plan("brief", ORDER, COLLECTION, Llm(plan())).reasks == ()
+
+
+@pytest.mark.parametrize("last, error", [
+    (NoJsonObject("third"), NoJsonObject),
+    ("{not json", wp.PlanRefused),
+    (TimeoutError("the provider went away"), TimeoutError),
+])
+def test_an_error_after_reasks_carries_each_of_them(last, error):
+    llm = Llm(NoJsonObject("first"), NoJsonObject("second"), last)
+    with pytest.raises(error) as raised:
+        wp.draft_plan("brief", ORDER, COLLECTION, llm)
+    assert raised.value.reasks == ((1, "first"), (2, "second"))
