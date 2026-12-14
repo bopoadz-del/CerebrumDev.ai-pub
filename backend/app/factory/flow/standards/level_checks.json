@@ -117,7 +117,7 @@
       "level": "pilot",
       "applies_when": ["routes"],
       "requirement": "One outbound notification is really delivered (email, SMS or webhook), observed at the receiving end, not mocked.",
-      "measures": "The receiver's delivery count is read; the declared notify route is called signed-in; the receiver's count is read again until it has risen or the probe timeout has passed, so a notification sent after the route answered still counts. The check passes when the count rose and the notify route's own answer was a 2xx; a delivery with any other answer fails. A receiver that gives no integer count before or after is not checked, never read as zero; which channel carried it is not read.",
+      "measures": "The receiver's delivery count is read; the declared notify route is called signed-in (a path parameter on it is filled with the id of a record stored in this run through the create route the declaration pairs it with, and with no such record the check is not checked and named); the receiver's count is read again until it has risen or the probe timeout has passed, so a notification sent after the route answered still counts. The check passes when the count rose and the notify route's own answer was a 2xx; a delivery with any other answer fails. A receiver that gives no integer count before or after is not checked, never read as zero; which channel carried it is not read.",
       "stands_on": {"part": "Comms", "words": "one outbound notification delivered"},
       "needs": ["credential_header", "notify_route"],
       "params": {"path_parameter_value": "0"},

@@ -709,7 +709,7 @@ def _pilot_respond(store, receiver, *, accept_missing=False, accept_enum=False, 
             record = store.get(path.rsplit("/", 1)[1])
             if record is None or record["tenant"] != token:
                 return 404, JSON, b"{}"
-            if "name" not in body and "name" not in optional:
+            if ("name" not in body and "name" not in optional) or not isinstance(body.get("name", ""), str):
                 return 422, JSON, json.dumps({"detail": ["name"]}).encode("utf-8")
             record["name"] = body.get("name", record["name"])
             return 200, JSON, json.dumps(record).encode("utf-8")
@@ -807,6 +807,16 @@ PILOT_CASES = [
     # third grade F2: a product that refuses a second record like the first passes every check on its own store
     ("missing_field_422", {"base_flags": {"refuse_duplicate": True}}, "passed", "were refused with 422"),
     ("enum_422", {"base_flags": {"refuse_duplicate": True}}, "passed", "out-of-set"),
+    # fourth grade F1: with an enum on the create route AND on a change route of the same kind, the record the
+    # create route stored is the one the change route is asked about, whichever is declared first
+    ("enum_422", {"base_flags": {"refuse_duplicate": True},
+                  "decl": _pilot_decl(enum_values={"POST /v1/items": {"kind": "zzz"},
+                                                   "PATCH /v1/items/{item_id}": {"name": 7}})},
+     "passed", "2 out-of-set"),
+    ("enum_422", {"base_flags": {"refuse_duplicate": True},
+                  "decl": _pilot_decl(enum_values={"PATCH /v1/items/{item_id}": {"name": 7},
+                                                   "POST /v1/items": {"kind": "zzz"}})},
+     "passed", "2 out-of-set"),
     ("cross_tenant_404", {"base_flags": {"refuse_duplicate": True}}, "passed", "answered 404"),
     ("postgres_boot_200", {"base_flags": {"refuse_duplicate": True}, "swapped_flags": {"refuse_duplicate": True}},
      "passed", "answered 404 before anything was stored there"),
@@ -982,6 +992,47 @@ def _two_kinds():
         return (200, JSON, b"{}") if need in body else (422, JSON, b"{}")
 
     return respond
+
+
+def _notify_on_one_record(receiver):
+    """POST /v1/items stores an item; POST /v1/items/{id}/notify delivers for
+    an item that exists and answers 404 for one that does not."""
+    items = {}
+
+    def respond(method, path, headers, body):
+        if f"{method} {path}" == "POST /v1/items":
+            items[str(len(items) + 41)] = body
+            return 201, JSON, json.dumps({"id": str(len(items) + 40)}).encode("utf-8")
+        parts = path.split("/")
+        if method == "POST" and len(parts) == 5 and parts[4] == "notify":
+            if parts[3] not in items:
+                return 404, JSON, b"{}"
+            lc.call(receiver, "POST", "/deliver", {}, {}, 5.0)
+            return 200, JSON, b"{}"
+        return 404, JSON, b"{}"
+
+    return respond
+
+
+@pytest.mark.parametrize("pairs,status,fragment", [
+    ({"POST /v1/items/{item_id}/notify": "POST /v1/items"}, "passed", "answered 200; the receiver observed 1"),
+    # fourth grade F2: with no record of its own the notify route is not called with a made-up id
+    (None, "not_checked", "POST /v1/items/{item_id}/notify could not be called: no planned create route"),
+    ({"POST /v1/items/{item_id}/notify": "POST /nowhere"}, "not_checked", "could not be called"),
+])
+def test_a_notify_route_on_one_record_is_called_for_a_record_stored_in_this_run(serve, tmp_path, pairs, status, fragment):
+    receiver = serve(_receiver())
+    routes = [_route("POST", "/v1/items", ["name"]), _route("POST", "/v1/items/{item_id}/notify", ["text"])]
+    plan = WorkPlan(files=[PlannedFile(path="app/main.py", purpose="p")], routes=routes,
+                    capabilities=[CapabilityPlan(capability_id="items", approach="a")])
+    decl = _pilot_decl(request_samples={"POST /v1/items": {"name": "x"}, "POST /v1/items/{item_id}/notify": {"text": "t"}},
+                       notify_route="POST /v1/items/{item_id}/notify", path_records=pairs)
+    product = RunningProduct(plan=plan, declaration=decl, folder=_folder(tmp_path),
+                             base_url=serve(_notify_on_one_record(receiver)), store_down_url=None, timeout=2.0,
+                             callers=("tok-a",), connector_receiver=receiver)
+    result = lc.run_check(_check("one_live_connector"), product)
+    assert result.status == status
+    assert fragment in (result.measured or result.reason)
 
 
 def _two_kinds_product(serve, tmp_path, path_records):

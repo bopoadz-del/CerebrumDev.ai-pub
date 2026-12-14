@@ -816,6 +816,7 @@ def run_enum_422(check: LevelCheck, product: RunningProduct) -> CheckResult:
         if not _got_past_input(whole, refusal):
             wrong.append(f"{key} refused a complete request ({whole.status})")
             continue
+        stored.setdefault(key, created_id(whole, decl.id_field or "")[0] or "")
         for field, outside in fields.items():
             if field not in sample:
                 uncovered.append(f"{key}.{field} (enum field not in the sample)")
@@ -936,10 +937,12 @@ def run_one_live_connector(check: LevelCheck, product: RunningProduct) -> CheckR
     if before is None:
         return _result(check, "not_checked",
                        reason=f"owed: no delivery count from the receiver before the notification: {why}")
-    pp = str(check.params["path_parameter_value"])
+    headers = _auth(decl, product.callers[0])
+    pp, why_path = path_value(check, product, headers, route, {})
+    if pp is None:
+        return _result(check, "not_checked", reason=f"owed: {decl.notify_route} could not be called: {why_path}")
     body = (decl.request_samples or {}).get(decl.notify_route)
-    fired = call(product.base_url, route.method.value, fill_path(route, pp),
-                 _auth(decl, product.callers[0]), body, product.timeout)
+    fired = call(product.base_url, route.method.value, fill_path(route, pp), headers, body, product.timeout)
     after, why2 = count_after(product.connector_receiver, before, product.timeout)
     if after is None:
         return _result(check, "not_checked",
