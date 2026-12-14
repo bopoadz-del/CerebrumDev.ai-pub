@@ -19,6 +19,8 @@ Writer did not give is a failed check naming the field.
 from __future__ import annotations
 
 import ast
+import http.client
+import itertools
 import json
 import re
 import shlex
@@ -28,7 +30,7 @@ from dataclasses import dataclass
 from enum import Enum
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Callable, Dict, FrozenSet, Iterator, List, Literal, Optional, Tuple, Union
+from typing import Annotated, Any, Callable, Dict, FrozenSet, Iterator, List, Literal, Optional, Tuple, Union
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
@@ -83,23 +85,27 @@ class _ChecksFile(_Strict):
     checks: List[LevelCheck] = Field(min_length=1)
 
 
+Text = Annotated[str, Field(min_length=1)]
+
+
 class CloseDeclaration(_Strict):
     """What the Writer declares when it closes the product. A field left out
-    (None) is a field the Writer did not declare. Route fields hold a route
-    key, ``"METHOD /path"``, as ``PlannedRoute.key()`` gives it; file fields
-    hold a path relative to the product folder."""
+    (None) is a field the Writer did not declare; a declared text or command
+    is never empty. Route fields hold a route key, ``"METHOD /path"``, as
+    ``PlannedRoute.key()`` gives it; file fields hold a path relative to the
+    product folder. ``credential_prefix`` alone may be empty (a bare token)."""
 
-    sign_in_route: Optional[str] = None
-    credential_header: Optional[str] = None
+    sign_in_route: Optional[Text] = None
+    credential_header: Optional[Text] = None
     credential_prefix: Optional[str] = None
-    health_route: Optional[str] = None
-    page_route: Optional[str] = None
-    open_routes: Optional[List[str]] = None
-    start_command: Optional[List[str]] = None
-    store_setting: Optional[str] = None
-    ci_file: Optional[str] = None
-    test_command: Optional[List[str]] = None
-    dockerfile: Optional[str] = None
+    health_route: Optional[Text] = None
+    page_route: Optional[Text] = None
+    open_routes: Optional[List[Text]] = None
+    start_command: Optional[List[Text]] = Field(default=None, min_length=1)
+    store_setting: Optional[Text] = None
+    ci_file: Optional[Text] = None
+    test_command: Optional[List[Text]] = Field(default=None, min_length=1)
+    dockerfile: Optional[Text] = None
 
 
 class ProductIntake(_Strict):
@@ -278,6 +284,8 @@ def call(base_url: str, method: str, path: str, headers: Dict[str, str], body: O
         return Answer(exc.code, exc.headers.get_content_type(), len(exc.read()))
     except (urllib.error.URLError, OSError) as exc:
         raise ProbeFailed(f"{method} {path} on {base_url} got no answer: {type(exc).__name__}") from exc
+    except (http.client.HTTPException, ValueError) as exc:
+        raise ProbeFailed(f"{method} {path} on {base_url} could not be sent or read: {type(exc).__name__}") from exc
 
 
 def fill_path(route: PlannedRoute, value: str) -> str:
@@ -293,12 +301,17 @@ def _unplanned(plan: WorkPlan, keys: List[str]) -> List[str]:
     return [key for key in keys if _route(plan, key) is None]
 
 
-def _file(product: RunningProduct, relative: str) -> Optional[Path]:
-    """The declared file inside the product folder, or None when it is absent
-    or the path leaves the folder."""
+def _inside(product: RunningProduct, relative: str) -> Optional[Path]:
+    """The file or folder at ``relative`` inside the product folder, or None
+    when it is absent or the path leaves the folder (``..`` or a link)."""
     root = product.folder.resolve()
     path = (root / relative).resolve()
-    return path if path.is_file() and root in path.parents else None
+    return path if path.exists() and root in path.parents else None
+
+
+def _file(product: RunningProduct, relative: str) -> Optional[Path]:
+    path = _inside(product, relative)
+    return path if path is not None and path.is_file() else None
 
 
 def _healthy(answer: Answer) -> bool:
@@ -353,9 +366,10 @@ def run_health_fail_closed(check: LevelCheck, product: RunningProduct) -> CheckR
 
 
 def code_literals(product: RunningProduct, min_length: int) -> Tuple[Dict[str, str], List[str]]:
-    """Every string constant of at least ``min_length`` with no whitespace in
-    the planned files that parse as Python, with where it was first seen, and
-    the planned files that did not parse or are absent."""
+    """Every string constant of at least ``min_length`` that is a value (not a
+    bare expression statement such as a docstring) in the planned files that
+    parse as Python, with where it was first seen, and the planned files that
+    did not parse or are absent."""
     found: Dict[str, str] = {}
     unread: List[str] = []
     for planned in product.plan.files:
@@ -367,9 +381,11 @@ def code_literals(product: RunningProduct, min_length: int) -> Tuple[Dict[str, s
         if tree is None:
             unread.append(planned.path)
             continue
+        statements = {id(node.value) for node in ast.walk(tree) if isinstance(node, ast.Expr)}
         for node in ast.walk(tree):
             value = getattr(node, "value", None)
-            if isinstance(node, ast.Constant) and isinstance(value, str) and len(value) >= min_length and value.split() == [value]:
+            if isinstance(node, ast.Constant) and isinstance(value, str) and len(value) >= min_length \
+                    and id(node) not in statements:
                 found.setdefault(value, f"{planned.path}:{node.lineno}")
     return found, unread
 
@@ -388,18 +404,30 @@ def run_no_token_literal(check: LevelCheck, product: RunningProduct) -> CheckRes
     path = fill_path(target, str(check.params["path_parameter_value"]))
     accepted = []
     for literal, where in literals.items():
+        if "\r" in literal or "\n" in literal:
+            continue
         headers = {decl.credential_header: decl.credential_prefix + literal}
         answer = call(product.base_url, target.method.value, path, headers, None, product.timeout)
         if answer.status != check.params["refusal_status"]:
             accepted.append(f"{where} accepted as the credential on {target.key()} ({answer.status})")
-        if sign_in.request:
-            body = {field: literal for field in sign_in.request}
-            answer = call(product.base_url, sign_in.method.value, sign_in.path, {}, body, product.timeout)
-            if _healthy(answer):
-                accepted.append(f"{where} accepted as the sign-in on {sign_in.key()} ({answer.status})")
-    tried = f"{len(literals)} constants tried; {len(unread)} planned files not read as code"
+    # The sign-in is tried with every assignment of the constants to its
+    # request fields (a fixed user beside a fixed password included), up to
+    # the declared bound; past it the sign-in side is not checked, owed.
+    assignments = len(literals) ** len(sign_in.request) if sign_in.request else 0
+    bound = int(check.params["max_sign_in_tries"])
+    for chosen in itertools.product(list(literals), repeat=len(sign_in.request)) if assignments <= bound else ():
+        answer = call(product.base_url, sign_in.method.value, sign_in.path, {},
+                      dict(zip(sign_in.request, chosen)), product.timeout)
+        if _healthy(answer):
+            accepted.append(f"{', '.join(literals[value] for value in chosen)} accepted as the sign-in on "
+                            f"{sign_in.key()} ({answer.status})")
+    tried = (f"{len(literals)} constants tried as the credential, {assignments if assignments <= bound else 0} "
+             f"sign-in assignments tried; {len(unread)} planned files not read as code")
     if accepted:
         return _result(check, "failed", measured="; ".join(accepted) + f" ({tried})")
+    if assignments > bound:
+        return _result(check, "not_checked", reason=f"owed: {assignments} sign-in assignments exceed the bound of "
+                                                    f"{bound}; none of the credential tries was accepted ({tried})")
     return _result(check, "passed", measured=f"none accepted as a sign-in ({tried})")
 
 
@@ -431,10 +459,29 @@ def run_ci_present_and_full_suite(check: LevelCheck, product: RunningProduct) ->
         return _result(check, "failed", measured=f"{decl.ci_file} does not parse: {type(exc).__name__}")
     if decl.test_command not in commands:
         return _result(check, "failed", measured=f"no run step of {decl.ci_file} is the declared test command")
-    chosen = [arg for arg in decl.test_command if _file(product, arg) is not None]
+    chosen = suite_selections(product, decl.test_command, check.params)
     if chosen:
-        return _result(check, "failed", measured="the test command runs chosen files: " + ", ".join(chosen))
-    return _result(check, "passed", measured=f"{decl.ci_file} runs the declared test command over no chosen file")
+        return _result(check, "failed", measured="the test command selects part of the suite: " + ", ".join(chosen))
+    return _result(check, "passed", measured=f"{decl.ci_file} runs the declared test command with no selection")
+
+
+def suite_selections(product: RunningProduct, command: List[str], params: Dict[str, Union[int, str]]) -> List[str]:
+    """The arguments of a test command that select part of the suite: a
+    declared selection option, a test id (it holds the declared node
+    separator), or a path to a file or folder of the product other than the
+    product folder itself. The launcher (the program, and the module the
+    declared module option names after it) is not read as the runner's."""
+    start = 3 if len(command) > 2 and command[1] == params["module_option"] else 1
+    options = [option for option in str(params["selection_options"]).split(",") if option]
+    chosen = []
+    for arg in command[start:]:
+        if any(arg == opt or arg.startswith(opt + "=") or (not opt.startswith("--") and arg.startswith(opt))
+               for opt in options):
+            chosen.append(arg)
+        elif not arg.startswith("-") and (str(params["node_separator"]) in arg
+                                          or _inside(product, arg) is not None):
+            chosen.append(arg)
+    return chosen
 
 
 def run_docker_health_200(check: LevelCheck, product: RunningProduct) -> CheckResult:
@@ -452,7 +499,9 @@ RUNNERS: Dict[str, Tuple[Runner, Tuple[str, ...]]] = {
     "no_token_401": (run_no_token_401, ("refusal_status", "path_parameter_value")),
     "ui_served_200": (run_ui_served_200, ("status", "media_type")),
     "health_fail_closed": (run_health_fail_closed, ()),
-    "no_token_literal": (run_no_token_literal, ("refusal_status", "path_parameter_value", "min_literal_length")),
-    "ci_present_and_full_suite": (run_ci_present_and_full_suite, ("step_key",)),
+    "no_token_literal": (run_no_token_literal, ("refusal_status", "path_parameter_value", "min_literal_length",
+                                                "max_sign_in_tries")),
+    "ci_present_and_full_suite": (run_ci_present_and_full_suite, ("step_key", "selection_options",
+                                                                  "node_separator", "module_option")),
     "docker_health_200": (run_docker_health_200, ()),
 }

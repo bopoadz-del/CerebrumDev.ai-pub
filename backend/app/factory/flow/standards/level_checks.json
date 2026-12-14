@@ -37,20 +37,20 @@
       "level": "prototype",
       "applies_when": ["routes"],
       "requirement": "No fixed token or password written in the product's code or files is accepted as a sign-in. Sign-in secrets come from the deploy environment only.",
-      "measures": "Every string constant without whitespace of at least the minimum length, read from the syntax of every planned file that parses as Python, is sent as the declared credential to the first planned route that is neither open nor the sign-in, and as every request field of the sign-in route; an answer other than the refusal status (token) or a 2xx (sign-in) is an acceptance.",
+      "measures": "Every string constant of at least the minimum length that is a value (not a bare expression statement such as a docstring), read from the syntax of every planned file that parses as Python, is sent as the declared credential to the first planned route that is neither open nor the sign-in; the sign-in route is sent every assignment of those constants to its request fields, up to the maximum number of sign-in tries. An answer other than the refusal status (credential) or a 2xx (sign-in) is an acceptance; more assignments than the maximum leaves the sign-in side not checked, owed.",
       "stands_on": {"part": "People", "words": "simple sign-in"},
       "needs": ["sign_in_route", "credential_header", "credential_prefix", "open_routes"],
-      "params": {"refusal_status": 401, "path_parameter_value": "0", "min_literal_length": 6}
+      "params": {"refusal_status": 401, "path_parameter_value": "0", "min_literal_length": 6, "max_sign_in_tries": 10000}
     },
     {
       "id": "ci_present_and_full_suite",
       "level": "prototype",
       "applies_when": ["files"],
-      "requirement": "The product carries its own CI file, and one of its run steps is your declared test command, which runs the whole suite rather than chosen files.",
-      "measures": "The declared CI file is read as YAML; the command lines of its run steps are compared, as argument lists, with the declared test command; any argument that is a file in the product folder is recorded.",
+      "requirement": "The product carries its own CI file, and one of its run steps is your declared test command. The command runs the whole suite: it names no test file, test folder or test id and uses no option that selects tests; the test runner finds the suite itself.",
+      "measures": "The declared CI file is read as YAML; the command lines of its run steps are compared, as argument lists, with the declared test command. After the launcher, any argument that is a selection option, holds the node separator, or names a file or folder inside the product folder other than the folder itself is recorded as a selection.",
       "stands_on": {"part": "Features", "words": "the core ones the user named"},
       "needs": ["ci_file", "test_command"],
-      "params": {"step_key": "run"}
+      "params": {"step_key": "run", "selection_options": "-k,-m,--deselect,--ignore,--ignore-glob,--lf,--last-failed,--sw,--stepwise,--co,--collect-only,--pyargs", "node_separator": "::", "module_option": "-m"}
     },
     {
       "id": "docker_health_200",

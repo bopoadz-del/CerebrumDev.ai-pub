@@ -1,6 +1,7 @@
 """level_checks (module app.factory.flow.level_checks): parse_checks,
-load_checks, facts_of, checks_for, run_checks, run_check, CheckResult, call,
-fill_path, code_literals, ci_commands, RUNNERS and the six Prototype runners
+load_checks, facts_of, checks_for, run_checks, run_check, CheckResult,
+CloseDeclaration, call, fill_path, code_literals, ci_commands,
+suite_selections, RUNNERS and the six Prototype runners
 run_no_token_401, run_ui_served_200, run_health_fail_closed,
 run_no_token_literal, run_ci_present_and_full_suite and run_docker_health_200.
 
@@ -13,6 +14,7 @@ from __future__ import annotations
 import copy
 import json
 import secrets
+import socket
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -35,8 +37,8 @@ PROTOTYPE = ["no_token_401", "ui_served_200", "health_fail_closed", "no_token_li
              "ci_present_and_full_suite", "docker_health_200"]
 OWED = ["missing_field_422", "enum_422", "cross_tenant_404", "postgres_boot_200", "one_live_connector",
         "rag_roundtrip_hit", "concurrent_writes_hold", "bench_p95", "audit_clean", "metrics_served"]
-CI_TEXT = "jobs:\n  test:\n    steps:\n      - run: |\n          pip install -r requirements.txt\n          python -m pytest -q tests\n"
-TEST_COMMAND = ["python", "-m", "pytest", "-q", "tests"]
+CI_TEXT = "jobs:\n  test:\n    steps:\n      - run: |\n          pip install -r requirements.txt\n          python -m pytest -q\n"
+TEST_COMMAND = ["python", "-m", "pytest", "-q"]
 
 
 def _route(method, path, request=()):
@@ -67,7 +69,8 @@ def _declaration(ci_file="ci/pipeline.yml", **changes):
 
 def _folder(tmp_path, main="import os\nSECRET = os.environ['PLATFORM_TOKEN']\nROUTE = '/v1/items'\n",
             ci_file="ci/pipeline.yml", ci_text=CI_TEXT, dockerfile=True):
-    files = {"app/main.py": main, ci_file: ci_text, "tests/test_items.py": "def test_a():\n    pass\n"}
+    files = {"app/main.py": main, ci_file: ci_text, "tests/test_items.py": "def test_a():\n    pass\n",
+             "tests/unit/test_unit.py": "def test_b():\n    pass\n"}
     if dockerfile:
         files["Dockerfile"] = "FROM python:3.12-slim\n"
     for rel, text in files.items():
@@ -76,15 +79,19 @@ def _folder(tmp_path, main="import os\nSECRET = os.environ['PLATFORM_TOKEN']\nRO
     return tmp_path
 
 
-def _responder(secret, baked=None, baked_password=None, unguarded=(), page=(200, "text/html", b"<html>x</html>"),
-               health=200):
+def _responder(secret, baked=None, baked_password=None, baked_user=None, unguarded=(),
+               page=(200, "text/html", b"<html>x</html>"), health=200):
     """A product's answers: the sign-in accepts the deploy secret (and
-    ``baked_password``), every guarded route the deploy secret (and ``baked``)."""
+    ``baked_password``, only beside ``baked_user`` when one is given), every
+    guarded route the deploy secret (and ``baked``)."""
 
     def respond(method, path, headers, body):
         key = f"{method} {path}"
         if key == "POST /v1/session":
-            ok = isinstance(body, dict) and body.get("password") in {secret, baked_password} - {None}
+            body = body if isinstance(body, dict) else {}
+            ok = body.get("password") == secret or (
+                baked_password is not None and body.get("password") == baked_password
+                and (baked_user is None or body.get("user") == baked_user))
             return (200 if ok else 401), JSON, b"{}"
         if key == "GET /health":
             return health, JSON, b"{}"
@@ -213,6 +220,14 @@ def _mutated(change):
     return raw
 
 
+@pytest.mark.parametrize("field", ["id", "level", "applies_when", "requirement", "measures", "stands_on",
+                                   "needs", "params"])
+def test_a_check_missing_any_required_field_is_refused_naming_it(field):
+    with pytest.raises(LevelChecksError, match=rf"checks\.1\.{field}\s+Field required"):
+        lc.parse_checks(_mutated(lambda r: r["checks"][1].pop(field)))
+    assert lc.parse_checks(_raw())[1].id == _raw()["checks"][1]["id"]
+
+
 @pytest.mark.parametrize("change,cause", [
     (lambda r: r["checks"][1].pop("measures"), "measures"),
     (lambda r: r["checks"].append(copy.deepcopy(r["checks"][0])), "repeats check id no_token_401"),
@@ -320,12 +335,21 @@ CASES = [
     ("no_token_literal", {"folder_kw": {"main": "ADMIN = {'password': 'hunter2-pass'}\n"},
                           "up": lambda s: _responder(s, baked_password="hunter2-pass")}, "failed",
      "app/main.py:1 accepted as the sign-in on POST /v1/session (200)"),
+    ("no_token_literal", {"folder_kw": {"main": "U = 'admin-user'\nP = 'hunter2-pass'\n"},
+                          "up": lambda s: _responder(s, baked_password="hunter2-pass", baked_user="admin-user")},
+     "failed", "app/main.py:1, app/main.py:2 accepted as the sign-in on POST /v1/session (200)"),
+    ("no_token_literal", {"folder_kw": {"main": "U = 'admin-user'\nP = 'hunter2-pass'\n"},
+                          "up": lambda s: _responder(s, baked_password="hunter2-pass", baked_user="root-user")},
+     "passed", "2 constants tried as the credential, 4 sign-in assignments tried"),
+    ("no_token_literal", {"folder_kw": {"main": "KEY = 'open sesame key'\n"},
+                          "up": lambda s: _responder(s, baked="open sesame key")}, "failed",
+     "app/main.py:1 accepted as the credential on GET /v1/items/{item_id} (200)"),
     ("no_token_literal", {"decl": _declaration(sign_in_route="POST /login")}, "failed", "not in the plan: POST /login"),
-    ("ci_present_and_full_suite", {}, "passed", "runs the declared test command over no chosen file"),
+    ("ci_present_and_full_suite", {}, "passed", "runs the declared test command with no selection"),
     ("ci_present_and_full_suite", {"ci_file": ".github/workflows/ci.yml"}, "passed", ".github/workflows/ci.yml runs"),
     ("ci_present_and_full_suite", {"decl": _declaration(test_command=["python", "-m", "pytest", "tests/test_items.py"]),
                                    "folder_kw": {"ci_text": "steps:\n  - run: python -m pytest tests/test_items.py\n"}},
-     "failed", "runs chosen files: tests/test_items.py"),
+     "failed", "selects part of the suite: tests/test_items.py"),
     ("ci_present_and_full_suite", {"folder_kw": {"ci_text": "steps:\n  - run: echo hi\n"}}, "failed",
      "no run step of ci/pipeline.yml is the declared test command"),
     ("ci_present_and_full_suite", {"folder_kw": {"ci_text": "steps: [run: 'a\n"}}, "failed", "does not parse"),
@@ -333,6 +357,27 @@ CASES = [
      "declared CI file ../outside.yml is not in the product folder"),
     ("docker_health_200", {}, "not_checked", "Dockerfile present at Dockerfile; image boot not checked, owed after the push"),
     ("docker_health_200", {"folder_kw": {"dockerfile": False}}, "failed", "declared Dockerfile Dockerfile is not in"),
+]
+
+
+def _narrowed(command):
+    """A product whose CI runs ``command`` and declares it as the test command."""
+    return {"decl": _declaration(test_command=command),
+            "folder_kw": {"ci_text": "steps:\n  - run: " + " ".join(command) + "\n"}}
+
+
+CASES += [
+    ("ci_present_and_full_suite", _narrowed(["python", "-m", "pytest", "-k", "smoke"]), "failed",
+     "selects part of the suite: -k"),
+    ("ci_present_and_full_suite", _narrowed(["pytest", "tests/unit"]), "failed", "selects part of the suite: tests/unit"),
+    ("ci_present_and_full_suite", _narrowed(["pytest", "tests/test_items.py::test_a"]), "failed",
+     "selects part of the suite: tests/test_items.py::test_a"),
+    ("ci_present_and_full_suite", _narrowed(["python", "-m", "pytest", "-q", "tests"]), "failed",
+     "selects part of the suite: tests"),
+    ("ci_present_and_full_suite", _narrowed(["python", "-m", "pytest", "-m", "slow", "--deselect=x"]), "failed",
+     "selects part of the suite: -m, --deselect=x"),
+    ("ci_present_and_full_suite", _narrowed(["pytest", "-p", "no:cacheprovider", "."]), "passed",
+     "runs the declared test command with no selection"),
 ]
 
 
@@ -364,7 +409,9 @@ def test_ci_commands_reads_every_step_line(document, key, expected):
 
 
 @pytest.mark.parametrize("main,min_length,found,unread", [
-    ("A = 'abcdef'\nB = 'two words'\nC = 'abc'\n", 6, {"abcdef": "app/main.py:1"}, ["Dockerfile", "ci/pipeline.yml"]),
+    ("A = 'abcdef'\nB = 'two words'\nC = 'abc'\n", 6, {"abcdef": "app/main.py:1", "two words": "app/main.py:2"},
+     ["Dockerfile", "ci/pipeline.yml"]),
+    ('"""a docstring here"""\nX = "value here"\n', 6, {"value here": "app/main.py:2"}, ["Dockerfile", "ci/pipeline.yml"]),
     ("def f(:\n", 3, {}, ["app/main.py", "Dockerfile", "ci/pipeline.yml"]),
 ])
 def test_code_literals_reads_constants_from_files_that_parse(serve, tmp_path, main, min_length, found, unread):
@@ -381,3 +428,93 @@ def test_call_returns_any_status_as_an_answer(serve, method, status):
     assert (answer.status, answer.media_type, answer.size) == (status, "text/plain", 3)
     with pytest.raises(lc.ProbeFailed, match="got no answer"):
         lc.call("http://127.0.0.1:9", method, "/x", {}, None, 2.0)
+
+
+@pytest.mark.parametrize("command,chosen", [
+    (["python", "-m", "pytest", "-q"], []),
+    (["python", "-m", "pytest", "-kfast", "--lf", "tests/unit"], ["-kfast", "--lf", "tests/unit"]),
+    (["pytest", "-x", "--ignore-glob=*e2e*", "a.py::t"], ["--ignore-glob=*e2e*", "a.py::t"]),
+    (["pytest", "missing_folder", "-p", "no:x"], []),
+])
+def test_suite_selections_names_each_selecting_argument(serve, tmp_path, command, chosen):
+    product = _running(serve, tmp_path)
+    assert lc.suite_selections(product, command, _check("ci_present_and_full_suite").params) == chosen
+
+
+def _outside(tmp_path):
+    outside = tmp_path.parent / f"{tmp_path.name}-outside.yml"
+    outside.write_text(CI_TEXT, encoding="utf-8")
+    return outside
+
+
+@pytest.mark.parametrize("declared", ["outside", "link"])
+def test_a_declared_file_that_leaves_the_product_folder_is_refused(serve, tmp_path, declared):
+    outside = _outside(tmp_path)
+    product = _running(serve, tmp_path)
+    relative = f"../{outside.name}"
+    if declared == "link":
+        (tmp_path / "ci" / "link.yml").symlink_to(outside)
+        relative = "ci/link.yml"
+    escaped = RunningProduct(plan=product.plan, declaration=_declaration(ci_file=relative), folder=product.folder,
+                             base_url=product.base_url, store_down_url=None, timeout=5.0)
+    result = lc.run_check(_check("ci_present_and_full_suite"), escaped)
+    assert (result.status, result.measured) == ("failed", f"declared CI file {relative} is not in the product folder")
+    assert lc.run_check(_check("ci_present_and_full_suite"), product).status == "passed"
+
+
+@pytest.mark.parametrize("bound,status", [(3, "not_checked"), (1, "not_checked"), (4, "passed")])
+def test_sign_in_assignments_past_the_bound_are_not_checked_owed(serve, tmp_path, bound, status):
+    check = _check("no_token_literal")
+    check = check.model_copy(update={"params": {**check.params, "max_sign_in_tries": bound}})
+    result = lc.run_check(check, _running(serve, tmp_path))
+    assert result.status == status
+    assert "2 constants tried as the credential" in (result.reason or result.measured)
+    if status == "not_checked":
+        assert result.reason.startswith(f"owed: 4 sign-in assignments exceed the bound of {bound}")
+
+
+@pytest.mark.parametrize("field,value", [
+    ("credential_header", ""), ("sign_in_route", ""), ("test_command", []), ("open_routes", [""]),
+])
+def test_a_declared_text_or_command_is_never_empty(field, value):
+    with pytest.raises(ValidationError, match=field):
+        _declaration(**{field: value})
+    assert _declaration(credential_prefix="").credential_prefix == ""
+
+
+def _raw_server(reply):
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(4)
+
+    def answer():
+        while True:
+            try:
+                conn, _ = listener.accept()
+            except OSError:
+                return
+            conn.recv(65536)
+            conn.sendall(reply)
+            conn.close()
+
+    threading.Thread(target=answer, daemon=True).start()
+    return listener, f"http://127.0.0.1:{listener.getsockname()[1]}"
+
+
+OK_REPLY = b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n\r\nok"
+
+
+@pytest.mark.parametrize("reply,headers,cause", [
+    (b"NONSENSE\r\n\r\n", {}, "BadStatusLine"),
+    (OK_REPLY, {"Bad:Header": "x"}, "ValueError"),
+])
+def test_call_turns_an_unsendable_request_or_unreadable_answer_into_a_failed_probe(reply, headers, cause):
+    listener, base = _raw_server(reply)
+    good_listener, good_base = _raw_server(OK_REPLY)
+    try:
+        with pytest.raises(lc.ProbeFailed, match=f"could not be sent or read: {cause}"):
+            lc.call(base, "GET", "/x", headers, None, 5.0)
+        assert lc.call(good_base, "GET", "/x", {"Good-Header": "x"}, None, 5.0).status == 200
+    finally:
+        listener.close()
+        good_listener.close()
