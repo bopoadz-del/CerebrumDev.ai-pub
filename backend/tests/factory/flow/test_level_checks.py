@@ -7,7 +7,8 @@ run_no_token_401, run_ui_served_200, run_health_fail_closed,
 run_no_token_literal, run_ci_present_and_full_suite and run_docker_health_200,
 and the five Pilot runners run_missing_field_422, run_enum_422,
 run_cross_tenant_404, run_postgres_boot_200 and run_one_live_connector with
-their helpers _auth, created_id and received_count.
+their helpers _auth, created_id, _reads_back, received_count and
+_planned_request_routes.
 
 The products under check are tiny real HTTP servers from the standard
 library, started on 127.0.0.1 by the tests; the module never starts one.
@@ -16,6 +17,7 @@ library, started on 127.0.0.1 by the tests; the module never starts one.
 from __future__ import annotations
 
 import copy
+import itertools
 import json
 import secrets
 import socket
@@ -133,7 +135,10 @@ def serve():
                 return None
 
         server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        threading.Thread(target=server.serve_forever, daemon=True).start()
+        # A small poll interval so teardown's shutdown() returns promptly: these
+        # tests start many short-lived servers, and the default 0.5s poll makes
+        # closing them dominate the run.
+        threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
         servers.append(server)
         return f"http://127.0.0.1:{server.server_port}"
 
@@ -616,6 +621,9 @@ def test_call_turns_an_unsendable_request_or_unreadable_answer_into_a_failed_pro
 TOKENS = {"tok-a", "tok-b"}
 
 
+_IDS = itertools.count(1)
+
+
 def _receiver():
     """A receiver the one_live_connector check runs: it counts deliveries and
     answers GET /received with the running count."""
@@ -632,36 +640,72 @@ def _receiver():
     return respond
 
 
+def _flaky_receiver(count_reads):
+    """A receiver that answers GET /received with a real count ``count_reads``
+    times, then with no count: to exercise an unreadable count after a good
+    one."""
+    state = {"count": 0, "reads": 0}
+
+    def respond(method, path, headers, body):
+        if method == "POST" and path == "/deliver":
+            state["count"] += 1
+            return 201, JSON, b"{}"
+        if method == "GET" and path == "/received":
+            state["reads"] += 1
+            if state["reads"] > count_reads:
+                return 200, JSON, b"{}"
+            return 200, JSON, json.dumps({"count": state["count"]}).encode("utf-8")
+        return 404, JSON, b"{}"
+
+    return respond
+
+
 def _pilot_respond(store, receiver, *, accept_missing=False, accept_enum=False, leak_tenant=False,
-                   deliver=True, required=("name", "kind"), enum_field="kind", enum_allowed=("a", "b")):
-    """A Pilot-grade product. POST /v1/items creates a record for the signed-in
-    customer (refusing a missing required field or an out-of-set enum with 422
-    unless told to accept it); GET /v1/items/{id} reads it back only for the
-    customer that owns it (unless ``leak_tenant``); POST /v1/notify delivers to
-    the receiver (unless ``deliver`` is False). ``store`` is the record store,
-    shared between two servers to stand for a store setting read and ignored."""
+                   no_read=False, deliver=True, refuse_complete=False, required=("name", "kind"),
+                   enum_field="kind", enum_allowed=("a", "b")):
+    """A Pilot-grade product. POST /v1/session signs a caller in, refusing a
+    body with no user or password with 422. POST /v1/items creates a record for
+    the signed-in customer (refusing a missing required field or an out-of-set
+    enum with 422 unless told to accept it; refusing even a complete request
+    with 422 when ``refuse_complete``, so no positive control can pass);
+    GET /v1/items/{id} reads it back only for the customer that owns it (unless
+    ``leak_tenant``; nobody reads when ``no_read``). POST /v1/notify delivers to
+    the receiver (refusing a body with no text with 422; silent when ``deliver``
+    is False). ``store`` is the record store; a second server sharing it stands
+    for a store setting read and ignored, a fresh one for a different store.
+    Record ids are globally unique, so one store never answers another store's
+    id by chance."""
 
     def respond(method, path, headers, body):
         token = (headers.get("Authorization") or "").removeprefix("Bearer ")
-        if token not in TOKENS:
-            return 401, JSON, b"{}"
         body = body if isinstance(body, dict) else {}
         key = f"{method} {path}"
+        if key == "POST /v1/session":
+            if "user" not in body or "password" not in body:
+                return 422, JSON, json.dumps({"detail": ["user", "password"]}).encode("utf-8")
+            return 200, JSON, b"{}"
+        if token not in TOKENS:
+            return 401, JSON, b"{}"
         if key == "POST /v1/items":
+            if refuse_complete:
+                return 422, JSON, json.dumps({"detail": ["refused"]}).encode("utf-8")
             missing = [f for f in required if f not in body]
             bad_enum = enum_field in body and body[enum_field] not in enum_allowed
             if (missing and not accept_missing) or (bad_enum and not accept_enum):
                 return 422, JSON, json.dumps({"detail": missing or [enum_field]}).encode("utf-8")
-            seq = store.get("_seq", 0) + 1
-            store["_seq"] = seq
-            store[str(seq)] = {"id": str(seq), "tenant": token, **body}
-            return 201, JSON, json.dumps({"id": str(seq)}).encode("utf-8")
+            new_id = str(next(_IDS))
+            store[new_id] = {"id": new_id, "tenant": token, **body}
+            return 201, JSON, json.dumps({"id": new_id}).encode("utf-8")
         if method == "GET" and path.startswith("/v1/items/"):
+            if no_read:
+                return 404, JSON, b"{}"
             record = store.get(path.rsplit("/", 1)[1])
             if record is None or (not leak_tenant and record["tenant"] != token):
                 return 404, JSON, b"{}"
             return 200, JSON, json.dumps(record).encode("utf-8")
         if key == "POST /v1/notify":
+            if "text" not in body:
+                return 422, JSON, json.dumps({"detail": ["text"]}).encode("utf-8")
             if deliver and receiver is not None:
                 try:
                     lc.call(receiver, "POST", "/deliver", {}, {}, 5.0)
@@ -686,7 +730,9 @@ def _pilot_plan():
 def _pilot_decl(**changes):
     fields = dict(
         credential_header="Authorization", credential_prefix="Bearer ", store_setting="STORAGE_PATH",
-        request_samples={"POST /v1/items": {"name": "x", "kind": "a"}},
+        request_samples={"POST /v1/session": {"user": "u", "password": "p"},
+                         "POST /v1/items": {"name": "x", "kind": "a"},
+                         "POST /v1/notify": {"text": "hi"}},
         enum_values={"POST /v1/items": {"kind": "zzz"}},
         create_route="POST /v1/items", read_route="GET /v1/items/{item_id}",
         id_field="id", notify_route="POST /v1/notify",
@@ -696,44 +742,98 @@ def _pilot_decl(**changes):
 
 
 def _pilot_running(serve, tmp_path, *, decl=None, callers=("tok-a", "tok-b"), with_swapped=True,
-                   share_store=False, with_receiver=True, deliver=True, base_flags=None):
+                   with_same=True, same_shares=True, share_store=False, with_receiver=True, deliver=True,
+                   receiver=None, base_flags=None, swapped_flags=None):
     store = {}
-    receiver = serve(_receiver()) if with_receiver else None
+    receiver = receiver if receiver is not None else (serve(_receiver()) if with_receiver else None)
     base = serve(_pilot_respond(store, receiver, deliver=deliver, **(base_flags or {})))
-    swapped = serve(_pilot_respond(store if share_store else {}, receiver)) if with_swapped else None
+    same = serve(_pilot_respond(store if same_shares else {}, receiver)) if with_same else None
+    swapped = (serve(_pilot_respond(store if share_store else {}, receiver, **(swapped_flags or {})))
+               if with_swapped else None)
     return RunningProduct(plan=_pilot_plan(), declaration=decl or _pilot_decl(), folder=_folder(tmp_path),
                           base_url=base, store_down_url=None, timeout=5.0, callers=tuple(callers),
-                          store_swapped_url=swapped, connector_receiver=receiver)
+                          store_swapped_url=swapped, store_same_url=same, connector_receiver=receiver)
 
 
+# Each row is one product under one check. Every "passed" row runs a compliant
+# product that first accepts the valid thing, so no row reads passed off a
+# product that never proved it could do the positive. The "failed" and
+# "not_checked" rows cover, class by class, every way the grade (F427) showed a
+# runner passing on what it never saw: a positive control the product fails
+# (refuse_complete, no_read, a store copy that does not keep the record), a
+# route or field the declaration left uncovered, and each in-runner guard the
+# grade removed with no test going red.
+_S = {"user": "u", "password": "p"}  # a complete sign-in sample
 PILOT_CASES = [
     # (check, _pilot_running kwargs, status, a fragment of the measured fact or reason)
-    ("missing_field_422", {}, "passed", "requests each missing one planned field were refused with 422"),
+    # --- missing_field_422 -------------------------------------------------
+    ("missing_field_422", {}, "passed", "were refused with 422"),
     ("missing_field_422", {"base_flags": {"accept_missing": True}}, "failed", "without name answered 201"),
+    # positive control: a product that refuses even a complete request is not a pass (F3 class / guard :668)
+    ("missing_field_422", {"base_flags": {"refuse_complete": True}}, "failed", "refused a complete request"),
     ("missing_field_422", {"callers": ()}, "not_checked", "owed: no signed-in caller"),
     ("missing_field_422", {"decl": _pilot_decl(request_samples={"POST /nowhere": {"a": 1}})}, "failed",
      "sample routes not in the plan: POST /nowhere"),
-    ("missing_field_422", {"decl": _pilot_decl(request_samples={"POST /v1/notify": {}})}, "not_checked",
-     "owed: no declared sample omits a planned request field"),
-    ("enum_422", {}, "passed", "out-of-set values refused with 422"),
+    # narrowed suite (F5): a planned request route with no sample is not silently skipped
+    ("missing_field_422", {"decl": _pilot_decl(request_samples={"POST /v1/session": _S,
+                                                                "POST /v1/items": {"name": "x", "kind": "a"}})},
+     "not_checked", "no sample covers"),
+    # narrowed suite (F5): a planned field left out of the sample is not silently skipped
+    ("missing_field_422", {"base_flags": {"required": ("name",)},
+                           "decl": _pilot_decl(request_samples={"POST /v1/session": _S,
+                                                                "POST /v1/items": {"name": "x"},
+                                                                "POST /v1/notify": {"text": "hi"}})},
+     "not_checked", "kind (planned field not in the sample)"),
+    # --- enum_422 ----------------------------------------------------------
+    ("enum_422", {}, "passed", "out-of-set"),
     ("enum_422", {"base_flags": {"accept_enum": True}}, "failed", "answered 201"),
+    # positive control (F3 class): the complete sample is sent first and must be accepted
+    ("enum_422", {"base_flags": {"refuse_complete": True}}, "failed", "refused a complete request"),
     ("enum_422", {"callers": ()}, "not_checked", "owed: no signed-in caller"),
-    ("enum_422", {"decl": _pilot_decl(enum_values={"POST /v1/notify": {"text": "zzz"}})}, "not_checked",
-     "owed: no enum field had a request sample"),
+    # narrowed suite (F5): an enum field absent from the sample is named, not skipped
+    ("enum_422", {"decl": _pilot_decl(enum_values={"POST /v1/items": {"color": "zzz"}})}, "not_checked",
+     "no sample covers"),
+    # guard :761 (checked == 0): an enum route with no field to vary is owed, not passed
+    ("enum_422", {"decl": _pilot_decl(enum_values={"POST /v1/items": {}})}, "not_checked",
+     "no enum field had a request sample to vary"),
     ("enum_422", {"decl": _pilot_decl(enum_values={"POST /nowhere": {"k": "z"}})}, "failed",
      "enum routes not in the plan: POST /nowhere"),
+    # --- cross_tenant_404 --------------------------------------------------
     ("cross_tenant_404", {}, "passed", "answered 404"),
     ("cross_tenant_404", {"base_flags": {"leak_tenant": True}}, "failed", "answered 200"),
+    # positive control (F1): if the owner cannot read its own record, isolation was never measured
+    ("cross_tenant_404", {"base_flags": {"no_read": True}}, "not_checked", "could not read its own"),
+    # guard :735: a create that fails is a fault, not a pass
+    ("cross_tenant_404", {"base_flags": {"refuse_complete": True}}, "failed", "could not store a record"),
     ("cross_tenant_404", {"callers": ("tok-a",)}, "not_checked", "owed: fewer than two signed-in callers"),
     ("cross_tenant_404", {"decl": _pilot_decl(create_route="POST /nowhere")}, "failed",
      "declared routes not in the plan: POST /nowhere"),
     ("cross_tenant_404", {"decl": _pilot_decl(request_samples={})}, "failed",
      "no request sample for the create route POST /v1/items"),
-    ("postgres_boot_200", {}, "passed", "answered 404 on the copy"),
-    ("postgres_boot_200", {"share_store": True}, "failed", "answered 200 on the copy"),
-    ("postgres_boot_200", {"with_swapped": False}, "not_checked", "owed: no running copy with STORAGE_PATH"),
+    # --- postgres_boot_200 -------------------------------------------------
+    ("postgres_boot_200", {}, "passed", "answered 404"),
+    ("postgres_boot_200", {"share_store": True}, "failed", "answered 200"),
+    # positive control (F2): a record that does not survive to a same-store copy fails — the setting is ignored
+    ("postgres_boot_200", {"same_shares": False}, "failed", "did not survive to a copy with the same store"),
+    # positive control (F2): the first copy must read its own record back
+    ("postgres_boot_200", {"base_flags": {"no_read": True}}, "not_checked", "did not return its own record"),
+    # guard :762 / F2: a create that fails on the first store is a fault
+    ("postgres_boot_200", {"base_flags": {"refuse_complete": True}}, "failed", "could not be stored on the first store"),
+    # positive control (F2): the swapped copy must be shown to work before its 404 counts
+    ("postgres_boot_200", {"swapped_flags": {"refuse_complete": True}}, "not_checked", "could not store its own record"),
+    ("postgres_boot_200", {"swapped_flags": {"no_read": True}}, "not_checked",
+     "store-swapped copy did not return its own record"),
+    ("postgres_boot_200", {"with_swapped": False}, "not_checked", "no running copy with STORAGE_PATH"),
+    ("postgres_boot_200", {"with_same": False}, "not_checked", "at the same store"),
     ("postgres_boot_200", {"callers": ()}, "not_checked", "owed: no signed-in caller"),
-    ("one_live_connector", {}, "passed", "observed 1 new delivery(ies)"),
+    # guard :753: a declared route not in the plan is a fault
+    ("postgres_boot_200", {"decl": _pilot_decl(create_route="POST /nowhere")}, "failed",
+     "declared routes not in the plan: POST /nowhere"),
+    # guard :756: no request sample for the create route is a fault
+    ("postgres_boot_200", {"decl": _pilot_decl(request_samples={})}, "failed",
+     "no request sample for the create route"),
+    # --- one_live_connector ------------------------------------------------
+    ("one_live_connector", {}, "passed", "new delivery(ies)"),
     ("one_live_connector", {"deliver": False}, "failed", "observed 0 new delivery(ies)"),
     ("one_live_connector", {"with_receiver": False}, "not_checked", "owed: no receiver"),
     ("one_live_connector", {"callers": ()}, "not_checked", "owed: no signed-in caller"),
@@ -748,6 +848,56 @@ def test_each_pilot_check_on_a_compliant_and_a_non_compliant_product(serve, tmp_
     result = lc.run_check(_check(check_id), _pilot_running(serve, tmp_path, **changes))
     assert result.status == status
     assert fragment in (result.measured or result.reason)
+
+
+def _one_code(code):
+    """A product that answers one status to everything: no positive control can
+    succeed against it, so no runner may grade it passed."""
+    def respond(method, path, headers, body):
+        return code, JSON, b"{}"
+
+    return respond
+
+
+def _one_code_running(serve, tmp_path, code):
+    def url():
+        return serve(_one_code(code))
+
+    return RunningProduct(plan=_pilot_plan(), declaration=_pilot_decl(), folder=_folder(tmp_path),
+                          base_url=url(), store_down_url=None, timeout=5.0, callers=("tok-a", "tok-b"),
+                          store_swapped_url=url(), store_same_url=url(), connector_receiver=serve(_receiver()))
+
+
+@pytest.mark.parametrize("check_id", PILOT)
+@pytest.mark.parametrize("code", [200, 201, 401, 404, 422, 500])
+def test_no_pilot_runner_passes_a_product_that_answers_one_code_to_everything(serve, tmp_path, check_id, code):
+    result = lc.run_check(_check(check_id), _one_code_running(serve, tmp_path, code))
+    assert result.status != "passed"
+
+
+@pytest.mark.parametrize("routes", [
+    [_route("GET", "/health"), _route("GET", "/")],
+    [_route("GET", "/health")],
+])
+def test_missing_field_422_with_no_planned_request_route_is_owed_not_passed(serve, tmp_path, routes):
+    # must_cover is empty, so nothing is left out to refuse: owed, never a vacuous pass (guard :716).
+    plan = WorkPlan(files=[PlannedFile(path="app/main.py", purpose="p")], routes=routes,
+                    capabilities=[CapabilityPlan(capability_id="items", approach="a")])
+    product = RunningProduct(plan=plan, declaration=_pilot_decl(request_samples={}), folder=_folder(tmp_path),
+                             base_url=serve(_pilot_respond({}, None)), store_down_url=None, timeout=5.0,
+                             callers=("tok-a",))
+    result = lc.run_check(_check("missing_field_422"), product)
+    assert result.status == "not_checked"
+    assert "no planned request field could be left out" in result.reason
+
+
+@pytest.mark.parametrize("count_reads,fragment", [(0, "before the notification"), (1, "after the notification")])
+def test_one_live_connector_without_a_delivery_count_is_owed(serve, tmp_path, count_reads, fragment):
+    # F4: a receiver that answers no integer count is not read as zero — it is owed, naming when.
+    receiver = serve(_flaky_receiver(count_reads))
+    result = lc.run_check(_check("one_live_connector"), _pilot_running(serve, tmp_path, receiver=receiver))
+    assert result.status == "not_checked"
+    assert fragment in result.reason
 
 
 @pytest.mark.parametrize("check_id,field", [
@@ -777,7 +927,14 @@ def test_received_count_reads_the_receivers_running_count(serve, deliveries):
     receiver = serve(_receiver())
     for _ in range(deliveries):
         lc.call(receiver, "POST", "/deliver", {}, {}, 5.0)
-    assert lc.received_count(receiver, 5.0) == deliveries
+    assert lc.received_count(receiver, 5.0) == (deliveries, "")
+
+
+def test_received_count_without_an_integer_count_is_none_not_zero(serve):
+    # guard :667 (F4): a receiver answering no integer count is owed, never silently zero.
+    count, why = lc.received_count(serve(_flaky_receiver(0)), 5.0)
+    assert count is None
+    assert "no integer delivery count" in why
 
 
 @pytest.mark.parametrize("prefix,caller,expected", [
