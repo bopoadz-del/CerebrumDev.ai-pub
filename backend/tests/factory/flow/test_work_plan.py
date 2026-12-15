@@ -204,7 +204,7 @@ def test_a_refusal_carries_the_attempts_and_the_last_reason(raw, reason):
 
 
 def _kernel_lines(system):
-    block = system.split("WHAT THE PRODUCT MUST MEET", 1)[1].split("BLOCK SPECS", 1)[0]
+    block = system.split("WHAT THE PRODUCT MUST MEET", 1)[1].split("READINESS ITEMS (", 1)[0]
     return [line[2:] for line in block.splitlines() if line.startswith("- ")]
 
 
@@ -236,7 +236,7 @@ def test_the_plan_kernel_is_the_same_text_the_build_step_reads(level):
 
 @pytest.mark.parametrize("fragment, condition", [
     ("found again when a question is asked", "(only if the product has: documents)"),
-    ("A field with a fixed set of values", "(only if the product has: request fields)"),
+    ("A field with a fixed set of values", "(only if the product has: request fields, fixed set fields)"),
 ])
 def test_a_kernel_line_names_the_condition_it_turns_on_and_decides_nothing(fragment, condition):
     lines = _kernel_lines(wp.plan_messages("brief", COLLECTION, "production")[0]["content"])
@@ -374,3 +374,128 @@ def test_an_error_after_reasks_carries_each_of_them(last, error):
     with pytest.raises(error) as raised:
         wp.draft_plan("brief", ORDER, COLLECTION, llm)
     assert raised.value.reasks == ((1, "first"), (2, "second"))
+
+
+# ---- PR 9: the two PlannedRoute marks and the plan's readiness list ----------
+
+
+def _route(**over):
+    base = {"method": "GET", "path": "/visits", "file": "app/visits.py", "purpose": "list"}
+    base.update(over)
+    return base
+
+
+@pytest.mark.parametrize(
+    "raw, reason",
+    [
+        (plan(routes=[_route(request=["a"], required=["z"])]),
+         "does not take: z"),
+        (plan(routes=[_route(request=["a"], fixed_set={"z": ["x"]})]),
+         "gives a fixed set for 'z', which the route does not take"),
+        (plan(routes=[_route(request=["a"], fixed_set={"a": []})]),
+         "empty fixed set for 'a'"),
+        (plan(routes=[_route(request=["a"], required=["a", "a"])]),
+         "marks a required field more than once: a"),
+        (plan(routes=[_route(request=["a"], fixed_set={"a": ["x", "x"]})]),
+         "repeats a value in the fixed set for 'a': x"),
+        (plan(readiness={"ci_file": ".github/workflows/ci.yml"}), "'ci_file' the file '.github/workflows/ci.yml', which is not in files"),
+        (plan(readiness={"dockerfile": "GET /visits"}), "'dockerfile' the file 'GET /visits', which is not in files"),
+        (plan(readiness={"health_route": "GET /health"}), "'health_route' the route 'GET /health', which is not in routes"),
+        (plan(readiness={"health_route": "app/main.py"}), "'health_route' the route 'app/main.py', which is not in routes"),
+        (plan(readiness={"open_routes": ["GET /visits", "GET /gone"]}), "not in routes: GET /gone"),
+        (plan(readiness={"open_routes": "GET /visits"}), "'open_routes' one route"),
+        (plan(readiness={"ci_file": ["app/main.py"]}), "'ci_file' a list"),
+        (plan(readiness={"bogus_item": "app/main.py"}), "'bogus_item', which is not an item of the close declaration"),
+        (plan(readiness={"test_command": "app/main.py"}), "'test_command', which is a value given when the product is closed"),
+        (plan(readiness=["ci_file"]), "readiness: Input should be a valid dictionary"),
+    ],
+)
+def test_route_marks_and_readiness_are_checked(raw, reason):
+    with pytest.raises(wp.PlanError, match=reason):
+        wp.check_plan(wp.parse_plan(raw), ORDER, COLLECTION)
+
+
+@pytest.mark.parametrize(
+    "routes, readiness, shown",
+    [
+        ([_route(request=["sku", "note", "status"], required=["sku"],
+                 fixed_set={"status": ["new", "paid"]})],
+         {"ci_file": "app/main.py", "health_route": "GET /visits"},
+         ["Required: sku", "Fixed set status: new, paid", "## Readiness", "- `ci_file`: `app/main.py`",
+          "- `health_route`: `GET /visits`"]),
+        ([_route(request=["a"])], {"dockerfile": "app/main.py", "open_routes": ["GET /visits"]},
+         ["## Readiness", "- `dockerfile`: `app/main.py`", "- `open_routes`: `GET /visits`"]),
+    ],
+)
+def test_marks_and_readiness_pass_and_round_trip(routes, readiness, shown):
+    raw = plan(routes=routes, readiness=readiness)
+    parsed = wp.parse_plan(raw)
+    wp.check_plan(parsed, ORDER, COLLECTION)  # no raise
+    reparsed = wp.parse_plan(parsed.model_dump_json())
+    assert reparsed.routes[0].required == parsed.routes[0].required
+    assert reparsed.routes[0].fixed_set == parsed.routes[0].fixed_set
+    assert reparsed.readiness == parsed.readiness == readiness
+    text = wp.render_plan(parsed, RENDER_ORDER)
+    for part in shown:
+        assert part in text
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        'In "required" name the request fields the route refuses the call without',
+        'in "fixed_set" give, for each request field that takes a closed set',
+        'In "readiness" give, for each item under READINESS ITEMS that your product has',
+        "points at a file or route your plan does not have, blocks the plan at review",
+        "HOW THIS PLAN PASS RUNS.",
+        "Round 1 of the review always returns feedback",
+    ],
+)
+def test_the_plan_teaching_carries_the_marks_and_the_process_rules(words):
+    system = wp.plan_messages("brief", COLLECTION, "prototype")[0]["content"]
+    assert words in system
+
+
+@pytest.mark.parametrize(
+    "level, told, not_told",
+    [
+        ("prototype",
+         ["- ci_file (file): ", "- dockerfile (file): ", "- health_route (route): ", "- page_route (route): ",
+          "- sign_in_route (route): ", "- open_routes (routes): "],
+         ["- create_route", "- notify_route", "- test_command", "- store_setting"]),
+        ("pilot",
+         ["- ci_file (file): ", "- create_route (route): ", "- read_route (route): ", "- notify_route (route): "],
+         ["- request_samples", "- enum_values", "- credential_header", "- id_field"]),
+    ],
+)
+def test_the_writer_is_told_each_item_its_plan_must_provide_from_the_kernel(level, told, not_told):
+    from app.factory.flow import level_checks
+
+    system = wp.plan_messages("brief", COLLECTION, level)[0]["content"]
+    items = system[system.index("READINESS ITEMS ("):system.index("BLOCK SPECS")]
+    for line in told:
+        assert line in items
+    for line in not_told:
+        assert line not in items
+    # the list is the kernel's own: every file or route item a check of this level needs, and no other
+    needed = {name for name, _ in level_checks.plan_items(level, frozenset(level_checks.Fact))}
+    assert {line.split(" ")[1] for line in items.splitlines() if line.startswith("- ")} == needed
+    declares = level_checks.load_declares()
+    assert all(declares[name].kind != "value" for name in needed)
+
+
+# PR 9 follow-up: the two input checks now read the plan marks (missing_field_422
+# reads ``required``; enum_422 reads ``fixed_set``), so the Writer's teaching says
+# so. #430 removed the sentence because it was then false and this test held that;
+# the sentence is true now, so the test now holds that it is present and that the
+# runners really read the marks.
+@pytest.mark.parametrize(
+    "runner_name, mark_source",
+    [("run_missing_field_422", "route.required"), ("run_enum_422", "route.fixed_set")],
+)
+def test_the_plan_teaching_and_the_runners_say_the_input_checks_read_the_marks(runner_name, mark_source):
+    import inspect
+    from app.factory.flow import level_checks
+
+    assert "The input checks read these marks" in wp.plan_messages("brief", COLLECTION, "pilot")[0]["content"]
+    assert mark_source in inspect.getsource(getattr(level_checks, runner_name))

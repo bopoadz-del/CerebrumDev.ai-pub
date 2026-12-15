@@ -18,7 +18,7 @@ import json
 from collections import Counter
 from enum import Enum
 from pathlib import Path, PurePosixPath
-from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple, Union
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationError
 
@@ -55,7 +55,9 @@ Return ONLY a JSON object with this shape:
               "file": "<the path from files that serves it>",
               "purpose": "<what it serves>",
               "request": ["<each field name the route takes>"],
-              "reply": ["<each field name the route answers with>"]}],
+              "reply": ["<each field name the route answers with>"],
+              "required": ["<each request field the route refuses the call without>"],
+              "fixed_set": {"<a request field>": ["<each value it accepts>"]}}],
   "capabilities": [{"capability_id": "<an id from the brief>",
                     "files": ["<paths from files>"],
                     "routes": ["<METHOD /path from routes>"],
@@ -63,7 +65,8 @@ Return ONLY a JSON object with this shape:
   "blocks": [{"block_id": "<a pulled or Build from Scratch block>",
               "decision": "use_whole | use_part | not_used | build_new",
               "how": "<how it is called or built, or why it is not used>",
-              "adapter": "<path from files that adapts a used block> | null"}]
+              "adapter": "<path from files that adapts a used block> | null"}],
+  "readiness": {"<an item from READINESS ITEMS>": "<the path from files, or the METHOD /path from routes, that provides it>"}
 }
 A block you build new ships scratch_blocks/<block id>/block.json in the Store's \
 block.json form (inputs, outputs, reads, writes, never, acceptance); list it \
@@ -74,9 +77,32 @@ Map every capability in the brief exactly once. Give every pulled block and \
 every Build from Scratch block (a line named by a block id) exactly one \
 decision.
 For each route, give its request fields and its reply fields by name: the \
-probes and the code are both written to the names the plan gives.
+probes and the code are both written to the names the plan gives. In \
+"required" name the request fields the route refuses the call without; in \
+"fixed_set" give, for each request field that takes a closed set of values, \
+the exact values it accepts. Every name in "required" or "fixed_set" must be \
+one of that route's "request" fields; leave a route's mark empty when it has \
+none.
+The input checks read these marks: the missing-field check leaves out each \
+"required" field one at a time and the route must refuse the call; the \
+fixed-set check sends each "fixed_set" field a value outside its set and the \
+route must refuse that too. A route that marks neither is not input-checked, \
+so mark every field the route truly refuses the call without, and every field \
+that takes only a closed set of values.
 Plan the files the brief's Environment readiness list needs: the product \
-ships with all of it.
+ships with all of it. In "readiness" give, for each item under READINESS \
+ITEMS that your product has, what in your own plan provides it: for a file \
+item a path from "files", for a route item a METHOD /path from "routes", for \
+a routes item a list of them. An item with nothing planned for it, or one \
+that points at a file or route your plan does not have, blocks the plan at \
+review. Leave out an item your product does not have.
+
+HOW THIS PLAN PASS RUNS. You write only the plan now; no production code is \
+written in this pass. The plan is reviewed before any code. Round 1 of the \
+review always returns feedback; you send the whole plan again, revised, once; \
+round 2 either approves it or blocks the build. No code is written until the \
+plan is approved. Plan every piece to do its real job: no placeholder, no \
+stub, no "later", and no rule keyed on one name, one product or one project.
 """
 
 
@@ -111,6 +137,13 @@ class PlannedRoute(_Strict):
     purpose: str = Field(min_length=1)
     request: List[str] = Field(default_factory=list)
     reply: List[str] = Field(default_factory=list)
+    # Two marks, each naming request fields: ``required`` are the request
+    # fields the route refuses the call without; ``fixed_set`` maps a request
+    # field to the closed set of values it accepts. A field may be in both.
+    # Every name in either mark is one of ``request``; ``check_plan`` refuses
+    # a plan that marks a field the route does not take.
+    required: List[str] = Field(default_factory=list)
+    fixed_set: Dict[str, List[str]] = Field(default_factory=dict)
 
     def key(self) -> str:
         return f"{self.method.value} {self.path}"
@@ -135,6 +168,12 @@ class WorkPlan(_Strict):
     routes: List[PlannedRoute] = Field(default_factory=list)
     capabilities: List[CapabilityPlan]
     blocks: List[BlockPlan] = Field(default_factory=list)
+    # Each close-declaration item the plan provides, mapped to what provides
+    # it: a path from ``files``, a route key from ``routes``, or a list of
+    # route keys (which kind each item takes is the level kernel's own data).
+    # The plan gate (step 5) refuses a plan when a level check that applies
+    # needs a file or route item this map does not provide.
+    readiness: Dict[str, Union[str, List[str]]] = Field(default_factory=dict)
 
     _reasks: Tuple[Tuple[int, str], ...] = PrivateAttr(default=())
 
@@ -324,6 +363,76 @@ def _check_adapter(plan: WorkPlan, block: BlockPlan) -> Iterator[str]:
         yield f"block {block.block_id!r}'s adapter sits inside its block folder {folder}: put it outside"
 
 
+def _check_routes(plan: WorkPlan) -> Iterator[str]:
+    """Each route's two marks name only fields the route takes, with no empty
+    fixed set and no repeat."""
+    for route in plan.routes:
+        fields = set(route.request)
+        unknown = [name for name in route.required if name not in fields]
+        if unknown:
+            yield (
+                f"route {route.key()!r} marks required field(s) the route does not take: "
+                f"{', '.join(unknown)} (its request fields are {', '.join(route.request) or 'none'})"
+            )
+        twice = _duplicates(route.required)
+        if twice:
+            yield f"route {route.key()!r} marks a required field more than once: {', '.join(twice)}"
+        for name, values in route.fixed_set.items():
+            if name not in fields:
+                yield (
+                    f"route {route.key()!r} gives a fixed set for {name!r}, which the route does not take "
+                    f"(its request fields are {', '.join(route.request) or 'none'})"
+                )
+            if not values:
+                yield f"route {route.key()!r} gives an empty fixed set for {name!r}: list the values it accepts"
+            repeated = _duplicates(values)
+            if repeated:
+                yield f"route {route.key()!r} repeats a value in the fixed set for {name!r}: {', '.join(repeated)}"
+
+
+def readiness_faults(plan: WorkPlan) -> Iterator[str]:
+    """Each readiness item is one the level kernel knows as a file or a route,
+    and what it is mapped to is in this plan's own files or routes. Which
+    items a level needs is the plan gate's count at step 5."""
+    from app.factory.flow import level_checks  # level_checks reads this module's plan model
+
+    declares = level_checks.load_declares()
+    paths = {f.path for f in plan.files}
+    keys = {r.key() for r in plan.routes}
+    for item, provider in plan.readiness.items():
+        declared = declares.get(item)
+        if declared is None:
+            yield f"readiness names {item!r}, which is not an item of the close declaration"
+        elif declared.kind == "value":
+            yield f"readiness names {item!r}, which is a value given when the product is closed: leave it out"
+        elif declared.kind == "routes":
+            if not isinstance(provider, list):
+                yield f"readiness gives {item!r} one route: it takes a list of METHOD /path from routes"
+            else:
+                absent = [key for key in provider if key not in keys]
+                if absent:
+                    yield f"readiness gives {item!r} route(s) that are not in routes: {', '.join(absent)}"
+        elif isinstance(provider, list):
+            yield f"readiness gives {item!r} a list: it takes one {declared.kind}"
+        elif declared.kind == "file" and provider not in paths:
+            yield f"readiness gives {item!r} the file {provider!r}, which is not in files"
+        elif declared.kind == "route" and provider not in keys:
+            yield f"readiness gives {item!r} the route {provider!r}, which is not in routes"
+
+
+def readiness_item_lines(level_id: str) -> List[str]:
+    """The items a plan at *level_id* may have to provide, from the level
+    kernel: each by its name, what kind of thing provides it and what it is.
+    Nothing about the product is known yet, so every check of the level and
+    the levels below it is read."""
+    from app.factory.flow import level_checks  # level_checks reads this module's plan model
+
+    lines = ["READINESS ITEMS (name each one your product has in \"readiness\", with what provides it):"]
+    for name, declared in level_checks.plan_items(level_id, frozenset(level_checks.Fact)):
+        lines.append(f"- {name} ({declared.kind}): {declared.what}")
+    return lines
+
+
 def numbered(faults: List[str]) -> str:
     """Every fault in one return: ``1) ... 2) ...``."""
     return " ".join(f"{n}) {fault}" for n, fault in enumerate(faults, 1))
@@ -331,7 +440,13 @@ def numbered(faults: List[str]) -> str:
 
 def check_plan(plan: WorkPlan, order: ArchitectOrder, collection: Collection) -> None:
     """Run every check; the plan comes back once with every fault found, numbered."""
-    faults = [*_check_files(plan), *_check_capabilities(plan, order), *_check_blocks(plan, collection, order)]
+    faults = [
+        *_check_files(plan),
+        *_check_routes(plan),
+        *readiness_faults(plan),
+        *_check_capabilities(plan, order),
+        *_check_blocks(plan, collection, order),
+    ]
     if faults:
         raise PlanError(numbered(faults))
 
@@ -346,7 +461,8 @@ def plan_messages(brief: str, collection: Collection, level_id: str) -> Messages
         for bid, entry in sorted(collection.pulled.items())
     ) or "(no block was pulled from the Store)"
     kernel = "\n".join(level_kernel_lines(level_id))
-    system = _TEACHING + f"\n{kernel}\n\nBLOCK SPECS (from the Store):\n{specs}\n"
+    items = "\n".join(readiness_item_lines(level_id))
+    system = _TEACHING + f"\n{kernel}\n\n{items}\n\nBLOCK SPECS (from the Store):\n{specs}\n"
     return [{"role": "system", "content": system}, {"role": "user", "content": brief}]
 
 
@@ -435,10 +551,15 @@ def _ticked(items: List[str]) -> str:
 
 
 def _fields(route: PlannedRoute) -> str:
-    """The route's request and reply field names as the plan gives them; a
-    side the plan names none for is left off the line."""
+    """The route's request and reply field names as the plan gives them, then
+    its two marks; a side or mark the plan names none for is left off the line."""
     named = [("Request fields", route.request), ("Reply fields", route.reply)]
-    return "".join(f" {label}: {', '.join(_one_line(n) for n in names)}." for label, names in named if names)
+    out = "".join(f" {label}: {', '.join(_one_line(n) for n in names)}." for label, names in named if names)
+    if route.required:
+        out += f" Required: {', '.join(_one_line(n) for n in route.required)}."
+    for name, values in route.fixed_set.items():
+        out += f" Fixed set {_one_line(name)}: {', '.join(_one_line(v) for v in values)}."
+    return out
 
 
 def render_plan(plan: WorkPlan, order: ArchitectOrder) -> str:
@@ -489,6 +610,11 @@ def render_plan(plan: WorkPlan, order: ArchitectOrder) -> str:
                 f"- Block: {b.block_id}. Usage: {_USAGE[b.decision]}. Plan: {_one_line(b.how)}. Adapter: {adapter}"
             )
     lines += rows(blocks)
+    lines += ["", "## Readiness"]
+    lines += rows([
+        f"- `{_one_line(item)}`: " + ", ".join(f"`{_one_line(p)}`" for p in (provider if isinstance(provider, list) else [provider]))
+        for item, provider in plan.readiness.items()
+    ])
     return "\n".join(lines) + "\n"
 
 
