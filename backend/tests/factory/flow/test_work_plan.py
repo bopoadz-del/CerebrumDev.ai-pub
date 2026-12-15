@@ -442,5 +442,5 @@ def test_marks_and_readiness_pass_and_round_trip(routes, readiness, shown):
     ],
 )
 def test_the_plan_teaching_carries_the_marks_and_the_process_rules(words):
-    system = wp.plan_messages("brief", COLLECTION)[0]["content"]
+    system = wp.plan_messages("brief", COLLECTION, "prototype")[0]["content"]
     assert words in system

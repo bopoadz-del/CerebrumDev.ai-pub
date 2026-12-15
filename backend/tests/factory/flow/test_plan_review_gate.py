@@ -144,7 +144,17 @@ def test_readiness_review_reads_the_kernel(tmp_path, readiness, gap, unknown):
     assert plan_review._readiness_review(tmp_path, GATE_ORDER) == (gap, unknown)
 
 
-def test_readiness_review_is_silent_when_no_json_plan(tmp_path):
+@pytest.mark.parametrize(
+    "missing",
+    [
+        "absent",      # docs/WORK_PLAN.json never written: an OSError, read as silent
+        "unparseable",  # the file exists but is not a plan: a PlanError, read as silent
+    ],
+)
+def test_readiness_review_is_silent_when_no_json_plan(tmp_path, missing):
+    if missing == "unparseable":
+        (tmp_path / "docs").mkdir(parents=True, exist_ok=True)
+        (tmp_path / wp.PLAN_JSON_RELPATH).write_text("not a plan at all", encoding="utf-8")
     assert plan_review._readiness_review(tmp_path, GATE_ORDER) == ([], [])
 
 
