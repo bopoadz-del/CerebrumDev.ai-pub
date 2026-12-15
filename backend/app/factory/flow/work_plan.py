@@ -55,7 +55,9 @@ Return ONLY a JSON object with this shape:
               "file": "<the path from files that serves it>",
               "purpose": "<what it serves>",
               "request": ["<each field name the route takes>"],
-              "reply": ["<each field name the route answers with>"]}],
+              "reply": ["<each field name the route answers with>"],
+              "required": ["<each request field the route refuses the call without>"],
+              "fixed_set": {"<a request field>": ["<each value it accepts>"]}}],
   "capabilities": [{"capability_id": "<an id from the brief>",
                     "files": ["<paths from files>"],
                     "routes": ["<METHOD /path from routes>"],
@@ -63,7 +65,8 @@ Return ONLY a JSON object with this shape:
   "blocks": [{"block_id": "<a pulled or Build from Scratch block>",
               "decision": "use_whole | use_part | not_used | build_new",
               "how": "<how it is called or built, or why it is not used>",
-              "adapter": "<path from files that adapts a used block> | null"}]
+              "adapter": "<path from files that adapts a used block> | null"}],
+  "readiness": ["<each close-declaration item your manifest fills, by its name>"]
 }
 A block you build new ships scratch_blocks/<block id>/block.json in the Store's \
 block.json form (inputs, outputs, reads, writes, never, acceptance); list it \
@@ -74,9 +77,25 @@ Map every capability in the brief exactly once. Give every pulled block and \
 every Build from Scratch block (a line named by a block id) exactly one \
 decision.
 For each route, give its request fields and its reply fields by name: the \
-probes and the code are both written to the names the plan gives.
+probes and the code are both written to the names the plan gives. In \
+"required" name the request fields the route refuses the call without; in \
+"fixed_set" give, for each request field that takes a closed set of values, \
+the exact values it accepts. Every name in "required" or "fixed_set" must be \
+one of that route's "request" fields; leave a route's mark empty when it has \
+none. The input checks read these marks, so an omitted mark leaves nothing to \
+check, not a pass.
 Plan the files the brief's Environment readiness list needs: the product \
-ships with all of it.
+ships with all of it. In "readiness" name each close-declaration item your \
+manifest fills, by the name the level checks use for it (for example a CI \
+file, a Dockerfile, a health route): a level check that needs an item you did \
+not name, and did not plan a file for, blocks the plan at review.
+
+HOW THIS PLAN PASS RUNS. You write only the plan now; no production code is \
+written in this pass. The plan is reviewed before any code. Round 1 of the \
+review always returns feedback; you send the whole plan again, revised, once; \
+round 2 either approves it or blocks the build. No code is written until the \
+plan is approved. Plan every piece to do its real job: no placeholder, no \
+stub, no "later", and no rule keyed on one name, one product or one project.
 """
 
 
@@ -111,6 +130,15 @@ class PlannedRoute(_Strict):
     purpose: str = Field(min_length=1)
     request: List[str] = Field(default_factory=list)
     reply: List[str] = Field(default_factory=list)
+    # Two marks the level checks read, each naming request fields:
+    # ``required`` are the request fields the route refuses the call without
+    # (the missing-field check omits one of these); ``fixed_set`` maps a
+    # request field to the closed set of values it accepts (the enum check
+    # sends a value outside the set). A field may be in both. Every name in
+    # either mark is one of ``request``; ``check_plan`` refuses a plan that
+    # marks a field the route does not take.
+    required: List[str] = Field(default_factory=list)
+    fixed_set: Dict[str, List[str]] = Field(default_factory=dict)
 
     def key(self) -> str:
         return f"{self.method.value} {self.path}"
@@ -135,6 +163,13 @@ class WorkPlan(_Strict):
     routes: List[PlannedRoute] = Field(default_factory=list)
     capabilities: List[CapabilityPlan]
     blocks: List[BlockPlan] = Field(default_factory=list)
+    # The close-declaration items the plan's manifest commits to fill, by the
+    # close declaration's own field names (e.g. ``ci_file``, ``dockerfile``,
+    # ``health_route``). The plan gate (step 5) reads the level checks its
+    # facts bring in and refuses the plan when a check needs an item this list
+    # does not cover, so a plan whose manifest cannot meet a level check is
+    # caught before any code is written.
+    readiness: List[str] = Field(default_factory=list)
 
     _reasks: Tuple[Tuple[int, str], ...] = PrivateAttr(default=())
 
@@ -324,6 +359,46 @@ def _check_adapter(plan: WorkPlan, block: BlockPlan) -> Iterator[str]:
         yield f"block {block.block_id!r}'s adapter sits inside its block folder {folder}: put it outside"
 
 
+def _check_routes(plan: WorkPlan) -> Iterator[str]:
+    """Each route's two marks name only fields the route takes, with no empty
+    fixed set and no repeat. The level checks read these marks, so a mark on a
+    field the route does not take would leave a check with nothing to probe."""
+    for route in plan.routes:
+        fields = set(route.request)
+        unknown = [name for name in route.required if name not in fields]
+        if unknown:
+            yield (
+                f"route {route.key()!r} marks required field(s) the route does not take: "
+                f"{', '.join(unknown)} (its request fields are {', '.join(route.request) or 'none'})"
+            )
+        twice = _duplicates(route.required)
+        if twice:
+            yield f"route {route.key()!r} marks a required field more than once: {', '.join(twice)}"
+        for name, values in route.fixed_set.items():
+            if name not in fields:
+                yield (
+                    f"route {route.key()!r} gives a fixed set for {name!r}, which the route does not take "
+                    f"(its request fields are {', '.join(route.request) or 'none'})"
+                )
+            if not values:
+                yield f"route {route.key()!r} gives an empty fixed set for {name!r}: list the values it accepts"
+            repeated = _duplicates(values)
+            if repeated:
+                yield f"route {route.key()!r} repeats a value in the fixed set for {name!r}: {', '.join(repeated)}"
+
+
+def _check_readiness(plan: WorkPlan) -> Iterator[str]:
+    """Readiness items are non-blank and not repeated. Which items a level
+    actually needs is the plan gate's judgement at step 5 (it reads the level
+    checks); here only the list's own shape is checked."""
+    blank = sum(1 for item in plan.readiness if not item.strip())
+    if blank:
+        yield f"the readiness list has {blank} blank item(s): name each close-declaration item your manifest fills"
+    twice = _duplicates([item for item in plan.readiness if item.strip()])
+    if twice:
+        yield f"these readiness items are listed more than once: {', '.join(twice)}"
+
+
 def numbered(faults: List[str]) -> str:
     """Every fault in one return: ``1) ... 2) ...``."""
     return " ".join(f"{n}) {fault}" for n, fault in enumerate(faults, 1))
@@ -331,7 +406,13 @@ def numbered(faults: List[str]) -> str:
 
 def check_plan(plan: WorkPlan, order: ArchitectOrder, collection: Collection) -> None:
     """Run every check; the plan comes back once with every fault found, numbered."""
-    faults = [*_check_files(plan), *_check_capabilities(plan, order), *_check_blocks(plan, collection, order)]
+    faults = [
+        *_check_files(plan),
+        *_check_routes(plan),
+        *_check_readiness(plan),
+        *_check_capabilities(plan, order),
+        *_check_blocks(plan, collection, order),
+    ]
     if faults:
         raise PlanError(numbered(faults))
 
@@ -432,10 +513,15 @@ def _ticked(items: List[str]) -> str:
 
 
 def _fields(route: PlannedRoute) -> str:
-    """The route's request and reply field names as the plan gives them; a
-    side the plan names none for is left off the line."""
+    """The route's request and reply field names as the plan gives them, then
+    its two marks; a side or mark the plan names none for is left off the line."""
     named = [("Request fields", route.request), ("Reply fields", route.reply)]
-    return "".join(f" {label}: {', '.join(_one_line(n) for n in names)}." for label, names in named if names)
+    out = "".join(f" {label}: {', '.join(_one_line(n) for n in names)}." for label, names in named if names)
+    if route.required:
+        out += f" Required: {', '.join(_one_line(n) for n in route.required)}."
+    for name, values in route.fixed_set.items():
+        out += f" Fixed set {_one_line(name)}: {', '.join(_one_line(v) for v in values)}."
+    return out
 
 
 def render_plan(plan: WorkPlan, order: ArchitectOrder) -> str:
@@ -486,6 +572,8 @@ def render_plan(plan: WorkPlan, order: ArchitectOrder) -> str:
                 f"- Block: {b.block_id}. Usage: {_USAGE[b.decision]}. Plan: {_one_line(b.how)}. Adapter: {adapter}"
             )
     lines += rows(blocks)
+    lines += ["", "## Readiness"]
+    lines += rows([f"- `{_one_line(item)}`" for item in plan.readiness])
     return "\n".join(lines) + "\n"
 
 

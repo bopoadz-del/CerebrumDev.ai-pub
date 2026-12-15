@@ -334,3 +334,73 @@ def test_an_error_after_reasks_carries_each_of_them(last, error):
     with pytest.raises(error) as raised:
         wp.draft_plan("brief", ORDER, COLLECTION, llm)
     assert raised.value.reasks == ((1, "first"), (2, "second"))
+
+
+# ---- PR 9: the two PlannedRoute marks and the plan's readiness list ----------
+
+
+def _route(**over):
+    base = {"method": "GET", "path": "/visits", "file": "app/visits.py", "purpose": "list"}
+    base.update(over)
+    return base
+
+
+@pytest.mark.parametrize(
+    "raw, reason",
+    [
+        (plan(routes=[_route(request=["a"], required=["z"])]),
+         "does not take: z"),
+        (plan(routes=[_route(request=["a"], fixed_set={"z": ["x"]})]),
+         "gives a fixed set for 'z', which the route does not take"),
+        (plan(routes=[_route(request=["a"], fixed_set={"a": []})]),
+         "empty fixed set for 'a'"),
+        (plan(routes=[_route(request=["a"], required=["a", "a"])]),
+         "marks a required field more than once: a"),
+        (plan(routes=[_route(request=["a"], fixed_set={"a": ["x", "x"]})]),
+         "repeats a value in the fixed set for 'a': x"),
+        (plan(readiness=["ci_file", ""]), "blank item"),
+        (plan(readiness=["ci_file", "ci_file"]), "listed more than once: ci_file"),
+    ],
+)
+def test_route_marks_and_readiness_are_checked(raw, reason):
+    with pytest.raises(wp.PlanError, match=reason):
+        wp.check_plan(wp.parse_plan(raw), ORDER, COLLECTION)
+
+
+@pytest.mark.parametrize(
+    "routes, readiness, shown",
+    [
+        ([_route(request=["sku", "note", "status"], required=["sku"],
+                 fixed_set={"status": ["new", "paid"]})],
+         ["ci_file", "test_command"],
+         ["Required: sku", "Fixed set status: new, paid", "## Readiness", "- `ci_file`"]),
+        ([_route(request=["a"])], ["dockerfile"],
+         ["## Readiness", "- `dockerfile`"]),
+    ],
+)
+def test_marks_and_readiness_pass_and_round_trip(routes, readiness, shown):
+    raw = plan(routes=routes, readiness=readiness)
+    parsed = wp.parse_plan(raw)
+    wp.check_plan(parsed, ORDER, COLLECTION)  # no raise
+    reparsed = wp.parse_plan(parsed.model_dump_json())
+    assert reparsed.routes[0].required == parsed.routes[0].required
+    assert reparsed.routes[0].fixed_set == parsed.routes[0].fixed_set
+    assert reparsed.readiness == parsed.readiness == readiness
+    text = wp.render_plan(parsed, RENDER_ORDER)
+    for part in shown:
+        assert part in text
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        'In "required" name the request fields the route refuses the call without',
+        'in "fixed_set" give, for each request field that takes a closed set',
+        'In "readiness" name each close-declaration item your manifest fills',
+        "HOW THIS PLAN PASS RUNS.",
+        "Round 1 of the review always returns feedback",
+    ],
+)
+def test_the_plan_teaching_carries_the_marks_and_the_process_rules(words):
+    system = wp.plan_messages("brief", COLLECTION)[0]["content"]
+    assert words in system

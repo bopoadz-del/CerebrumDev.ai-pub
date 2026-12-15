@@ -23,7 +23,7 @@ import hashlib
 import json
 import re
 from pathlib import Path, PurePosixPath
-from typing import Any, Callable, Dict, List, Literal, Optional
+from typing import Any, Callable, Dict, List, Literal, Optional, Tuple
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -239,6 +239,11 @@ class PlanFacts(BaseModel):
     capability_count: int
     max_capabilities: int
     unassigned_requirements: List[str]
+    # The plan gate over the one kernel (level_checks): close-declaration items
+    # a level check the plan brings in needs but the readiness list does not
+    # cover, and readiness items that are not close-declaration fields at all.
+    readiness_gap: List[str] = Field(default_factory=list)
+    readiness_unknown: List[str] = Field(default_factory=list)
 
 
 def _inside_vendor(path: str) -> bool:
@@ -278,6 +283,30 @@ def plan_facts(plan: WorkPlan, manifest: BriefManifest, order: ArchitectOrder) -
     )
 
 
+def _readiness_review(base: Path, order: ArchitectOrder) -> Tuple[List[str], List[str]]:
+    """The plan gate over the one kernel. Reads the authoritative JSON plan and,
+    for the build level, the level checks its own facts bring in (this level and
+    every level below). Returns (gap, unknown): the close-declaration items those
+    checks need that the plan's readiness list does not cover, and the readiness
+    items that are not close-declaration fields at all. Both empty when the JSON
+    plan cannot be read -- the markdown parse has already spoken for that round."""
+    from app.factory.flow import level_checks, work_plan
+
+    try:
+        plan = work_plan.parse_plan((base / work_plan.PLAN_JSON_RELPATH).read_text(encoding="utf-8"))
+    except (OSError, work_plan.PlanError):
+        return [], []
+    # Intake-only facts (documents, stated size) bring in only checks whose
+    # ``needs`` are empty, so the readiness gap does not depend on them: a
+    # conservative intake gives the same gap and needs no run-time input.
+    intake = level_checks.ProductIntake(has_documents=False, stated_size=None)
+    facts = level_checks.facts_of(plan, intake)
+    needed = {name for check in level_checks.checks_for(order.level, facts) for name in check.needs}
+    declared = {item for item in plan.readiness if item.strip()}
+    vocabulary = set(level_checks.CloseDeclaration.model_fields)
+    return sorted(needed - declared), sorted(declared - vocabulary)
+
+
 def hard_facts(facts: PlanFacts) -> List[str]:
     """The facts a ``pass`` may not contradict, each as a sentence for the LLM."""
     out = []
@@ -295,6 +324,15 @@ def hard_facts(facts: PlanFacts) -> List[str]:
         out.append(
             "File manifest or adapter paths inside a fetched block's folder (a block's source is never edited): "
             + ", ".join(facts.paths_inside_block_folder)
+        )
+    if facts.readiness_gap:
+        out.append(
+            "level checks this plan brings in need close-declaration items the readiness list does not cover "
+            "(plan the file and name it in readiness): " + ", ".join(facts.readiness_gap)
+        )
+    if facts.readiness_unknown:
+        out.append(
+            "readiness items that are not close-declaration fields: " + ", ".join(facts.readiness_unknown)
         )
     return out
 
@@ -370,7 +408,9 @@ editing the block's source, which stays as the Store gave it;
 3. whether the plan solves what the user asked, in the user's own words (a plan for a monkey sanctuary is not \
 a plan for a bakery);
 4. the Writer's own rule: no placeholder, stub or "later" (every planned file does its job for real), and the plan \
-has the files the level's Environment readiness list needs.
+has the files the level's Environment readiness list needs. The counted facts include, for the level checks this \
+plan brings in, any readiness item they need that the plan does not cover (``readiness_gap``); a plan with a gap \
+cannot pass.
 Facts counted by code are given below; you judge what they mean. You have no tools. The coder's behaviour is given \
 as text, read-only, so you can advise.
 Reply with ONLY a JSON object:
@@ -566,6 +606,9 @@ def review_plan(
         malformed: Optional[str] = None
         try:
             facts = plan_facts(read_work_plan(plan_text), manifest, order)
+            gap, unknown = _readiness_review(base, order)
+            facts.readiness_gap = gap
+            facts.readiness_unknown = unknown
         except PlanMalformed as err:
             malformed = str(err)
         if malformed is not None and round_no < MAX_ROUNDS:
