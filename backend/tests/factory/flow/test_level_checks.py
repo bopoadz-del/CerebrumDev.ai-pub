@@ -48,16 +48,18 @@ CI_TEXT = "jobs:\n  test:\n    steps:\n      - run: |\n          pip install -r 
 TEST_COMMAND = ["python", "-m", "pytest", "-q"]
 
 
-def _route(method, path, request=()):
-    return PlannedRoute(method=method, path=path, file="app/main.py", purpose="p", request=list(request))
+def _route(method, path, request=(), required=(), fixed_set=None):
+    return PlannedRoute(method=method, path=path, file="app/main.py", purpose="p", request=list(request),
+                        required=list(required), fixed_set=dict(fixed_set or {}))
 
 
 def _plan(routes=True, capabilities=True, ci_file="ci/pipeline.yml"):
     files = [PlannedFile(path=p, purpose="p")
              for p in ("app/main.py", "Dockerfile", ci_file, "tests/test_items.py", "tests/unit/test_unit.py")]
     planned = [
-        _route("POST", "/v1/session", ["user", "password"]), _route("GET", "/health"), _route("GET", "/"),
-        _route("GET", "/v1/items/{item_id}"), _route("POST", "/v1/items", ["name"]),
+        _route("POST", "/v1/session", ["user", "password"], required=["user", "password"]),
+        _route("GET", "/health"), _route("GET", "/"), _route("GET", "/v1/items/{item_id}"),
+        _route("POST", "/v1/items", ["name"], required=["name"], fixed_set={"name": ["x", "y"]}),
     ] if routes else []
     caps = [CapabilityPlan(capability_id="items", approach="a")] if capabilities else []
     return WorkPlan(files=files, routes=planned, capabilities=caps)
@@ -745,14 +747,25 @@ def _pilot_respond(store, receiver, *, accept_missing=False, accept_enum=False, 
     return respond
 
 
-def _pilot_plan():
+def _pilot_plan(patch_name_fixed_set=False):
     routes = [
-        _route("POST", "/v1/session", ["user", "password"]), _route("GET", "/health"), _route("GET", "/"),
-        _route("POST", "/v1/items", ["name", "kind"]), _route("GET", "/v1/items/{item_id}"),
-        _route("PATCH", "/v1/items/{item_id}", ["name"]),
-        _route("POST", "/v1/notify", ["text"]),
+        _route("POST", "/v1/session", ["user", "password"], required=["user", "password"]),
+        _route("GET", "/health"), _route("GET", "/"),
+        _route("POST", "/v1/items", ["name", "kind"], required=["name", "kind"], fixed_set={"kind": ["a", "b"]}),
+        _route("GET", "/v1/items/{item_id}"),
+        _route("PATCH", "/v1/items/{item_id}", ["name"], required=["name"],
+               fixed_set={"name": ["y"]} if patch_name_fixed_set else None),
+        _route("POST", "/v1/notify", ["text"], required=["text"]),
     ]
     return WorkPlan(files=[PlannedFile(path="app/main.py", purpose="p")], routes=routes,
+                    capabilities=[CapabilityPlan(capability_id="items", approach="a")])
+
+
+def _pilot_plan_no_marks():
+    """The pilot routes with no required or fixed-set mark: the input checks
+    find nothing to probe and are owed (never passed), the checked == 0 guard."""
+    return WorkPlan(files=[PlannedFile(path="app/main.py", purpose="p")],
+                    routes=[_route(r.method.value, r.path, r.request) for r in _pilot_plan().routes],
                     capabilities=[CapabilityPlan(capability_id="items", approach="a")])
 
 
@@ -774,14 +787,14 @@ def _pilot_decl(**changes):
 
 def _pilot_running(serve, tmp_path, *, decl=None, callers=("tok-a", "tok-b"), with_swapped=True,
                    with_same=True, same_shares=True, share_store=False, with_receiver=True, deliver=True,
-                   receiver=None, base_flags=None, swapped_flags=None):
+                   receiver=None, base_flags=None, swapped_flags=None, plan=None):
     store = {}
     receiver = receiver if receiver is not None else (serve(_receiver()) if with_receiver else None)
     base = serve(_pilot_respond(store, receiver, deliver=deliver, **(base_flags or {})))
     same = serve(_pilot_respond(store if same_shares else {}, receiver)) if with_same else None
     swapped = (serve(_pilot_respond(store if share_store else {}, receiver, **(swapped_flags or {})))
                if with_swapped else None)
-    return RunningProduct(plan=_pilot_plan(), declaration=decl or _pilot_decl(), folder=_folder(tmp_path),
+    return RunningProduct(plan=plan or _pilot_plan(), declaration=decl or _pilot_decl(), folder=_folder(tmp_path),
                           base_url=base, store_down_url=None, timeout=2.0, callers=tuple(callers),
                           store_swapped_url=swapped, store_same_url=same, connector_receiver=receiver)
 
@@ -799,29 +812,29 @@ PILOT_CASES = [
     # (check, _pilot_running kwargs, status, a fragment of the measured fact or reason)
     # --- missing_field_422 -------------------------------------------------
     ("missing_field_422", {}, "passed", "were refused with 422"),
-    # third grade F3: the plan names the fields a route takes, not which are required, so a request accepted
-    # with a field left out is owed and named: never passed, and never failed on that alone
-    ("missing_field_422", {"base_flags": {"accept_missing": True}}, "not_checked",
-     "POST /v1/items without name was accepted (201); the plan does not say whether name is required"),
-    ("missing_field_422", {"base_flags": {"optional": ("name",)}}, "not_checked",
-     "PATCH /v1/items/{item_id} without name was accepted (200)"),
+    # PR 9 follow-up: the plan marks which fields are required, so a product that accepts a call without a
+    # required field breaks its own plan and fails the check (it is no longer owed on that alone)
+    ("missing_field_422", {"base_flags": {"accept_missing": True}}, "failed",
+     "POST /v1/items accepted a call without required field name (201)"),
+    ("missing_field_422", {"base_flags": {"optional": ("name",)}}, "failed",
+     "PATCH /v1/items/{item_id} accepted a call without required field name (200)"),
     # a refusal that is not the refusal status is still a fault
     ("missing_field_422", {"decl": _pilot_decl(request_samples={"POST /v1/session": {"user": "u", "password": "p"},
                                                                 "POST /v1/items": {"name": "x", "kind": "a"},
                                                                 "PATCH /v1/items/{item_id}": {"name": "y"},
                                                                 "POST /v1/notify": {"text": "hi"}},
                                               path_records={"PATCH /v1/items/{item_id}": "POST /v1/items"}),
-                           "callers": ("tok-zzz",)}, "failed", "POST /v1/items without name answered 401"),
+                           "callers": ("tok-zzz",)}, "failed", "POST /v1/items without required field name answered 401"),
     # third grade F2: a product that refuses a second record like the first passes every check on its own store
     ("missing_field_422", {"base_flags": {"refuse_duplicate": True}}, "passed", "were refused with 422"),
     ("enum_422", {"base_flags": {"refuse_duplicate": True}}, "passed", "out-of-set"),
     # fourth grade F1: with an enum on the create route AND on a change route of the same kind, the record the
     # create route stored is the one the change route is asked about, whichever is declared first
-    ("enum_422", {"base_flags": {"refuse_duplicate": True},
+    ("enum_422", {"base_flags": {"refuse_duplicate": True}, "plan": _pilot_plan(patch_name_fixed_set=True),
                   "decl": _pilot_decl(enum_values={"POST /v1/items": {"kind": "zzz"},
                                                    "PATCH /v1/items/{item_id}": {"name": 7}})},
      "passed", "2 out-of-set"),
-    ("enum_422", {"base_flags": {"refuse_duplicate": True},
+    ("enum_422", {"base_flags": {"refuse_duplicate": True}, "plan": _pilot_plan(patch_name_fixed_set=True),
                   "decl": _pilot_decl(enum_values={"PATCH /v1/items/{item_id}": {"name": 7},
                                                    "POST /v1/items": {"kind": "zzz"}})},
      "passed", "2 out-of-set"),
@@ -853,26 +866,34 @@ PILOT_CASES = [
     # narrowed suite (F5): a planned request route with no sample is not silently skipped
     ("missing_field_422", {"decl": _pilot_decl(request_samples={"POST /v1/session": _S,
                                                                 "POST /v1/items": {"name": "x", "kind": "a"}})},
-     "not_checked", "POST /v1/notify (planned request fields, no sample)"),
-    # narrowed suite (F5): a planned field left out of the sample is not silently skipped
+     "not_checked", "POST /v1/notify (plan marks required field(s), no request sample)"),
+    # narrowed suite (F5): a required field left out of the sample is not silently skipped
     ("missing_field_422", {"base_flags": {"required": ("name",)},
                            "decl": _pilot_decl(request_samples={"POST /v1/session": _S,
                                                                 "POST /v1/items": {"name": "x"},
                                                                 "PATCH /v1/items/{item_id}": {"name": "y"},
                                                                 "POST /v1/notify": {"text": "hi"}})},
-     "not_checked", "kind (planned field not in the sample)"),
+     "not_checked", "kind (required field not in the sample)"),
+    # guard (checked == 0): a plan with no required mark leaves nothing to leave out, so missing-field is owed
+    ("missing_field_422", {"plan": _pilot_plan_no_marks()}, "not_checked",
+     "no required field could be left out and checked"),
     # --- enum_422 ----------------------------------------------------------
     ("enum_422", {}, "passed", "out-of-set"),
     ("enum_422", {"base_flags": {"accept_enum": True}}, "failed", "answered 201"),
     # positive control (F3 class): the complete sample is sent first and must be accepted
     ("enum_422", {"base_flags": {"refuse_complete": True}}, "failed", "refused a complete request"),
     ("enum_422", {"callers": ()}, "not_checked", "owed: no signed-in caller"),
-    # narrowed suite (F5): an enum field absent from the sample is named, not skipped
-    ("enum_422", {"decl": _pilot_decl(enum_values={"POST /v1/items": {"color": "zzz"}})}, "not_checked",
-     "POST /v1/items.color (enum field not in the sample)"),
-    # guard :761 (checked == 0): an enum route with no field to vary is owed, not passed
+    # PR 9 follow-up: a field the close declaration gives an out-of-set value for, that the plan does not mark a
+    # fixed set, is named rather than passed over (here ``kind`` is marked and probed; ``color`` is not marked)
+    ("enum_422", {"decl": _pilot_decl(enum_values={"POST /v1/items": {"kind": "zzz", "color": "zzz"}})}, "not_checked",
+     "POST /v1/items.color (the close declaration gives an out-of-set value, but the plan does not mark it a fixed set)"),
+    # a fixed-set field the close declaration gives no out-of-set value for is owed and named, not passed
     ("enum_422", {"decl": _pilot_decl(enum_values={"POST /v1/items": {}})}, "not_checked",
-     "no enum field had a request sample to vary"),
+     "POST /v1/items.kind (plan marks a fixed set, the close declaration gives no out-of-set value)"),
+    # guard (checked == 0): a plan with no fixed-set mark and a declaration with no enum value leaves nothing to
+    # send, so the check is owed, never passed
+    ("enum_422", {"plan": _pilot_plan_no_marks(), "decl": _pilot_decl(enum_values={})}, "not_checked",
+     "no fixed-set field had a request sample and an out-of-set value to send"),
     ("enum_422", {"decl": _pilot_decl(enum_values={"POST /nowhere": {"k": "z"}})}, "failed",
      "enum routes not in the plan: POST /nowhere"),
     # --- cross_tenant_404 --------------------------------------------------
@@ -1049,8 +1070,10 @@ def test_a_notify_route_on_one_record_is_called_for_a_record_stored_in_this_run(
 
 
 def _two_kinds_product(serve, tmp_path, path_records):
-    routes = [_route("PATCH", "/v1/customers/{customer_id}", ["email"]), _route("POST", "/v1/items", ["name"]),
-              _route("PATCH", "/v1/items/{item_id}", ["name"]), _route("POST", "/v1/customers", ["email"])]
+    routes = [_route("PATCH", "/v1/customers/{customer_id}", ["email"], required=["email"]),
+              _route("POST", "/v1/items", ["name"], required=["name"]),
+              _route("PATCH", "/v1/items/{item_id}", ["name"], required=["name"]),
+              _route("POST", "/v1/customers", ["email"], required=["email"])]
     plan = WorkPlan(files=[PlannedFile(path="app/main.py", purpose="p")], routes=routes,
                     capabilities=[CapabilityPlan(capability_id="items", approach="a")])
     samples = {"POST /v1/items": {"name": "x"}, "PATCH /v1/items/{item_id}": {"name": "y"},
@@ -1062,10 +1085,10 @@ def _two_kinds_product(serve, tmp_path, path_records):
 
 @pytest.mark.parametrize("pairs,status,fragment", [
     ({"PATCH /v1/items/{item_id}": "POST /v1/items", "PATCH /v1/customers/{customer_id}": "POST /v1/customers"},
-     "passed", "across 4 planned request route(s)"),
+     "passed", "across 4 route(s) that mark a required field"),
     # paired with the other kind's create route, the change route is asked about a record that is not its own
     ({"PATCH /v1/items/{item_id}": "POST /v1/items", "PATCH /v1/customers/{customer_id}": "POST /v1/items"},
-     "failed", "PATCH /v1/customers/{customer_id} without email answered 404"),
+     "failed", "PATCH /v1/customers/{customer_id} without required field email answered 404"),
     ({"PATCH /v1/items/{item_id}": "POST /v1/items"}, "not_checked", "PATCH /v1/customers/{customer_id} (no planned"),
 ])
 def test_each_route_on_one_record_takes_a_record_of_its_own_declared_kind(serve, tmp_path, pairs, status, fragment):
@@ -1128,8 +1151,12 @@ def _shaped(receiver=None, stores=None, *, create_notifies=False, notify_sends=T
 _TASKS, _TASK = "POST /v1/projects/{project_id}/tasks", "GET /v1/projects/{project_id}/tasks/{task_id}"
 _PROJECT_NOTIFY = "POST /v1/projects/{project_id}/notify"
 _SHAPED_ROUTES = {
-    "POST /v1/session": ["user", "password"], "POST /v1/projects": ["name"], "GET /v1/projects": ["kind"],
-    "GET /v1/projects/search": ["q"], _TASKS: ["title"], _TASK: [], _PROJECT_NOTIFY: ["text"],
+    "POST /v1/session": dict(request=["user", "password"], required=["user", "password"]),
+    "POST /v1/projects": dict(request=["name"], required=["name"]),
+    "GET /v1/projects": dict(request=["kind"], fixed_set={"kind": ["a", "b"]}),  # a filter: fixed-set, not required
+    "GET /v1/projects/search": dict(request=["q"], required=["q"]),
+    _TASKS: dict(request=["title"], required=["title"]), _TASK: dict(request=[]),
+    _PROJECT_NOTIFY: dict(request=["text"], required=["text"]),
 }
 _SHAPED_PAIRS = {_TASKS: "POST /v1/projects", _TASK: {"project_id": "POST /v1/projects"},
                  _PROJECT_NOTIFY: "POST /v1/projects"}
@@ -1137,7 +1164,7 @@ _SHAPED_PAIRS = {_TASKS: "POST /v1/projects", _TASK: {"project_id": "POST /v1/pr
 
 def _shaped_product(serve, tmp_path, *, leave_out=(), flags=None, **decl_changes):
     receiver = serve(_receiver())
-    routes = [_route(*key.split(" "), fields) for key, fields in _SHAPED_ROUTES.items() if key not in leave_out]
+    routes = [_route(*key.split(" "), **spec) for key, spec in _SHAPED_ROUTES.items() if key not in leave_out]
     plan = WorkPlan(files=[PlannedFile(path="app/main.py", purpose="p")], routes=routes,
                     capabilities=[CapabilityPlan(capability_id="tasks", approach="a")])
     samples = {"POST /v1/session": {"user": "u", "password": "p"}, "POST /v1/projects": {"name": "n"},
@@ -1156,11 +1183,12 @@ def _shaped_product(serve, tmp_path, *, leave_out=(), flags=None, **decl_changes
 
 @pytest.mark.parametrize("check_id,changes,status,fragment", [
     # fifth grade F2: a GET's fields go in the query string and a form sign-in gets a form
-    ("missing_field_422", {"leave_out": ("GET /v1/projects",)}, "passed", "across 5 planned request route(s)"),
+    ("missing_field_422", {"leave_out": ("GET /v1/projects",)}, "passed", "across 5 route(s) that mark a required field"),
     ("missing_field_422", {"leave_out": ("GET /v1/projects",), "sent_as": None}, "failed",
      "POST /v1/session refused a complete request (422)"),
-    # an optional filter left out is accepted: owed and named, as for any route
-    ("missing_field_422", {}, "not_checked", "GET /v1/projects without kind was accepted (200)"),
+    # GET /v1/projects' kind is a fixed-set filter, not required, so missing-field does not probe it: the
+    # product accepting the omission is no fault here, and the check passes on the routes that do mark a required field
+    ("missing_field_422", {}, "passed", "across 5 route(s) that mark a required field"),
     ("enum_422", {}, "passed", "1 out-of-set values were refused with 422"),
     # fifth grade F3: a record under a parent, on the two checks that store and read one
     ("cross_tenant_404", {}, "passed", "the second caller reading it answered 404"),
@@ -1248,9 +1276,12 @@ _CANCEL = "POST /v1/cancel"
 
 
 def _closing_product(serve, tmp_path, order, pairs=None, **flags):
-    fields = {"POST /v1/items": ["name"], _CHANGE: ["title"], _REMOVE: ["reason"], _CANCEL: ["item_id", "note"]}
+    specs = {"POST /v1/items": dict(request=["name"], required=["name"]),
+             _CHANGE: dict(request=["title"], required=["title"], fixed_set={"title": ["a", "b"]}),
+             _REMOVE: dict(request=["reason"], required=["reason"], fixed_set={"reason": ["done", "wrong"]}),
+             _CANCEL: dict(request=["item_id", "note"], required=["item_id"])}  # note is optional, not marked
     plan = WorkPlan(files=[PlannedFile(path="app/main.py", purpose="p")],
-                    routes=[_route(*key.split(" "), fields[key]) for key in order],
+                    routes=[_route(*key.split(" "), **specs[key]) for key in order],
                     capabilities=[CapabilityPlan(capability_id="items", approach="a")])
     samples = {"POST /v1/items": {"name": "x"}, _CHANGE: {"title": "a"}, _REMOVE: {"reason": "done"},
                _CANCEL: {"item_id": -1, "note": "n"}}
@@ -1268,7 +1299,7 @@ def _closing_product(serve, tmp_path, order, pairs=None, **flags):
     ("POST /v1/items", _REMOVE),
 ])
 @pytest.mark.parametrize("check_id,fragment", [
-    ("missing_field_422", "requests each missing one planned field were refused with 422"),
+    ("missing_field_422", "requests each missing one required field were refused with 422"),
     ("enum_422", "out-of-set values were refused with 422"),
 ])
 def test_the_verdict_does_not_depend_on_the_order_the_plan_lists_the_routes_in(serve, tmp_path, order, check_id, fragment):
@@ -1279,22 +1310,22 @@ def test_the_verdict_does_not_depend_on_the_order_the_plan_lists_the_routes_in(s
 
 @pytest.mark.parametrize("order", [("POST /v1/items", _CHANGE, _REMOVE), ("POST /v1/items", _REMOVE, _CHANGE)])
 def test_a_bad_request_that_removed_the_record_does_not_fail_the_next_route(serve, tmp_path, order):
-    # the remove route accepts a request with no reason: owed and named, and the change route still gets a record
+    # the remove route accepts a call without its required reason: that acceptance is the fault. The record it
+    # removed is stored afresh, so the change route still gets one and is not itself failed, whatever the plan order
     result = lc.run_check(_check("missing_field_422"), _closing_product(serve, tmp_path, order, accept_bare_delete=True))
-    assert result.status == "not_checked"
-    assert result.reason == ("owed: planned request routes or fields not measured: DELETE /v1/items/{item_id} without "
-                             "reason was accepted (204); the plan does not say whether reason is required")
+    assert result.status == "failed"
+    assert result.measured == "DELETE /v1/items/{item_id} accepted a call without required field reason (204)"
+    assert "PATCH" not in result.measured
 
 
 @pytest.mark.parametrize("order", [("POST /v1/items", _CHANGE, _CANCEL), ("POST /v1/items", _CANCEL, _CHANGE),
                                    (_CANCEL, _CHANGE, "POST /v1/items")])
 def test_a_remove_route_that_names_its_record_in_the_body_does_not_fail_the_next_route(serve, tmp_path, order):
-    # seventh grade F1: the cancel route accepts a request without its optional note and removes the record;
-    # the change route is still asked about a record that exists, whatever the plan order
+    # seventh grade F1: the cancel route's note is optional (unmarked, not probed); its required item_id is
+    # refused when left out. The change route is still measured whatever the plan order, so the check passes.
     result = lc.run_check(_check("missing_field_422"), _closing_product(serve, tmp_path, order))
-    assert result.status == "not_checked"
-    assert result.reason == ("owed: planned request routes or fields not measured: POST /v1/cancel without note was "
-                             "accepted (204); the plan does not say whether note is required")
+    assert result.status == "passed"
+    assert "requests each missing one required field were refused with 422" in result.measured
 
 
 @pytest.mark.parametrize("unique,fragment", [
@@ -1310,27 +1341,25 @@ def test_an_accepted_out_of_set_value_is_a_fault_whether_or_not_a_record_can_be_
     assert (result.status, fragment in (result.measured or "")) == ("failed", True), result
 
 
-@pytest.mark.parametrize("unique,status,fragment", [
-    (False, "not_checked", "DELETE /v1/items/{item_id} without reason was accepted (204)"),
-    # the removed record frees its name, so a unique product stores a fresh one and the change route is measured
-    (True, "not_checked", "DELETE /v1/items/{item_id} without reason was accepted (204); the plan does not say"),
-])
-def test_an_accepted_bad_request_is_named_whether_or_not_a_record_can_be_stored_again(serve, tmp_path, unique, status,
-                                                                                      fragment):
-    # the remove route accepts a bare request: named, and it is the only thing owed in either product
+@pytest.mark.parametrize("unique", [False, True])
+def test_an_accepted_bad_request_is_a_fault_whether_or_not_a_record_can_be_stored_again(serve, tmp_path, unique):
+    # the remove route accepts a call without its required reason: that is the fault whether or not the removed
+    # record's name frees up for a fresh store; the change route is measured too and is not itself failed
     product = _closing_product(serve, tmp_path, ("POST /v1/items", _REMOVE, _CHANGE), unique=unique, accept_bare_delete=True)
     result = lc.run_check(_check("missing_field_422"), product)
-    assert (result.status, fragment in result.reason, "PATCH" in result.reason) == (status, True, False)
+    assert result.status == "failed"
+    assert "DELETE /v1/items/{item_id} accepted a call without required field reason (204)" in result.measured
+    assert "PATCH" not in result.measured
 
 
 @pytest.mark.parametrize("no_title,status,fragment", [
-    # the cancel route accepts a request without its note and keeps the record, so on a product that refuses a
-    # second record the change route cannot be called again: named, and what it had already answered is judged
-    (400, "failed", "PATCH /v1/items/{item_id} without title answered 400"),
-    (422, "not_checked", "PATCH /v1/items/{item_id} (no record could be stored on POST /v1/items: the create was refused (409))"),
+    # a required-field probe answered with a non-refusal status is a fault; the change route's complete request
+    # still gets past the input check, so what the bad probe answered is judged
+    (400, "failed", "PATCH /v1/items/{item_id} without required field title answered 400"),
+    # a clean refusal of the missing required field passes the probe
+    (422, "passed", "requests each missing one required field were refused with 422"),
 ])
-def test_what_a_route_answered_before_it_could_not_be_called_again_is_still_judged(serve, tmp_path, no_title, status,
-                                                                                   fragment):
+def test_what_a_required_field_probe_answered_is_judged(serve, tmp_path, no_title, status, fragment):
     product = _closing_product(serve, tmp_path, ("POST /v1/items", _CHANGE, _CANCEL), unique=True, keep_on_cancel=True,
                                no_title=no_title)
     result = lc.run_check(_check("missing_field_422"), product)
@@ -1377,8 +1406,10 @@ def _by_body(stores=None):
 def _by_body_product(serve, tmp_path, **decl_changes):
     read = "GET /v1/tasks/{task_id}"
     plan = WorkPlan(files=[PlannedFile(path="app/main.py", purpose="p")],
-                    routes=[_route("POST", "/v1/projects", ["name"]), _route("POST", "/v1/tasks", ["title", "project_id"]),
-                            _route("GET", "/v1/tasks/{task_id}", ["view"])],
+                    routes=[_route("POST", "/v1/projects", ["name"], required=["name"]),
+                            _route("POST", "/v1/tasks", ["title", "project_id"], required=["title", "project_id"]),
+                            _route("GET", "/v1/tasks/{task_id}", ["view"], required=["view"],
+                                   fixed_set={"view": ["short", "full"]})],
                     capabilities=[CapabilityPlan(capability_id="tasks", approach="a")])
     fields = {"request_samples": {"POST /v1/projects": {"name": "n"}, "POST /v1/tasks": {"title": "t", "project_id": 0},
                                   read: {"view": "short"}},
@@ -1395,7 +1426,8 @@ def _by_body_product(serve, tmp_path, **decl_changes):
     ("cross_tenant_404", {}, "passed", "the second caller reading it answered 404"),
     ("postgres_boot_200", {}, "passed", "answered 404 before anything was stored there"),
     ("enum_422", {}, "passed", "1 out-of-set values were refused with 422"),
-    ("missing_field_422", {}, "not_checked", "POST /v1/projects without name was accepted (201)"),
+    # the plan marks POST /v1/projects' name required, but the product stores a project without it: it breaks its plan
+    ("missing_field_422", {}, "failed", "POST /v1/projects accepted a call without required field name (201)"),
     # without the body pairing the sample's made-up project is not there: the product refuses, and it is named
     ("cross_tenant_404", {"body_records": None}, "failed",
      "could not store a record on POST /v1/tasks: no record could be stored on POST /v1/tasks: the create was refused (404)"),
