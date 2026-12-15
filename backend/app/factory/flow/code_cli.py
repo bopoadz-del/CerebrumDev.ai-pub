@@ -196,11 +196,6 @@ def normalize_deepseek_model(model: str) -> str:
     return _LEGACY_MODEL_REMAP.get(stripped, stripped)
 
 
-def normalize_deepseek_claude_model(model: str) -> str:
-    """Legacy alias — DeepSeek no longer remaps *to* Claude catalog ids."""
-    return normalize_deepseek_model(model)
-
-
 def deepseek_code_model() -> str:
     """Primary coding model for the Kimi → DeepSeek OpenAI-compat subprocess.
 
@@ -349,11 +344,6 @@ def kimi_prompt_text(brief_text: str) -> str:
             f"not a bare file mention ({text})"
         )
     return text
-
-
-def claude_print_prompt(brief_text: str) -> str:
-    """Legacy leftover — same empty/at-mention gate as ``kimi_prompt_text``."""
-    return kimi_prompt_text(brief_text)
 
 
 def kimi_prompt_argv(

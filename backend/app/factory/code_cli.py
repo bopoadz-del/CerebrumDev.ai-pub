@@ -37,7 +37,6 @@ from app.factory.flow.code_cli import (
     KimiPromptEmpty,
     claude_print_argv,
     claude_print_log_argv,
-    claude_print_prompt,
     code_cli_command,
     code_provider_setting_error,
     deepseek_api_key,
@@ -53,7 +52,6 @@ from app.factory.flow.code_cli import (
     kimi_prompt_log_argv,
     kimi_prompt_text,
     legacy_deepseek_claude_environ,
-    normalize_deepseek_claude_model,
     normalize_deepseek_model,
     provider_setting_refusal,
 )
@@ -88,7 +86,6 @@ __all__ = [
     "KimiPromptEmpty",
     "claude_print_argv",
     "claude_print_log_argv",
-    "claude_print_prompt",
     "code_cli_command",
     "code_provider_setting_error",
     "deepseek_api_key",
@@ -104,7 +101,6 @@ __all__ = [
     "kimi_prompt_log_argv",
     "kimi_prompt_text",
     "legacy_deepseek_claude_environ",
-    "normalize_deepseek_claude_model",
     "normalize_deepseek_model",
     "provider_setting_refusal",
 ]

@@ -4,6 +4,7 @@ from the run record and writes model-call liveness into it."""
 from __future__ import annotations
 
 import io
+import json
 import subprocess
 from pathlib import Path
 
@@ -56,6 +57,10 @@ def test_model_call_is_open_while_the_cli_runs_and_closed_after(
         _run(root)
     assert seen and all(seen)
     assert build_receipt.model_call_open(root) is False
+    # The progress log opens the call once and closes it once, in that order.
+    log = (root / "docs" / "writer_progress.jsonl").read_text(encoding="utf-8")
+    calls = [row["model_call"] for row in map(json.loads, log.splitlines()) if "model_call" in row]
+    assert calls == [True, False]
 
 
 @pytest.mark.parametrize("by", ["owner", "admin"])
