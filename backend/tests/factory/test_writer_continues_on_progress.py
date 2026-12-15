@@ -24,7 +24,7 @@ from types import SimpleNamespace
 import pytest
 
 from app.factory.blueprint import load_blueprint
-from app.factory.flow import writer_continuation as wc
+from app.factory.build import writer_continuation as wc
 from app.factory.build.authority import BuildRole
 from app.factory.flow.codewhale_worker import (
     FILES_ON_DISK,

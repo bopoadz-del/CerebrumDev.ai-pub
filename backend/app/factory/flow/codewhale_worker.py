@@ -436,7 +436,7 @@ def worker_provider() -> str:
 def worker_provider_setting_error() -> str:
     """Plain text naming the worker provider setting that is outside the
     shared table, or empty when the provider is a table name."""
-    from app.factory.code_cli import provider_setting_refusal
+    from app.factory.flow.code_cli import provider_setting_refusal
 
     return provider_setting_refusal(*_worker_provider_setting())
 

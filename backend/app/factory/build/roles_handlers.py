@@ -4056,7 +4056,7 @@ def _run_writer_via_codewhale_worker(ctx: RoleContext) -> RoleResult:
     owned_lines = tuple(_owned.rework_findings(_owned.recorded(Path(dest))))
     resumed = bool(ctx.state.get("writer_resumed"))
     done_section = ""
-    from app.factory.flow import writer_continuation as _cont
+    from app.factory.build import writer_continuation as _cont
 
     if ctx.state.get(_cont.RESUMED_KEY):
         # A resumed pass (a continuation after a cut, or the user's Try

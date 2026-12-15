@@ -14,7 +14,7 @@ import time
 
 import pytest
 
-from app.factory.flow import writer_continuation as wc
+from app.factory.build import writer_continuation as wc
 from app.factory.build.authority import BuildRole
 from app.factory.build.ledger import BuildLedger, EventKind
 from tests.factory.test_branch_is_platform import STORE, _failed_platform

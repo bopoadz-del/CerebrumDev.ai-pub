@@ -1269,7 +1269,7 @@ class RoleRunner:
         the continuation record. Every pass counts -- a first pass, a rework
         pass and a cut pass -- so the Floor's "writer time so far" is the
         writer's whole time, not only the passes cut at the wall."""
-        from app.factory.flow import writer_continuation as wc
+        from app.factory.build import writer_continuation as wc
 
         record = self.state.setdefault(wc.STATE_KEY, {"passes": 0, "seconds": 0.0})
         record["seconds"] = float(record.get("seconds") or 0.0) + max(
@@ -1291,7 +1291,7 @@ class RoleRunner:
         """
         from datetime import datetime, timezone
 
-        from app.factory.flow import writer_continuation as wc
+        from app.factory.build import writer_continuation as wc
 
         if not wc.is_wall_cut(exc):
             return False
@@ -2069,7 +2069,7 @@ class RoleRunner:
         if role is BuildRole.WRITER:
             # Only THIS pass's resume hands the writer the ALREADY DONE list
             # (``writer_resumed`` above stays set for the rest of the run).
-            from app.factory.flow.writer_continuation import RESUMED_KEY
+            from app.factory.build.writer_continuation import RESUMED_KEY
 
             self.state[RESUMED_KEY] = resumed_pass
         if role is BuildRole.WRITER and staging is not None:

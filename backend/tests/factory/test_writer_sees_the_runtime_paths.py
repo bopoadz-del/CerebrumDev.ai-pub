@@ -205,7 +205,7 @@ def test_resumed_writer_prompt_carries_the_done_section(tmp_path, monkeypatch, d
     from app.factory.build.roles import RoleContext
     from app.factory.build.roles_handlers import _run_writer_via_codewhale_worker
     from app.factory.build.workspace import RoleWorkspace
-    from app.factory.flow import writer_continuation as continuation
+    from app.factory.build import writer_continuation as continuation
 
     product = _locked_product(tmp_path / "build", {"alpha": "stock/blocks/alpha"})
     ws = RoleWorkspace(BuildRole.WRITER, product, staging=tmp_path / ".build.staging-writer")
