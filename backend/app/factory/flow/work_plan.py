@@ -83,6 +83,12 @@ probes and the code are both written to the names the plan gives. In \
 the exact values it accepts. Every name in "required" or "fixed_set" must be \
 one of that route's "request" fields; leave a route's mark empty when it has \
 none.
+The input checks read these marks: the missing-field check leaves out each \
+"required" field one at a time and the route must refuse the call; the \
+fixed-set check sends each "fixed_set" field a value outside its set and the \
+route must refuse that too. A route that marks neither is not input-checked, \
+so mark every field the route truly refuses the call without, and every field \
+that takes only a closed set of values.
 Plan the files the brief's Environment readiness list needs: the product \
 ships with all of it. In "readiness" give, for each item under READINESS \
 ITEMS that your product has, what in your own plan provides it: for a file \

@@ -56,6 +56,8 @@ class Fact(str, Enum):
     ROUTES = "routes"
     WRITE_ROUTES = "write_routes"
     REQUEST_FIELDS = "request_fields"
+    REQUIRED_FIELDS = "required_fields"
+    FIXED_SET_FIELDS = "fixed_set_fields"
     CAPABILITIES = "capabilities"
     FILES = "files"
     DOCUMENTS = "documents"
@@ -317,6 +319,8 @@ def facts_of(plan: WorkPlan, intake: ProductIntake) -> FrozenSet[Fact]:
         Fact.ROUTES: bool(plan.routes),
         Fact.WRITE_ROUTES: any(route.method is not Method.get for route in plan.routes),
         Fact.REQUEST_FIELDS: any(route.request for route in plan.routes),
+        Fact.REQUIRED_FIELDS: any(route.required for route in plan.routes),
+        Fact.FIXED_SET_FIELDS: any(route.fixed_set for route in plan.routes),
         Fact.CAPABILITIES: bool(plan.capabilities),
         Fact.FILES: bool(plan.files),
         Fact.DOCUMENTS: intake.has_documents,
@@ -935,12 +939,6 @@ def count_after(receiver: str, before: int, timeout: float, pause: float = 0.1) 
     return count, why
 
 
-def _planned_request_routes(plan: WorkPlan) -> List[PlannedRoute]:
-    """Every planned route that carries request fields: what a bad-input check
-    must cover, read from the plan, not from what the declaration sampled."""
-    return [route for route in plan.routes if route.request]
-
-
 @runner("refusal_status")
 def run_missing_field_422(check: LevelCheck, product: RunningProduct) -> CheckResult:
     decl, plan = product.declaration, product.plan
@@ -950,7 +948,9 @@ def run_missing_field_422(check: LevelCheck, product: RunningProduct) -> CheckRe
     if unknown:
         return _result(check, "failed", measured="sample routes not in the plan: " + ", ".join(unknown))
     headers, refusal = _auth(decl, product.callers[0]), check.params["refusal_status"]
-    must_cover = _planned_request_routes(plan)
+    # The plan says which fields a route refuses the call without: its
+    # ``required`` mark. Only routes that mark a required field are probed.
+    must_cover = [route for route in plan.routes if route.required]
     wrong: List[str] = []
     uncovered: List[str] = []
     checked = 0
@@ -958,10 +958,10 @@ def run_missing_field_422(check: LevelCheck, product: RunningProduct) -> CheckRe
     for route in must_cover:
         body = decl.request_samples.get(route.key())
         if body is None:
-            uncovered.append(f"{route.key()} (planned request fields, no sample)")
+            uncovered.append(f"{route.key()} (plan marks required field(s), no request sample)")
             continue
         cases.append((route, body, {field: {name: value for name, value in body.items() if name != field}
-                                    for field in route.request if field in body}))
+                                    for field in route.required if field in body}))
     bad, whole, unreached = bad_then_whole(product, headers, cases)
     for route, body, _ in cases:
         key = route.key()
@@ -972,32 +972,30 @@ def run_missing_field_422(check: LevelCheck, product: RunningProduct) -> CheckRe
         elif not _got_past_input(whole[key], refusal):
             wrong.append(f"{key} refused a complete request ({whole[key].status})")
             continue
-        for field in route.request:
+        for field in route.required:
             if field not in body:
-                uncovered.append(f"{key}.{field} (planned field not in the sample)")
+                uncovered.append(f"{key}.{field} (required field not in the sample)")
                 continue
             answer = bad[key].get(field)
             if answer is None:
                 continue
-            if _healthy(answer):
-                # The plan names the fields a route takes, not which of them
-                # are required, so an accepted request is not a fault here.
-                uncovered.append(f"{key} without {field} was accepted ({answer.status}); the plan does not say "
-                                 f"whether {field} is required")
-                continue
             checked += 1
-            if answer.status != refusal:
-                wrong.append(f"{key} without {field} answered {answer.status}")
+            if _healthy(answer):
+                # The plan marks this field required; accepting the call
+                # without it is the product breaking its own plan.
+                wrong.append(f"{key} accepted a call without required field {field} ({answer.status})")
+            elif answer.status != refusal:
+                wrong.append(f"{key} without required field {field} answered {answer.status}")
     if wrong:
         return _result(check, "failed", measured="; ".join(wrong))
     if uncovered:
         return _result(check, "not_checked",
-                       reason="owed: planned request routes or fields not measured: " + "; ".join(uncovered))
+                       reason="owed: routes that mark a required field, or those fields, not measured: " + "; ".join(uncovered))
     if checked == 0:
-        return _result(check, "not_checked", reason="owed: no planned request field could be left out and checked")
+        return _result(check, "not_checked", reason="owed: no required field could be left out and checked")
     return _result(check, "passed", measured=f"each route's complete request got past the input check, then {checked} requests "
-                                             f"each missing one planned field were refused with {refusal}, across "
-                                             f"{len(must_cover)} planned request route(s)")
+                                             f"each missing one required field were refused with {refusal}, across "
+                                             f"{len(must_cover)} route(s) that mark a required field")
 
 
 @runner("refusal_status")
@@ -1010,17 +1008,31 @@ def run_enum_422(check: LevelCheck, product: RunningProduct) -> CheckResult:
         return _result(check, "failed", measured="enum routes not in the plan: " + ", ".join(unknown))
     headers, refusal = _auth(decl, product.callers[0]), check.params["refusal_status"]
     samples = decl.request_samples or {}
+    enum = decl.enum_values or {}
     wrong: List[str] = []
     uncovered: List[str] = []
     checked = 0
     cases: List[Case] = []
-    for key, fields in decl.enum_values.items():
+    # The plan says which request fields take a closed set of values: its
+    # ``fixed_set`` mark. The out-of-set value to send comes from the close
+    # declaration, for the fields the plan marks.
+    for route in [route for route in plan.routes if route.fixed_set]:
+        key = route.key()
         sample = samples.get(key)
         if sample is None:
-            uncovered.append(f"{key} (enum route, no request sample)")
+            uncovered.append(f"{key} (plan marks a fixed set, no request sample)")
             continue
-        cases.append((_route(plan, key), sample, {field: {**sample, field: outside}
-                                                  for field, outside in fields.items() if field in sample}))
+        variants: Dict[str, dict] = {}
+        for field in route.fixed_set:
+            if field not in sample:
+                uncovered.append(f"{key}.{field} (fixed-set field not in the sample)")
+                continue
+            outside = enum.get(key, {}).get(field)
+            if outside is None:
+                uncovered.append(f"{key}.{field} (plan marks a fixed set, the close declaration gives no out-of-set value)")
+                continue
+            variants[field] = {**sample, field: outside}
+        cases.append((route, sample, variants))
     bad, whole, unreached = bad_then_whole(product, headers, cases)
     for route, sample, _ in cases:
         key = route.key()
@@ -1029,23 +1041,27 @@ def run_enum_422(check: LevelCheck, product: RunningProduct) -> CheckResult:
         elif not _got_past_input(whole[key], refusal):
             wrong.append(f"{key} refused a complete request ({whole[key].status})")
             continue
-        for field, outside in decl.enum_values[key].items():
-            if field not in sample:
-                uncovered.append(f"{key}.{field} (enum field not in the sample)")
-                continue
+        for field in route.fixed_set:
             answer = bad[key].get(field)
             if answer is None:
                 continue
             checked += 1
             if answer.status != refusal:
-                wrong.append(f"{key}.{field}={outside!r} answered {answer.status}")
+                wrong.append(f"{key}.{field}={enum[key][field]!r} answered {answer.status}")
+    # A field the close declaration gives an out-of-set value for, that the
+    # plan does not mark a fixed set, is named rather than passed over.
+    marked = {(route.key(), field) for route in plan.routes for field in route.fixed_set}
+    for key, fields in enum.items():
+        for field in fields:
+            if (key, field) not in marked:
+                uncovered.append(f"{key}.{field} (the close declaration gives an out-of-set value, but the plan does not mark it a fixed set)")
     if wrong:
         return _result(check, "failed", measured="; ".join(wrong))
     if uncovered:
         return _result(check, "not_checked",
-                       reason="owed: enum routes or fields not measured: " + "; ".join(uncovered))
+                       reason="owed: fixed-set routes or fields not measured: " + "; ".join(uncovered))
     if checked == 0:
-        return _result(check, "not_checked", reason="owed: no enum field had a request sample to vary")
+        return _result(check, "not_checked", reason="owed: no fixed-set field had a request sample and an out-of-set value to send")
     return _result(check, "passed", measured=f"each route's complete request got past the input check, then {checked} out-of-set "
                                              f"values were refused with {refusal}")
 

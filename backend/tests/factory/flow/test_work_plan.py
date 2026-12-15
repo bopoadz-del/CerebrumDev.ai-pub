@@ -236,7 +236,7 @@ def test_the_plan_kernel_is_the_same_text_the_build_step_reads(level):
 
 @pytest.mark.parametrize("fragment, condition", [
     ("found again when a question is asked", "(only if the product has: documents)"),
-    ("A field with a fixed set of values", "(only if the product has: request fields)"),
+    ("A field with a fixed set of values", "(only if the product has: request fields, fixed set fields)"),
 ])
 def test_a_kernel_line_names_the_condition_it_turns_on_and_decides_nothing(fragment, condition):
     lines = _kernel_lines(wp.plan_messages("brief", COLLECTION, "production")[0]["content"])
@@ -484,12 +484,18 @@ def test_the_writer_is_told_each_item_its_plan_must_provide_from_the_kernel(leve
     assert all(declares[name].kind != "value" for name in needed)
 
 
+# PR 9 follow-up: the two input checks now read the plan marks (missing_field_422
+# reads ``required``; enum_422 reads ``fixed_set``), so the Writer's teaching says
+# so. #430 removed the sentence because it was then false and this test held that;
+# the sentence is true now, so the test now holds that it is present and that the
+# runners really read the marks.
 @pytest.mark.parametrize(
-    "false_words",
-    ["The input checks read these marks", "Two marks the level checks read", "The level checks read these marks"],
+    "runner_name, mark_source",
+    [("run_missing_field_422", "route.required"), ("run_enum_422", "route.fixed_set")],
 )
-def test_the_plan_teaching_and_code_do_not_say_the_checks_read_the_marks(false_words):
+def test_the_plan_teaching_and_the_runners_say_the_input_checks_read_the_marks(runner_name, mark_source):
     import inspect
+    from app.factory.flow import level_checks
 
-    assert false_words not in wp.plan_messages("brief", COLLECTION, "pilot")[0]["content"]
-    assert false_words not in " ".join(inspect.getsource(wp).split())
+    assert "The input checks read these marks" in wp.plan_messages("brief", COLLECTION, "pilot")[0]["content"]
+    assert mark_source in inspect.getsource(getattr(level_checks, runner_name))
