@@ -245,6 +245,19 @@ def checks_for(level_id: str, facts: FrozenSet[Fact]) -> List[LevelCheck]:
     ]
 
 
+def requirement_lines(level_id: str, held: FrozenSet[Fact], unknown: FrozenSet[Fact]) -> List[Tuple[str, str]]:
+    """The level kernel as text: ``(level, requirement)`` for every check at
+    this level and each level below it, in file order. *held* are the facts
+    known to hold; a check that turns on a fact in *unknown* is still listed,
+    with that condition named, for the reader to judge."""
+    lines = []
+    for check in checks_for(level_id, held | unknown):
+        open_facts = [fact.value.replace("_", " ") for fact in check.applies_when if fact in unknown]
+        condition = f" (only if the product has: {', '.join(open_facts)})" if open_facts else ""
+        lines.append((check.level, check.requirement + condition))
+    return lines
+
+
 # ---------------------------------------------------------------- results
 
 

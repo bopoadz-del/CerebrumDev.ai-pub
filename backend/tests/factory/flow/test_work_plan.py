@@ -164,7 +164,7 @@ def test_no_writer_llm_plans_nothing(brief):
     [(COLLECTION, '"inputs": [\n    "x"\n  ]'), (Collection(uses=[]), "(no block was pulled from the Store)")],
 )
 def test_the_writer_kernel_carries_the_block_specs_and_the_brief(collection, specs):
-    system, user = wp.plan_messages("THE BRIEF", collection)
+    system, user = wp.plan_messages("THE BRIEF", collection, "prototype")
     assert specs in system["content"]
     assert user["content"] == "THE BRIEF"
 
@@ -203,6 +203,46 @@ def test_a_refusal_carries_the_attempts_and_the_last_reason(raw, reason):
     assert str(caught.value).startswith(f"the Writer's plan failed its checks {MAX_RETRIES + 1} times; last reason:")
 
 
+def _kernel_lines(system):
+    block = system.split("WHAT THE PRODUCT MUST MEET", 1)[1].split("BLOCK SPECS", 1)[0]
+    return [line[2:] for line in block.splitlines() if line.startswith("- ")]
+
+
+@pytest.mark.parametrize("level, groups, count, carried, absent", [
+    ("prototype", ["prototype:"], 6, "is served by the running product with HTTP 200", "One outbound notification is really delivered"),
+    ("pilot", ["prototype:", "pilot:"], 11, "One outbound notification is really delivered", "found again when a question is asked"),
+    ("production", ["prototype:", "pilot:", "production:"], 16, "found again when a question is asked", None),
+])
+def test_the_plan_pass_carries_the_level_kernel_of_its_level_and_every_level_below(level, groups, count, carried, absent):
+    """The Writer draws the plan knowing what the level demands: one kernel
+    (``standards/level_checks.json``), every level together, none above."""
+    system = wp.plan_messages("brief", COLLECTION, level)[0]["content"]
+    lines = _kernel_lines(system)
+    named = [line for line in system.splitlines() if line in ("prototype:", "pilot:", "production:")]
+    assert (named, len(lines), any(carried in line for line in lines)) == (groups, count, True)
+    assert absent is None or absent not in system
+
+
+@pytest.mark.parametrize("level", ["prototype", "pilot", "production"])
+def test_the_plan_kernel_is_the_same_text_the_build_step_reads(level):
+    """No second list: every requirement the build step can send is in the plan pass word for word."""
+    from app.factory.flow import level_checks
+
+    system = wp.plan_messages("brief", COLLECTION, level)[0]["content"]
+    wanted = [check.requirement for check in level_checks.checks_for(level, frozenset(level_checks.Fact))]
+    lines = _kernel_lines(system)
+    assert len(wanted) == len(lines) and all(line.startswith(text) for line, text in zip(lines, wanted))
+
+
+@pytest.mark.parametrize("fragment, condition", [
+    ("found again when a question is asked", "(only if the product has: documents)"),
+    ("A field with a fixed set of values", "(only if the product has: request fields)"),
+])
+def test_a_kernel_line_names_the_condition_it_turns_on_and_decides_nothing(fragment, condition):
+    lines = _kernel_lines(wp.plan_messages("brief", COLLECTION, "production")[0]["content"])
+    assert [line.endswith(condition) for line in lines if fragment in line] == [True]
+
+
 @pytest.mark.parametrize(
     "words",
     [
@@ -212,7 +252,7 @@ def test_a_refusal_carries_the_attempts_and_the_last_reason(raw, reason):
     ],
 )
 def test_the_writers_teaching_keeps_block_json_to_blocks_built_new(words):
-    system = wp.plan_messages("brief", COLLECTION)[0]["content"]
+    system = wp.plan_messages("brief", COLLECTION, "prototype")[0]["content"]
     assert words in " ".join(system.split())
 
 
@@ -291,7 +331,7 @@ def test_a_block_line_on_a_capability_or_a_none_block_comes_back_saying_what_it_
 
 @pytest.mark.parametrize("pulled", [{}, {"alpha": {"block": {"id": "alpha"}, "path": "vendor/blocks/alpha"}}])
 def test_the_writer_is_taught_a_none_block_gets_no_line(pulled):
-    system = wp.plan_messages("brief", Collection(uses=[], pulled=pulled, from_scratch=[]))[0]["content"]
+    system = wp.plan_messages("brief", Collection(uses=[], pulled=pulled, from_scratch=[]), "prototype")[0]["content"]
     assert 'A block the brief marks "Usage: none" was not pulled: give it no line in "blocks".' in system
 
 

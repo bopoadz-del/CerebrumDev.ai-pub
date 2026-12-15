@@ -27,7 +27,7 @@ from app.factory.flow.build_receipt import BuildReceipt, EnvironmentEntry, Start
 from app.factory.flow.build_referee import LEDGER_RELPATH, FailLedger
 from app.factory.flow.build_selftest import run_selftest
 from app.factory.flow.factory_stamp import writer_lines
-from app.factory.flow.level_checks import Fact, ProductIntake, checks_for, facts_of
+from app.factory.flow.level_checks import Fact, ProductIntake, facts_of, requirement_lines
 from app.factory.flow.plan_review import PLAN_RELPATH, PlanReview, require_approved
 from app.factory.flow.work_plan import parse_plan
 
@@ -45,12 +45,7 @@ def level_check_lines(root: Path, level_id: str) -> list[str]:
     to judge; it is neither dropped nor stated as owed outright."""
     plan = parse_plan((root / PLAN_JSON_RELPATH).read_bytes())
     held = facts_of(plan, ProductIntake(has_documents=False, stated_size=None))
-    lines = []
-    for check in checks_for(level_id, held | INTAKE_FACTS):
-        unknown = [fact.value.replace("_", " ") for fact in check.applies_when if fact in INTAKE_FACTS]
-        condition = f" (only if the product has: {', '.join(unknown)})" if unknown else ""
-        lines.append(check.requirement + condition)
-    return lines
+    return [text for _, text in requirement_lines(level_id, held, INTAKE_FACTS)]
 
 
 def approved_plan_section(root: Path, review: PlanReview) -> str:
