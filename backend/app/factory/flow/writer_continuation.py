@@ -94,7 +94,7 @@ def no_room_reason(*, elapsed_s: float, ceiling_s: float, allowance_s: float) ->
 def is_wall_cut(exc: Optional[BaseException]) -> bool:
     """The writer's own wall fired: the exception, or anything it was raised
     from, is a ``WorkerWallTimeout`` by type."""
-    from app.factory.build.codewhale_worker import WorkerWallTimeout
+    from app.factory.flow.codewhale_worker import WorkerWallTimeout
 
     seen = set()
     while exc is not None and id(exc) not in seen:
@@ -151,7 +151,7 @@ def progress_at_cut(events: Sequence[Any], *, now: datetime, window_s: float) ->
     readable timestamp are not evidence.
     """
     from app.factory.build.authorship import is_coding_agent_source
-    from app.factory.build.codewhale_worker import FILES_ON_DISK, STEPS_REPORTED
+    from app.factory.flow.codewhale_worker import FILES_ON_DISK, STEPS_REPORTED
 
     start = now - timedelta(seconds=float(window_s))
     seen_steps: set = set()
@@ -248,7 +248,7 @@ def done_files(checkout: Path) -> Tuple[str, ...]:
     """The source the writer has authored, the Factory's own view
     (``iter_authored_source``: no caches, build output or databases), minus
     the worker's dispatch audit files, sorted."""
-    from app.factory.build.codewhale_worker import DISPATCH_AUDIT_FILES, iter_authored_source
+    from app.factory.flow.codewhale_worker import DISPATCH_AUDIT_FILES, iter_authored_source
 
     try:
         return tuple(sorted(p for p in iter_authored_source(Path(checkout)) if p not in DISPATCH_AUDIT_FILES))

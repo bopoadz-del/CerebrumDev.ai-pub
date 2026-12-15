@@ -21,14 +21,14 @@ from types import SimpleNamespace
 import pytest
 
 from app.factory.blueprint import load_blueprint
-from app.factory.build import codewhale_worker
+from app.factory.flow import codewhale_worker
 from app.factory.build.budget_inspect import (
     STAGE_1_S,
     STAGE_2_S,
     inspect_build,
     written_label,
 )
-from app.factory.build.codewhale_worker import (
+from app.factory.flow.codewhale_worker import (
     FILES_ON_DISK,
     STEPS_REPORTED,
     count_authored_files,

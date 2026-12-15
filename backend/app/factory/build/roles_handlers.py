@@ -3879,7 +3879,7 @@ def _writer_worker_timeout_s(ctx: RoleContext) -> Optional[float]:
     Floored at the historical default so a code-only pass is never granted
     less than it had; ``None`` (unbounded) defers to the worker's own default.
     """
-    from app.factory.build.codewhale_worker import DEFAULT_WORKER_TIMEOUT_S
+    from app.factory.flow.codewhale_worker import DEFAULT_WORKER_TIMEOUT_S
     from app.factory.llm_watchdog import MODEL_CALL_GRACE_S
 
     left = ctx.coder_time_left()
@@ -4019,7 +4019,7 @@ def _run_writer_via_codewhale_worker(ctx: RoleContext) -> RoleResult:
     authored handler, so the disk-level agent count applies to worker
     output exactly as it applies to the in-process coder.
     """
-    from app.factory.build.codewhale_worker import (
+    from app.factory.flow.codewhale_worker import (
         SLOT_WAIT_CLOSED,
         SLOT_WAIT_EXHAUSTED,
         SLOT_WAIT_OPEN,
@@ -4056,7 +4056,7 @@ def _run_writer_via_codewhale_worker(ctx: RoleContext) -> RoleResult:
     owned_lines = tuple(_owned.rework_findings(_owned.recorded(Path(dest))))
     resumed = bool(ctx.state.get("writer_resumed"))
     done_section = ""
-    from app.factory.build import writer_continuation as _cont
+    from app.factory.flow import writer_continuation as _cont
 
     if ctx.state.get(_cont.RESUMED_KEY):
         # A resumed pass (a continuation after a cut, or the user's Try
@@ -4250,7 +4250,7 @@ def _run_writer_via_codewhale_worker(ctx: RoleContext) -> RoleResult:
         owned_before = factory_owned.snapshot(Path(dest))
         # F-W2c: the pass's own new files are told apart from a pass that
         # wrote nothing, so a turn the CLI ends on its budget is resumable.
-        from app.factory.build.codewhale_worker import agent_file_paths
+        from app.factory.flow.codewhale_worker import agent_file_paths
 
         files_before = agent_file_paths(Path(dest))
         # Unwritable for the duration of the pass: a write to one fails in
@@ -4636,7 +4636,7 @@ def _run_writer_via_codewhale_worker(ctx: RoleContext) -> RoleResult:
     # round_p95_s=, prompt_tokens_last=, specialists=, max_concurrent=).
     rounds = dict(getattr(receipt, "rounds", None) or {})
     if rounds:
-        from app.factory.build.codewhale_worker import rounds_summary_line
+        from app.factory.flow.codewhale_worker import rounds_summary_line
 
         ctx.note(
             "codewhale writer rounds: " + rounds_summary_line(rounds),

@@ -180,7 +180,7 @@ def _run_writer(tmp_path, monkeypatch, *, staged: bool) -> str:
         (actions / "cap.py").write_text('AUTHORED_BY = "codewhale exec"\n', encoding="utf-8")
         return _receipt()
 
-    monkeypatch.setattr("app.factory.build.codewhale_worker.run_worker_job", fake_run)
+    monkeypatch.setattr("app.factory.flow.codewhale_worker.run_worker_job", fake_run)
     _run_writer_via_codewhale_worker(ctx)
     return seen["prompt"]
 

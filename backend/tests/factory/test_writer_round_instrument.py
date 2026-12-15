@@ -15,8 +15,8 @@ from pathlib import Path
 
 import pytest
 
-from app.factory.build import codewhale_worker as worker_mod
-from app.factory.build.codewhale_worker import (
+from app.factory.flow import codewhale_worker as worker_mod
+from app.factory.flow.codewhale_worker import (
     EXEC_STREAM_SCHEMA,
     FILES_ON_DISK,
     FILES_UNREADABLE,

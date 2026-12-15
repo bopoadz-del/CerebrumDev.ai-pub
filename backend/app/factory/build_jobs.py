@@ -209,7 +209,7 @@ def _open_model_call_note(activity_notes: Any) -> Any:
     keep 'inside watchdog' after harvest or HUNG_KILLED_BY_WALL.
     """
     from app.factory.build.model_call import closes_model_call
-    from app.factory.build.writer_continuation import _runner_took_over
+    from app.factory.flow.writer_continuation import _runner_took_over
 
     for note in reversed(list(activity_notes or ())):
         payload = getattr(note, "payload", None) or {}
@@ -1512,7 +1512,7 @@ def queued_for_slot(notes: Sequence[Any]) -> Optional[Dict[str, Any]]:
     The typed ``slot_wait`` field decides (open until the writer holds its
     slot); a later model-call NOTE also ends the wait. Never read from prose.
     """
-    from app.factory.build.codewhale_worker import SLOT_WAIT_OPEN
+    from app.factory.flow.codewhale_worker import SLOT_WAIT_OPEN
 
     for note in reversed(list(notes or ())):
         payload = getattr(note, "payload", None) or {}
@@ -1533,7 +1533,7 @@ def queued_for_slot(notes: Sequence[Any]) -> Optional[Dict[str, Any]]:
 
 
 def _writer_pass(events: Sequence[Any]) -> Optional[Dict[str, Any]]:
-    from app.factory.build.writer_continuation import floor_view
+    from app.factory.flow.writer_continuation import floor_view
 
     return floor_view(events)
 

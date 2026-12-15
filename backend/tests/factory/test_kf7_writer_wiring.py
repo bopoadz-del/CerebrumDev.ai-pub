@@ -61,7 +61,7 @@ class _Stop(Exception):
 def test_writer_run_flags_bad_formulas_it_authored(monkeypatch, tmp_path, defs, cands, expect, elsewhere):
     from app.factory.build import roles_handlers as rh
     from app.factory.build import image_sufficiency as img
-    from app.factory.build import codewhale_worker as cw
+    from app.factory.flow import codewhale_worker as cw
     from app.factory.build import factory_owned
     from app.factory.build import data_lifecycle
 

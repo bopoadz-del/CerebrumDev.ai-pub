@@ -143,7 +143,7 @@ def test_the_repo_declares_eight_vcpu_thirty_two_gb_and_the_8c32g_profile(field,
     import sys
 
     sys.path.insert(0, str(REPO_ROOT / "backend"))
-    from app.factory.build.codewhale_worker import WORKER_PLANS
+    from app.factory.flow.codewhale_worker import WORKER_PLANS
 
     # The declared size and the declared profile describe the same box.
     vcpu, ram = WORKER_PLANS[declared["environment"]["FACTORY_WORKER_PROFILE"]]

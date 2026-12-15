@@ -153,7 +153,7 @@ def test_a_staged_writer_is_told_the_paths_its_checkout_does_not_show(tmp_path, 
         (actions / "cap.py").write_text('AUTHORED_BY = "codewhale exec"\n', encoding="utf-8")
         return _receipt()
 
-    monkeypatch.setattr("app.factory.build.codewhale_worker.run_worker_job", fake_run)
+    monkeypatch.setattr("app.factory.flow.codewhale_worker.run_worker_job", fake_run)
     _run_writer_via_codewhale_worker(ctx)
 
     assert not (seen["checkout"] / "stock").exists(), "precondition: the checkout does not show the stock"
@@ -181,7 +181,7 @@ def test_an_unstaged_writer_that_sees_the_paths_is_not_told_they_are_absent(tmp_
         (actions / "cap.py").write_text('AUTHORED_BY = "codewhale exec"\n', encoding="utf-8")
         return _receipt()
 
-    monkeypatch.setattr("app.factory.build.codewhale_worker.run_worker_job", fake_run)
+    monkeypatch.setattr("app.factory.flow.codewhale_worker.run_worker_job", fake_run)
     _run_writer_via_codewhale_worker(ctx)
     assert "BUILD CONTEXT" not in seen["prompt"]
 
@@ -205,7 +205,7 @@ def test_resumed_writer_prompt_carries_the_done_section(tmp_path, monkeypatch, d
     from app.factory.build.roles import RoleContext
     from app.factory.build.roles_handlers import _run_writer_via_codewhale_worker
     from app.factory.build.workspace import RoleWorkspace
-    from app.factory.build import writer_continuation as continuation
+    from app.factory.flow import writer_continuation as continuation
 
     product = _locked_product(tmp_path / "build", {"alpha": "stock/blocks/alpha"})
     ws = RoleWorkspace(BuildRole.WRITER, product, staging=tmp_path / ".build.staging-writer")
@@ -225,7 +225,7 @@ def test_resumed_writer_prompt_carries_the_done_section(tmp_path, monkeypatch, d
         (actions / "cap.py").write_text('AUTHORED_BY = "codewhale exec"\n', encoding="utf-8")
         return _receipt()
 
-    monkeypatch.setattr("app.factory.build.codewhale_worker.run_worker_job", fake_run)
+    monkeypatch.setattr("app.factory.flow.codewhale_worker.run_worker_job", fake_run)
     monkeypatch.setattr(continuation, "render_done_section", lambda *args, **kwargs: done_text)
     _run_writer_via_codewhale_worker(ctx)
     assert done_text in seen["prompt"]
@@ -234,7 +234,7 @@ def test_resumed_writer_prompt_carries_the_done_section(tmp_path, monkeypatch, d
 @pytest.mark.parametrize("detail", ["queue one exhausted", "queue two exhausted"])
 def test_slot_wait_exhaustion_keeps_its_typed_role_error(tmp_path, monkeypatch, detail):
     from app.factory.build.authority import BuildRole
-    from app.factory.build.codewhale_worker import SLOT_WAIT_EXHAUSTED, WorkerError
+    from app.factory.flow.codewhale_worker import SLOT_WAIT_EXHAUSTED, WorkerError
     from app.factory.build.roles import RoleContext, RoleError
     from app.factory.build.roles_handlers import _run_writer_via_codewhale_worker
     from app.factory.build.workspace import RoleWorkspace
@@ -246,7 +246,7 @@ def test_slot_wait_exhaustion_keeps_its_typed_role_error(tmp_path, monkeypatch, 
     def fake_run(*_args, **_kwargs):
         raise WorkerError(f"{SLOT_WAIT_EXHAUSTED}: {detail}")
 
-    monkeypatch.setattr("app.factory.build.codewhale_worker.run_worker_job", fake_run)
+    monkeypatch.setattr("app.factory.flow.codewhale_worker.run_worker_job", fake_run)
     with pytest.raises(RoleError) as raised:
         _run_writer_via_codewhale_worker(ctx)
     assert raised.value.reason == SLOT_WAIT_EXHAUSTED
@@ -255,7 +255,7 @@ def test_slot_wait_exhaustion_keeps_its_typed_role_error(tmp_path, monkeypatch, 
 @pytest.mark.parametrize("detail", ["provider one failed", "provider two failed"])
 def test_generic_worker_error_is_wrapped_by_the_outer_role_error(tmp_path, monkeypatch, detail):
     from app.factory.build.authority import BuildRole
-    from app.factory.build.codewhale_worker import WorkerError
+    from app.factory.flow.codewhale_worker import WorkerError
     from app.factory.build.roles import RoleContext, RoleError
     from app.factory.build.roles_handlers import _run_writer_via_codewhale_worker
     from app.factory.build.workspace import RoleWorkspace
@@ -267,7 +267,7 @@ def test_generic_worker_error_is_wrapped_by_the_outer_role_error(tmp_path, monke
     def fake_run(*_args, **_kwargs):
         raise WorkerError(detail)
 
-    monkeypatch.setattr("app.factory.build.codewhale_worker.run_worker_job", fake_run)
+    monkeypatch.setattr("app.factory.flow.codewhale_worker.run_worker_job", fake_run)
     with pytest.raises(RoleError) as raised:
         _run_writer_via_codewhale_worker(ctx)
     assert raised.value.reason == "codewhale_worker_failed"

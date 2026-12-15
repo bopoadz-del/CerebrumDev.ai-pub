@@ -55,7 +55,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, FrozenSet, Iterator, List, Optional, Tuple
 
 from app.factory.flow.agent_process import agent_popen_kwargs, kill_agent_tree, track_agent
-from app.factory.build.coder_session_status import OwnerStopped, check_owner
+from app.factory.flow.build_receipt import OwnerStopped, check_stop, set_model_call
 
 logger = logging.getLogger("cerebrumdev.factory.codewhale_worker")
 
@@ -78,8 +78,6 @@ WORKER_STALLED = "worker_stalled"
 #: and 1800s after the CLI STARTED the Floor declared the build stopped --
 #: live 2026-09-28: "coder LLM timed out after 2595s (deadline 1800s)" over
 #: a run whose writer had finished and whose tester was still working.
-from app.factory.build.model_call import CLOSED, MODEL_CALL_STATE  # noqa: E402
-
 MODEL_CALL_CLOSED_DETAIL = (
     "FACTORY_CODE_CLI session finished — codewhale writer CLI exited"
 )
@@ -1647,35 +1645,6 @@ def is_suite_run(selection: List[str], targeted: Optional[List[str]]) -> bool:
     return False
 
 
-def targeted_tests_now(root: Path) -> Optional[List[str]]:
-    """The targeted set the stamped self-check would run from ``root`` now.
-
-    Executes the Factory's OWN rendered self-check source (never the
-    workspace copy the writer can edit) with its ``__file__`` at the
-    workspace stamp, so "changed this pass" is read off the same marker the
-    self-check uses. None when it cannot be computed.
-    """
-    try:
-        from app.factory.build.writer_behaviour import (
-            SELF_CHECK_REL,
-            render_self_check,
-        )
-
-        namespace: Dict[str, Any] = {
-            "__name__": "factory_checks_targeted",
-            "__file__": str(Path(root) / SELF_CHECK_REL),
-        }
-        exec(compile(render_self_check(), SELF_CHECK_REL, "exec"), namespace)  # noqa: S102 -- Factory-rendered source
-        changed = namespace["_changed_sources"](str(root))
-        return list(
-            namespace["select_targeted_tests"](
-                changed, namespace["_test_files"](str(root))
-            )
-        )
-    except Exception:  # noqa: BLE001 -- an uncomputable set is reported as None, never as empty
-        return None
-
-
 def suite_runs_in(
     event: Dict[str, Any], targeted_for: Any
 ) -> int:
@@ -2182,19 +2151,6 @@ def run_worker_job(
                 pass
         turn_secs = cli_turn_wall_secs(timeout, turn_wall_s)
         child_env[CLI_TURN_WALL_ENV] = str(turn_secs)
-        # F-S2a: the pytest tool policy rides the WRITER's env only (the
-        # Factory's gate and TESTER runs never carry it). Stamped per pass;
-        # an unwritable policy dir fails the dispatch like an unwritable
-        # brief -- a writer without the policy is not the writer ordered.
-        from app.factory.build.pytest_policy import read_denials, stamp_policy
-
-        try:
-            child_env.update(stamp_policy(cli_home, cwd))
-        except OSError as exc:
-            drop_scratch(scratch)
-            raise WorkerError(
-                f"worker_policy_unwritable: could not stamp the pytest policy: {exc}"
-            ) from exc
         # Advisor 14:42Z: measure DNS from INSIDE the confinement before the
         # writer CLI starts, so a deterministic resolver failure is attributed
         # (a typed ledger NOTE), not assumed. Telemetry only -- it never
@@ -2219,7 +2175,7 @@ def run_worker_job(
         # F-U1a: no CLI (and so no model call) starts once the owner has
         # pressed Stop.
         try:
-            check_owner()
+            check_stop(cwd)
         except OwnerStopped:
             drop_scratch(scratch)
             raise
@@ -2358,8 +2314,8 @@ def run_worker_job(
                 if "round" in record:
                     stream_state["rounds"] += 1
                     # F-S1: a pytest run that is not the targeted set, read
-                    # off the tool stream with the set computed NOW.
-                    suites = suite_runs_in(event, lambda: targeted_tests_now(cwd))
+                    # off the tool stream. No targeted set yet: only the shape is judged.
+                    suites = suite_runs_in(event, lambda: None)
                     if suites:
                         stream_state["suite_runs"] += suites
                         record = {**record, "suite_runs": suites}
@@ -2389,6 +2345,7 @@ def run_worker_job(
         # below closes it on EVERY exit of the wait loop -- success, bad
         # exit code, or wall kill.
         def _note_cli_started() -> None:
+            set_model_call(cwd, open=True)
             if progress_handle is not None:
                 try:
                     progress_handle.write(
@@ -2425,6 +2382,7 @@ def run_worker_job(
             CLI began, however alive the run is by then. model_call=False
             rides the payload so the relay never throttles the close.
             """
+            set_model_call(cwd, open=False)
             if progress_handle is not None:
                 try:
                     progress_handle.write(
@@ -2433,7 +2391,6 @@ def run_worker_job(
                                 "ts": datetime.now(timezone.utc).isoformat(),
                                 "line": MODEL_CALL_CLOSED_DETAIL,
                                 "model_call": False,
-                                MODEL_CALL_STATE: CLOSED,
                             }
                         )
                         + "\n"
@@ -2447,7 +2404,6 @@ def run_worker_job(
                         MODEL_CALL_CLOSED_DETAIL,
                         {
                             "model_call": False,
-                            MODEL_CALL_STATE: CLOSED,
                             "provider": worker_provider(),
                         },
                     )
@@ -2480,7 +2436,7 @@ def run_worker_job(
                     # kills the CLI and everything it started, then ends
                     # the job.
                     try:
-                        check_owner()
+                        check_stop(cwd)
                     except OwnerStopped:
                         kill_agent_tree(proc)
                         proc.wait()
@@ -2594,7 +2550,6 @@ def run_worker_job(
                 rounds={
                     **writer_round_stats(stream_state["timed"], session_end_t),
                     "suite_runs": stream_state["suite_runs"],
-                    "suite_denied": suite_denied_count(read_denials(cli_home)),
                 },
             )
         if rss_state["peak"] is not None:

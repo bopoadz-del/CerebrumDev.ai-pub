@@ -231,7 +231,7 @@ def _failure_kinds() -> set:
 
 
 def _worker_codes() -> set:
-    from app.factory.build import codewhale_worker as cw
+    from app.factory.flow import codewhale_worker as cw
 
     tree = ast.parse(Path(cw.__file__).read_text(encoding="utf-8-sig"))
     codes = {v for v in _module_constants(tree).values() if v.startswith("worker_")}

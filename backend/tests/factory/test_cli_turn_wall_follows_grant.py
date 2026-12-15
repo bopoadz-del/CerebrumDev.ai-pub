@@ -21,9 +21,9 @@ from pathlib import Path
 import pytest
 
 from app.factory.blueprint import load_blueprint
-from app.factory.build import codewhale_worker
+from app.factory.flow import codewhale_worker
 from app.factory.build.budget_inspect import STAGE_1_S
-from app.factory.build.codewhale_worker import (
+from app.factory.flow.codewhale_worker import (
     CLI_TURN_WALL_ENV,
     agent_file_paths,
     cli_turn_wall_secs,
@@ -230,7 +230,7 @@ def test_budget_ended_turn_with_files_is_interrupted_and_continues(
     tmp_path, monkeypatch, files
 ):
     monkeypatch.setattr(
-        "app.factory.build.codewhale_worker.run_worker_job", _fake_worker(files)
+        "app.factory.flow.codewhale_worker.run_worker_job", _fake_worker(files)
     )
     ctx = _ctx(tmp_path)
     notes = []
@@ -251,7 +251,7 @@ def test_budget_ended_turn_with_no_files_is_writer_no_output(
     tmp_path, monkeypatch, status
 ):
     monkeypatch.setattr(
-        "app.factory.build.codewhale_worker.run_worker_job", _fake_worker(0, status)
+        "app.factory.flow.codewhale_worker.run_worker_job", _fake_worker(0, status)
     )
     ctx = _ctx(tmp_path)
     result = _run_writer_via_codewhale_worker(ctx)

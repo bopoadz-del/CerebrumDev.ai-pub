@@ -17,8 +17,8 @@ from pathlib import Path
 import pytest
 
 from app.factory import code_cli
-from app.factory.build import codewhale_worker
-from app.factory.build.codewhale_worker import (
+from app.factory.flow import codewhale_worker
+from app.factory.flow.codewhale_worker import (
     WORKER_PROVIDER_REFUSED,
     WorkerError,
     run_worker_job,

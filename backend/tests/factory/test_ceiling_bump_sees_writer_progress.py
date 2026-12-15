@@ -19,7 +19,7 @@ from app.factory.build.budget_inspect import (
     inspect_build,
     inspect_decision,
 )
-from app.factory.build import codewhale_worker
+from app.factory.flow import codewhale_worker
 from app.factory.build.ledger import BuildLedger, EventKind
 
 # The worker's typed progress fields, by their wire keys. Resolved through

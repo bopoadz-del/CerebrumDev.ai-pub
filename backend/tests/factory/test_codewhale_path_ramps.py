@@ -23,7 +23,8 @@ from pathlib import Path
 from unittest import mock
 
 from app.factory.blueprint import load_blueprint
-from app.factory.build import budget_inspect, codewhale_worker
+from app.factory.build import budget_inspect
+from app.factory.flow import codewhale_worker
 from app.factory.build.authority import BuildRole
 from app.factory.build.roles import ROLE_IMPLEMENTATIONS
 from app.factory.build.roles_models import RoleResult

@@ -131,7 +131,7 @@ def _render_rule() -> str:
     import inspect
     import textwrap
 
-    from app.factory.build import codewhale_worker
+    from app.factory.flow import codewhale_worker
 
     class _Unannotate(ast.NodeTransformer):
         def visit_FunctionDef(self, node: ast.FunctionDef) -> ast.FunctionDef:

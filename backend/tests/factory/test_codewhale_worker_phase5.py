@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from app.factory.build.codewhale_worker import (
+from app.factory.flow.codewhale_worker import (
     NO_AUTHENTICATED_TENANT,
     PROCESS_CAP_ENV,
     PROCESS_SLOTS_EXHAUSTED,
@@ -88,7 +88,7 @@ def test_process_cap_refuses_when_the_instance_is_full(monkeypatch):
     monkeypatch.setenv(TENANT_CAP_ENV, "1")
     assert worker_cap() == 1
 
-    from app.factory.build import codewhale_worker as worker_mod
+    from app.factory.flow import codewhale_worker as worker_mod
 
     holding = threading.Event()
     release_holder = threading.Event()
@@ -199,7 +199,7 @@ def test_codewhale_exec_headless(tmp_path):
 
 def test_worker_cli_missing_is_a_named_refusal(monkeypatch):
     monkeypatch.setattr(
-        "app.factory.build.codewhale_worker.worker_cli_path", lambda: None
+        "app.factory.flow.codewhale_worker.worker_cli_path", lambda: None
     )
     with pytest.raises(WorkerError) as exc:
         run_worker_job("x", "/tmp/x", tenant_store=_binding("d2"))
@@ -243,7 +243,7 @@ def test_headless_dispatch_passes_provider_and_key_from_env(monkeypatch, tmp_pat
     import io
     import subprocess
 
-    from app.factory.build import codewhale_worker as worker_mod
+    from app.factory.flow import codewhale_worker as worker_mod
 
     captured = {}
 
@@ -301,7 +301,7 @@ def test_headless_dispatch_names_no_model(monkeypatch, tmp_path, provider):
     import io
     import subprocess
 
-    from app.factory.build import codewhale_worker as worker_mod
+    from app.factory.flow import codewhale_worker as worker_mod
 
     captured = {}
 
@@ -334,7 +334,7 @@ def test_no_env_key_falls_back_to_cli_config(monkeypatch, tmp_path):
     import io
     import subprocess
 
-    from app.factory.build import codewhale_worker as worker_mod
+    from app.factory.flow import codewhale_worker as worker_mod
 
     captured = {}
 
@@ -373,7 +373,7 @@ def test_worker_streams_cli_progress_lines(monkeypatch, tmp_path):
     import io
     import subprocess
 
-    from app.factory.build import codewhale_worker as worker_mod
+    from app.factory.flow import codewhale_worker as worker_mod
 
     class _FakePopen:
         def __init__(self, argv, **kwargs):
@@ -434,7 +434,7 @@ def test_the_brief_travels_by_file_not_argv(monkeypatch, tmp_path):
     import io
     import subprocess
 
-    from app.factory.build import codewhale_worker as worker_mod
+    from app.factory.flow import codewhale_worker as worker_mod
 
     captured = {}
 
@@ -479,7 +479,7 @@ def test_an_unwritable_brief_fails_fast(monkeypatch, tmp_path):
     burn a full wall-clock pass on a prompt of nothing."""
     import subprocess
 
-    from app.factory.build import codewhale_worker as worker_mod
+    from app.factory.flow import codewhale_worker as worker_mod
 
     def _no_popen(*a, **k):  # the process must never start
         raise AssertionError("Popen called although the brief was unwritable")

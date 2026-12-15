@@ -333,7 +333,7 @@ sys.stdout.write("WROTE\\n")
 
 
 def _scratch_layout(tmp: Path, tag: str):
-    from app.factory.build.codewhale_worker import local_scratch
+    from app.factory.flow.codewhale_worker import local_scratch
 
     cwd = tmp / "sessions" / "one" / "build"
     local = tmp / "local"
@@ -353,7 +353,7 @@ def _scratch_layout(tmp: Path, tag: str):
 
 
 def _spawn_writer(cwd: Path, target: Path, mode: str, name: str, body: str, *, scratch=None):
-    from app.factory.build.codewhale_worker import scratch_env
+    from app.factory.flow.codewhale_worker import scratch_env
 
     env = scoped_child_env({"PATH": os.environ.get("PATH", "")}, {}, home=cwd, tmp=cwd)
     if scratch is not None:

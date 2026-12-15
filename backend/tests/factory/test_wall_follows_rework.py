@@ -25,7 +25,8 @@ from unittest import mock
 import pytest
 
 from app.factory.blueprint import load_blueprint
-from app.factory.build import budget_inspect, codewhale_worker
+from app.factory.build import budget_inspect
+from app.factory.flow import codewhale_worker
 from app.factory.build.authority import BuildRole
 from app.factory.build.gates import GateResult
 from app.factory.build.ledger import BuildLedger, EventKind

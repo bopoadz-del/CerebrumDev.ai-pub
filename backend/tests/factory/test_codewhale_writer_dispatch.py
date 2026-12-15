@@ -6,7 +6,7 @@ import json
 
 import pytest
 
-from app.factory.build.codewhale_worker import (
+from app.factory.flow.codewhale_worker import (
     WorkerError,
     _dns_probe,
     _fmt_dns_probe,
@@ -116,7 +116,7 @@ def test_writer_worker_gets_the_phase_budget_not_a_flat_wall(tmp_path, monkeypat
         captured["timeout_s"] = timeout_s
         return _receipt(tools=[{"tool": "write", "path": "app/actions/cap.py"}])
 
-    monkeypatch.setattr("app.factory.build.codewhale_worker.run_worker_job", fake_run)
+    monkeypatch.setattr("app.factory.flow.codewhale_worker.run_worker_job", fake_run)
     ctx = _ctx_with_budget(tmp_path, seconds_left=5400.0)  # pilot phase wall
     assert _run_writer_via_codewhale_worker(ctx).ok is True
 
@@ -132,7 +132,7 @@ def test_writer_worker_gets_the_phase_budget_not_a_flat_wall(tmp_path, monkeypat
 def test_code_only_writer_budget_keeps_the_1800s_floor(tmp_path, monkeypatch):
     """A code-only pass (short phase wall) must not be granted LESS than the
     historical 1800s default, and must not be silently extended either."""
-    from app.factory.build.codewhale_worker import DEFAULT_WORKER_TIMEOUT_S
+    from app.factory.flow.codewhale_worker import DEFAULT_WORKER_TIMEOUT_S
 
     captured = {}
 
@@ -140,7 +140,7 @@ def test_code_only_writer_budget_keeps_the_1800s_floor(tmp_path, monkeypatch):
         captured["timeout_s"] = timeout_s
         return _receipt(tools=[{"tool": "write", "path": "app/actions/cap.py"}])
 
-    monkeypatch.setattr("app.factory.build.codewhale_worker.run_worker_job", fake_run)
+    monkeypatch.setattr("app.factory.flow.codewhale_worker.run_worker_job", fake_run)
     ctx = _ctx_with_budget(tmp_path, seconds_left=1500.0)  # code-only phase wall
     assert _run_writer_via_codewhale_worker(ctx).ok is True
     assert captured["timeout_s"] == DEFAULT_WORKER_TIMEOUT_S
@@ -155,7 +155,7 @@ def test_unbounded_budget_falls_back_to_the_worker_default(tmp_path, monkeypatch
         captured["timeout_s"] = timeout_s
         return _receipt(tools=[{"tool": "write", "path": "app/actions/cap.py"}])
 
-    monkeypatch.setattr("app.factory.build.codewhale_worker.run_worker_job", fake_run)
+    monkeypatch.setattr("app.factory.flow.codewhale_worker.run_worker_job", fake_run)
     ctx = _ctx(tmp_path)  # no deadline_box, coder_time_left() is None
     _plant_authored_handler(tmp_path / "build")
     assert _run_writer_via_codewhale_worker(ctx).ok is True
@@ -196,7 +196,7 @@ def test_worker_dispatch_records_the_receipt(tmp_path, monkeypatch):
         return _receipt(tools=[{"tool": "write", "path": "app/actions/cap.py"}])
 
     monkeypatch.setattr(
-        "app.factory.build.codewhale_worker.run_worker_job", fake_run
+        "app.factory.flow.codewhale_worker.run_worker_job", fake_run
     )
     result = _run_writer_via_codewhale_worker(ctx)
     assert result.ok is True
@@ -226,7 +226,7 @@ def test_worker_dispatch_records_the_model_the_run_reported(tmp_path, monkeypatc
             tools=[{"tool": "write", "path": "app/actions/cap.py"}], provider=provider, model=model
         )
 
-    monkeypatch.setattr("app.factory.build.codewhale_worker.run_worker_job", fake_run)
+    monkeypatch.setattr("app.factory.flow.codewhale_worker.run_worker_job", fake_run)
     result = _run_writer_via_codewhale_worker(ctx)
     assert result.ok is True
     assert ctx.state[WRITER_RUN_STATE_KEY] == {"provider": provider, "model": model}
@@ -240,7 +240,7 @@ def test_worker_succeeded_but_wrote_nothing_is_refused(tmp_path, monkeypatch):
         return _receipt(tools=[])
 
     monkeypatch.setattr(
-        "app.factory.build.codewhale_worker.run_worker_job", fake_run
+        "app.factory.flow.codewhale_worker.run_worker_job", fake_run
     )
     result = _run_writer_via_codewhale_worker(_ctx(tmp_path))
     assert result.ok is False
@@ -256,7 +256,7 @@ def test_worker_succeeded_with_tools_but_no_stamped_handlers_is_refused(
         return _receipt(tools=[{"tool": "write", "path": "notes.txt"}])
 
     monkeypatch.setattr(
-        "app.factory.build.codewhale_worker.run_worker_job", fake_run
+        "app.factory.flow.codewhale_worker.run_worker_job", fake_run
     )
     result = _run_writer_via_codewhale_worker(_ctx(tmp_path))
     assert result.ok is False
@@ -268,7 +268,7 @@ def test_worker_failure_raises_a_named_role_error(tmp_path, monkeypatch):
         raise WorkerError("worker_exec_failed: nope")
 
     monkeypatch.setattr(
-        "app.factory.build.codewhale_worker.run_worker_job", boom
+        "app.factory.flow.codewhale_worker.run_worker_job", boom
     )
     with pytest.raises(RoleError) as exc:
         _run_writer_via_codewhale_worker(_ctx(tmp_path))
@@ -333,7 +333,7 @@ def test_worker_output_in_staging_survives_commit(tmp_path, monkeypatch):
         return _receipt(tools=[{"tool": "write", "path": "app/actions/cap.py"}])
 
     monkeypatch.setattr(
-        "app.factory.build.codewhale_worker.run_worker_job", fake_run
+        "app.factory.flow.codewhale_worker.run_worker_job", fake_run
     )
     result = _run_writer_via_codewhale_worker(ctx)
     assert result.ok is True
@@ -350,7 +350,7 @@ def test_queued_writer_narrates_its_place_then_runs(tmp_path, monkeypatch):
     the worker a queue-place callback; each place lands as a typed
     ``slot_wait`` NOTE (open, with position), and the wait closes when the
     worker starts talking. (Was: a 900s retry loop on tenant caps only.)"""
-    from app.factory.build.codewhale_worker import SLOT_WAIT_CLOSED, SLOT_WAIT_OPEN
+    from app.factory.flow.codewhale_worker import SLOT_WAIT_CLOSED, SLOT_WAIT_OPEN
 
     seen = {}
 
@@ -363,7 +363,7 @@ def test_queued_writer_narrates_its_place_then_runs(tmp_path, monkeypatch):
         return _receipt([{"tool": "write_file"}])
 
     monkeypatch.setattr(
-        "app.factory.build.codewhale_worker.run_worker_job", queued_then_runs
+        "app.factory.flow.codewhale_worker.run_worker_job", queued_then_runs
     )
     ctx = _ctx(tmp_path)
     _plant_authored_handler(tmp_path / "build")
@@ -382,13 +382,13 @@ def test_slot_wait_spent_at_the_ceiling_is_a_typed_timeout(tmp_path, monkeypatch
     """The only bound on a slot wait is the run's ceiling, and spending it is
     a TIMEOUT (slot_wait_exhausted) -- never "slots full", never the generic
     worker failure. (Was: process caps failed immediately.)"""
-    from app.factory.build.codewhale_worker import SLOT_WAIT_EXHAUSTED
+    from app.factory.flow.codewhale_worker import SLOT_WAIT_EXHAUSTED
 
     def ceiling_spent(prompt, dest, tenant_store=None, session_id="", product_id="", progress=None, timeout_s=None, live_time_left=None, slot_wait_left=None, on_slot_wait=None):
         raise WorkerError(f"{SLOT_WAIT_EXHAUSTED}: waited 7200s for a build slot")
 
     monkeypatch.setattr(
-        "app.factory.build.codewhale_worker.run_worker_job", ceiling_spent
+        "app.factory.flow.codewhale_worker.run_worker_job", ceiling_spent
     )
     with pytest.raises(RoleError) as exc:
         _run_writer_via_codewhale_worker(_ctx(tmp_path))
@@ -462,7 +462,7 @@ def test_writer_retries_a_transient_network_failure_then_continues(
 
     calls = []
     monkeypatch.setattr(
-        "app.factory.build.codewhale_worker.run_worker_job",
+        "app.factory.flow.codewhale_worker.run_worker_job",
         _fake_worker_with_receipts(receipts, calls),
     )
     ctx = _ctx(tmp_path)
@@ -491,7 +491,7 @@ def test_writer_aborts_after_three_network_failures(tmp_path, monkeypatch, error
     receipts = [_network_failure_receipt(error) for _ in range(10)]
     calls = []
     monkeypatch.setattr(
-        "app.factory.build.codewhale_worker.run_worker_job",
+        "app.factory.flow.codewhale_worker.run_worker_job",
         _fake_worker_with_receipts(receipts, calls),
     )
     ctx = _ctx(tmp_path)
@@ -531,7 +531,7 @@ def test_writer_does_not_retry_a_non_network_failure(
     ]
     calls = []
     monkeypatch.setattr(
-        "app.factory.build.codewhale_worker.run_worker_job",
+        "app.factory.flow.codewhale_worker.run_worker_job",
         _fake_worker_with_receipts(receipts, calls),
     )
     ctx = _ctx(tmp_path)
@@ -784,7 +784,7 @@ def test_a_failed_second_pass_leaves_no_run_record(tmp_path, monkeypatch, first_
             raise WorkerError(failure)
         return _receipt(tools=[{"tool": "write", "path": "app/actions/cap.py"}], model=first_model)
 
-    monkeypatch.setattr("app.factory.build.codewhale_worker.run_worker_job", first_ok_then_fail)
+    monkeypatch.setattr("app.factory.flow.codewhale_worker.run_worker_job", first_ok_then_fail)
     assert _run_writer_via_codewhale_worker(ctx).ok is True
     assert ctx.state[WRITER_RUN_STATE_KEY]["model"] == first_model
 
@@ -815,7 +815,7 @@ def test_the_receipt_model_is_recorded_when_it_differs_from_the_requested_one(
     import json as _json
 
     from app.factory import code_cli
-    from app.factory.build import codewhale_worker
+    from app.factory.flow import codewhale_worker
     from app.factory.build.tenant_bind import bind_tenant_store
     from app.factory.build.writer_prompt import WRITER_RUN_STATE_KEY
 

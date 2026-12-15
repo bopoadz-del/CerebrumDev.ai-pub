@@ -394,7 +394,7 @@ class TestProvenanceOnTheProductionPath:
                 _json.dumps(agent_wrote), encoding="utf-8"
             )
         monkeypatch.setattr(
-            "app.factory.build.codewhale_worker.run_worker_job",
+            "app.factory.flow.codewhale_worker.run_worker_job",
             lambda *a, **k: _receipt(tools=[{"tool": "write", "path": "app/actions/cap.py"}]),
         )
         assert _run_writer_via_codewhale_worker(ctx).ok is True

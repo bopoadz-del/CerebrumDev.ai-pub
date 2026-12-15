@@ -127,7 +127,7 @@ def test_writer_pass_records_one_factory_suite_after_the_session(
         roots.append(root)
         return {"outcome": outcome, "failures": failures, "elapsed_s": 1.5, "detail": ""}
 
-    monkeypatch.setattr("app.factory.build.codewhale_worker.run_worker_job", fake_run)
+    monkeypatch.setattr("app.factory.flow.codewhale_worker.run_worker_job", fake_run)
     monkeypatch.setattr(pytest_policy, "factory_suite_after_pass", spy)
     ctx = _ctx(tmp_path)
     notes: list = []

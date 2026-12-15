@@ -43,7 +43,7 @@ def test_a_blank_value_clears_the_override(storage, monkeypatch):
 
 
 def test_the_provider_override_wins(storage, monkeypatch):
-    from app.factory.build import codewhale_worker
+    from app.factory.flow import codewhale_worker
 
     monkeypatch.delenv("CODEWHALE_PROVIDER", raising=False)
     assert codewhale_worker.worker_provider() == "deepseek"

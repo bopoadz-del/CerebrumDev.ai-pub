@@ -22,7 +22,7 @@ from types import SimpleNamespace
 
 from app.factory import build_jobs
 from app.factory.blueprint import load_blueprint
-from app.factory.build import codewhale_worker
+from app.factory.flow import codewhale_worker
 from app.factory.build.ledger import EventKind
 from app.factory.build.runner import CLI_PHASE_RAMP_HEADROOM_S, BuildBudget, RoleRunner
 from app.factory.llm_watchdog import MODEL_CALL_GRACE_S

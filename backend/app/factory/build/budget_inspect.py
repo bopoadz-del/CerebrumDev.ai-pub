@@ -882,7 +882,7 @@ def _cli_flight(
             slot_waiting = False
         slot = payload.get("slot_wait")
         if slot is not None and is_coding_agent_source(payload.get("source")):
-            from app.factory.build.codewhale_worker import SLOT_WAIT_OPEN
+            from app.factory.flow.codewhale_worker import SLOT_WAIT_OPEN
 
             slot_waiting = slot == SLOT_WAIT_OPEN
         if closes_model_call(payload):
@@ -919,7 +919,7 @@ def _cli_progress_since_inspect(events: Sequence[Any]) -> Dict[str, int]:
     hour ago and has been silent since does not qualify.
     """
     from app.factory.build.authorship import is_coding_agent_source
-    from app.factory.build.codewhale_worker import FILES_ON_DISK, STEPS_REPORTED
+    from app.factory.flow.codewhale_worker import FILES_ON_DISK, STEPS_REPORTED
 
     start = 0
     for index, event in enumerate(events):

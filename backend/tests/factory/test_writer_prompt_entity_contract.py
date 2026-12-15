@@ -108,7 +108,7 @@ def test_concurrency_is_rendered_from_the_box_not_hardcoded():
     A literal in the template goes stale the moment the Render plan moves,
     and then the writer is being told something untrue about its machine.
     """
-    from app.factory.build.codewhale_worker import writer_specialist_cap
+    from app.factory.flow.codewhale_worker import writer_specialist_cap
 
     assert "run at most 4 specialist agents" in render_writer_prompt(
         _Blueprint(), brief="a bakery", specialist_workers=4
@@ -121,7 +121,7 @@ def test_concurrency_is_rendered_from_the_box_not_hardcoded():
 
 
 def test_the_cap_follows_the_profile_and_an_operator_override(monkeypatch):
-    from app.factory.build import codewhale_worker as worker
+    from app.factory.flow import codewhale_worker as worker
 
     monkeypatch.delenv(worker.SPECIALIST_WORKERS_ENV, raising=False)
     monkeypatch.setenv(worker.PROFILE_ENV, "2c-4g")

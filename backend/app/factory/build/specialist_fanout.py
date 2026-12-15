@@ -75,7 +75,7 @@ def tree_manifest(root: Path | str) -> Dict[str, str]:
     """``{relative path: sha256}`` for every file the authored-file count
     counts (codewhale_worker.agent_file_paths: no .git, vendor, caches, CLI
     home, progress logs or dispatch audit files)."""
-    from app.factory.build.codewhale_worker import agent_file_paths
+    from app.factory.flow.codewhale_worker import agent_file_paths
 
     base = Path(root)
     out: Dict[str, str] = {}
@@ -145,7 +145,7 @@ def _rmtree(path: Path) -> None:
 
 def make_worktree(skeleton: Path | str, parent: Path | str, name: str) -> Path:
     """A fresh copy of the skeleton for one specialist session."""
-    from app.factory.build.codewhale_worker import WORKER_CLI_HOME_DIR
+    from app.factory.flow.codewhale_worker import WORKER_CLI_HOME_DIR
 
     target = Path(parent) / name.lower()
     shutil.copytree(
@@ -305,7 +305,7 @@ class SpecialistFanout:
 
     def _join(self, progress: Optional[Callable[[str, Dict[str, Any]], None]]) -> None:
         """Wait for the parallel sessions, saying so while they run."""
-        from app.factory.build.codewhale_worker import FILES_ON_DISK
+        from app.factory.flow.codewhale_worker import FILES_ON_DISK
 
         last = time.monotonic()
         while any(t.is_alive() for t in self._threads.values()):
@@ -408,7 +408,7 @@ def start_for_writer(
     """
     from contextlib import nullcontext
 
-    from app.factory.build.codewhale_worker import (
+    from app.factory.flow.codewhale_worker import (
         run_worker_job_with_stall_retry,
         specialist_child_slot,
         worker_job_slot,

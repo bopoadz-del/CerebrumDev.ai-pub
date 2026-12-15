@@ -213,7 +213,7 @@ def test_the_writer_dispatch_renders_the_plan_into_its_prompt(tmp_path, monkeypa
         seen["prompt"] = prompt
         return _receipt(tools=[{"tool": "write", "path": "app/actions/cap.py"}])
 
-    monkeypatch.setattr("app.factory.build.codewhale_worker.run_worker_job", fake_run)
+    monkeypatch.setattr("app.factory.flow.codewhale_worker.run_worker_job", fake_run)
     _plant_authored_handler(tmp_path / "build")
     ctx = RoleContext(
         role=BuildRole.WRITER,

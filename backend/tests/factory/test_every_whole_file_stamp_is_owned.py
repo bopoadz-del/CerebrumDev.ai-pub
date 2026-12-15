@@ -75,7 +75,7 @@ def test_no_writer_edit_is_silently_overwritten_by_a_pre_pass_stamp(tmp_path, mo
             seen.update({rel: (root / rel).read_text(encoding="utf-8") for rel in planted if (root / rel).is_file()})
         return _receipt(tools=[{"tool": "write", "path": "app/actions/cap.py"}])
 
-    monkeypatch.setattr("app.factory.build.codewhale_worker.run_worker_job", worker)
+    monkeypatch.setattr("app.factory.flow.codewhale_worker.run_worker_job", worker)
     dest = tmp_path / "build"
     _plant_authored_handler(dest)
     for _ in range(3):

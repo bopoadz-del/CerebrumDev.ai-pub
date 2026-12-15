@@ -24,9 +24,9 @@ from types import SimpleNamespace
 import pytest
 
 from app.factory.blueprint import load_blueprint
-from app.factory.build import writer_continuation as wc
+from app.factory.flow import writer_continuation as wc
 from app.factory.build.authority import BuildRole
-from app.factory.build.codewhale_worker import (
+from app.factory.flow.codewhale_worker import (
     FILES_ON_DISK,
     STEPS_REPORTED,
     WorkerError,
@@ -512,7 +512,7 @@ def test_the_resumed_writer_prompt_lists_the_done_steps_and_files(tmp_path, monk
         prompts.append(prompt)
         return _receipt(tools=[{"tool": "write", "path": "app/actions/cap.py"}])
 
-    monkeypatch.setattr("app.factory.build.codewhale_worker.run_worker_job", fake_run)
+    monkeypatch.setattr("app.factory.flow.codewhale_worker.run_worker_job", fake_run)
     _run_writer_via_codewhale_worker(ctx)
 
     prompt = prompts[0]
@@ -594,7 +594,7 @@ def _tree(root, artefacts):
     ],
 )
 def test_the_authored_count_skips_test_and_build_artefacts_by_rule(tmp_path, artefacts):
-    from app.factory.build.codewhale_worker import (
+    from app.factory.flow.codewhale_worker import (
         agent_file_paths,
         authored_files_or_none,
         count_authored_files,
@@ -632,7 +632,7 @@ def _at(now, minutes, detail="", **payload):
     ],
 )
 def test_gitignore_comments_and_negations_never_hide_source(tmp_path, line, name):
-    from app.factory.build.codewhale_worker import iter_authored_source
+    from app.factory.flow.codewhale_worker import iter_authored_source
 
     _tree(tmp_path, {".gitignore": (line + "\n").encode(), "app/" + name: b"x = 2\n"})
     assert set(iter_authored_source(tmp_path)) == {
@@ -655,7 +655,7 @@ def test_gitignore_comments_and_negations_never_hide_source(tmp_path, line, name
     ],
 )
 def test_a_gitignore_negation_re_includes_source(tmp_path, gitignore, kept, hidden):
-    from app.factory.build.codewhale_worker import iter_authored_source
+    from app.factory.flow.codewhale_worker import iter_authored_source
 
     _tree(tmp_path, {".gitignore": gitignore.encode(), kept: b"x = 1\n", hidden: b"x = 2\n"})
     authored = set(iter_authored_source(tmp_path))
@@ -665,7 +665,7 @@ def test_a_gitignore_negation_re_includes_source(tmp_path, gitignore, kept, hidd
 
 @pytest.mark.parametrize("line, name", [("\\!secret.py", "!secret.py"), ("\\#notes.py", "#notes.py")])
 def test_an_escaped_first_character_is_a_literal_name(tmp_path, line, name):
-    from app.factory.build.codewhale_worker import iter_authored_source
+    from app.factory.flow.codewhale_worker import iter_authored_source
 
     _tree(tmp_path, {".gitignore": (line + "\n").encode(), "app/" + name: b"x = 2\n"})
     assert "app/" + name not in set(iter_authored_source(tmp_path))
@@ -679,7 +679,7 @@ def test_an_escaped_first_character_is_a_literal_name(tmp_path, line, name):
     ],
 )
 def test_a_directory_rule_hides_directories_never_a_file(tmp_path, rule, source_file, artefact):
-    from app.factory.build.codewhale_worker import iter_authored_source
+    from app.factory.flow.codewhale_worker import iter_authored_source
 
     _tree(tmp_path, {".gitignore": (rule + "\n").encode(), source_file: b"run\n", artefact: b"x"})
     authored = set(iter_authored_source(tmp_path))
@@ -958,7 +958,7 @@ def test_gitignore_is_read_the_way_git_reads_it(tmp_path, files, kept, hidden):
     """Differential against real git (grader probe ``gi``): ``*`` never
     crosses ``/`` and ``**/`` matches at any depth."""
     from app.factory.build.builds_push import is_exported
-    from app.factory.build.codewhale_worker import iter_authored_source
+    from app.factory.flow.codewhale_worker import iter_authored_source
 
     root = tmp_path / "tree"
     for rel, body in files.items():
@@ -1015,7 +1015,7 @@ def test_gitignore_edge_patterns_match_git(tmp_path, gitignore, kept, hidden):
     a class, an unclosed class, ``?``/``[!x]`` facing ``/`` and a trailing
     ``/**``."""
     from app.factory.build.builds_push import is_exported
-    from app.factory.build.codewhale_worker import iter_authored_source
+    from app.factory.flow.codewhale_worker import iter_authored_source
 
     root = tmp_path / "tree"
     root.mkdir()
@@ -1077,7 +1077,7 @@ def test_star_runs_at_every_position_match_git(tmp_path, stars):
     same tree. Any run bounded by ``/`` (escaped or not) or the pattern's
     edge on both sides crosses directories; any other run is one ``*``."""
     from app.factory.build.builds_push import is_exported
-    from app.factory.build.codewhale_worker import iter_authored_source
+    from app.factory.flow.codewhale_worker import iter_authored_source
 
     root = tmp_path / "tree"
     root.mkdir()
@@ -1118,7 +1118,7 @@ def test_star_runs_at_every_position_match_git(tmp_path, stars):
 def test_trailing_spaces_and_backslashes_as_git_reads_them(line, pattern, name, matches):
     """File names a Windows tree cannot hold (a trailing space or
     backslash), so these two git rules are pinned on the reader itself."""
-    from app.factory.build.codewhale_worker import _gitignore_regex, _trim_trailing_spaces
+    from app.factory.flow.codewhale_worker import _gitignore_regex, _trim_trailing_spaces
 
     assert _trim_trailing_spaces(line) == pattern
     assert bool(_gitignore_regex(pattern).match(name)) is matches
@@ -1240,7 +1240,7 @@ def test_a_record_in_a_subdirectory_is_named_from_the_checkout(tmp_path, sub):
 
 @pytest.mark.parametrize("log", ["writer_progress.log", "app/writer_progress_2.txt"])
 def test_the_merge_back_view_leaves_out_the_progress_log(tmp_path, log):
-    from app.factory.build.codewhale_worker import agent_file_paths
+    from app.factory.flow.codewhale_worker import agent_file_paths
 
     _tree(tmp_path, {log: b"STEP 1: a\n"})
     paths = set(agent_file_paths(tmp_path))
@@ -1354,7 +1354,7 @@ def test_only_this_pass_resuming_gets_the_done_list(tmp_path, monkeypatch, pass_
         prompts.append(prompt)
         return _receipt(tools=[{"tool": "write", "path": "app/actions/cap.py"}])
 
-    monkeypatch.setattr("app.factory.build.codewhale_worker.run_worker_job", fake_run)
+    monkeypatch.setattr("app.factory.flow.codewhale_worker.run_worker_job", fake_run)
     _run_writer_via_codewhale_worker(ctx)
     assert ("ALREADY DONE" in prompts[0]) is done
     assert ("  STEP 1: models" in prompts[0]) is done

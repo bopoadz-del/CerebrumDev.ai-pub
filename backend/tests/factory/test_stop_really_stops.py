@@ -24,9 +24,9 @@ import pytest
 
 from app.factory import llm_watchdog
 from app.factory.blueprint import CapabilitySpec, ProductBlueprint, load_blueprint
-from app.factory.build import codewhale_worker
+from app.factory.flow import codewhale_worker
 from app.factory.build import specialist_fanout as fan
-from app.factory.build.codewhale_worker import (
+from app.factory.flow.codewhale_worker import (
     PROCESS_CAP_ENV,
     InProcessSlotCounter,
     set_slot_counter,

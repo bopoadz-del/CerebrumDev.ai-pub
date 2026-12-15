@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from app.factory.build.codewhale_worker import (
+from app.factory.flow.codewhale_worker import (
     PROCESS_CAP_ENV,
     PROFILE_ENV,
     STALL_FILES,
@@ -55,7 +55,7 @@ def _no_backoff(monkeypatch):
     """Existing stall tests exercise the retry loop; the real 120s backoff is
     a sleep that would slow the unit suite. Zero it here; the dedicated
     backoff test re-enables a sub-second value and records the call."""
-    from app.factory.build import codewhale_worker as worker_mod
+    from app.factory.flow import codewhale_worker as worker_mod
 
     monkeypatch.setattr(worker_mod, "STALL_RETRY_BACKOFF_S", 0.0)
 
@@ -67,7 +67,7 @@ def test_idle_writer_is_killed_and_retried_exactly_once(monkeypatch, tmp_path, i
     as worker_stalled, never worker_timed_out."""
     import subprocess as sp
 
-    from app.factory.build import codewhale_worker as worker_mod
+    from app.factory.flow import codewhale_worker as worker_mod
 
     # The fake CLI: --version answers the pre-flight probe; a real pass writes
     # two STEP lines to the agent's progress log, then hangs forever.
@@ -129,7 +129,7 @@ def test_idle_writer_is_killed_and_retried_exactly_once(monkeypatch, tmp_path, i
 def test_emit_worker_stalled_skips_a_missing_callback():
     """The ledger event is telemetry: no progress callback means no call, no
     error -- the guard is what keeps a missing callback from being invoked."""
-    from app.factory.build.codewhale_worker import (
+    from app.factory.flow.codewhale_worker import (
         _WorkerStall,
         _emit_worker_stalled,
     )
@@ -152,7 +152,7 @@ def test_authored_file_count_treats_state_and_product_differently(
 ):
     """Only product files count as authored output; the CLI's own home is
     excluded from the idle watchdog's file-write signal."""
-    from app.factory.build.codewhale_worker import count_authored_files
+    from app.factory.flow.codewhale_worker import count_authored_files
 
     target = tmp_path.joinpath(*rel_parts)
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -165,7 +165,7 @@ def test_a_heartbeating_worker_with_no_output_is_stalled(monkeypatch, tmp_path):
     """Two-input rule, input 1: the factory heartbeat narrates silence without
     resetting the idle clock. A worker that produces no step, file or stdout
     line is declared stalled at the idle limit even while heartbeats fire."""
-    from app.factory.build import codewhale_worker as worker_mod
+    from app.factory.flow import codewhale_worker as worker_mod
 
     fake = tmp_path / "fake-codewhale"
     fake.write_text(
@@ -202,7 +202,7 @@ def test_a_heartbeating_worker_with_no_output_is_stalled(monkeypatch, tmp_path):
 def test_a_worker_writing_product_files_is_not_stalled(monkeypatch, tmp_path):
     """Two-input rule, input 2: files landing on disk ARE progress. A writer
     that keeps creating product files runs to the wall, never a stall."""
-    from app.factory.build import codewhale_worker as worker_mod
+    from app.factory.flow import codewhale_worker as worker_mod
 
     fake = tmp_path / "fake-codewhale"
     fake.write_text(
@@ -240,7 +240,7 @@ def test_a_worker_churning_its_own_home_is_stalled(monkeypatch, tmp_path):
     while the model call hangs. State files are not authored output, so the
     idle clock still elapses and the pass is declared stalled at the idle
     limit -- not left to die at the wall."""
-    from app.factory.build import codewhale_worker as worker_mod
+    from app.factory.flow import codewhale_worker as worker_mod
 
     fake = tmp_path / "fake-codewhale"
     fake.write_text(
@@ -279,7 +279,7 @@ def test_stall_retry_backoff_is_between_the_two_passes(monkeypatch, tmp_path, ba
     same failing upstream. Mocked at the ``run_worker_job`` boundary so the
     retry-loop logic is verifiable without a subprocess (the subprocess path
     needs Linux landlock, which this dev box cannot provide)."""
-    from app.factory.build import codewhale_worker as worker_mod
+    from app.factory.flow import codewhale_worker as worker_mod
 
     monkeypatch.setattr(worker_mod, "STALL_RETRY_BACKOFF_S", backoff_s)
 
@@ -309,7 +309,7 @@ def test_stall_retry_backoff_is_between_the_two_passes(monkeypatch, tmp_path, ba
 def test_stall_retry_backoff_sleeps_the_configured_delay(monkeypatch, delay):
     """The helper really sleeps; a constant_return mutant (return None) must
     not pass as a backoff."""
-    from app.factory.build import codewhale_worker as worker_mod
+    from app.factory.flow import codewhale_worker as worker_mod
 
     slept: list = []
     monkeypatch.setattr(worker_mod.time, "sleep", lambda s: slept.append(s))

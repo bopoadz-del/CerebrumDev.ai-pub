@@ -18,8 +18,8 @@ import json
 import time
 from unittest import mock
 
-from app.factory.build import codewhale_worker
-from app.factory.build.codewhale_worker import (
+from app.factory.flow import codewhale_worker
+from app.factory.flow.codewhale_worker import (
     HEARTBEAT_PREFIX,
     count_authored_files,
     heartbeat_line,
@@ -45,7 +45,7 @@ def _run_role(tmp_path, monkeypatch, lines):
             progress(line, {})
         return _receipt(tools=[{"tool": "write", "path": "app/actions/cap.py"}])
 
-    monkeypatch.setattr("app.factory.build.codewhale_worker.run_worker_job", fake_run)
+    monkeypatch.setattr("app.factory.flow.codewhale_worker.run_worker_job", fake_run)
     assert _run_writer_via_codewhale_worker(ctx).ok is True
     return notes
 
@@ -294,7 +294,7 @@ def test_the_model_call_payload_reaches_the_ledger(tmp_path, monkeypatch):
         )
         return _receipt(tools=[{"tool": "write", "path": "app/actions/cap.py"}])
 
-    monkeypatch.setattr("app.factory.build.codewhale_worker.run_worker_job", fake_run)
+    monkeypatch.setattr("app.factory.flow.codewhale_worker.run_worker_job", fake_run)
     assert _run_writer_via_codewhale_worker(ctx).ok is True
 
     started = [p for d, p in seen if "CLI started" in d]

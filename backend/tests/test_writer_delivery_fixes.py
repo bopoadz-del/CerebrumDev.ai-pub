@@ -24,7 +24,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from app.factory import code_cli
-from app.factory.build import codewhale_worker
+from app.factory.flow import codewhale_worker
 from app.factory.build.authority import BuildRole
 from app.factory.build.roles_handlers import run_tester
 from app.factory.build.roles_models import RoleContext

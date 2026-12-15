@@ -23,9 +23,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.factory.build import codewhale_worker
+from app.factory.flow import codewhale_worker
 from app.factory.build import specialist_fanout as fan
-from app.factory.build.codewhale_worker import (
+from app.factory.flow.codewhale_worker import (
     PROCESS_CAP_ENV,
     PROFILE_ENV,
     SLOT_WAIT_EXHAUSTED,

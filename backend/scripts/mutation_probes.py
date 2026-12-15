@@ -287,7 +287,7 @@ def probe_i_retrieval_engine_is_real() -> None:
 def probe_j_worker_refuses_unbound_tenant() -> None:
     """P5 -- run the writer worker without a bound tenant store and the
     dispatch must refuse (the builder lives under Phase 1 isolation)."""
-    from app.factory.build.codewhale_worker import (
+    from app.factory.flow.codewhale_worker import (
         NO_AUTHENTICATED_TENANT,
         WorkerError,
         run_worker_job,
@@ -344,7 +344,7 @@ def probe_l_one_tenant_cannot_starve_the_platform() -> None:
     """
     import os
 
-    from app.factory.build.codewhale_worker import (
+    from app.factory.flow.codewhale_worker import (
         PROCESS_CAP_ENV,
         PROCESS_SLOTS_EXHAUSTED,
         TENANT_CAP_ENV,

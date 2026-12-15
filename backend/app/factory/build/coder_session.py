@@ -2973,7 +2973,7 @@ def _run_cli_session_on_scratch(ctx: Any, compiled: Any, *, timeout_s: float) ->
     commands. With no other disk observed, the in-checkout scratch stays and
     the reason is logged. The scratch is removed when the session ends.
     """
-    from app.factory.build.codewhale_worker import drop_scratch, local_scratch
+    from app.factory.flow.codewhale_worker import drop_scratch, local_scratch
 
     root = _workspace_root(ctx)
     moved, reason = local_scratch(root)
@@ -3061,7 +3061,7 @@ def _run_cli_session(
         confinement_popen_kwargs,
         scoped_child_env,
     )
-    from app.factory.build.codewhale_worker import scratch_env
+    from app.factory.flow.codewhale_worker import scratch_env
 
     extra_env: Dict[str, str] = {}
     if deepseek_coder_selected(cli):

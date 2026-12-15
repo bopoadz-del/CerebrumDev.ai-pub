@@ -152,7 +152,7 @@ def test_s8_writer_run_passes_formula_sources_to_the_prompt(monkeypatch, tmp_pat
     from app.factory.build import roles_handlers as rh
     from app.factory.build import writer_prompt as wp
     from app.factory.build import image_sufficiency as img
-    from app.factory.build import codewhale_worker as cw
+    from app.factory.flow import codewhale_worker as cw
 
     seen = {}
 
@@ -190,7 +190,7 @@ def test_s8_writer_run_passes_rework_findings_to_the_prompt(monkeypatch, tmp_pat
     from app.factory.build import roles_handlers as rh
     from app.factory.build import writer_prompt as wp
     from app.factory.build import image_sufficiency as img
-    from app.factory.build import codewhale_worker as cw
+    from app.factory.flow import codewhale_worker as cw
 
     seen = {}
 

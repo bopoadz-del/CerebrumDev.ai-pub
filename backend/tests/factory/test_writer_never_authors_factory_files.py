@@ -130,7 +130,7 @@ def _run_pass(tmp_path, monkeypatch, write):
         write(root)
         return _receipt(tools=[{"tool": "write", "path": "app/actions/cap.py"}])
 
-    monkeypatch.setattr("app.factory.build.codewhale_worker.run_worker_job", worker)
+    monkeypatch.setattr("app.factory.flow.codewhale_worker.run_worker_job", worker)
     result = _run_writer_via_codewhale_worker(ctx)
     return ctx, dest, result
 
@@ -414,7 +414,7 @@ def test_input_a_the_next_prompt_names_the_path_as_a_rework_finding(tmp_path, mo
         prompts.append(prompt)
         return _receipt(tools=[{"tool": "write", "path": "app/actions/cap.py"}])
 
-    monkeypatch.setattr("app.factory.build.codewhale_worker.run_worker_job", worker)
+    monkeypatch.setattr("app.factory.flow.codewhale_worker.run_worker_job", worker)
     _run_writer_via_codewhale_worker(ctx)
     assert prompts
     findings = prompts[-1].partition("REWORK FINDINGS")[2]
