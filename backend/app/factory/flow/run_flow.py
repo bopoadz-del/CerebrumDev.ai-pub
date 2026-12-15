@@ -2,15 +2,16 @@
 
 ``run_flow`` drives a run whose steps 2 to 4 are recorded
 (``flow_run.record_planned``). Step 5 is ``flow_run.run_step5`` and step 6 is
-``flow_run.run_step6``. Step 7 is ``build_round.run_step7_from_roles``, with the
-Writer's and the coder sub-agent's calls built from their own role settings.
+``flow_run.run_step6``. Step 7 is ``build_round.run_step7_from_roles``, which
+runs the moved CodeWhale Writer behind the approved plan and closes the build
+from the Writer's declaration.
 Step 8 is ``flow_run.run_step8`` and step 9 is ``flow_run.run_step9``.
 
 Every model call of the run is built here from its own role setting
 (``roles.role_call``, ``FLOW_<ROLE>_LLM_*``) and from nothing else: step 5's
 plan review and step 6's QA lists are the Architect's, step 5's revise is the
 Writer's, step 8's Grader is the grader's. The caller chooses no model; it
-passes only ``env`` and ``post``. All four roles are read before any step
+passes only ``env`` and ``post``. All three roles are read before any step
 runs, so an unset role is refused by name and no step ran.
 
 The driver decides nothing of its own. It follows the typed outcome each step
@@ -32,7 +33,7 @@ gives no timeout. Each round's ``BOOT_RECEIPT.json`` names where it booted.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Optional
 
 from app.factory.flow import build_round, flow_run, roles, runner
 from app.factory.flow.llm import Post
@@ -47,8 +48,6 @@ def run_flow(
     host_boot: Optional[HostBoot] = None,
     boot_timeout_s: Optional[float] = None,
     http_timeout_s: Optional[float] = None,
-    max_turns: int,
-    selftest_argv: List[str],
     timeout_s: float,
     evidence_max_bytes: int,
     env: Optional[Dict[str, str]] = None,
@@ -84,11 +83,7 @@ def run_flow(
             root,
             qa,
             retry=retry,
-            max_turns=max_turns,
-            selftest_argv=selftest_argv,
             timeout_s=timeout_s,
-            env=env,
-            post=post,
         )
         record, outcome = flow_run.run_step8(
             root,

@@ -12,8 +12,6 @@ is allowed, list text found only in the sealed QA lists refuses it."""
 from __future__ import annotations
 
 import json
-import re
-import sys
 from pathlib import Path
 
 import pytest
@@ -22,7 +20,7 @@ import app.factory.flow.flow_run as flow_run
 import app.factory.flow.plan_review as plan_review
 import app.factory.flow.qa_brief as qa_brief
 from app.factory.flow import factory_stamp
-from app.factory.flow import build_loop, build_run, level_checks
+from app.factory.flow import build_run, level_checks
 from app.factory.flow.prompt import (
     BLIND_SENTENCE,
     HELPER_BRIEFING,
@@ -38,7 +36,6 @@ from app.factory.flow.prompt import (
 )
 
 from .build_root import make_root
-from .test_build_run import _approve
 
 BRIEF_A = "# BUILD BRIEF: product one\n\nBuild capability cap_a.\n"
 BRIEF_B = "# BUILD BRIEF: product two\n\nBuild capability cap_b and cap_c.\n"
@@ -185,41 +182,11 @@ def test_the_plan_prompt_refuses_a_nontext_teaching(tmp_path):
         plan_pass_prompt(BRIEF_A, plan_teaching="", product_root=product, qa_root=qa)
 
 
-# ---- a Writer that obeys the build prompt closes ---------------------------
-
-# a concrete file path (a templated one, "<name>/...", is not a path)
-_PATH = re.compile(r"(?<![\w<>/.$-])(?:[\w.-]+/)+[\w-]+\.\w+")
-
-
-@pytest.mark.parametrize("level,manifest", [
-    ("prototype", ["svc/a.py"]),
-    ("pilot", ["pkg/x.py", "Dockerfile", ".github/workflows/ci.yml", "ops/deploy.sh", "ops/app.env"]),
-])
-def test_a_writer_that_obeys_every_instruction_closes_the_build(tmp_path, level, manifest):
-    """The fake writes the approved files and every file the prompt's own
-    text (all of it before the build brief) names, then closes."""
-    product, qa = tmp_path / "product", tmp_path / "qa"
-    product.mkdir()
-    qa.mkdir()
-    make_root(product, manifest, level=level, write_files=False)
-    _approve(product)
-    _seal(qa, HIDDEN)
-    brief_title = (product / "docs" / "BUILD_BRIEF.md").read_text(encoding="utf-8").splitlines()[0]
-
-    def writer(messages):
-        ordered = _PATH.findall(messages[0]["content"].split(brief_title)[0])
-        writes = [{"action": "write", "path": p, "content": "x = 1\n"} for p in [*manifest, *ordered]]
-        close = {"action": "close", "start": {"argv": ["run"], "port": 8000, "health": "/health"},
-                 "environment": [{"id": i, "paths": [p]} for i, p in
-                                 [("deploy_scripts", "ops/deploy.sh"), ("env_settings", "ops/app.env")]
-                                 if p in manifest]}
-        return {"actions": [*writes, close]}
-
-    receipt = build_loop.run_writer_loop(
-        product, writer=writer, subagent=lambda messages: {"actions": []}, facts=[], max_turns=3,
-        build_id="b" * 32, round=1, selftest_argv=[sys.executable, "-c", "print('ok')"], timeout_s=30,
-        check_prompt=lambda prompt: flow_run.check_blind(prompt, qa, product))
-    assert receipt.status == "BUILT"
+# NOTE: the old "a Writer that obeys the build prompt closes" case drove the
+# retired JSON loop (build_loop.run_writer_loop). The worker-path analogue -- a
+# completed CodeWhale pass plus a valid close declaration closes the build -- is
+# proven in test_build_round_chain (the step-7 recording and run_step7_from_roles
+# cases). This file keeps the live prompt.py coverage only.
 
 
 # ---- the Factory's own text, pinned ----------------------------------------

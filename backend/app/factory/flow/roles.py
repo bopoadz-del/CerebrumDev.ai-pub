@@ -22,7 +22,7 @@ from app.core.model_ladder import ModelUnavailable
 
 from .llm import JsonCall, Messages, Post
 
-ROLES = ("architect", "writer", "coder_subagent", "grader")
+ROLES = ("architect", "writer", "grader")
 REQUIRED = ("PROVIDER", "BASE_URL", "MODEL", "API_KEY")
 
 

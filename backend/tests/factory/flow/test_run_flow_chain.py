@@ -50,8 +50,8 @@ def _wire(monkeypatch, *, plan="approved", rounds=("PASS",)):
         calls.append((6, llm))
         return {"outcome": "running"}
 
-    def step7(root, qa, *, retry, max_turns, selftest_argv, timeout_s, env, post):
-        calls.append((7, retry, max_turns, selftest_argv, timeout_s, env, post))
+    def step7(root, qa, *, retry, timeout_s):
+        calls.append((7, retry, timeout_s))
         return {"outcome": "running"}, None
 
     def step8(root, qa, *, llm, evidence_max_bytes, boot_timeout_s, http_timeout_s, host_boot):
@@ -78,8 +78,6 @@ def _wire(monkeypatch, *, plan="approved", rounds=("PASS",)):
 def _run(tmp_path, host_boot, **over):
     kwargs = dict(
         host_boot=host_boot,
-        max_turns=6,
-        selftest_argv=["python", "-m", "pytest"],
         timeout_s=40.0,
         evidence_max_bytes=4096,
         env=_roles_env(),
@@ -169,24 +167,20 @@ def test_a_retry_hands_the_rounds_own_outcome_to_the_next_step7(tmp_path, monkey
     "over, limits",
     [
         ({}, (30, 20, 5, 5)),
-        ({"max_turns": 3, "timeout_s": 9.0, "env": _roles_env("b"), "post": "p2"}, (40, 17, 3, 8)),
+        ({"timeout_s": 9.0, "env": _roles_env("b"), "post": "p2"}, (40, 17, 3, 8)),
     ],
 )
 def test_each_step_gets_its_own_inputs(tmp_path, monkeypatch, over, limits):
-    """Step 8's boot and http timeouts are the host's own limits, from no other place."""
+    """Step 8's boot and http timeouts are the host's own limits, from no other
+    place. Step 7 gets the round's retry and the run's timeout only -- the
+    moved Writer reads its own role settings, so the run passes it no env/post."""
     calls = _wire(monkeypatch)
     _run(tmp_path, _docker_host("1g", limits), **over)
-    want = dict(max_turns=6, timeout_s=40.0, env=_roles_env(), post="the-post")
+    want = dict(timeout_s=40.0, env=_roles_env(), post="the-post")
     want.update(over)
     by_step = {c[0]: c for c in calls}
     assert by_step[5][1].role == by_step[6][1].role == "architect"
-    assert by_step[7][2:] == (
-        want["max_turns"],
-        ["python", "-m", "pytest"],
-        want["timeout_s"],
-        want["env"],
-        want["post"],
-    )
+    assert by_step[7][1:] == (None, want["timeout_s"])
     assert by_step[8][1].role == "grader" and by_step[8][3:] == (4096, limits[1], limits[2])
     assert by_step[9][1] == tmp_path / "store"
 

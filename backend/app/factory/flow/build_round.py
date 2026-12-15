@@ -1,50 +1,60 @@
-"""Step 7 as one round of the run: the Writer's loop under the run record.
+"""Step 7 as one round of the run: the moved CodeWhale Writer under the run record.
 
-``run_step7_round`` takes the run's own facts from ``docs/FLOW_RUN.json``: the
-build id, and the round (one more than the step-8 rounds recorded). It runs
-``build_loop.run_writer_loop`` with every Writer prompt passed through
-``flow_run.check_blind`` (the Blind Rule). The round ends as the run's step
-7: ``flow_run.record_step7`` records it from the receipt ``close_build`` wrote,
-as ``run_step8`` records its own round. It returns the updated record and the
-receipt. A loop that ends without a close writes no receipt and no entry.
+``run_step7_round`` runs the moved Writer (``codewhale_worker.run_worker_job``)
+behind the approved plan (``build_run.run_build`` holds the one gate,
+``plan_review.require_approved``). The Writer writes the product files and, at
+the end of its pass, its close declaration (``close_declaration``: the start
+command, the environment items and the self-test command). Code reads that file
+and closes the build through ``build_run.close_build`` -- which runs the
+declared self-test once in a clean process -- then records the round as the
+run's step 7 (``flow_run.record_step7``), as ``run_step8`` records its own.
+
+A pass that did not end well, a missing or malformed close declaration, or a
+pass that wrote to a Factory-owned file (``factory_owned``, taken back) is
+**not** closed as built (R-b): the reason is a named fact for the Writer
+(``WorkerPassNotBuilt``), never a raw error, and no receipt is recorded. The
+Factory-owned guard the old JSON loop ran each turn runs here once around the
+whole pass, and again around the self-test the close runs.
 
 The retry (orders section 12): after a step-8 round that asked for one, the
-Writer gets only the failed behaviour, never the tests. The facts come from
-the round's own ``RoundOutcome.feedback`` (made by code in ``qa_round``, from
-the texts of the user's order and level); its ``reasons`` (for the user, tests
-included) are never read here. The lead line is JSON
-(``standards/retry_facts.json``). The first round takes no QA feedback; a
-retry takes exactly the outcome of the last step-8 round. Anything else is
-refused before any Writer call, as is an outcome that is not a
-``RoundOutcome`` of whole round number and text lines, or whose Tester or
-Grader receipt is of another build. The cap on rounds is the record's
-(``flow_run.require_next``): no third step 7 after two step-8 rounds.
+Writer gets only the failed behaviour as facts (``retry_facts``), never the
+tests. The facts come from the round's own ``RoundOutcome.feedback`` (made by
+code in ``qa_round``); its ``reasons`` are never read here. The first round
+takes no QA feedback; a retry takes exactly the outcome of the last step-8
+round. The cap on rounds is the record's (``flow_run.require_next``).
 
-Every coder sub-agent prompt passes ``flow_run.check_blind`` too
-(``blind_subagent``): a leak refuses it before the sub-agent is called.
-``run_step7_from_roles`` is the round with its two calls built from their
-own role settings (``roles.role_call``: the Writer and the coder sub-agent).
+``run_step7_from_roles`` builds the Writer from the moved CodeWhale worker; the
+worker reads its own provider/model/key settings, and there is no coder
+sub-agent role -- CodeWhale directs its own helpers.
 """
 
 from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from app.factory.flow import flow_run, roles
-from app.factory.flow.build_actions import SubAgentCall
-from app.factory.flow.build_loop import WriterCall, run_writer_loop
-from app.factory.flow.build_receipt import BuildReceipt
-from app.factory.flow.llm import Messages, Post
+from app.factory.flow import build_run, close_declaration, factory_owned, flow_run
+from app.factory.flow.build_receipt import RECEIPT_RELPATH, BuildReceipt
+from app.factory.flow.codewhale_worker import WorkerReceipt, run_worker_job
 from app.factory.flow.qa_round import RoundOutcome
 
 RETRY_FACTS_PATH = Path(__file__).resolve().parent / "standards" / "retry_facts.json"
 QA_STEP = 8
 
+#: ``(prompt, product_root) -> WorkerReceipt``. The moved CodeWhale Writer's
+#: pass; a parameter so a run can drive it with a double (the chain test).
+WriterJob = Callable[[str, Path], WorkerReceipt]
+
 
 class RetryOutOfTurn(ValueError):
     """QA feedback that is not the outcome of the run's last step-8 round."""
+
+
+class WorkerPassNotBuilt(RuntimeError):
+    """The CodeWhale pass did not end in a closed build: a bad exit, or a
+    missing/invalid close declaration. ``str(err)`` is the named fact worded
+    for the Writer."""
 
 
 def rounds_run(record: Dict[str, Any]) -> int:
@@ -69,19 +79,6 @@ def _check_outcome(record: Dict[str, Any], retry: Any) -> None:
                 f"the outcome's {name} receipt is of build {getattr(receipt, 'build_id', None)!r}, "
                 f"this run is build {record['build_id']!r}"
             )
-
-
-def blind_subagent(subagent: SubAgentCall, qa_root: Path, product_root: Path) -> SubAgentCall:
-    """``subagent`` behind the Blind Rule: the whole prompt (every message)
-    passes ``flow_run.check_blind`` before the sub-agent is called."""
-
-    def call(messages: Messages) -> dict:
-        flow_run.check_blind(
-            "\n".join(str(message["content"]) for message in messages), qa_root, product_root
-        )
-        return subagent(messages)
-
-    return call
 
 
 def retry_facts(
@@ -116,35 +113,72 @@ def retry_facts(
     return [lead, *retry.feedback]
 
 
+def _ended_well(receipt: WorkerReceipt) -> bool:
+    """The CodeWhale pass ended in a product worth closing: a completed status
+    and no error. Anything else is never closed as built."""
+    return receipt.status == "completed" and not receipt.error
+
+
 def run_step7_round(
     product_root: Path | str,
     qa_root: Path | str,
     *,
-    writer: WriterCall,
-    subagent: SubAgentCall,
+    writer_job: WriterJob,
     retry: Optional[RoundOutcome],
-    max_turns: int,
-    selftest_argv: List[str],
     timeout_s: float,
 ) -> Tuple[Dict[str, Any], BuildReceipt]:
-    """Run one step-7 round of this run, record it as the run's step 7, and
-    return the updated record and the build receipt."""
+    """Run one step-7 round: the Writer's pass, then the close from its
+    declaration; record it as the run's step 7 and return record and receipt."""
     root, qa = Path(product_root), Path(qa_root)
     record = flow_run.load_flow_run(root)
     flow_run.require_next(record, 7, max_rounds=flow_run.MAX_ROUNDS)
     facts = retry_facts(record, retry)
-    receipt = run_writer_loop(
+    prompt = flow_run.check_blind(
+        build_run.run_build(root, facts=[*close_declaration.declaration_instructions(), *facts]),
+        qa,
         root,
-        writer=writer,
-        subagent=blind_subagent(subagent, qa, root),
-        facts=facts,
-        max_turns=max_turns,
-        build_id=record["build_id"],
-        round=rounds_run(record) + 1,
-        selftest_argv=selftest_argv,
-        timeout_s=timeout_s,
-        check_prompt=lambda prompt: flow_run.check_blind(prompt, qa, root),
     )
+    # The Factory-owned files are pinned before the pass. Any write the pass --
+    # or, below, the declared self-test -- makes to one is taken back, and a
+    # pass that touched one is never closed as built. This is the guard the old
+    # JSON loop ran each turn (``factory_owned``), now run once around the whole
+    # CodeWhale pass: CodeWhale writes files, so code polices the Factory's own.
+    owned = factory_owned.owned_record(root)
+    kept = factory_owned.owned_copy(root, owned)
+    receipt_w = writer_job(prompt, root)
+    refused = factory_owned.refuse_changes(root, owned, kept)
+    if not _ended_well(receipt_w):
+        raise WorkerPassNotBuilt(
+            f"the CodeWhale pass did not end well (status={receipt_w.status!r}, "
+            f"reason={receipt_w.termination_reason or '-'}): the build is not closed"
+        )
+    if refused:
+        raise WorkerPassNotBuilt(
+            "the pass changed Factory-owned files, which were taken back; the build "
+            "is not closed: " + "; ".join(refused)
+        )
+    try:
+        declaration = close_declaration.read_close_declaration(root)
+    except close_declaration.CloseDeclarationError as exc:
+        raise WorkerPassNotBuilt(close_declaration.declaration_fact(exc)) from exc
+    try:
+        receipt = build_run.close_build(
+            root,
+            build_id=record["build_id"],
+            round=rounds_run(record) + 1,
+            start=declaration.start,
+            environment=list(declaration.environment),
+            selftest_argv=declaration.test_command,
+            timeout_s=timeout_s,
+        )
+    finally:
+        refused = factory_owned.refuse_changes(root, owned, kept)
+    if refused:
+        (root / RECEIPT_RELPATH).unlink(missing_ok=True)
+        raise WorkerPassNotBuilt(
+            "the self-test changed Factory-owned files, which were taken back; the "
+            "build is not closed: " + "; ".join(refused)
+        )
     return flow_run.record_step7(root), receipt
 
 
@@ -153,24 +187,29 @@ def run_step7_from_roles(
     qa_root: Path | str,
     *,
     retry: Optional[RoundOutcome],
-    max_turns: int,
-    selftest_argv: List[str],
     timeout_s: float,
-    env: Optional[Dict[str, str]] = None,
-    post: Optional[Post] = None,
+    tenant_store: Any = None,
+    product_id: str = "",
+    progress: Optional[Callable[[str, Dict[str, Any]], None]] = None,
 ) -> Tuple[Dict[str, Any], BuildReceipt]:
-    """``run_step7_round`` with the Writer's and the coder sub-agent's calls
-    built from their own ``FLOW_<ROLE>_LLM_*`` settings; a role not set is
-    refused by name before any call."""
-    writer = roles.role_call("writer", env=env, post=post)
-    subagent = roles.role_call("coder_subagent", env=env, post=post)
+    """``run_step7_round`` with the Writer built from the moved CodeWhale worker.
+    The worker reads its own settings; no model role is passed and there is no
+    coder sub-agent."""
+
+    def writer_job(prompt: str, root: Path) -> WorkerReceipt:
+        return run_worker_job(
+            prompt,
+            root,
+            tenant_store=tenant_store,
+            timeout_s=timeout_s,
+            product_id=product_id,
+            progress=progress,
+        )
+
     return run_step7_round(
         product_root,
         qa_root,
-        writer=writer,
-        subagent=subagent,
+        writer_job=writer_job,
         retry=retry,
-        max_turns=max_turns,
-        selftest_argv=selftest_argv,
         timeout_s=timeout_s,
     )
