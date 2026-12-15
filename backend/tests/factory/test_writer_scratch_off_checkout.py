@@ -275,29 +275,22 @@ def test_a_pass_that_runs_to_its_end_removes_its_scratch(
     assert not scratch.exists() and list(local.iterdir()) == []
 
 
-def _owner_stopped():
+def _owner_stopped(*a, **k):
     raise codewhale_worker.OwnerStopped("owner pressed stop")
-
-
-def _policy_unwritable(*a, **k):
-    raise OSError("read-only policy dir")
 
 
 @pytest.mark.parametrize(
     "where,dev_root,dev_cwd",
-    [("owner", 1, 2), ("owner", 8, 5), ("policy", 1, 2), ("policy", 30, 6)],
+    [("owner", 1, 2), ("owner", 8, 5)],
 )
 def test_a_pass_ended_before_the_cli_starts_removes_its_scratch(
     tmp_path, monkeypatch, where, dev_root, dev_cwd
 ):
-    from app.factory.build import pytest_policy
-
-    if where == "owner":
-        monkeypatch.setattr(codewhale_worker, "check_owner", _owner_stopped)
-        raises = codewhale_worker.OwnerStopped
-    else:
-        monkeypatch.setattr(pytest_policy, "stamp_policy", _policy_unwritable)
-        raises = WorkerError
+    # The worker reads ``check_stop(cwd)`` before it starts the CLI: a stop that
+    # lands first drops the scratch and never spawns a process. (The parallel
+    # case where the pytest policy stamp refuses the dispatch comes back in
+    # PR 7, when the stamp is re-armed in the worker.)
+    monkeypatch.setattr(codewhale_worker, "check_stop", _owner_stopped)
     started = []
     seen, local, out, _ = _dispatch(
         tmp_path,
@@ -305,12 +298,10 @@ def test_a_pass_ended_before_the_cli_starts_removes_its_scratch(
         dev_root=dev_root,
         dev_cwd=dev_cwd,
         popen=lambda: started.append(1) or _DoneProc(0),
-        raises=raises,
+        raises=codewhale_worker.OwnerStopped,
     )
     assert started == []
     assert Path(seen["scratch"]).parent == local
-    if where == "policy":
-        assert seen["error"].startswith("worker_policy_unwritable:")
     assert list(local.iterdir()) == []
 
 

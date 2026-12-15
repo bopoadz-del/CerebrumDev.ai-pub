@@ -126,7 +126,13 @@ def test_worker_and_code_cli_refuse_through_one_helper(rs, monkeypatch, marker):
         seen.append((setting, value))
         return marker
 
-    monkeypatch.setattr(code_cli, "provider_setting_refusal", _fake)
+    # The one refusal helper now lives in flow/code_cli; patch it there. Both
+    # callers -- the worker (local import) and code_cli.code_provider_setting_error
+    # (the app.factory.code_cli shim re-exports flow's function) -- resolve this
+    # single binding, so one patch must change both or there are two copies.
+    from app.factory.flow import code_cli as flow_code_cli
+
+    monkeypatch.setattr(flow_code_cli, "provider_setting_refusal", _fake)
     monkeypatch.setenv("CODEWHALE_PROVIDER", "acme")
     monkeypatch.setenv("FACTORY_CODE_PROVIDER", "acme")
     assert codewhale_worker.worker_provider_setting_error() == marker

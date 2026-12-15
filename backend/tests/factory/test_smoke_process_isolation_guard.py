@@ -137,7 +137,8 @@ def test_an_unjudged_group_kill_on_posix_is_not_isolated(posix_sessions, monkeyp
 def test_both_agent_spawn_sites_register_their_process():
     import inspect
 
-    from app.factory.flow import codewhale_worker, coder_session
+    from app.factory.build import coder_session
+    from app.factory.flow import codewhale_worker
 
     assert "track_agent(proc)" in inspect.getsource(codewhale_worker.run_worker_job)
     assert "track_agent(subprocess.Popen(" in inspect.getsource(coder_session._run_cli_session)
