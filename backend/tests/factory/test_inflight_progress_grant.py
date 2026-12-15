@@ -21,7 +21,7 @@ from pathlib import Path
 import pytest
 
 from app.factory.blueprint import load_blueprint
-from app.factory.build import codewhale_worker
+from app.factory.flow import codewhale_worker
 from app.factory.build.budget_inspect import (
     CEILING_S,
     STAGE_1_S,
@@ -29,7 +29,7 @@ from app.factory.build.budget_inspect import (
     _progress_evidenced_grant,
     phase_bounded_wall,
 )
-from app.factory.build.codewhale_worker import (
+from app.factory.flow.codewhale_worker import (
     FILES_ON_DISK,
     STEPS_REPORTED,
     heartbeat_line,

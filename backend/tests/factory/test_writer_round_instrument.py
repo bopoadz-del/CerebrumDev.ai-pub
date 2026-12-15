@@ -15,8 +15,8 @@ from pathlib import Path
 
 import pytest
 
-from app.factory.build import codewhale_worker as worker_mod
-from app.factory.build.codewhale_worker import (
+from app.factory.flow import codewhale_worker as worker_mod
+from app.factory.flow.codewhale_worker import (
     EXEC_STREAM_SCHEMA,
     FILES_ON_DISK,
     FILES_UNREADABLE,
@@ -384,7 +384,7 @@ def test_suite_runs_in_counts_only_non_targeted(command, targeted, count):
 
 
 def _tree(root: Path, touched: str) -> None:
-    from app.factory.build.writer_behaviour import SELF_CHECK_REL
+    from app.factory.flow.writer_behaviour import SELF_CHECK_REL
 
     (root / "app" / "actions").mkdir(parents=True)
     (root / "tests").mkdir()

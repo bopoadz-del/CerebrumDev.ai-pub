@@ -21,18 +21,15 @@ from pathlib import Path
 import pytest
 
 from app.factory.blueprint import load_blueprint
-from app.factory.build import codewhale_worker
+from app.factory.flow import codewhale_worker
 from app.factory.build.budget_inspect import STAGE_1_S
-from app.factory.build.codewhale_worker import (
+from app.factory.flow.codewhale_worker import (
     CLI_TURN_WALL_ENV,
     agent_file_paths,
     cli_turn_wall_secs,
 )
 from app.factory.build.ledger import EventKind
-from app.factory.build.roles_handlers import (
-    _run_writer_via_codewhale_worker,
-    _writer_cli_turn_wall_s,
-)
+from app.factory.build.roles_handlers import _writer_cli_turn_wall_s
 from app.factory.build.runner import BuildBudget, RoleRunner
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -150,7 +147,7 @@ def test_worker_stamps_the_turn_budget_into_the_cli_env(
     monkeypatch.setattr(codewhale_worker, "worker_cli_path", lambda: str(tmp_path / "cw"))
     monkeypatch.setattr(codewhale_worker, "_require_bound_tenant", lambda t: None)
     monkeypatch.setattr(
-        "app.factory.build.agent_confine.confinement_popen_kwargs", lambda cwd, cli: {}
+        "app.factory.flow.agent_confine.confinement_popen_kwargs", lambda cwd, cli: {}
     )
     monkeypatch.setattr(codewhale_worker, "_dns_probe", lambda *a, **k: {})
     monkeypatch.setattr(subprocess, "Popen", fake_popen)
@@ -225,41 +222,6 @@ def _fake_worker(files, status="failed"):
     return fake
 
 
-@pytest.mark.parametrize("files", [3, 243])
-def test_budget_ended_turn_with_files_is_interrupted_and_continues(
-    tmp_path, monkeypatch, files
-):
-    monkeypatch.setattr(
-        "app.factory.build.codewhale_worker.run_worker_job", _fake_worker(files)
-    )
-    ctx = _ctx(tmp_path)
-    notes = []
-    ctx.note = lambda text, **kw: notes.append(dict(kw, text=str(text)))
-
-    result = _run_writer_via_codewhale_worker(ctx)
-    assert result.ok is True, result.detail
-    assert result.reason != "writer_no_output"
-    booked = ctx.state["writer_interrupted"]
-    assert booked["files_written"] == files
-    assert [n for n in notes if n.get("reason") == "writer_interrupted"]
-    # The files stay with the pass.
-    assert (tmp_path / "build" / "app" / "models" / "m0.py").is_file()
-
-
-@pytest.mark.parametrize("status", ["failed", "cancelled"])
-def test_budget_ended_turn_with_no_files_is_writer_no_output(
-    tmp_path, monkeypatch, status
-):
-    monkeypatch.setattr(
-        "app.factory.build.codewhale_worker.run_worker_job", _fake_worker(0, status)
-    )
-    ctx = _ctx(tmp_path)
-    result = _run_writer_via_codewhale_worker(ctx)
-    assert result.ok is False
-    assert result.reason == "writer_no_output"
-    assert "writer_interrupted" not in ctx.state
-
-
 @pytest.mark.parametrize("names,count", [(["a.py", "docs/writer_prompt.txt"], 1), ([], 0)])
 def test_agent_file_paths_skips_the_dispatch_audit(tmp_path, names, count):
     for rel in names:
@@ -289,7 +251,6 @@ def test_stage_inspect_grant_books_wall_applied_s(tmp_path, monkeypatch, cli_in_
     assert "wall_applied_s=" in keyed[0].detail
     assert keyed[0].payload["wall_requested_s"] == 2700.0
     assert keyed[0].payload["wall_applied_s"] == float(runner.budget.wall_clock_s)
-
 
 
 # -- the stall-retry wrapper forwards the turn bound only when one is set ----

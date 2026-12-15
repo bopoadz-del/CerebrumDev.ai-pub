@@ -27,8 +27,8 @@ from pathlib import Path
 import pytest
 import yaml
 
-from app.factory.build import codewhale_worker as worker_mod
-from app.factory.build.codewhale_worker import (
+from app.factory.flow import codewhale_worker as worker_mod
+from app.factory.flow.codewhale_worker import (
     DEFAULT_PROCESS_CAP,
     DEFAULT_TENANT_CAP,
     DEPLOYED_PROFILE,

@@ -18,7 +18,6 @@ Two grade blockers that every CodeWhale build carried, found on FinOps
 
 from __future__ import annotations
 
-import inspect
 from pathlib import Path
 
 from app.factory.blueprint import load_blueprint
@@ -95,16 +94,6 @@ def test_the_in_process_path_still_converges_wholesale(tmp_path):
     converge_writer_emitters(ctx)
 
     assert app_tsx.read_text(encoding="utf-8") != AGENT_APP_TSX
-
-
-def test_the_codewhale_path_calls_converge_in_gap_fill_mode():
-    from app.factory.build import roles_handlers
-
-    src = inspect.getsource(roles_handlers._run_writer_via_codewhale_worker)
-    assert "converge_writer_emitters(ctx, fill_gaps_only=True)" in src, (
-        "the CodeWhale writer does not converge -- every build it produces "
-        "grades 'missing founding files'"
-    )
 
 
 # -- the templated rule -------------------------------------------------------

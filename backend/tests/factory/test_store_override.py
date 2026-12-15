@@ -616,7 +616,7 @@ def test_no_proof_key_is_none(monkeypatch, env):
 
 
 def test_a_coding_agent_child_never_gets_the_proof_key():
-    from app.factory.build.agent_confine import scoped_child_env
+    from app.factory.flow.agent_confine import scoped_child_env
 
     parent = {so.PROOF_KEY_ENV: "s3cret", "PATH": "/usr/bin"}
     child = scoped_child_env(parent, {so.PROOF_KEY_ENV: "s3cret"}, provider_key=so.PROOF_KEY_ENV)

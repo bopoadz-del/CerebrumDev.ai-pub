@@ -15,19 +15,15 @@ from __future__ import annotations
 import os
 import threading
 import time
-from contextlib import ExitStack
 from pathlib import Path
-from types import SimpleNamespace
 from unittest import mock
 
 import pytest
 
 from app.factory import llm_watchdog
 from app.factory.blueprint import CapabilitySpec, ProductBlueprint, load_blueprint
-from app.factory.build import codewhale_worker
-from app.factory.build import specialist_fanout as fan
-from app.factory.build.codewhale_worker import (
-    PROCESS_CAP_ENV,
+from app.factory.flow import build_receipt, codewhale_worker
+from app.factory.flow.codewhale_worker import (
     InProcessSlotCounter,
     set_slot_counter,
 )
@@ -47,7 +43,7 @@ from app.factory.build.ledger import BuildLedger, EventKind
 from app.factory.build.roles import ROLE_IMPLEMENTATIONS
 from app.factory.build.rule_decision import DECISION_KEY
 from app.factory.build.runner import BUILD_PHASES, Outcome, RoleRunner
-from app.factory.build.tenant_bind import TenantStoreBinding, bind_tenant_store
+from app.factory.build.tenant_bind import bind_tenant_store
 
 ROOT = Path(__file__).resolve().parents[3]
 SMOKE = ROOT / "blueprints/examples/runner_smoke.yaml"
@@ -106,27 +102,57 @@ def _calls(tmp_path: Path) -> int:
         return 0
 
 
-def _run_job(tmp_path: Path, agent: Path, control) -> dict:
-    """One writer job on this thread, under the owner control ``control``."""
+def _run_job(tmp_path: Path, agent: Path, *, stop_timing: str | None = None) -> dict:
+    """One writer job on this thread.
+
+    The owner's Stop now lands as a run record beside the checkout: the worker
+    reads ``check_stop(cwd)`` before it starts the CLI and on every tick of the
+    wait loop (it no longer polls the old owner-control callable). ``stop_timing``
+    drives that record with the public ``build_receipt.request_stop``:
+
+    * ``"before"`` -- Stop is already pressed when the job starts, so no CLI
+      may start;
+    * ``"on_first_call"`` -- a watcher presses Stop once the CLI has made its
+      first model call, so a stop mid-run kills the whole tree and frees the
+      slot;
+    * ``None`` -- no stop; the job runs to its end.
+    """
+    cwd = tmp_path / "checkout"
+    cwd.mkdir(parents=True, exist_ok=True)
     result: dict = {}
+    done = threading.Event()
+    watcher: threading.Thread | None = None
+    if stop_timing == "before":
+        build_receipt.request_stop(cwd, by="owner")
+    elif stop_timing == "on_first_call":
+        def _press_when_working() -> None:
+            while not done.wait(0.02):
+                if _calls(tmp_path) >= 1:
+                    build_receipt.request_stop(cwd, by="owner")
+                    return
+
+        watcher = threading.Thread(target=_press_when_working, daemon=True)
+        watcher.start()
     with mock.patch.object(codewhale_worker, "worker_cli_path", return_value=str(agent)), \
          mock.patch.object(codewhale_worker, "worker_api_key", return_value="sk-test"), \
          mock.patch.object(codewhale_worker, "worker_provider", return_value="deepseek"):
         started = time.monotonic()
         try:
-            with owner_control_scope(control):
-                result["receipt"] = codewhale_worker.run_worker_job(
-                    "write the platform",
-                    tmp_path / "checkout",
-                    tenant_store=bind_tenant_store("acct-stop"),
-                    progress=lambda line, info: None,
-                    timeout_s=60,
-                )
-        except OwnerStopped as exc:
+            result["receipt"] = codewhale_worker.run_worker_job(
+                "write the platform",
+                cwd,
+                tenant_store=bind_tenant_store("acct-stop"),
+                progress=lambda line, info: None,
+                timeout_s=60,
+            )
+        except build_receipt.OwnerStopped as exc:
             result["stopped"] = exc
         except Exception as exc:  # noqa: BLE001 -- recorded for the assertion
             result["error"] = exc
         result["wall"] = time.monotonic() - started
+    done.set()
+    if watcher is not None:
+        watcher.join(timeout=2)
     return result
 
 
@@ -177,11 +203,8 @@ def test_stop_kills_the_writer_tree_and_frees_the_slot(tmp_path, pressed, stoppe
     agent = _fake_agent(tmp_path, ticks=10)
     child_pid_file = _out(tmp_path) / "child.pid"
 
-    def control() -> str:
-        # The owner presses once the CLI is working (its first model call).
-        return pressed if _calls(tmp_path) >= 1 else "run"
-
-    result = _run_job(tmp_path, agent, control)
+    # The owner presses once the CLI is working (its first model call).
+    result = _run_job(tmp_path, agent, stop_timing="on_first_call" if stopped else None)
     assert ("stopped" in result) == stopped, result
     assert (_out(tmp_path) / "done").exists() == (not stopped)
     child = int(child_pid_file.read_text().strip())
@@ -204,7 +227,7 @@ def test_stop_kills_the_writer_tree_and_frees_the_slot(tmp_path, pressed, stoppe
 @pytest.mark.parametrize("pressed, stopped", [("stop", True), ("run", False)])
 def test_no_cli_starts_after_a_stop(tmp_path, pressed, stopped):
     agent = _fake_agent(tmp_path, ticks=1)
-    result = _run_job(tmp_path, agent, lambda: pressed)
+    result = _run_job(tmp_path, agent, stop_timing="before" if stopped else None)
     assert ("stopped" in result) == stopped, result
     assert (_out(tmp_path) / "started").exists() == (not stopped)
     if not stopped:
@@ -348,67 +371,6 @@ def test_a_stop_between_stages_starts_no_further_phase(
 def _within(seconds: float = 3.0):
     end = time.monotonic() + seconds
     return lambda: end - time.monotonic()
-
-
-def _start_specialists(tmp_path, monkeypatch, fake_run):
-    monkeypatch.setenv(PROCESS_CAP_ENV, "6")
-    monkeypatch.setattr(codewhale_worker, "run_worker_job_with_stall_retry", fake_run)
-    dest = tmp_path / "dest"
-    (dest / "app").mkdir(parents=True)
-    (dest / "app" / "main.py").write_text("M", encoding="utf-8")
-    tenant = TenantStoreBinding(
-        tenant_key="key_spec", store_dir=Path("/tmp/tenant-spec"), bound_at=0.0
-    )
-    with ExitStack() as stack:
-        fo, _held = fan.start_for_writer(
-            stack,
-            dest,
-            brief="B",
-            note=lambda *a, **k: None,
-            tenant_store=tenant,
-            session_id="s",
-            product_id="p",
-            timeout_s=60.0,
-            live_time_left=None,
-            slot_wait_left=_within(),
-            on_slot_wait=None,
-            turn_wall_s=None,
-        )
-        fo.finish()
-        fo.cleanup()
-    return fo
-
-
-@pytest.mark.parametrize("installed", [True, False])
-def test_specialists_read_the_writer_control(tmp_path, monkeypatch, installed):
-    seen: list = []
-
-    def fake_run(prompt, checkout, **kw):
-        seen.append(current_owner_control())
-        return SimpleNamespace(status="completed", rounds={})
-
-    def control() -> str:
-        return "run"
-
-    if installed:
-        with owner_control_scope(control):
-            _start_specialists(tmp_path, monkeypatch, fake_run)
-    else:
-        _start_specialists(tmp_path, monkeypatch, fake_run)
-    assert seen, "the specialists ran"
-    assert all(read is (control if installed else None) for read in seen)
-
-
-@pytest.mark.parametrize("stopped", [True, False])
-def test_a_stopped_specialist_is_recorded_as_stopped(tmp_path, monkeypatch, stopped):
-    def fake_run(prompt, checkout, **kw):
-        if stopped:
-            raise OwnerStopped("owner stopped the build")
-        return SimpleNamespace(status="completed", rounds={})
-
-    fo = _start_specialists(tmp_path, monkeypatch, fake_run)
-    statuses = {r.get("status") for r in fo.results.values()}
-    assert statuses and (statuses == {"stopped"}) == stopped, fo.results
 
 
 # --- (e): the one authenticated route records who pressed it -----------------

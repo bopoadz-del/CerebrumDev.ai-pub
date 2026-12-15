@@ -15,7 +15,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.factory.build.codewhale_worker import (
+from app.factory.flow.codewhale_worker import (
     SLOT_WAIT_EXHAUSTED,
     SLOT_WAIT_OPEN,
     InProcessSlotCounter,
@@ -200,7 +200,7 @@ def test_the_reserved_slot_follows_the_authenticated_account(monkeypatch):
     from app.core import accounts_store
     from app.core.trial_limits import SMOKE_PRINCIPAL_A
     from app.factory.build import tenant_bind
-    from app.factory.build.codewhale_worker import tenant_reserved
+    from app.factory.flow.codewhale_worker import tenant_reserved
 
     emails = {"acct-smoke": SMOKE_PRINCIPAL_A, "acct-user": "someone@example.test"}
     monkeypatch.setattr(

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import secrets
 
-from app.factory.build.sanitize import sanitize_for_status
+from app.factory.flow.sanitize import sanitize_for_status
 
 # Fake credentials for this test, generated per run (no value is stored in the repo).
 _GENERATED_KEY_1 = "sk-" + __import__("secrets").token_hex(13)

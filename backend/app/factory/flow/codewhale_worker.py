@@ -51,11 +51,12 @@ import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Dict, FrozenSet, Iterator, List, Optional, Tuple
 
-from app.factory.build.agent_process import agent_popen_kwargs, kill_agent_tree, track_agent
-from app.factory.build.coder_session_status import OwnerStopped, check_owner
+from app.factory.flow.agent_process import agent_popen_kwargs, kill_agent_tree, track_agent
+from app.factory.flow.build_receipt import OwnerStopped, check_stop, set_model_call
+from app.factory.flow.factory_owned import OWNED_RELPATHS
 
 logger = logging.getLogger("cerebrumdev.factory.codewhale_worker")
 
@@ -78,8 +79,6 @@ WORKER_STALLED = "worker_stalled"
 #: and 1800s after the CLI STARTED the Floor declared the build stopped --
 #: live 2026-09-28: "coder LLM timed out after 2595s (deadline 1800s)" over
 #: a run whose writer had finished and whose tester was still working.
-from app.factory.build.model_call import CLOSED, MODEL_CALL_STATE  # noqa: E402
-
 MODEL_CALL_CLOSED_DETAIL = (
     "FACTORY_CODE_CLI session finished — codewhale writer CLI exited"
 )
@@ -438,7 +437,7 @@ def worker_provider() -> str:
 def worker_provider_setting_error() -> str:
     """Plain text naming the worker provider setting that is outside the
     shared table, or empty when the provider is a table name."""
-    from app.factory.code_cli import provider_setting_refusal
+    from app.factory.flow.code_cli import provider_setting_refusal
 
     return provider_setting_refusal(*_worker_provider_setting())
 
@@ -1197,7 +1196,7 @@ def _child_env(session_id: Optional[str], cli_home: Optional[str] = None) -> Dic
     where the worker's tailer reads it — Render's HOME is not where the
     CLI writes, and an invisible log makes a live writer look dead.
     """
-    from app.factory.build.agent_confine import scoped_child_env
+    from app.factory.flow.agent_confine import scoped_child_env
 
     # The CLI reads its provider key from the environment, and prefers it
     # over any flag. A stale provider key left in os.environ (a rotated key)
@@ -1656,7 +1655,7 @@ def targeted_tests_now(root: Path) -> Optional[List[str]]:
     self-check uses. None when it cannot be computed.
     """
     try:
-        from app.factory.build.writer_behaviour import (
+        from app.factory.flow.writer_behaviour import (
             SELF_CHECK_REL,
             render_self_check,
         )
@@ -1845,7 +1844,7 @@ def _dns_probe(
     resolver failure is measured, not assumed (Advisor 14:42Z). Returns
     ``{host: {resolved|error, elapsed_ms}}``, or ``{"_probe_error": ...}``.
     """
-    from app.factory.build.agent_confine import (
+    from app.factory.flow.agent_confine import (
         ConfinementUnavailable,
         confinement_popen_kwargs,
     )
@@ -2059,7 +2058,7 @@ def run_worker_job(
         # Skipped when the cli path is a test double that does not exist.
         # One cold-start retry + measured cause in the failure detail.
         if Path(cli).exists():
-            from app.factory.build.agent_confine import (
+            from app.factory.flow.agent_confine import (
                 ConfinementUnavailable,
                 confinement_popen_kwargs,
             )
@@ -2083,7 +2082,7 @@ def run_worker_job(
                 raise WorkerError(
                     f"{WORKER_EXEC_FAILED}: pre-flight probe failed for {cli}: {detail}"
                 )
-        from app.factory.build.sanitize import sanitize_for_status
+        from app.factory.flow.sanitize import sanitize_for_status
 
         # The writer pass narrates itself: the CLI's agent-loop progress
         # (its log file) and its stderr are streamed line by line into the
@@ -2153,7 +2152,7 @@ def run_worker_job(
             except (OSError, ValueError):  # closed pipe on kill
                 pass
 
-        from app.factory.build.agent_confine import (
+        from app.factory.flow.agent_confine import (
             ConfinementUnavailable,
             confinement_popen_kwargs,
         )
@@ -2186,7 +2185,7 @@ def run_worker_job(
         # Factory's gate and TESTER runs never carry it). Stamped per pass;
         # an unwritable policy dir fails the dispatch like an unwritable
         # brief -- a writer without the policy is not the writer ordered.
-        from app.factory.build.pytest_policy import read_denials, stamp_policy
+        from app.factory.flow.pytest_policy import read_denials, stamp_policy
 
         try:
             child_env.update(stamp_policy(cli_home, cwd))
@@ -2219,7 +2218,7 @@ def run_worker_job(
         # F-U1a: no CLI (and so no model call) starts once the owner has
         # pressed Stop.
         try:
-            check_owner()
+            check_stop(cwd)
         except OwnerStopped:
             drop_scratch(scratch)
             raise
@@ -2358,7 +2357,8 @@ def run_worker_job(
                 if "round" in record:
                     stream_state["rounds"] += 1
                     # F-S1: a pytest run that is not the targeted set, read
-                    # off the tool stream with the set computed NOW.
+                    # off the tool stream, judged against the self-check's
+                    # targeted set for the files changed at that moment.
                     suites = suite_runs_in(event, lambda: targeted_tests_now(cwd))
                     if suites:
                         stream_state["suite_runs"] += suites
@@ -2389,6 +2389,7 @@ def run_worker_job(
         # below closes it on EVERY exit of the wait loop -- success, bad
         # exit code, or wall kill.
         def _note_cli_started() -> None:
+            set_model_call(cwd, open=True)
             if progress_handle is not None:
                 try:
                     progress_handle.write(
@@ -2425,6 +2426,7 @@ def run_worker_job(
             CLI began, however alive the run is by then. model_call=False
             rides the payload so the relay never throttles the close.
             """
+            set_model_call(cwd, open=False)
             if progress_handle is not None:
                 try:
                     progress_handle.write(
@@ -2433,7 +2435,6 @@ def run_worker_job(
                                 "ts": datetime.now(timezone.utc).isoformat(),
                                 "line": MODEL_CALL_CLOSED_DETAIL,
                                 "model_call": False,
-                                MODEL_CALL_STATE: CLOSED,
                             }
                         )
                         + "\n"
@@ -2447,7 +2448,6 @@ def run_worker_job(
                         MODEL_CALL_CLOSED_DETAIL,
                         {
                             "model_call": False,
-                            MODEL_CALL_STATE: CLOSED,
                             "provider": worker_provider(),
                         },
                     )
@@ -2480,7 +2480,7 @@ def run_worker_job(
                     # kills the CLI and everything it started, then ends
                     # the job.
                     try:
-                        check_owner()
+                        check_stop(cwd)
                     except OwnerStopped:
                         kill_agent_tree(proc)
                         proc.wait()
@@ -2766,6 +2766,10 @@ def is_narration_line(line: str) -> bool:
 #: Directory names that are never the agent's output at any depth: vendored
 #: blocks, VCS internals, installed packages, bytecode, the writer CLI home.
 _NOT_AUTHORED_DIRS = frozenset({"vendor", ".git", "node_modules", "__pycache__", WORKER_CLI_HOME_DIR})
+#: Caches and environments that tools build beside the source.
+_TOOL_DIRS = frozenset({".pytest_cache", ".mypy_cache", ".ruff_cache", ".venv", "venv"})
+#: Compiled Python: written by running the product, never by its author.
+_BYTECODE_SUFFIXES = frozenset({".pyc", ".pyo"})
 #: The first bytes of every SQLite file: a database (a test run's store, a
 #: coverage data file) is runtime state, never source, whatever its name.
 _SQLITE_MAGIC = b"SQLite format 3\x00"
@@ -2972,18 +2976,13 @@ def _is_database(path: Path) -> bool:
 def iter_authored_source(root: Path) -> Iterator[str]:
     """Relative POSIX paths of the source the pass has authored -- one rule.
 
-    Authored source is what the platform would ship (``builds_push.
-    is_exported``: no caches, bytecode, top-level runtime data or Factory
-    records) minus what the tree itself declares generated (its
-    ``.gitignore`` files, which is how test, coverage and build tools mark
-    their output) minus databases by their content. No product's file names
-    are read: test databases, caches and build output fall out by rule, so
-    the count falls only when the writer deletes source (owner, 24 Nov:
-    165 -> 55 files in one minute of a test run). Raises ``OSError`` when the
-    walk fails part-way; callers decide what a partial walk means.
+    Every file except what the Writer did not write -- tool folders and caches,
+    compiled Python and the Factory-owned folders (``factory_owned``) -- minus
+    what the tree itself declares generated (its ``.gitignore`` files) and
+    minus databases by their content. No product's file names are read, so the
+    count falls only when the writer deletes source. Raises ``OSError`` when
+    the walk fails part-way; callers decide what a partial walk means.
     """
-    from app.factory.build.builds_push import is_exported
-
     base = Path(root)
     rules_at: Dict[Tuple[str, ...], List[Tuple[str, Tuple[str, ...], bool, bool, bool]]] = {}
 
@@ -3000,13 +2999,15 @@ def iter_authored_source(root: Path) -> Iterator[str]:
         if not path.is_file():
             continue
         rel = tuple(path.relative_to(base).parts)
-        if set(rel) & _NOT_AUTHORED_DIRS or path.name.startswith("writer_progress"):
+        if set(rel) & (_NOT_AUTHORED_DIRS | _TOOL_DIRS) or path.name.startswith("writer_progress"):
+            continue
+        if path.suffix in _BYTECODE_SUFFIXES or any(PurePosixPath(*rel).is_relative_to(o) for o in OWNED_RELPATHS):
             continue
         if any(_ignored(_rules(rel[:i]), rel[: i + 1], True) for i in range(len(rel) - 1)):
             continue
         if _ignored(_rules(rel[:-1]), rel, False):
             continue
-        if not is_exported(Path(*rel)) or _is_database(path):
+        if _is_database(path):
             continue
         yield "/".join(rel)
 

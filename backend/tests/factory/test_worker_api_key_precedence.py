@@ -6,7 +6,7 @@ writer is the same LLM, so it uses the same key.
 """
 from __future__ import annotations
 
-from app.factory.build import codewhale_worker
+from app.factory.flow import codewhale_worker
 
 _KEYS = ("CODEWHALE_API_KEY", "CEREBRUM_CHAT_LLM_API_KEY", "DEEPSEEK_API_KEY")
 

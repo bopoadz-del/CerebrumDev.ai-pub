@@ -26,7 +26,8 @@ from unittest import mock
 
 import pytest
 
-from app.factory.build import agent_process, codewhale_worker
+from app.factory.flow import agent_process
+from app.factory.flow import codewhale_worker
 from app.factory.build.tenant_bind import bind_tenant_store
 
 BACKEND = Path(__file__).resolve().parents[2]
@@ -65,7 +66,7 @@ def test_the_writer_cli_cannot_signal_its_server(tmp_path):
         f"""
         from pathlib import Path
         from unittest import mock
-        from app.factory.build import codewhale_worker
+        from app.factory.flow import codewhale_worker
         from app.factory.build.tenant_bind import bind_tenant_store
         with mock.patch.object(codewhale_worker, "worker_cli_path", return_value={str(agent)!r}), \\
              mock.patch.object(codewhale_worker, "worker_api_key", return_value="sk-test"), \\

@@ -17,7 +17,7 @@ import json
 import time
 from unittest import mock
 
-from app.factory.build import codewhale_worker
+from app.factory.flow import codewhale_worker
 from app.factory.build.tenant_bind import bind_tenant_store
 
 

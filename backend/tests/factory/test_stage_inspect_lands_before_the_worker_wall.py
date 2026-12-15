@@ -22,7 +22,7 @@ from pathlib import Path
 import pytest
 
 from app.factory.blueprint import load_blueprint
-from app.factory.build import codewhale_worker
+from app.factory.flow import codewhale_worker
 from app.factory.build.budget_inspect import STAGE_1_S
 from app.factory.build.ledger import EventKind
 from app.factory.build.runner import CLI_PHASE_RAMP_HEADROOM_S, BuildBudget, RoleRunner

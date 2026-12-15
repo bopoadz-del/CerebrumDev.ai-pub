@@ -733,7 +733,7 @@ def test_the_phone_fixtures_show_the_place_the_server_writes(name, at_least):
 def test_a_url_password_is_redacted_whatever_its_user_or_its_characters(url, secret):
     """An empty user (the usual cache DSN) and a raw ``@`` inside the
     password both still lose the whole password; the host stays readable."""
-    from app.factory.build.sanitize import sanitize_for_status
+    from app.factory.flow.sanitize import sanitize_for_status
 
     out = sanitize_for_status(f"connect {url} refused")
     assert secret not in out and "[redacted]@" in out
@@ -751,7 +751,7 @@ def test_a_url_password_is_redacted_whatever_its_user_or_its_characters(url, sec
     ],
 )
 def test_a_url_with_no_password_is_left_alone(url):
-    from app.factory.build.sanitize import sanitize_for_status
+    from app.factory.flow.sanitize import sanitize_for_status
 
     assert sanitize_for_status(f"open {url} now") == f"open {url} now"
 

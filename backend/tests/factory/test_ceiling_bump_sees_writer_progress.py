@@ -19,7 +19,7 @@ from app.factory.build.budget_inspect import (
     inspect_build,
     inspect_decision,
 )
-from app.factory.build import codewhale_worker
+from app.factory.flow import codewhale_worker
 from app.factory.build.ledger import BuildLedger, EventKind
 
 # The worker's typed progress fields, by their wire keys. Resolved through
@@ -101,15 +101,6 @@ def test_a_writer_silent_since_the_last_inspect_does_not_get_the_ceiling(tmp_pat
 
     assert decided["decision"] == "await_cli"
     assert decided["next_wall_s"] is None
-
-
-def test_the_writer_relay_carries_the_progress_fields_to_the_ledger():
-    from app.factory.build import roles_handlers
-
-    source = inspect.getsource(roles_handlers._run_writer_via_codewhale_worker)
-    assert "WRITER_PROGRESS_FIELDS" in source, (
-        "relay_progress must copy the worker's typed progress fields onto the NOTE"
-    )
 
 
 def test_the_timeout_names_the_wall_that_fired():

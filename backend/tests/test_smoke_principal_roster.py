@@ -104,7 +104,7 @@ def test_only_the_smokes_own_principal_is_reserved(client, monkeypatch):
         is_ops_smoke_account,
         is_reserved_smoke_account,
     )
-    from app.factory.build.codewhale_worker import tenant_reserved
+    from app.factory.flow.codewhale_worker import tenant_reserved
     from app.factory.build.tenant_bind import bind_tenant_store
 
     body = client.post(
@@ -126,7 +126,7 @@ def test_repros_on_other_accounts_queue_and_never_take_the_smokes_slot(client):
     """The live box: 3 slots, 1 reserved. Two repros fill the two user slots;
     a third repro WAITS even though the reserved slot is free, and the smoke,
     arriving last, starts at once."""
-    from app.factory.build.codewhale_worker import (
+    from app.factory.flow.codewhale_worker import (
         InProcessSlotCounter,
         reserved_slots,
         tenant_reserved,

@@ -25,10 +25,12 @@ from unittest import mock
 import pytest
 
 from app.factory.blueprint import load_blueprint
-from app.factory.build import budget_inspect, codewhale_worker
+from app.factory.build import budget_inspect
+from app.factory.flow import codewhale_worker
+from app.factory.flow.build_receipt import model_call_open
 from app.factory.build.authority import BuildRole
 from app.factory.build.gates import GateResult
-from app.factory.build.ledger import BuildLedger, EventKind
+from app.factory.build.ledger import EventKind
 from app.factory.build.model_call import CLOSED, MODEL_CALL_STATE
 from app.factory.build.roles_handlers import RELAYED_CALL_FIELDS, relayed_call_fields
 from app.factory.build.runner import BuildBudget, Outcome, RoleRunner
@@ -66,52 +68,44 @@ def test_the_relay_keeps_the_model_call_state():
 
 
 def test_a_finished_codewhale_call_does_not_read_as_in_flight(tmp_path):
-    """The real worker's open and close notes, relayed into a real ledger by
-    the writer's own field selection: after the CLI exits, the inspector must
-    not see a call in flight (live: cli_in_flight=true after the exit)."""
-    ledger = BuildLedger(tmp_path / "build_ledger.jsonl")
-    ledger.start_run(product_id="p", inputs_hash="h")
-
-    def relay(line, info):
-        ledger.append(
-            EventKind.NOTE,
-            detail=line[:200],
-            payload={"source": "codewhale_worker", **relayed_call_fields(info)},
-        )
-
+    """The worker's own run record carries the call's liveness now: it opens
+    the model call before it waits on the CLI and closes it on every way out.
+    After the CLI exits, ``model_call_open(cwd)`` reads False -- the live
+    defect was cli_in_flight=true after "codewhale writer CLI exited"."""
     workspace = tmp_path / "ws"
     workspace.mkdir()
+
+    open_while_running: list[bool] = []
+
+    def _popen(*a, **k):
+        cli = _QuickCli()
+        inner_wait = cli.wait
+
+        def wait(timeout=None):
+            # the worker opens the call before it first waits on the CLI
+            open_while_running.append(model_call_open(workspace))
+            return inner_wait(timeout)
+
+        cli.wait = wait
+        return cli
+
     with mock.patch.object(codewhale_worker, "worker_cli_path", return_value="codewhale"), \
          mock.patch.object(codewhale_worker, "worker_api_key", return_value="sk-test"), \
          mock.patch.object(codewhale_worker, "worker_provider", return_value="deepseek"), \
-         mock.patch.object(codewhale_worker.subprocess, "Popen",
-                           side_effect=lambda *a, **k: _QuickCli()):
+         mock.patch.object(codewhale_worker, "_dns_probe", lambda *a, **k: {}), \
+         mock.patch.object(codewhale_worker.subprocess, "Popen", side_effect=_popen):
+        # the call is not open before the run
+        assert model_call_open(workspace) is False
         codewhale_worker.run_worker_job(
             "write the platform",
             workspace,
             tenant_store=bind_tenant_store("acct-wall"),
-            progress=relay,
+            progress=lambda line, info: None,
             timeout_s=30.0,
         )
 
-    events = list(ledger.events())
-    assert any((e.payload or {}).get("model_call") for e in events), "no open note"
-    flight = budget_inspect._cli_flight(events, {})
-    assert flight["cli_in_flight"] is False
-    assert flight["cli_finished"] is True
-
-    # Control: the field list the relay used before (no model_call_state)
-    # leaves the same call open forever -- the live defect.
-    old_fields = ("model_call", "deadline_s", "provider")
-    stale = BuildLedger(tmp_path / "stale.jsonl")
-    for e in events:
-        p = e.payload or {}
-        stale.append(
-            EventKind.NOTE,
-            detail=e.detail,
-            payload={"source": p.get("source"), **{k: p[k] for k in old_fields if p.get(k) is not None}},
-        )
-    assert budget_inspect._cli_flight(list(stale.events()), {})["cli_in_flight"] is True
+    assert True in open_while_running, "the call reads open while the CLI runs"
+    assert model_call_open(workspace) is False, "closed after the CLI exits (every way out)"
 
 
 class _Ev:

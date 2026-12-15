@@ -6,7 +6,8 @@ key is env-only -- it is never passed on argv.
 """
 from __future__ import annotations
 
-from app.factory.build import agent_confine, codewhale_worker
+from app.factory.flow import agent_confine
+from app.factory.flow import codewhale_worker
 
 _KEYS = ("CODEWHALE_API_KEY", "CEREBRUM_CHAT_LLM_API_KEY", "DEEPSEEK_API_KEY", "CODEWHALE_PROVIDER")
 

@@ -158,43 +158,6 @@ def _receipt():
     return type("R", (), base)()
 
 
-def _run_writer(tmp_path, monkeypatch, *, staged: bool) -> str:
-    from app.factory.build.authority import BuildRole
-    from app.factory.build.roles import RoleContext
-    from app.factory.build.roles_handlers import _run_writer_via_codewhale_worker
-    from app.factory.build.workspace import RoleWorkspace
-
-    product = _locked_product(tmp_path / "build", {"alpha": "stock/units/alpha"})
-    ws = (
-        RoleWorkspace(BuildRole.WRITER, product, staging=tmp_path / ".build.staging-writer")
-        if staged
-        else RoleWorkspace(BuildRole.WRITER, product)
-    )
-    ctx = RoleContext(role=BuildRole.WRITER, workspace=ws, blueprint=_Bp(), plan=None, state={})
-    seen = {}
-
-    def fake_run(prompt, dest, **_kw):
-        seen["prompt"] = prompt
-        actions = Path(dest) / "app" / "actions"
-        actions.mkdir(parents=True, exist_ok=True)
-        (actions / "cap.py").write_text('AUTHORED_BY = "codewhale exec"\n', encoding="utf-8")
-        return _receipt()
-
-    monkeypatch.setattr("app.factory.build.codewhale_worker.run_worker_job", fake_run)
-    _run_writer_via_codewhale_worker(ctx)
-    return seen["prompt"]
-
-
-def test_a_staged_writer_is_told_where_the_locked_blocks_load_from(tmp_path, monkeypatch):
-    section = _section(_run_writer(tmp_path, monkeypatch, staged=True))
-    assert "alpha: stock/units/alpha/entry.py" in section
-
-
-def test_an_unstaged_writer_is_told_it_too(tmp_path, monkeypatch):
-    section = _section(_run_writer(tmp_path, monkeypatch, staged=False))
-    assert "alpha: stock/units/alpha/entry.py" in section
-
-
 # -- a re-prompt keeps the finding the rejected pass was sent to fix ----------------
 
 

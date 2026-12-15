@@ -50,7 +50,6 @@ from .code_cli import (  # noqa: F401 — re-export the public FACTORY_CODE_CLI 
     ClaudePrintPromptEmpty,
     claude_print_argv,
     claude_print_log_argv,
-    claude_print_prompt,
     code_cli_command,
     deepseek_api_key,
     deepseek_cli_environ,

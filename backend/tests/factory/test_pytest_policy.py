@@ -17,14 +17,14 @@ from pathlib import Path
 
 import pytest
 
-from app.factory.build import codewhale_worker as worker_mod
-from app.factory.build.codewhale_worker import (
+from app.factory.flow import codewhale_worker as worker_mod
+from app.factory.flow.codewhale_worker import (
     POLICY_NOT_ENGAGED,
     policy_not_engaged,
     rounds_summary_line,
     suite_denied_count,
 )
-from app.factory.build.pytest_policy import (
+from app.factory.flow.pytest_policy import (
     DENIALS_FILE,
     PLUGIN_MODULE,
     POLICY_DIR_NAME,
@@ -32,7 +32,7 @@ from app.factory.build.pytest_policy import (
     read_denials,
     stamp_policy,
 )
-from app.factory.build.writer_behaviour import SELF_CHECK_REL, render_self_check
+from app.factory.flow.writer_behaviour import SELF_CHECK_REL, render_self_check
 
 
 def _workspace(root: Path) -> None:
@@ -222,7 +222,7 @@ def test_denial_entries_are_always_objects(tmp_path, line, entry):
 def test_unwritable_policy_fails_the_dispatch_named(monkeypatch, tmp_path, writable):
     """A writer without the policy is not the writer ordered: an unwritable
     policy dir is a named dispatch failure, never a silent policy-free pass."""
-    from app.factory.build import pytest_policy
+    from app.factory.flow import pytest_policy
     from app.factory.build.tenant_bind import TenantStoreBinding
 
     started: list = []

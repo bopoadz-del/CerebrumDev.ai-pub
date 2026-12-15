@@ -53,7 +53,7 @@ class CoderModelBody(BaseModel):
 
 
 def _effective() -> Dict[str, Any]:
-    from app.factory.build.codewhale_worker import worker_provider
+    from app.factory.flow.codewhale_worker import worker_provider
     from app.factory.code_cli import deepseek_code_model
 
     return {"model": deepseek_code_model(), "provider": worker_provider()}

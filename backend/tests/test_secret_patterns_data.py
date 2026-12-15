@@ -11,7 +11,7 @@ from __future__ import annotations
 import random
 import string
 
-from app.factory.build import sanitize
+from app.factory.flow import sanitize
 
 _ALNUM = string.ascii_letters + string.digits
 

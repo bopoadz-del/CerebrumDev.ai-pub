@@ -19,9 +19,10 @@ from pathlib import Path
 
 import pytest
 
-from app.factory.build import agent_confine, codewhale_worker
-from app.factory.build.agent_confine import narrow_rw_roots
-from app.factory.build.codewhale_worker import (
+from app.factory.flow import agent_confine
+from app.factory.flow import codewhale_worker
+from app.factory.flow.agent_confine import narrow_rw_roots
+from app.factory.flow.codewhale_worker import (
     WORKER_CLI_HOME_DIR,
     WorkerError,
     local_scratch,
@@ -274,7 +275,7 @@ def test_a_pass_that_runs_to_its_end_removes_its_scratch(
     assert not scratch.exists() and list(local.iterdir()) == []
 
 
-def _owner_stopped():
+def _owner_stopped(*a, **k):
     raise codewhale_worker.OwnerStopped("owner pressed stop")
 
 
@@ -289,10 +290,15 @@ def _policy_unwritable(*a, **k):
 def test_a_pass_ended_before_the_cli_starts_removes_its_scratch(
     tmp_path, monkeypatch, where, dev_root, dev_cwd
 ):
-    from app.factory.build import pytest_policy
+    # A pass that ends before the CLI starts still removes its scratch. Two
+    # ways to end there: the owner pressed Stop (the worker reads
+    # ``check_stop(cwd)`` before it starts the CLI), or the pytest policy stamp
+    # could not be written (a writer without the policy is not the writer
+    # ordered -- a named dispatch failure).
+    from app.factory.flow import pytest_policy
 
     if where == "owner":
-        monkeypatch.setattr(codewhale_worker, "check_owner", _owner_stopped)
+        monkeypatch.setattr(codewhale_worker, "check_stop", _owner_stopped)
         raises = codewhale_worker.OwnerStopped
     else:
         monkeypatch.setattr(pytest_policy, "stamp_policy", _policy_unwritable)

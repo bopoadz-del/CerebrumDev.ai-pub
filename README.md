@@ -26,11 +26,10 @@ these stages in this order:
    `ensure_coder_brief` in `backend/app/factory/build/domain_handoff.py`).
 3. **Workers** (`WRITER`): the coding session that writes what the Store does
    not have (`run_writer` in `backend/app/factory/build/roles_handlers.py`).
-   The headless worker reads the coder brief when the Researcher wrote one;
-   on a build that reuses no block it gets the user's brief and the
-   capability list without a compiled brief (`run_worker_job` in
-   `backend/app/factory/build/codewhale_worker.py`). When that worker is off,
-   the writer compiles the brief itself (`compile_brief_from_ctx` in
+   The headless CodeWhale worker was moved to the new engine
+   (`app.factory.flow.codewhale_worker`, engine59 Writer move); the old
+   `run_writer` refuses that path, so this stage compiles the brief itself
+   (`compile_brief_from_ctx` in
    `backend/app/factory/build/brief_compiler.py`) and the architect writes
    the brief's narrative, off by default (`attach_narrative` in
    `backend/app/factory/build/architect.py`).
