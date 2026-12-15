@@ -24,7 +24,7 @@ from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationError
 
 from app.factory.flow.architect_draft import MAX_RETRIES, LlmCall, Messages
 from app.factory.flow.architect_order import ArchitectOrder, Usage, load_order
-from app.factory.flow.brief_compiler import BRIEF_RELPATH
+from app.factory.flow.brief_compiler import BRIEF_RELPATH, level_kernel_lines
 from app.factory.flow.collector import VENDOR_RELPATH, Collection, block_uses, load_collection
 from app.factory.flow.llm import NoJsonObject
 from app.factory.flow.paths import inside_root
@@ -417,14 +417,17 @@ def check_plan(plan: WorkPlan, order: ArchitectOrder, collection: Collection) ->
         raise PlanError(numbered(faults))
 
 
-def plan_messages(brief: str, collection: Collection) -> Messages:
-    """The Writer's kernel: its teaching and the pulled blocks' own specs from
-    the Store (system), then the build brief (user)."""
+def plan_messages(brief: str, collection: Collection, level_id: str) -> Messages:
+    """The Writer's kernel: its teaching, what the product must meet at
+    *level_id* and every level below it (the level kernel, so the plan is
+    drawn knowing it) and the pulled blocks' own specs from the Store
+    (system), then the build brief (user)."""
     specs = "\n".join(
         f"{bid}:\n{json.dumps(entry['block'], indent=2, sort_keys=True)}"
         for bid, entry in sorted(collection.pulled.items())
     ) or "(no block was pulled from the Store)"
-    system = _TEACHING + f"\nBLOCK SPECS (from the Store):\n{specs}\n"
+    kernel = "\n".join(level_kernel_lines(level_id))
+    system = _TEACHING + f"\n{kernel}\n\nBLOCK SPECS (from the Store):\n{specs}\n"
     return [{"role": "system", "content": system}, {"role": "user", "content": brief}]
 
 
@@ -437,7 +440,7 @@ def draft_plan(
 ) -> WorkPlan:
     if llm is None:
         raise WriterUnavailable("no Writer LLM is configured; nothing was planned")
-    return _kept_plan_loop(plan_messages(brief, collection), order, collection, llm, on_reask)
+    return _kept_plan_loop(plan_messages(brief, collection, order.level), order, collection, llm, on_reask)
 
 
 def _kept_plan_loop(
@@ -619,7 +622,7 @@ def revise_plan(
         raise PlanMissing(f"step 4 has not written {PLAN_JSON_RELPATH}; there is no plan to revise")
     previous = parse_plan(plan_file.read_text(encoding="utf-8"))
     order, collection = load_order(root), load_collection(root)
-    messages = plan_messages(brief_file.read_text(encoding="utf-8"), collection) + [
+    messages = plan_messages(brief_file.read_text(encoding="utf-8"), collection, order.level) + [
         {"role": "assistant", "content": previous.model_dump_json()},
         {
             "role": "user",

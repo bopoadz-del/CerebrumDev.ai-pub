@@ -73,55 +73,55 @@
       "level": "pilot",
       "applies_when": ["request_fields"],
       "requirement": "A request missing a required field is refused with HTTP 422 naming the field; a partial record is never stored.",
-      "measures": "For each planned route with request fields, a request with one required field left out; the status and whether a record was stored.",
+      "measures": "Each path parameter of a route is filled with the id of a record stored in this run through the create route the declaration pairs it with (path_records; a create route under a parent is paired the same way), and a route with a parameter that has no pairing, or whose record could not be stored, is not checked and named. A route's fields are sent in the query string for a method that carries no body, as JSON otherwise, unless the declaration says how the route takes them (sent_as: json, form or query). A request field that names another record is filled the same way as a path parameter (body_records). Every route's bad requests are sent before any route's complete request, so the result does not depend on the order the plan lists the routes in; after any bad request that was accepted, the records are stored afresh, and a route that could then not be called again is not checked and named while the answers it had already given are still judged. For every planned route that carries request fields, each planned field present in the declared request sample is left out once, signed-in; then the whole sample is sent, after every route's short requests, because a complete request may remove or close a record another route is about, and it must get past the input check (any answer but the refusal status or a server error: a sign-in that refuses credentials it does not know got past it). A refusal with the refusal status counts; any other refusal fails the check. A request accepted with a field left out is not checked and named, because the plan names the fields a route takes and not which are required: it is never passed and never failed on that alone. A planned request route or field that no sample covers is not checked and named, never passed; whether the refusal names the field, and whether a partial record was stored, are not read here.",
       "stands_on": {"part": "Money", "words": "Bad input refused."},
-      "needs": [],
-      "params": {},
-      "runner": null
+      "needs": ["credential_header", "request_samples"],
+      "params": {"refusal_status": 422},
+      "runner": "run_missing_field_422"
     },
     {
       "id": "enum_422",
       "level": "pilot",
       "applies_when": ["request_fields"],
       "requirement": "A field with a fixed set of values refuses a value outside the set with HTTP 422.",
-      "measures": "For each request field with a fixed set of values, a request with a value outside it; the status.",
+      "measures": "Each path parameter of a route is filled with the id of a record stored in this run through the create route the declaration pairs it with (path_records; a create route under a parent is paired the same way), and a route with a parameter that has no pairing, or whose record could not be stored, is not checked and named. A route's fields are sent in the query string for a method that carries no body, as JSON otherwise, unless the declaration says how the route takes them (sent_as: json, form or query). A request field that names another record is filled the same way as a path parameter (body_records). Every route's bad requests are sent before any route's complete request, so the result does not depend on the order the plan lists the routes in; after any bad request that was accepted, the records are stored afresh, and a route that could then not be called again is not checked and named while the answers it had already given are still judged. For each declared enum route, each enum field present in its request sample is sent signed-in set to the declared out-of-set value and that answer's status is compared with the refusal status; then the whole sample is sent, after every route's out-of-set requests, and must get past the input check (any answer but the refusal status or a server error). An enum route or field that no sample covers is not checked and named, never passed.",
       "stands_on": {"part": "Money", "words": "Bad input refused."},
-      "needs": [],
-      "params": {},
-      "runner": null
+      "needs": ["credential_header", "request_samples", "enum_values"],
+      "params": {"refusal_status": 422},
+      "runner": "run_enum_422"
     },
     {
       "id": "cross_tenant_404",
       "level": "pilot",
       "applies_when": ["routes"],
       "requirement": "A record of another customer is invisible: reading it answers 404, never 403 and never the record. The customer comes from the signed-in caller, never from the request body.",
-      "measures": "A record made by one customer is read by a second customer; the status and the body.",
+      "measures": "The first caller stores a record through the declared create route with its request sample and reads it back by its stored id; only once the first caller has seen its own record does the second caller read it by that id, and the read's status is compared with the isolation status. Each caller is told apart only by its own credential; a product whose read route does not return the owner's own record is not checked, never passed. A create or read route under a parent takes its parent's record from the declared pairing (path_records, or body_records for a parent named in the request), and the read route is sent its declared request sample. A parameter or field with no usable pairing is not checked and named; a create the product refused fails the check.",
       "stands_on": {"part": "People", "words": "two customers kept apart"},
-      "needs": [],
-      "params": {},
-      "runner": null
+      "needs": ["credential_header", "create_route", "read_route", "id_field", "request_samples"],
+      "params": {"isolation_status": 404},
+      "runner": "run_cross_tenant_404"
     },
     {
       "id": "postgres_boot_200",
       "level": "pilot",
       "applies_when": ["files"],
       "requirement": "A setting the product reads is used: a store setting that is read and then ignored fails.",
-      "measures": "The product booted with its store setting changed; whether the store it uses follows the setting.",
+      "measures": "A record is stored through the declared create route on the running product and read back there; it must also survive to a second copy started with the store setting at the same store. The first record is then read by its stored id on the store-swapped copy before anything is stored there: when that copy returns it the setting is read and ignored, and the check fails. Only then does the store-swapped copy store and serve a record of its own, which shows that copy works. The store-swapped copy must start on a store that holds nothing of this run. A copy that cannot show these positives is not checked, never passed. A create or read route under a parent takes its parent's record from the declared pairing (path_records, or body_records for a parent named in the request), stored on each copy, and the read route is sent its declared request sample. A parameter or field with no usable pairing is not checked and named; a create the product refused fails the check.",
       "stands_on": {"part": "env_settings", "words": "Environment settings present and valid."},
-      "needs": [],
+      "needs": ["credential_header", "store_setting", "create_route", "read_route", "id_field", "request_samples"],
       "params": {},
-      "runner": null
+      "runner": "run_postgres_boot_200"
     },
     {
       "id": "one_live_connector",
       "level": "pilot",
       "applies_when": ["routes"],
       "requirement": "One outbound notification is really delivered (email, SMS or webhook), observed at the receiving end, not mocked.",
-      "measures": "A notification sent by the product is observed at a receiver the check runs.",
+      "measures": "The record the notify route is about, if its path carries a parameter, is stored first; then the receiver's delivery count is read until it has stood still for the quiet time, so a notification sent by that create is not counted as the notify route's (a create that sends one later than the quiet time is not told apart); then the declared notify route is called signed-in (a path parameter on it is filled with the id of a record stored in this run through the create route the declaration pairs it with, and with no such record the check is not checked and named); the receiver's count is read again until it has risen or the probe timeout has passed, so a notification sent after the route answered still counts. The check passes when the count rose and the notify route's own answer was a 2xx; a delivery with any other answer fails. A receiver that gives no integer count before or after is not checked, never read as zero; which channel carried it is not read.",
       "stands_on": {"part": "Comms", "words": "one outbound notification delivered"},
-      "needs": [],
-      "params": {},
-      "runner": null
+      "needs": ["credential_header", "notify_route"],
+      "params": {"quiet_ms": 300},
+      "runner": "run_one_live_connector"
     },
     {
       "id": "rag_roundtrip_hit",

@@ -45,6 +45,32 @@ def _level_lines(level_id: str) -> List[str]:
     ]
 
 
+KERNEL_HEADER = "WHAT THE PRODUCT MUST MEET (this level and every level below it):"
+KERNEL_RULE = (
+    "Each line is a requirement on the finished product. Plan the routes, request fields, files and "
+    "settings each one needs, and build them for real. A line with a condition applies only when the "
+    "product has what it names: you judge that from the capabilities."
+)
+
+
+def level_kernel_lines(level_id: str) -> List[str]:
+    """The level kernel for the Writer's plan pass, before any plan exists: every
+    requirement of ``standards/level_checks.json`` at *level_id* and below,
+    under its own level's name. Nothing about the product is known yet, so
+    each condition a requirement turns on is named, never decided here."""
+    # level_checks reads the plan model, which reads this module's BRIEF_RELPATH
+    from app.factory.flow.level_checks import Fact, requirement_lines
+
+    lines: List[str] = [KERNEL_HEADER, KERNEL_RULE]
+    named = None
+    for level, text in requirement_lines(level_id, frozenset(), frozenset(Fact)):
+        if level != named:
+            lines += ["", f"{level}:"]
+            named = level
+        lines.append(f"- {text}")
+    return lines
+
+
 def _choices(manifest: Dict[str, Any]) -> str:
     """Each declared input with a closed list of values, as ``name: a, b``."""
     inputs = manifest.get("inputs")
