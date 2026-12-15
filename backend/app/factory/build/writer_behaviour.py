@@ -46,8 +46,6 @@ from app.factory.build.brief_gates import WRITER_BEHAVIOUR_CHECK
 
 import json
 import re
-from collections.abc import Sequence
-from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional
 
 from app.factory.build.entity_contract import ENTITY_RESOLVER_SLOT, ENTITY_RESOLVER_SRC
@@ -940,48 +938,13 @@ SELF_CHECK_SRC_ROOT = "app"
 SELF_CHECK_TEST_ROOT = "tests"
 
 
-def _source_reference_tokens(relpath: str) -> list[str]:
-    """The names a product test may use to reference a source file.
-
-    A handler path ``app/actions/<name>.py`` yields the tokens ``<name>`` and
-    ``app.actions.<name>``. A test file whose text names one of these exercises
-    that file; a test that names none of them does not. Never a hardwired name:
-    the tokens come from the path alone.
-    """
-    parts = Path(str(relpath)).as_posix().split("/")
-    if parts and parts[-1] == "__init__.py":
-        parts = parts[:-1]
-    if not parts:
-        return []
-    stem = parts[-1].rsplit(".", 1)[0]
-    if not stem or stem == "__init__":
-        return []
-    module = ".".join(parts[:-1] + [stem]) if len(parts) > 1 else stem
-    return [stem, module]
-
-
-def select_targeted_tests(
-    changed_sources: Sequence[str],
-    test_files: Sequence[tuple[str, str]],
-) -> list[str]:
-    """Test files that exercise any changed source -- and nothing else.
-
-    ``changed_sources`` are repo-relative product source paths (``app/...``);
-    ``test_files`` is ``(relpath, source_text)`` for every test file on disk.
-    A test file is selected when its text names one of the changed files'
-    reference tokens as a whole word. Everything else is the code-phase gate's
-    and TESTER's to run, not the writer's (F2: the writer never re-runs suites
-    the gates own).
-    """
-    tokens: list[str] = []
-    for rel in changed_sources or ():
-        tokens.extend(_source_reference_tokens(rel))
-    tokens = [t for t in dict.fromkeys(tokens) if t]
-    selected = []
-    for rel, text in test_files:
-        if any(re.search(rf"\b{re.escape(tok)}\b", text or "") for tok in tokens):
-            selected.append(rel)
-    return sorted(selected)
+# The targeted-test selection has one home in the new engine (the Writer moved
+# there); the old engine imports it. ``build`` may import ``flow``; only the
+# flow -> build direction is banned by the import gate.
+from app.factory.flow.writer_behaviour import (  # noqa: E402
+    _source_reference_tokens,
+    select_targeted_tests,
+)
 
 
 def _render_targeted_selection() -> str:
