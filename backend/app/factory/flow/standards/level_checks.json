@@ -1,6 +1,28 @@
 {
   "schema": "level_checks.v1",
-  "note": "The checks a product must pass at each build level. A level includes every level below it (order from build_levels.json). A check applies only when every fact in applies_when holds for the product; no check applies to every product. stands_on names the words of build_levels.json, at the check's own level, that the check holds the product to. needs names the fields of the Writer's close declaration the check reads. params are the values the check measures with. runner names the function of level_checks.py that runs the check; a check whose runner is null is not checked, owed. Read by app/factory/flow/level_checks.py.",
+  "note": "The checks a product must pass at each build level. A level includes every level below it (order from build_levels.json). A check applies only when every fact in applies_when holds for the product; no check applies to every product. stands_on names the words of build_levels.json, at the check's own level, that the check holds the product to. needs names the fields of the Writer's close declaration the check reads. params are the values the check measures with. runner names the function of level_checks.py that runs the check; a check whose runner is null is not checked, owed. Read by app/factory/flow/level_checks.py. declares says what each close-declaration item is: a file or a route the plan itself must provide (file, route, routes), or a value known only when the product is closed (value).",
+  "declares": {
+    "sign_in_route": {"kind": "route", "what": "the route that signs a user in"},
+    "credential_header": {"kind": "value", "what": "the request header that carries the sign-in"},
+    "credential_prefix": {"kind": "value", "what": "the text before the token in that header"},
+    "health_route": {"kind": "route", "what": "the route that reports the product's health"},
+    "page_route": {"kind": "route", "what": "the route that serves the product's page"},
+    "open_routes": {"kind": "routes", "what": "every route that answers without a sign-in"},
+    "start_command": {"kind": "value", "what": "the command that starts the product"},
+    "store_setting": {"kind": "value", "what": "the setting that names the product's store"},
+    "ci_file": {"kind": "file", "what": "the CI file that runs the product's tests"},
+    "test_command": {"kind": "value", "what": "the command that runs the whole test suite"},
+    "dockerfile": {"kind": "file", "what": "the file the product's container is built from"},
+    "request_samples": {"kind": "value", "what": "for each route, a request the route accepts whole"},
+    "enum_values": {"kind": "value", "what": "for each fixed-set field, one value outside the set"},
+    "create_route": {"kind": "route", "what": "the route that stores a record"},
+    "read_route": {"kind": "route", "what": "the route that reads one stored record back"},
+    "id_field": {"kind": "value", "what": "the reply field that carries a stored record's id"},
+    "notify_route": {"kind": "route", "what": "the route that sends one outbound notification"},
+    "path_records": {"kind": "value", "what": "which create route's record fills a route's path parameters"},
+    "body_records": {"kind": "value", "what": "which create route's record a request field names"},
+    "sent_as": {"kind": "value", "what": "how a route's request fields are sent, where not the usual way"}
+  },
   "checks": [
     {
       "id": "no_token_401",

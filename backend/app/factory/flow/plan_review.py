@@ -35,6 +35,7 @@ from app.factory.flow.llm import NoJsonObject, extract_json
 REVIEW_SCHEMA = "plan_review.v1"
 REVIEW_RELPATH = "docs/PLAN_REVIEW.json"
 PLAN_RELPATH = "docs/WORK_PLAN.md"
+PLAN_JSON_RELPATH = "docs/WORK_PLAN.json"  # step 4 writes it beside WORK_PLAN.md; the build reads it
 BRIEF_RELPATH = "docs/BUILD_BRIEF.md"
 VENDOR_RELPATH = "vendor/blocks"
 MAX_ROUNDS = 2
@@ -239,6 +240,10 @@ class PlanFacts(BaseModel):
     capability_count: int
     max_capabilities: int
     unassigned_requirements: List[str]
+    # The plan gate over the one kernel (level_checks): each file or route item
+    # a level check that applies needs and this plan provides nothing for, and
+    # each readiness entry that points at nothing the plan holds.
+    readiness_gap: List[str] = Field(default_factory=list)
 
 
 def _inside_vendor(path: str) -> bool:
@@ -278,6 +283,38 @@ def plan_facts(plan: WorkPlan, manifest: BriefManifest, order: ArchitectOrder) -
     )
 
 
+def _readiness_review(base: Path, order: ArchitectOrder, reviewed: WorkPlan) -> List[str]:
+    """The plan gate over the one kernel. Reads the JSON plan step 4 wrote
+    beside the reviewed file and, for the build level, the level checks its
+    own facts bring in (this level and every level below). Returns the gap:
+    each file or route item those checks need that the plan's readiness map
+    gives nothing for, and each readiness entry that points at a file or
+    route the plan does not hold.
+
+    A JSON plan that is absent, cannot be read, is not a plan, or does not
+    name the same files and routes as the reviewed file is a plan that cannot
+    be read: ``PlanMalformed``, the same as an unreadable WORK_PLAN.md."""
+    from app.factory.flow import level_checks, work_plan
+
+    name = PLAN_JSON_RELPATH
+    try:
+        plan = work_plan.parse_plan((base / PLAN_JSON_RELPATH).read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError) as err:
+        raise PlanMalformed(f"{name} cannot be read ({type(err).__name__}): step 4 writes it beside WORK_PLAN.md") from err
+    except work_plan.PlanError as err:
+        raise PlanMalformed(f"{name} is not a plan: {err}") from err
+    if {f.path for f in plan.files} != {f.path for f in reviewed.files} or (
+        {r.key() for r in plan.routes} != {r.key for r in reviewed.routes}
+    ):
+        raise PlanMalformed(f"{name} and WORK_PLAN.md do not name the same files and routes: write both from one plan")
+    # Documents and a stated size bring in only checks that need no item of
+    # the plan, so the gap is the same whatever the intake says.
+    intake = level_checks.ProductIntake(has_documents=False, stated_size=None)
+    needed = level_checks.plan_items(order.level, level_checks.facts_of(plan, intake))
+    gap = [f"{item} ({declared.kind}: {declared.what})" for item, declared in needed if item not in plan.readiness]
+    return gap + list(work_plan.readiness_faults(plan))
+
+
 def hard_facts(facts: PlanFacts) -> List[str]:
     """The facts a ``pass`` may not contradict, each as a sentence for the LLM."""
     out = []
@@ -295,6 +332,11 @@ def hard_facts(facts: PlanFacts) -> List[str]:
         out.append(
             "File manifest or adapter paths inside a fetched block's folder (a block's source is never edited): "
             + ", ".join(facts.paths_inside_block_folder)
+        )
+    if facts.readiness_gap:
+        out.append(
+            "level checks that apply to this plan need a file or a route the plan does not provide "
+            "(plan it and map the item to it in readiness): " + "; ".join(facts.readiness_gap)
         )
     return out
 
@@ -370,7 +412,9 @@ editing the block's source, which stays as the Store gave it;
 3. whether the plan solves what the user asked, in the user's own words (a plan for a monkey sanctuary is not \
 a plan for a bakery);
 4. the Writer's own rule: no placeholder, stub or "later" (every planned file does its job for real), and the plan \
-has the files the level's Environment readiness list needs.
+has the files the level's Environment readiness list needs. The counted facts include, for the level checks that \
+apply to this plan, each file or route they need that the plan does not provide (``readiness_gap``); a plan with a \
+gap cannot pass.
 Facts counted by code are given below; you judge what they mean. You have no tools. The coder's behaviour is given \
 as text, read-only, so you can advise.
 Reply with ONLY a JSON object:
@@ -485,6 +529,9 @@ class PlanReview(BaseModel):
     decision: Literal["approved", "plan_blocked"]
     blocked_reason: Optional[Literal["round2_fail", "off_track"]] = None
     approved_plan_sha256: Optional[str] = None
+    # The JSON plan step 4 wrote beside WORK_PLAN.md: the gate read it and the
+    # build reads it, so an approval is of the two together.
+    approved_plan_json_sha256: Optional[str] = None
     approved_order_sha256: Optional[str] = None
     approved_brief_sha256: Optional[str] = None
     restart_suggestion: Optional[str] = None
@@ -521,6 +568,7 @@ def require_approved(root: str | Path) -> PlanReview:
         raise PlanNotApproved(f"the plan review is {review.decision} ({review.blocked_reason}): nothing may be coded")
     for relpath, approved in (
         (PLAN_RELPATH, review.approved_plan_sha256),
+        (PLAN_JSON_RELPATH, review.approved_plan_json_sha256),
         (ORDER_RELPATH, review.approved_order_sha256),
         (BRIEF_RELPATH, review.approved_brief_sha256),
     ):
@@ -565,7 +613,10 @@ def review_plan(
         facts: Optional[PlanFacts] = None
         malformed: Optional[str] = None
         try:
-            facts = plan_facts(read_work_plan(plan_text), manifest, order)
+            reviewed = read_work_plan(plan_text)
+            gap = _readiness_review(base, order, reviewed)
+            facts = plan_facts(reviewed, manifest, order)
+            facts.readiness_gap = gap
         except PlanMalformed as err:
             malformed = str(err)
         if malformed is not None and round_no < MAX_ROUNDS:
@@ -590,6 +641,7 @@ def review_plan(
             outcome = {
                 "decision": "approved",
                 "approved_plan_sha256": rounds[-1].plan_sha256,
+                "approved_plan_json_sha256": sha256_of(base / PLAN_JSON_RELPATH),
                 "approved_order_sha256": sha256_of(base / ORDER_RELPATH),
                 "approved_brief_sha256": sha256_of(base / BRIEF_RELPATH),
             }

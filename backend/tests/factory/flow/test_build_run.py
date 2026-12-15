@@ -28,6 +28,7 @@ def _approve(root, *, decision="approved", level="prototype"):
         build_id="b1", level=level, decision=decision,
         blocked_reason=None if ok else "off_track",
         approved_plan_sha256=pr.sha256_of(root / pr.PLAN_RELPATH) if ok else None,
+        approved_plan_json_sha256=pr.sha256_of(root / pr.PLAN_JSON_RELPATH) if ok else None,
         approved_order_sha256=pr.sha256_of(root / pr.ORDER_RELPATH) if ok else None,
         approved_brief_sha256=pr.sha256_of(root / pr.BRIEF_RELPATH) if ok else None,
         coder_trace="absent", rounds=[]))
