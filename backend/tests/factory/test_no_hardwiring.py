@@ -416,7 +416,7 @@ def test_the_secret_scrubber_passes_and_a_match_decision_on_its_patterns_is_reje
     DECIDE something are a phrase check."""
     gate = _gate()
     scrubber = (
-        Path(__file__).resolve().parents[2] / "app" / "factory" / "build" / "sanitize.py"
+        Path(__file__).resolve().parents[2] / "app" / "factory" / "flow" / "sanitize.py"
     ).read_text(encoding="utf-8")
     assert gate.phrase_matches(scrubber) == []
     decision = scrubber + (
