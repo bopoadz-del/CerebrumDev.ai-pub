@@ -291,7 +291,6 @@ def load_checks() -> Tuple[LevelCheck, ...]:
     return parse_checks(json.loads(CHECKS_PATH.read_text(encoding="utf-8")))
 
 
-@lru_cache(maxsize=1)
 def load_declares() -> Dict[str, Declared]:
     """What each close-declaration item is, from the same checked file."""
     raw = json.loads(CHECKS_PATH.read_text(encoding="utf-8"))
