@@ -451,21 +451,25 @@ def _fake_worker_writing(paths, *, declaration=_DEFAULT_DECL, status="completed"
     return worker, seen
 
 
+@pytest.mark.parametrize(
+    "paths,tenant,pid",
+    [(["svc/a.py"], "ts", "pid"), (["pkg/x.py", "pkg/y.py"], None, "")],
+)
 def test_step7_from_roles_runs_the_moved_worker_and_closes_from_its_declaration(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, paths, tenant, pid
 ):
-    product, qa = _product(tmp_path, "prototype", FIRST, paths=("svc/a.py",))
-    worker, seen = _fake_worker_writing(["svc/a.py"])
+    product, qa = _product(tmp_path, "prototype", FIRST, paths=tuple(paths))
+    worker, seen = _fake_worker_writing(paths)
     monkeypatch.setattr(br, "run_worker_job", worker)
     record, receipt = br.run_step7_from_roles(
-        product, qa, retry=None, timeout_s=30, tenant_store="ts", product_id="pid"
+        product, qa, retry=None, timeout_s=30, tenant_store=tenant, product_id=pid
     )
     assert receipt.status == "BUILT" and record["steps"][-1]["step"] == 7
     # The adapter is thin: it hands the worker the Blind-checked prompt and the
     # product root, and threads the run's inputs straight through.
     assert BLIND_SENTENCE in seen["prompt"]
     assert seen["root"] == product and seen["timeout_s"] == 30
-    assert seen["tenant_store"] == "ts" and seen["product_id"] == "pid"
+    assert seen["tenant_store"] == tenant and seen["product_id"] == pid
 
 
 def test_step7_from_roles_does_not_close_a_pass_that_did_not_end_well(tmp_path, monkeypatch):
@@ -499,22 +503,28 @@ def test_step7_from_roles_returns_a_missing_or_bad_declaration_as_a_named_fact(
 # --- the Factory-owned guard, re-homed from the retired loop into the adapter ---
 
 
-def test_a_pass_that_writes_a_factory_owned_file_is_taken_back_and_not_built(tmp_path):
+@pytest.mark.parametrize(
+    "owned_rel", ["factory_stamped/constraints.txt", "factory_stamped/money_settings.py"]
+)
+def test_a_pass_that_writes_a_factory_owned_file_is_taken_back_and_not_built(tmp_path, owned_rel):
     product, qa = _product(tmp_path, "pilot", FIRST, paths=("svc/a.py",))
     factory_stamp.stamp(product, "pilot")
-    owned = product / "factory_stamped" / "constraints.txt"
+    owned = product / owned_rel
     before = owned.read_bytes()
-    writer = FakeCodeWhale({"svc/a.py": "a\n", "factory_stamped/constraints.txt": "tampered\n"})
+    writer = FakeCodeWhale({"svc/a.py": "a\n", owned_rel: "tampered\n"})
     with pytest.raises(br.WorkerPassNotBuilt, match="pass changed Factory-owned files"):
         _round(product, qa, writer, None)
     assert owned.read_bytes() == before  # taken back
     assert not (product / RECEIPT_RELPATH).exists()  # never closed as built
 
 
-def test_a_self_test_that_writes_a_factory_owned_file_leaves_no_receipt(tmp_path):
+@pytest.mark.parametrize(
+    "owned_rel", ["factory_stamped/constraints.txt", "factory_stamped/money_settings.py"]
+)
+def test_a_self_test_that_writes_a_factory_owned_file_leaves_no_receipt(tmp_path, owned_rel):
     product, qa = _product(tmp_path, "pilot", FIRST, paths=("svc/a.py",))
     factory_stamp.stamp(product, "pilot")
-    owned = product / "factory_stamped" / "constraints.txt"
+    owned = product / owned_rel
     before = owned.read_bytes()
     selftest = [sys.executable, "-c", f"open({str(owned)!r}, 'a').write('x')"]
     writer = FakeCodeWhale({"svc/a.py": "a\n"}, test_command=selftest)

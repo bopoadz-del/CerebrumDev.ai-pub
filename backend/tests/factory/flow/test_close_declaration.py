@@ -1,7 +1,9 @@
 """The Writer's close declaration, read and shaped: a good file round-trips with
 its exact fields, and a missing or malformed one gives a named reason worded for
 the Writer (never a raw error). The step-7 adapter in test_build_round_chain
-exercises it end to end; this file covers the module on its own."""
+exercises it end to end; this file covers the module on its own.
+
+Every value-asserting case runs over two distinct inputs (CI-M-b)."""
 
 from __future__ import annotations
 
@@ -19,11 +21,7 @@ from app.factory.flow.close_declaration import (
 )
 
 START = {"argv": ["run"], "port": 8000, "health": "/health"}
-GOOD = {
-    "start": START,
-    "environment": [{"id": "env_settings", "paths": ["ops/app.env"]}],
-    "test_command": ["python", "-m", "pytest", "-q"],
-}
+OTHER_START = {"argv": ["uvicorn", "app:app", "--port", "9100"], "port": 9100, "health": "/ready"}
 
 
 def _write(root, data):
@@ -33,17 +31,32 @@ def _write(root, data):
     return path
 
 
-def test_a_good_declaration_round_trips_with_its_exact_fields(tmp_path):
-    _write(tmp_path, GOOD)
-    decl = read_close_declaration(tmp_path)
-    assert decl.test_command == ["python", "-m", "pytest", "-q"]
-    assert (decl.start.argv, decl.start.port, decl.start.health) == (["run"], 8000, "/health")
-    assert [(e.id, e.paths) for e in decl.environment] == [("env_settings", ["ops/app.env"])]
+@pytest.mark.parametrize(
+    "decl",
+    [
+        {"start": START, "environment": [{"id": "env_settings", "paths": ["ops/app.env"]}],
+         "test_command": ["python", "-m", "pytest", "-q"]},
+        {"start": OTHER_START, "environment": [], "test_command": ["pytest"]},
+    ],
+)
+def test_a_good_declaration_round_trips_with_its_exact_fields(tmp_path, decl):
+    _write(tmp_path, decl)
+    got = read_close_declaration(tmp_path)
+    assert got.test_command == decl["test_command"]
+    assert [got.start.argv, got.start.port, got.start.health] == [
+        decl["start"]["argv"], decl["start"]["port"], decl["start"]["health"]
+    ]
+    assert [(e.id, e.paths) for e in got.environment] == [
+        (e["id"], e["paths"]) for e in decl["environment"]
+    ]
 
 
-def test_a_missing_file_is_a_named_reason(tmp_path):
+@pytest.mark.parametrize("subdir", [None, "nested"])
+def test_a_missing_file_is_a_named_reason(tmp_path, subdir):
+    root = tmp_path if subdir is None else tmp_path / subdir
+    root.mkdir(exist_ok=True)
     with pytest.raises(CloseDeclarationError, match="no close declaration") as err:
-        read_close_declaration(tmp_path)
+        read_close_declaration(root)
     assert CLOSE_DECLARATION_RELPATH.as_posix() in str(err.value)
 
 
@@ -77,25 +90,33 @@ def test_a_declaration_that_misses_the_form_is_a_named_reason(tmp_path, data):
         read_close_declaration(tmp_path)
 
 
-def test_check_test_command_keeps_a_good_argv_and_refuses_an_empty_item():
-    assert CloseDeclaration.check_test_command(["pytest", "-q"]) == ["pytest", "-q"]
-    for bad in ([""], ["pytest", ""]):
-        with pytest.raises(ValueError, match="empty item"):
-            CloseDeclaration.check_test_command(bad)
+@pytest.mark.parametrize("argv", [["pytest", "-q"], ["python", "-m", "pytest"]])
+def test_check_test_command_keeps_a_good_argv_unchanged(argv):
+    assert CloseDeclaration.check_test_command(argv) == argv
 
 
-def test_declaration_fact_wraps_the_reason_for_the_writer():
-    exc = CloseDeclarationError("the close declaration is not valid JSON: x")
-    assert declaration_fact(exc) == (
-        "close declaration not accepted: the close declaration is not valid JSON: x"
-    )
+@pytest.mark.parametrize("bad", [[""], ["pytest", ""]])
+def test_check_test_command_refuses_an_empty_item(bad):
+    with pytest.raises(ValueError, match="empty item"):
+        CloseDeclaration.check_test_command(bad)
 
 
-def test_declaration_instructions_name_where_and_what():
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "the close declaration is not valid JSON: x",
+        "no close declaration at docs/CLOSE_DECLARATION.json: write it with start",
+    ],
+)
+def test_declaration_fact_wraps_the_reason_for_the_writer(reason):
+    assert declaration_fact(CloseDeclarationError(reason)) == f"close declaration not accepted: {reason}"
+
+
+@pytest.mark.parametrize("key", ['"start"', '"environment"', '"test_command"'])
+def test_declaration_instructions_name_where_and_what(key):
     lines = declaration_instructions()
-    assert len(lines) == 2
     joined = "\n".join(lines)
+    assert len(lines) == 2
     assert CLOSE_DECLARATION_RELPATH.as_posix() in joined
-    for key in ('"start"', '"environment"', '"test_command"'):
-        assert key in joined
+    assert key in joined
     assert "not closed" in joined

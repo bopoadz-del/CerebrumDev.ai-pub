@@ -26,6 +26,8 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
+
 from app.factory.flow import architect_order, build_round, close_declaration, flow_run, plan_review, qa_brief
 from app.factory.flow.brief_compiler import BLIND_SENTENCE
 from app.factory.flow.build_receipt import RECEIPT_RELPATH
@@ -38,18 +40,18 @@ GREEN = [sys.executable, "-c", "print('ok')"]
 START = {"argv": ["run"], "port": 8000, "health": "/health"}
 
 
-def _fake_codewhale(seen):
-    """A ``run_worker_job`` double: writes two product files and the close
-    declaration the adapter reads, records the prompt it was handed, returns a
-    completed receipt."""
+def _fake_codewhale(seen, ids):
+    """A ``run_worker_job`` double: writes the plan's product files (one per
+    capability id) and the close declaration the adapter reads, records the
+    prompt it was handed, returns a completed receipt."""
 
     def worker(prompt, checkout_dir, *, tenant_store=None, timeout_s=None, product_id="",
                progress=None, **_ignored):
         seen["prompt"] = prompt
         root = Path(checkout_dir)
         (root / "app").mkdir(parents=True, exist_ok=True)
-        (root / "app" / "cap_a.py").write_text("# built by the Writer\n", encoding="utf-8")
-        (root / "app" / "cap_b.py").write_text("# built by the Writer\n", encoding="utf-8")
+        for cap in ids:
+            (root / "app" / f"{cap}.py").write_text("# built by the Writer\n", encoding="utf-8")
         declaration = {"start": START, "environment": [], "test_command": GREEN}
         path = root / close_declaration.CLOSE_DECLARATION_RELPATH
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -59,12 +61,13 @@ def _fake_codewhale(seen):
     return worker
 
 
-def test_a_brief_runs_steps_1_to_7_as_one_chain_each_reading_the_prior(tmp_path, monkeypatch):
+@pytest.mark.parametrize("ids", [("cap_a", "cap_b"), ("cap_a",)])
+def test_a_brief_runs_steps_1_to_7_as_one_chain_each_reading_the_prior(tmp_path, monkeypatch, ids):
     product, qa = tmp_path / "product", tmp_path / "qa"
     product.mkdir()
 
     # Steps 2-4: the Architect order, the compiled brief, the Writer's plan.
-    write_inputs(product, "prototype")
+    write_inputs(product, "prototype", ids=ids)
     assert (product / "docs" / "ARCHITECT_ORDER.json").is_file()
     assert (product / "docs" / "BUILD_BRIEF.md").is_file()
     assert (product / "docs" / "WORK_PLAN.md").is_file()
@@ -76,7 +79,7 @@ def test_a_brief_runs_steps_1_to_7_as_one_chain_each_reading_the_prior(tmp_path,
     record = flow_run.run_step5(
         product,
         reviewer=Scripted([verdict("feedback"), verdict("pass")]),
-        writer_revise=Reviser(product, [plan_text()]),
+        writer_revise=Reviser(product, [plan_text(ids)]),
     )
     assert record["outcome"] == "running" and record["steps"][-1]["step"] == 5
     plan_review.require_approved(product)
@@ -93,7 +96,7 @@ def test_a_brief_runs_steps_1_to_7_as_one_chain_each_reading_the_prior(tmp_path,
     # its declaration. The prompt is built from the brief + the approved plan +
     # the sealed QA brief (through check_blind), so the Writer sees the Blind Rule.
     seen = {}
-    monkeypatch.setattr(build_round, "run_worker_job", _fake_codewhale(seen))
+    monkeypatch.setattr(build_round, "run_worker_job", _fake_codewhale(seen, ids))
     record, receipt = build_round.run_step7_from_roles(product, qa, retry=None, timeout_s=30)
     assert receipt.status == "BUILT"
     assert BLIND_SENTENCE in seen["prompt"]
