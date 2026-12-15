@@ -83,9 +83,18 @@ class LevelCheck(_Strict):
     runner: Optional[str]
 
 
+class Declared(_Strict):
+    """What one close-declaration item is: a ``file`` or a ``route`` (or
+    ``routes``) the plan itself provides, or a ``value`` known only at close."""
+
+    kind: Literal["file", "route", "routes", "value"]
+    what: str = Field(min_length=1)
+
+
 class _ChecksFile(_Strict):
     schema_id: str = Field(alias="schema")
     note: str = Field(min_length=1)
+    declares: Dict[str, Declared]
     checks: List[LevelCheck] = Field(min_length=1)
 
 
@@ -250,14 +259,18 @@ def _check_entry(check: LevelCheck) -> Iterator[str]:
             yield f"check {check.id!r} has no param {key!r}, which its runner measures with"
 
 
-def parse_checks(raw: Any) -> Tuple[LevelCheck, ...]:
-    """Validate the parsed level checks file and return its checks in order."""
+def _parse_file(raw: Any) -> _ChecksFile:
     if not isinstance(raw, dict) or raw.get("schema") != SCHEMA:
         raise LevelChecksError(f"level checks file is not schema {SCHEMA!r}")
     try:
-        parsed = _ChecksFile.model_validate(raw)
+        return _ChecksFile.model_validate(raw)
     except ValidationError as exc:
         raise LevelChecksError(f"level checks file is malformed: {exc}") from exc
+
+
+def parse_checks(raw: Any) -> Tuple[LevelCheck, ...]:
+    """Validate the parsed level checks file and return its checks in order."""
+    parsed = _parse_file(raw)
     ids = [check.id for check in parsed.checks]
     repeated = sorted({i for i in ids if ids.count(i) > 1})
     if repeated:
@@ -265,6 +278,9 @@ def parse_checks(raw: Any) -> Tuple[LevelCheck, ...]:
     faults = [fault for check in parsed.checks for fault in _check_entry(check)]
     named = {check.runner for check in parsed.checks}
     faults += [f"runner {name!r} is named by no check" for name in sorted(set(REGISTRY) - named)]
+    fields = set(CloseDeclaration.model_fields)
+    faults += [f"declares lacks the close-declaration item {name!r}" for name in sorted(fields - set(parsed.declares))]
+    faults += [f"declares names {name!r}, which is not a close-declaration item" for name in sorted(set(parsed.declares) - fields)]
     if faults:
         raise LevelChecksError("; ".join(faults))
     return tuple(parsed.checks)
@@ -273,6 +289,27 @@ def parse_checks(raw: Any) -> Tuple[LevelCheck, ...]:
 @lru_cache(maxsize=1)
 def load_checks() -> Tuple[LevelCheck, ...]:
     return parse_checks(json.loads(CHECKS_PATH.read_text(encoding="utf-8")))
+
+
+@lru_cache(maxsize=1)
+def load_declares() -> Dict[str, Declared]:
+    """What each close-declaration item is, from the same checked file."""
+    raw = json.loads(CHECKS_PATH.read_text(encoding="utf-8"))
+    parse_checks(raw)
+    return dict(_parse_file(raw).declares)
+
+
+def plan_items(level_id: str, facts: FrozenSet[Fact]) -> List[Tuple[str, Declared]]:
+    """The items a plan itself must provide at this level: every item the
+    checks that apply need that is a file or a route, once, in file order. An
+    item that is only a value at close is not a plan's to provide."""
+    declares = load_declares()
+    found: Dict[str, Declared] = {}
+    for check in checks_for(level_id, facts):
+        for name in check.needs:
+            if declares[name].kind != "value":
+                found.setdefault(name, declares[name])
+    return list(found.items())
 
 
 def facts_of(plan: WorkPlan, intake: ProductIntake) -> FrozenSet[Fact]:

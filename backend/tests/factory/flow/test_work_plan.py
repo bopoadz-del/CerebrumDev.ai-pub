@@ -204,7 +204,7 @@ def test_a_refusal_carries_the_attempts_and_the_last_reason(raw, reason):
 
 
 def _kernel_lines(system):
-    block = system.split("WHAT THE PRODUCT MUST MEET", 1)[1].split("BLOCK SPECS", 1)[0]
+    block = system.split("WHAT THE PRODUCT MUST MEET", 1)[1].split("READINESS ITEMS (", 1)[0]
     return [line[2:] for line in block.splitlines() if line.startswith("- ")]
 
 
@@ -398,8 +398,16 @@ def _route(**over):
          "marks a required field more than once: a"),
         (plan(routes=[_route(request=["a"], fixed_set={"a": ["x", "x"]})]),
          "repeats a value in the fixed set for 'a': x"),
-        (plan(readiness=["ci_file", ""]), "blank item"),
-        (plan(readiness=["ci_file", "ci_file"]), "listed more than once: ci_file"),
+        (plan(readiness={"ci_file": ".github/workflows/ci.yml"}), "'ci_file' the file '.github/workflows/ci.yml', which is not in files"),
+        (plan(readiness={"dockerfile": "GET /visits"}), "'dockerfile' the file 'GET /visits', which is not in files"),
+        (plan(readiness={"health_route": "GET /health"}), "'health_route' the route 'GET /health', which is not in routes"),
+        (plan(readiness={"health_route": "app/main.py"}), "'health_route' the route 'app/main.py', which is not in routes"),
+        (plan(readiness={"open_routes": ["GET /visits", "GET /gone"]}), "not in routes: GET /gone"),
+        (plan(readiness={"open_routes": "GET /visits"}), "'open_routes' one route"),
+        (plan(readiness={"ci_file": ["app/main.py"]}), "'ci_file' a list"),
+        (plan(readiness={"bogus_item": "app/main.py"}), "'bogus_item', which is not an item of the close declaration"),
+        (plan(readiness={"test_command": "app/main.py"}), "'test_command', which is a value given when the product is closed"),
+        (plan(readiness=["ci_file"]), "readiness: Input should be a valid dictionary"),
     ],
 )
 def test_route_marks_and_readiness_are_checked(raw, reason):
@@ -412,10 +420,11 @@ def test_route_marks_and_readiness_are_checked(raw, reason):
     [
         ([_route(request=["sku", "note", "status"], required=["sku"],
                  fixed_set={"status": ["new", "paid"]})],
-         ["ci_file", "test_command"],
-         ["Required: sku", "Fixed set status: new, paid", "## Readiness", "- `ci_file`"]),
-        ([_route(request=["a"])], ["dockerfile"],
-         ["## Readiness", "- `dockerfile`"]),
+         {"ci_file": "app/main.py", "health_route": "GET /visits"},
+         ["Required: sku", "Fixed set status: new, paid", "## Readiness", "- `ci_file`: `app/main.py`",
+          "- `health_route`: `GET /visits`"]),
+        ([_route(request=["a"])], {"dockerfile": "app/main.py", "open_routes": ["GET /visits"]},
+         ["## Readiness", "- `dockerfile`: `app/main.py`", "- `open_routes`: `GET /visits`"]),
     ],
 )
 def test_marks_and_readiness_pass_and_round_trip(routes, readiness, shown):
@@ -436,7 +445,8 @@ def test_marks_and_readiness_pass_and_round_trip(routes, readiness, shown):
     [
         'In "required" name the request fields the route refuses the call without',
         'in "fixed_set" give, for each request field that takes a closed set',
-        'In "readiness" name each close-declaration item your manifest fills',
+        'In "readiness" give, for each item under READINESS ITEMS that your product has',
+        "points at a file or route your plan does not have, blocks the plan at review",
         "HOW THIS PLAN PASS RUNS.",
         "Round 1 of the review always returns feedback",
     ],
@@ -444,3 +454,42 @@ def test_marks_and_readiness_pass_and_round_trip(routes, readiness, shown):
 def test_the_plan_teaching_carries_the_marks_and_the_process_rules(words):
     system = wp.plan_messages("brief", COLLECTION, "prototype")[0]["content"]
     assert words in system
+
+
+@pytest.mark.parametrize(
+    "level, told, not_told",
+    [
+        ("prototype",
+         ["- ci_file (file): ", "- dockerfile (file): ", "- health_route (route): ", "- page_route (route): ",
+          "- sign_in_route (route): ", "- open_routes (routes): "],
+         ["- create_route", "- notify_route", "- test_command", "- store_setting"]),
+        ("pilot",
+         ["- ci_file (file): ", "- create_route (route): ", "- read_route (route): ", "- notify_route (route): "],
+         ["- request_samples", "- enum_values", "- credential_header", "- id_field"]),
+    ],
+)
+def test_the_writer_is_told_each_item_its_plan_must_provide_from_the_kernel(level, told, not_told):
+    from app.factory.flow import level_checks
+
+    system = wp.plan_messages("brief", COLLECTION, level)[0]["content"]
+    items = system[system.index("READINESS ITEMS ("):system.index("BLOCK SPECS")]
+    for line in told:
+        assert line in items
+    for line in not_told:
+        assert line not in items
+    # the list is the kernel's own: every file or route item a check of this level needs, and no other
+    needed = {name for name, _ in level_checks.plan_items(level, frozenset(level_checks.Fact))}
+    assert {line.split(" ")[1] for line in items.splitlines() if line.startswith("- ")} == needed
+    declares = level_checks.load_declares()
+    assert all(declares[name].kind != "value" for name in needed)
+
+
+@pytest.mark.parametrize(
+    "false_words",
+    ["The input checks read these marks", "Two marks the level checks read", "The level checks read these marks"],
+)
+def test_the_plan_teaching_and_code_do_not_say_the_checks_read_the_marks(false_words):
+    import inspect
+
+    assert false_words not in wp.plan_messages("brief", COLLECTION, "pilot")[0]["content"]
+    assert false_words not in " ".join(inspect.getsource(wp).split())

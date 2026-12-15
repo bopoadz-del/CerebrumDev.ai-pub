@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 from typing import Any, Dict, List
 
+from app.factory.flow import level_checks, plan_review, work_plan
 from app.factory.flow.architect_order import ArchitectOrder, OrderBlock, OrderCapability, Origin, Usage, write_order
 
 USER_LINES = {"cap_a": "the first thing the user wrote", "cap_b": "the second thing the user wrote"}
@@ -31,6 +32,51 @@ def write_inputs(root: Path, level: str = "prototype", plan: str | None = None, 
     write_order(root, order)
     (root / "docs" / "BUILD_BRIEF.md").write_text(BRIEF, encoding="utf-8")
     (root / "docs" / "WORK_PLAN.md").write_text(plan if plan is not None else plan_text(ids), encoding="utf-8")
+    write_json_plan(root, level)
+
+
+def json_plan(text: str, level: str, leave_out=()) -> Dict[str, Any]:
+    """The JSON plan step 4 writes beside WORK_PLAN.md: the same files and
+    routes as *text*, and every readiness item the level's checks need mapped
+    to a file or route of the plan itself, except the items in *leave_out*."""
+    read = plan_review.read_work_plan(text)
+    method_path = [route.key.split(" ", 1) for route in read.routes]
+    raw: Dict[str, Any] = {
+        "files": [{"path": f.path, "purpose": f.purpose} for f in read.files],
+        "routes": [
+            {"method": method, "path": path, "file": route.file, "purpose": route.purpose}
+            for (method, path), route in zip(method_path, read.routes)
+        ],
+        "capabilities": [
+            {"capability_id": m.id, "files": m.files, "routes": m.routes, "approach": m.approach} for m in read.mapping
+        ],
+        "blocks": [],
+    }
+    plan = work_plan.parse_plan(raw)
+    facts = level_checks.facts_of(plan, level_checks.ProductIntake(has_documents=False, stated_size=None))
+    provides = {"file": plan.files[0].path if plan.files else None}
+    if plan.routes:
+        provides.update({"route": plan.routes[0].key(), "routes": [plan.routes[0].key()]})
+    raw["readiness"] = {
+        item: provides[declared.kind]
+        for item, declared in level_checks.plan_items(level, facts)
+        if item not in leave_out and provides.get(declared.kind) is not None
+    }
+    return raw
+
+
+def write_json_plan(root: Path, level: str | None = None, leave_out=()) -> None:
+    """Write docs/WORK_PLAN.json from the WORK_PLAN.md on disk, as step 4 writes
+    the two from one plan. A WORK_PLAN.md that cannot be read leaves no JSON plan."""
+    if level is None:
+        level = json.loads((root / "docs" / "ARCHITECT_ORDER.json").read_text(encoding="utf-8"))["level"]
+    target = root / work_plan.PLAN_JSON_RELPATH
+    try:
+        raw = json_plan((root / "docs" / "WORK_PLAN.md").read_text(encoding="utf-8"), level, leave_out)
+    except plan_review.PlanMalformed:
+        target.unlink(missing_ok=True)
+        return
+    target.write_text(json.dumps(raw, indent=2) + "\n", encoding="utf-8")
 
 
 BRIEF = """# BUILD BRIEF: neutral product
@@ -86,11 +132,14 @@ class Scripted:
 
 
 class Reviser:
-    """A Writer revise entry that rewrites WORK_PLAN.md with the next text."""
+    """A Writer revise entry that rewrites the plan with the next text: the
+    WORK_PLAN.md and, as step 4 does, the JSON plan beside it. *leave_out*
+    names readiness items the revised plan provides nothing for."""
 
-    def __init__(self, root: Path, texts: List[str]) -> None:
-        self.root, self.texts, self.feedback = root, list(texts), []
+    def __init__(self, root: Path, texts: List[str], leave_out=()) -> None:
+        self.root, self.texts, self.feedback, self.leave_out = root, list(texts), [], tuple(leave_out)
 
     def __call__(self, feedback: str) -> None:
         self.feedback.append(feedback)
         (self.root / "docs" / "WORK_PLAN.md").write_text(self.texts[len(self.feedback) - 1], encoding="utf-8")
+        write_json_plan(self.root, leave_out=self.leave_out)

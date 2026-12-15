@@ -18,7 +18,7 @@ import json
 from collections import Counter
 from enum import Enum
 from pathlib import Path, PurePosixPath
-from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple, Union
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationError
 
@@ -66,7 +66,7 @@ Return ONLY a JSON object with this shape:
               "decision": "use_whole | use_part | not_used | build_new",
               "how": "<how it is called or built, or why it is not used>",
               "adapter": "<path from files that adapts a used block> | null"}],
-  "readiness": ["<each close-declaration item your manifest fills, by its name>"]
+  "readiness": {"<an item from READINESS ITEMS>": "<the path from files, or the METHOD /path from routes, that provides it>"}
 }
 A block you build new ships scratch_blocks/<block id>/block.json in the Store's \
 block.json form (inputs, outputs, reads, writes, never, acceptance); list it \
@@ -82,13 +82,14 @@ probes and the code are both written to the names the plan gives. In \
 "fixed_set" give, for each request field that takes a closed set of values, \
 the exact values it accepts. Every name in "required" or "fixed_set" must be \
 one of that route's "request" fields; leave a route's mark empty when it has \
-none. The input checks read these marks, so an omitted mark leaves nothing to \
-check, not a pass.
+none.
 Plan the files the brief's Environment readiness list needs: the product \
-ships with all of it. In "readiness" name each close-declaration item your \
-manifest fills, by the name the level checks use for it (for example a CI \
-file, a Dockerfile, a health route): a level check that needs an item you did \
-not name, and did not plan a file for, blocks the plan at review.
+ships with all of it. In "readiness" give, for each item under READINESS \
+ITEMS that your product has, what in your own plan provides it: for a file \
+item a path from "files", for a route item a METHOD /path from "routes", for \
+a routes item a list of them. An item with nothing planned for it, or one \
+that points at a file or route your plan does not have, blocks the plan at \
+review. Leave out an item your product does not have.
 
 HOW THIS PLAN PASS RUNS. You write only the plan now; no production code is \
 written in this pass. The plan is reviewed before any code. Round 1 of the \
@@ -130,13 +131,11 @@ class PlannedRoute(_Strict):
     purpose: str = Field(min_length=1)
     request: List[str] = Field(default_factory=list)
     reply: List[str] = Field(default_factory=list)
-    # Two marks the level checks read, each naming request fields:
-    # ``required`` are the request fields the route refuses the call without
-    # (the missing-field check omits one of these); ``fixed_set`` maps a
-    # request field to the closed set of values it accepts (the enum check
-    # sends a value outside the set). A field may be in both. Every name in
-    # either mark is one of ``request``; ``check_plan`` refuses a plan that
-    # marks a field the route does not take.
+    # Two marks, each naming request fields: ``required`` are the request
+    # fields the route refuses the call without; ``fixed_set`` maps a request
+    # field to the closed set of values it accepts. A field may be in both.
+    # Every name in either mark is one of ``request``; ``check_plan`` refuses
+    # a plan that marks a field the route does not take.
     required: List[str] = Field(default_factory=list)
     fixed_set: Dict[str, List[str]] = Field(default_factory=dict)
 
@@ -163,13 +162,12 @@ class WorkPlan(_Strict):
     routes: List[PlannedRoute] = Field(default_factory=list)
     capabilities: List[CapabilityPlan]
     blocks: List[BlockPlan] = Field(default_factory=list)
-    # The close-declaration items the plan's manifest commits to fill, by the
-    # close declaration's own field names (e.g. ``ci_file``, ``dockerfile``,
-    # ``health_route``). The plan gate (step 5) reads the level checks its
-    # facts bring in and refuses the plan when a check needs an item this list
-    # does not cover, so a plan whose manifest cannot meet a level check is
-    # caught before any code is written.
-    readiness: List[str] = Field(default_factory=list)
+    # Each close-declaration item the plan provides, mapped to what provides
+    # it: a path from ``files``, a route key from ``routes``, or a list of
+    # route keys (which kind each item takes is the level kernel's own data).
+    # The plan gate (step 5) refuses a plan when a level check that applies
+    # needs a file or route item this map does not provide.
+    readiness: Dict[str, Union[str, List[str]]] = Field(default_factory=dict)
 
     _reasks: Tuple[Tuple[int, str], ...] = PrivateAttr(default=())
 
@@ -361,8 +359,7 @@ def _check_adapter(plan: WorkPlan, block: BlockPlan) -> Iterator[str]:
 
 def _check_routes(plan: WorkPlan) -> Iterator[str]:
     """Each route's two marks name only fields the route takes, with no empty
-    fixed set and no repeat. The level checks read these marks, so a mark on a
-    field the route does not take would leave a check with nothing to probe."""
+    fixed set and no repeat."""
     for route in plan.routes:
         fields = set(route.request)
         unknown = [name for name in route.required if name not in fields]
@@ -387,16 +384,47 @@ def _check_routes(plan: WorkPlan) -> Iterator[str]:
                 yield f"route {route.key()!r} repeats a value in the fixed set for {name!r}: {', '.join(repeated)}"
 
 
-def _check_readiness(plan: WorkPlan) -> Iterator[str]:
-    """Readiness items are non-blank and not repeated. Which items a level
-    actually needs is the plan gate's judgement at step 5 (it reads the level
-    checks); here only the list's own shape is checked."""
-    blank = sum(1 for item in plan.readiness if not item.strip())
-    if blank:
-        yield f"the readiness list has {blank} blank item(s): name each close-declaration item your manifest fills"
-    twice = _duplicates([item for item in plan.readiness if item.strip()])
-    if twice:
-        yield f"these readiness items are listed more than once: {', '.join(twice)}"
+def readiness_faults(plan: WorkPlan) -> Iterator[str]:
+    """Each readiness item is one the level kernel knows as a file or a route,
+    and what it is mapped to is in this plan's own files or routes. Which
+    items a level needs is the plan gate's count at step 5."""
+    from app.factory.flow import level_checks  # level_checks reads this module's plan model
+
+    declares = level_checks.load_declares()
+    paths = {f.path for f in plan.files}
+    keys = {r.key() for r in plan.routes}
+    for item, provider in plan.readiness.items():
+        declared = declares.get(item)
+        if declared is None:
+            yield f"readiness names {item!r}, which is not an item of the close declaration"
+        elif declared.kind == "value":
+            yield f"readiness names {item!r}, which is a value given when the product is closed: leave it out"
+        elif declared.kind == "routes":
+            if not isinstance(provider, list):
+                yield f"readiness gives {item!r} one route: it takes a list of METHOD /path from routes"
+            else:
+                absent = [key for key in provider if key not in keys]
+                if absent:
+                    yield f"readiness gives {item!r} route(s) that are not in routes: {', '.join(absent)}"
+        elif isinstance(provider, list):
+            yield f"readiness gives {item!r} a list: it takes one {declared.kind}"
+        elif declared.kind == "file" and provider not in paths:
+            yield f"readiness gives {item!r} the file {provider!r}, which is not in files"
+        elif declared.kind == "route" and provider not in keys:
+            yield f"readiness gives {item!r} the route {provider!r}, which is not in routes"
+
+
+def readiness_item_lines(level_id: str) -> List[str]:
+    """The items a plan at *level_id* may have to provide, from the level
+    kernel: each by its name, what kind of thing provides it and what it is.
+    Nothing about the product is known yet, so every check of the level and
+    the levels below it is read."""
+    from app.factory.flow import level_checks  # level_checks reads this module's plan model
+
+    lines = ["READINESS ITEMS (name each one your product has in \"readiness\", with what provides it):"]
+    for name, declared in level_checks.plan_items(level_id, frozenset(level_checks.Fact)):
+        lines.append(f"- {name} ({declared.kind}): {declared.what}")
+    return lines
 
 
 def numbered(faults: List[str]) -> str:
@@ -409,7 +437,7 @@ def check_plan(plan: WorkPlan, order: ArchitectOrder, collection: Collection) ->
     faults = [
         *_check_files(plan),
         *_check_routes(plan),
-        *_check_readiness(plan),
+        *readiness_faults(plan),
         *_check_capabilities(plan, order),
         *_check_blocks(plan, collection, order),
     ]
@@ -427,7 +455,8 @@ def plan_messages(brief: str, collection: Collection, level_id: str) -> Messages
         for bid, entry in sorted(collection.pulled.items())
     ) or "(no block was pulled from the Store)"
     kernel = "\n".join(level_kernel_lines(level_id))
-    system = _TEACHING + f"\n{kernel}\n\nBLOCK SPECS (from the Store):\n{specs}\n"
+    items = "\n".join(readiness_item_lines(level_id))
+    system = _TEACHING + f"\n{kernel}\n\n{items}\n\nBLOCK SPECS (from the Store):\n{specs}\n"
     return [{"role": "system", "content": system}, {"role": "user", "content": brief}]
 
 
@@ -576,7 +605,10 @@ def render_plan(plan: WorkPlan, order: ArchitectOrder) -> str:
             )
     lines += rows(blocks)
     lines += ["", "## Readiness"]
-    lines += rows([f"- `{_one_line(item)}`" for item in plan.readiness])
+    lines += rows([
+        f"- `{_one_line(item)}`: " + ", ".join(f"`{_one_line(p)}`" for p in (provider if isinstance(provider, list) else [provider]))
+        for item, provider in plan.readiness.items()
+    ])
     return "\n".join(lines) + "\n"
 
 

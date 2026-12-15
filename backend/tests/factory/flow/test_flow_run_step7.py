@@ -32,6 +32,7 @@ def _product(tmp_path, level, ran):
     plan_review.write_review(product, plan_review.PlanReview(
         build_id="b" * 32, level=level, decision="approved", blocked_reason=None,
         approved_plan_sha256=plan_review.sha256_of(product / plan_review.PLAN_RELPATH),
+        approved_plan_json_sha256=plan_review.sha256_of(product / plan_review.PLAN_JSON_RELPATH),
         approved_order_sha256=plan_review.sha256_of(product / plan_review.ORDER_RELPATH),
         approved_brief_sha256=plan_review.sha256_of(product / plan_review.BRIEF_RELPATH),
         coder_trace="absent", rounds=[]))
