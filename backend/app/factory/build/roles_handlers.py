@@ -3998,14 +3998,6 @@ _WRITER_NETWORK_RETRY_MAX = 3
 _WRITER_NETWORK_RETRY_BACKOFF_S = (2.0, 4.0, 8.0)
 
 
-def _writer_receipt_retryable(receipt: Any) -> bool:
-    """True when a writer receipt is a transient network failure to retry."""
-    return (
-        getattr(receipt, "error_category", None) == "network"
-        and getattr(receipt, "termination_reason", None) == "model_error"
-    )
-
-
 def run_writer(
     ctx: RoleContext,
     *,

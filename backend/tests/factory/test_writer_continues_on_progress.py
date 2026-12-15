@@ -485,48 +485,6 @@ def test_a_fresh_pass_is_not_marked_resumed(tmp_path, monkeypatch, leftover):
     assert seen["resumed"] is False
 
 
-@pytest.mark.parametrize("resumed", [True, False])
-def test_the_resumed_writer_prompt_lists_the_done_steps_and_files(tmp_path, monkeypatch, resumed):
-    from app.factory.build.roles_handlers import _run_writer_via_codewhale_worker
-    from tests.factory.test_codewhale_writer_dispatch import (
-        _ctx,
-        _plant_authored_handler,
-        _receipt,
-    )
-
-    ctx = _ctx(tmp_path)
-    root = tmp_path / "build"
-    _plant_authored_handler(root)
-    (root / "docs").mkdir(parents=True, exist_ok=True)
-    (root / "docs" / "writer_progress.log").write_text(
-        "STEP 1: models\nSTEP 2: routes\nSTEP 2: routes\nSTEP 2: routes, tests green\n",
-        encoding="utf-8",
-    )
-    ctx.state[wc.RESUMED_KEY] = resumed
-    ctx.state["writer_resumed"] = resumed
-    ctx.state[wc.STATE_KEY] = {"pass_running": 2, "max_passes": 3}
-    before = (root / "app/actions/cap.py").read_bytes()
-    prompts = []
-
-    def fake_run(prompt, dest, **_kw):
-        prompts.append(prompt)
-        return _receipt(tools=[{"tool": "write", "path": "app/actions/cap.py"}])
-
-    monkeypatch.setattr("app.factory.flow.codewhale_worker.run_worker_job", fake_run)
-    _run_writer_via_codewhale_worker(ctx)
-
-    prompt = prompts[0]
-    assert ("ALREADY DONE" in prompt) is resumed
-    if resumed:
-        assert "This is pass 2 of 3." in prompt
-        assert "STEP 1: models" in prompt
-        assert "STEP 2: routes, tests green" in prompt
-        assert prompt.count("  STEP 2: routes\n") == 1, "an exact repeat is listed once"
-        assert "app/actions/cap.py" in prompt
-        assert prompt.index("ALREADY DONE") < prompt.index("Everything below is the original brief") + 400
-    assert (root / "app/actions/cap.py").read_bytes() == before
-
-
 @pytest.mark.parametrize("count", [3, wc.FILES_LISTED + 5])
 def test_the_done_section_lists_files_and_summarises_the_rest(count):
     files = [f"app/f{i:04d}.py" for i in range(count)]
@@ -1331,33 +1289,6 @@ def test_a_continuation_with_exactly_the_minimum_pass_left_goes(tmp_path, monkey
     below = _left_at(tmp_path / "below", monkeypatch, boundary - 1.0)
     assert (at["go"], at["time_left_s"]) == (True, wc.min_pass_s())
     assert (below["go"], below["time_left_s"]) == (False, wc.min_pass_s() - 1.0)
-
-
-@pytest.mark.parametrize("pass_resumed, done", [(False, False), (True, True)])
-def test_only_this_pass_resuming_gets_the_done_list(tmp_path, monkeypatch, pass_resumed, done):
-    """Mutant A19: with the sticky ``writer_resumed`` set for the run (a
-    rework pass after an earlier resume), only a pass that itself resumed
-    gets ALREADY DONE."""
-    from app.factory.build.roles_handlers import _run_writer_via_codewhale_worker
-    from tests.factory.test_codewhale_writer_dispatch import _ctx, _plant_authored_handler, _receipt
-
-    ctx = _ctx(tmp_path)
-    root = tmp_path / "build"
-    _plant_authored_handler(root)
-    (root / "docs").mkdir(parents=True, exist_ok=True)
-    (root / "docs" / "writer_progress.log").write_text("STEP 1: models\n", encoding="utf-8")
-    ctx.state["writer_resumed"] = True
-    ctx.state[wc.RESUMED_KEY] = pass_resumed
-    prompts = []
-
-    def fake_run(prompt, dest, **_kw):
-        prompts.append(prompt)
-        return _receipt(tools=[{"tool": "write", "path": "app/actions/cap.py"}])
-
-    monkeypatch.setattr("app.factory.flow.codewhale_worker.run_worker_job", fake_run)
-    _run_writer_via_codewhale_worker(ctx)
-    assert ("ALREADY DONE" in prompts[0]) is done
-    assert ("  STEP 1: models" in prompts[0]) is done
 
 
 # -- a continued pass has its own phase allowance (verdict 883cd12, fault 1) --

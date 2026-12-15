@@ -25,55 +25,7 @@ from app.factory.flow.codewhale_worker import (
     heartbeat_line,
     is_narration_line,
 )
-from app.factory.build.roles_handlers import _run_writer_via_codewhale_worker
 from app.factory.build.tenant_bind import bind_tenant_store
-from tests.factory.test_codewhale_writer_dispatch import (
-    _ctx,
-    _plant_authored_handler,
-    _receipt,
-)
-
-
-def _run_role(tmp_path, monkeypatch, lines):
-    ctx = _ctx(tmp_path)
-    _plant_authored_handler(tmp_path / "build")
-    notes: list[str] = []
-    ctx.progress = lambda detail, payload: notes.append(detail)
-
-    def fake_run(prompt, dest, tenant_store=None, session_id="", product_id="", progress=None, timeout_s=None, live_time_left=None, slot_wait_left=None, on_slot_wait=None):
-        for line in lines:  # a burst: no time passes between lines
-            progress(line, {})
-        return _receipt(tools=[{"tool": "write", "path": "app/actions/cap.py"}])
-
-    monkeypatch.setattr("app.factory.flow.codewhale_worker.run_worker_job", fake_run)
-    assert _run_writer_via_codewhale_worker(ctx).ok is True
-    return notes
-
-
-def test_a_burst_of_step_lines_is_shown_in_full(tmp_path, monkeypatch):
-    burst = [f"writer: STEP {i}: did thing {i}" for i in range(1, 21)]
-
-    notes = _run_role(tmp_path, monkeypatch, burst)
-
-    shown = [n for n in notes if n.startswith("writer: STEP")]
-    assert shown == burst, "steps that happened were discarded by the throttle"
-
-
-def test_chatty_cli_lines_are_still_throttled(tmp_path, monkeypatch):
-    """The throttle keeps its job: CLI log noise does not flood the ledger."""
-    noise = [f"engine turn completion settled status=ok n={i}" for i in range(50)]
-
-    notes = _run_role(tmp_path, monkeypatch, noise)
-
-    assert len([n for n in notes if n.startswith("engine turn")]) == 1
-
-
-def test_noise_cannot_starve_a_step_line(tmp_path, monkeypatch):
-    lines = ["engine turn a", "writer: STEP 1: inventory read", "engine turn b"]
-
-    notes = _run_role(tmp_path, monkeypatch, lines)
-
-    assert "writer: STEP 1: inventory read" in notes
 
 
 def test_the_heartbeat_only_states_what_the_factory_observed():
@@ -239,68 +191,7 @@ def test_the_model_call_note_is_closed_when_the_wall_kills_the_cli(tmp_path):
     ), "a wall-killed session left the model-call NOTE open forever"
 
 
-def test_the_close_detail_is_the_one_build_status_waits_for():
-    """Tie the two modules: the worker's close NOTE must carry the typed
-    close state _open_model_call_note decides on (model_call.py), or the fix
-    silently rots. The detail text is display only; a close without the
-    typed state is not a close."""
-    from types import SimpleNamespace
-
-    from app.factory.build.model_call import CLOSED, MODEL_CALL_STATE
-    from app.factory.build_jobs import _open_model_call_note
-
-    opened = SimpleNamespace(
-        detail="codewhale writer CLI started -- model call in flight",
-        payload={"model_call": True, "deadline_s": 1800.0},
-        ts="2026-09-28T00:00:00+00:00",
-    )
-    closed = SimpleNamespace(
-        detail=codewhale_worker.MODEL_CALL_CLOSED_DETAIL,
-        payload={"model_call": False, MODEL_CALL_STATE: CLOSED},
-        ts="2026-09-28T00:20:00+00:00",
-    )
-    text_only = SimpleNamespace(
-        detail=codewhale_worker.MODEL_CALL_CLOSED_DETAIL,
-        payload={"model_call": False},
-        ts="2026-09-28T00:20:00+00:00",
-    )
-    assert _open_model_call_note([opened]) is not None
-    assert _open_model_call_note([opened, closed]) is None
-    # The sentence alone decides nothing any more.
-    assert _open_model_call_note([opened, text_only]) is not None
-    # And the worker really emits that state on close.
-    import inspect
-
-    assert "MODEL_CALL_STATE: CLOSED" in inspect.getsource(codewhale_worker)
-
-
 # -- surviving a server restart mid-WRITER -------------------------------------
-
-
-def test_the_model_call_payload_reaches_the_ledger(tmp_path, monkeypatch):
-    """Boot recovery and the Floor look ONLY at this payload. The relay used
-    to keep the text and drop it, so no CodeWhale build was ever auto-resumed
-    after a restart (live: FleetOps sat dead 20+ minutes)."""
-    ctx = _ctx(tmp_path)
-    _plant_authored_handler(tmp_path / "build")
-    seen: list[tuple[str, dict]] = []
-    ctx.progress = lambda detail, payload: seen.append((detail, dict(payload)))
-
-    def fake_run(prompt, dest, tenant_store=None, session_id="", product_id="", progress=None, timeout_s=None, live_time_left=None, slot_wait_left=None, on_slot_wait=None):
-        progress("engine turn noise", {})
-        progress(
-            "codewhale writer CLI started -- model call in flight",
-            {"model_call": True, "deadline_s": 2400, "provider": "deepseek"},
-        )
-        return _receipt(tools=[{"tool": "write", "path": "app/actions/cap.py"}])
-
-    monkeypatch.setattr("app.factory.flow.codewhale_worker.run_worker_job", fake_run)
-    assert _run_writer_via_codewhale_worker(ctx).ok is True
-
-    started = [p for d, p in seen if "CLI started" in d]
-    assert started, "the CLI-start note was throttled away behind a noise line"
-    assert started[0]["model_call"] is True
-    assert started[0]["deadline_s"] == 2400
 
 
 def test_boot_recovery_can_see_a_codewhale_build(tmp_path):

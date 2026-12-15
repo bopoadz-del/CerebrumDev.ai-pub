@@ -114,27 +114,6 @@ def test_a_clean_pass_record_does_not_trip_the_gate(tmp_path):
 # -- the production (CodeWhale) path --------------------------------------------------
 
 
-def _run_pass(tmp_path, monkeypatch, write):
-    from app.factory.build.roles_handlers import _run_writer_via_codewhale_worker
-    from tests.factory.test_codewhale_writer_dispatch import (
-        _ctx,
-        _plant_authored_handler,
-        _receipt,
-    )
-
-    ctx = _ctx(tmp_path)
-    dest = tmp_path / "build"
-    _plant_authored_handler(dest)
-
-    def worker(_prompt, root, **_kw):
-        write(root)
-        return _receipt(tools=[{"tool": "write", "path": "app/actions/cap.py"}])
-
-    monkeypatch.setattr("app.factory.flow.codewhale_worker.run_worker_job", worker)
-    result = _run_writer_via_codewhale_worker(ctx)
-    return ctx, dest, result
-
-
 def _force_write(target, text):
     """A writer that ignores the read-only lock: make the file writable, then
     write it (what the after-pass check must still catch)."""
@@ -156,43 +135,6 @@ def _writer_invents_provenance(root):
         Path(root) / factory_owned.PROVENANCE_REL,
         json.dumps({"product_id": "product", "schema_version": "1.0.0", "sources": [], "bindings": []}),
     )
-
-
-def test_a_writer_that_invents_provenance_is_recorded_and_never_kept(tmp_path, monkeypatch):
-    _ctx, dest, _result = _run_pass(tmp_path, monkeypatch, _writer_invents_provenance)
-    touched = factory_owned.recorded(dest)
-    # The Factory's record is there before the pass (cycle 7), so writing it
-    # is a modification -- still recorded, still never kept.
-    assert any(
-        row["path"] == factory_owned.PROVENANCE_REL and row["change"] in ("created", "modified")
-        for row in touched
-    ), touched
-    # The writer's invention is gone; whatever provenance the product carries
-    # now is the Factory's own (converge writes it after the writer).
-    prov = dest / factory_owned.PROVENANCE_REL
-    if prov.exists():
-        data = json.loads(prov.read_text(encoding="utf-8"))
-        assert "bindings" not in data and data.get("schema") == "factory_provenance.v1"
-
-
-def test_a_writer_that_edits_a_stamped_file_is_recorded_and_restored(tmp_path, monkeypatch):
-    from pathlib import Path
-
-    rel = "scripts/factory_checks.py"
-    (tmp_path / "build" / "scripts").mkdir(parents=True, exist_ok=True)
-    (tmp_path / "build" / rel).write_text("# the factory's self-check\n", encoding="utf-8")
-
-    def edit(root):
-        _force_write(Path(root) / rel, "# the writer's version\n")
-
-    _ctx, dest, _result = _run_pass(tmp_path, monkeypatch, edit)
-    assert {"path": rel, "change": "modified"} in factory_owned.recorded(dest)
-    assert (dest / rel).read_text(encoding="utf-8") != "# the writer's version\n"
-
-
-def test_a_clean_writer_pass_records_nothing(tmp_path, monkeypatch):
-    _ctx, dest, _result = _run_pass(tmp_path, monkeypatch, lambda _root: None)
-    assert factory_owned.recorded(dest) == []
 
 
 # -- the prompt -----------------------------------------------------------------------------
@@ -244,34 +186,9 @@ PRESTAMPED = (
 )
 
 
-def test_the_factorys_renderable_files_exist_when_the_writer_starts(tmp_path, monkeypatch):
-    seen = {}
-
-    def look(root):
-        from pathlib import Path
-
-        seen.update({rel: (Path(root) / rel).is_file() for rel in PRESTAMPED})
-
-    _ctx, dest, _result = _run_pass(tmp_path, monkeypatch, look)
-    assert seen and all(seen.values()), {k: v for k, v in seen.items() if not v}
-    # A writer that leaves them alone touched nothing.
-    assert factory_owned.recorded(dest) == []
-
-
 def test_every_prestamped_path_is_factory_owned():
     owned = set(factory_owned.factory_owned_paths())
     assert set(PRESTAMPED) <= owned
-
-
-def test_a_writer_that_edits_a_prestamped_file_is_still_sent_to_rework(tmp_path, monkeypatch):
-    from pathlib import Path
-
-    def edit(root):
-        _force_write(Path(root) / "app/health.py", "# the writer's health\n")
-
-    _ctx, dest, _result = _run_pass(tmp_path, monkeypatch, edit)
-    assert {"path": "app/health.py", "change": "modified"} in factory_owned.recorded(dest)
-    assert (dest / "app/health.py").read_text(encoding="utf-8") != "# the writer's health\n"
 
 
 # -- the same failure twice is the same files touched the same way -------------------
@@ -315,29 +232,6 @@ def test_the_provenance_record_is_rendered_before_the_writer_from_the_build_inpu
     assert prov["factory_commit"] == "f" * 40 and prov["blocks_commit"] == "b" * 40
 
 
-def test_the_writer_step_hands_its_context_to_the_prestamp():
-    import inspect
-
-    from app.factory.build import roles_handlers
-
-    src = inspect.getsource(roles_handlers._run_writer_via_codewhale_worker)
-    assert "factory_owned.prestamp(Path(dest), ctx.blueprint, ctx)" in src
-
-
-def test_the_prestamped_bootstrap_is_testers_own(tmp_path, monkeypatch):
-    from app.factory.build.roles_handlers import _CONFTEST
-
-    seen = {}
-
-    def look(root):
-        from pathlib import Path
-
-        seen["text"] = (Path(root) / "conftest.py").read_text(encoding="utf-8")
-
-    _run_pass(tmp_path, monkeypatch, look)
-    assert seen["text"] == _CONFTEST
-
-
 def test_prestamp_never_overwrites_a_bootstrap_or_record_already_there(tmp_path):
     (tmp_path / "conftest.py").write_text("# already here\n", encoding="utf-8")
     changed = factory_owned.prestamp_late_files(tmp_path, ctx=None)
@@ -377,68 +271,6 @@ def _own_file_only(root):
     mine = Path(root) / "app" / "writer_own_module.py"
     mine.parent.mkdir(parents=True, exist_ok=True)
     mine.write_text("VALUE = 1\n", encoding="utf-8")
-
-
-@pytest.mark.parametrize(
-    "write, expected_recorded",
-    [
-        # A: the writer also wrote an owned file -- it is corrected in place.
-        (_own_file_and_owned_write, [{"path": "app/health.py", "change": "modified"}]),
-        # B: a clean pass -- nothing is recorded or corrected.
-        (_own_file_only, []),
-    ],
-)
-def test_a_pass_keeps_its_own_files_and_only_an_owned_write_is_corrected(
-    tmp_path, monkeypatch, write, expected_recorded
-):
-    _ctx, dest, _result = _run_pass(tmp_path, monkeypatch, write)
-    # The Factory's file is the Factory's either way...
-    assert (dest / "app/health.py").read_text(encoding="utf-8") != "# the writer's health\n"
-    # ...the writer's own work is untouched...
-    assert (dest / "app" / "writer_own_module.py").read_text(encoding="utf-8") == "VALUE = 1\n"
-    # ...only an owned write is recorded, and nothing is left unrestored...
-    assert factory_owned.recorded(dest) == expected_recorded
-    assert factory_owned.unrestored(dest) == []
-    # ...so the WRITER gate does not reject the pass (no restart).
-    assert _writer_gate(dest).reason != factory_owned.WRITER_AUTHORED
-
-
-def test_input_a_the_next_prompt_names_the_path_as_a_rework_finding(tmp_path, monkeypatch):
-    from app.factory.build.roles_handlers import _run_writer_via_codewhale_worker
-    from tests.factory.test_codewhale_writer_dispatch import _receipt
-
-    ctx, _dest, _result = _run_pass(tmp_path, monkeypatch, _own_file_and_owned_write)
-    prompts = []
-
-    def worker(prompt, _root, **_kw):
-        prompts.append(prompt)
-        return _receipt(tools=[{"tool": "write", "path": "app/actions/cap.py"}])
-
-    monkeypatch.setattr("app.factory.flow.codewhale_worker.run_worker_job", worker)
-    _run_writer_via_codewhale_worker(ctx)
-    assert prompts
-    findings = prompts[-1].partition("REWORK FINDINGS")[2]
-    assert "app/health.py" in findings and "Factory-owned" in findings
-
-
-def test_owned_files_are_read_only_during_the_pass_and_writable_after(tmp_path, monkeypatch):
-    import os
-    from pathlib import Path
-
-    seen = {}
-
-    def look(root):
-        seen["writable"] = os.access(Path(root) / "app/health.py", os.W_OK)
-        mine = Path(root) / "app" / "writer_own_module.py"
-        mine.parent.mkdir(parents=True, exist_ok=True)
-        mine.write_text("VALUE = 3\n", encoding="utf-8")
-        seen["own_written"] = mine.is_file()
-
-    _ctx, dest, _result = _run_pass(tmp_path, monkeypatch, look)
-    if os.name == "posix" and os.geteuid() != 0:
-        assert seen["writable"] is False
-    assert seen["own_written"] is True
-    assert os.access(dest / "app/health.py", os.W_OK)
 
 
 @pytest.mark.parametrize(

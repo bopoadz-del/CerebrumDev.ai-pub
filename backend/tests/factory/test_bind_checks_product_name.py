@@ -195,34 +195,3 @@ def test_the_prompt_carries_the_plan_from_the_first_round(bp):
     assert render_writer_prompt(_Bp(bp), brief="b").count(ug.WRITER_PLAN_HEAD) == 0
 
 
-@pytest.mark.parametrize("bp", BPS)
-def test_the_writer_dispatch_renders_the_plan_into_its_prompt(tmp_path, monkeypatch, bp):
-    """The public path: the writer handler, before any round, hands the
-    worker a prompt that already carries the plan the grader will run."""
-    import json
-
-    from app.factory.build.authority import BuildRole
-    from app.factory.build.roles import RoleContext
-    from app.factory.build.roles_handlers import _run_writer_via_codewhale_worker
-    from app.factory.build.workspace import RoleWorkspace
-    from tests.factory.test_codewhale_writer_dispatch import _plant_authored_handler, _receipt
-
-    seen = {}
-
-    def fake_run(prompt, dest, **kwargs):
-        seen["prompt"] = prompt
-        return _receipt(tools=[{"tool": "write", "path": "app/actions/cap.py"}])
-
-    monkeypatch.setattr("app.factory.flow.codewhale_worker.run_worker_job", fake_run)
-    _plant_authored_handler(tmp_path / "build")
-    ctx = RoleContext(
-        role=BuildRole.WRITER,
-        workspace=RoleWorkspace(BuildRole.WRITER, tmp_path / "build"),
-        blueprint=_Bp(bp),
-        plan=None,
-        state={"brief": json.dumps(NO_DOCS)},
-    )
-    _run_writer_via_codewhale_worker(ctx)
-    want = ug.plan_for_writer(bp, ug.brief_for_steps(bp, supplied=json.dumps(NO_DOCS)))
-    assert want and want in seen["prompt"]
-    assert f"- {ug.BIND_STEP}: the first page shows the product name '{bp['product_name']}'" in seen["prompt"]

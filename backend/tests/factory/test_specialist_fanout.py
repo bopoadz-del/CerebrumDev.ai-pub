@@ -17,7 +17,7 @@ import stat
 import sys
 import threading
 import time
-from contextlib import ExitStack, nullcontext
+from contextlib import ExitStack
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -544,105 +544,6 @@ def test_join_narrates_while_specialists_run(tmp_path, heartbeat_s, expect_beats
     assert bool([b for b in beats if b.startswith("specialists still working")]) == expect_beats
 
 
-@pytest.mark.parametrize("turn_wall_s", [None, 900.0])
-def test_start_for_writer_holds_the_writer_slot_and_runs_children_under_it(
-    tmp_path, monkeypatch, turn_wall_s
-):
-    monkeypatch.setenv(PROCESS_CAP_ENV, "6")
-    seen = []
-
-    def fake_run(prompt, checkout, **kw):
-        with kw["slot_scope"]():
-            seen.append((dict(worker_slots_snapshot()), "turn_wall_s" in kw))
-            _write(Path(checkout), "x/done.txt", "x")
-        return SimpleNamespace(status="completed", rounds={})
-
-    monkeypatch.setattr(codewhale_worker, "run_worker_job_with_stall_retry", fake_run)
-    dest = tmp_path / "dest"
-    _write(dest, "app/main.py", "M")
-    tenant = _binding("held")
-    with ExitStack() as stack:
-        fo, held_scope = fan.start_for_writer(
-            stack,
-            dest,
-            brief="B",
-            note=lambda *a, **k: None,
-            tenant_store=tenant,
-            session_id="s",
-            product_id="p",
-            timeout_s=60.0,
-            live_time_left=None,
-            slot_wait_left=_within(),
-            on_slot_wait=None,
-            turn_wall_s=turn_wall_s,
-        )
-        with held_scope():
-            assert worker_slots_snapshot()["by_tenant"] == {tenant.tenant_key: 1}
-        fo.finish()
-        fo.cleanup()
-    assert worker_slots_snapshot()["total"] == 0
-    assert len(seen) == 4
-    for snap, passed in seen:
-        assert snap["by_tenant"] == {tenant.tenant_key: 1}
-        assert snap["total"] >= 2
-        assert passed == (turn_wall_s is not None)
-
-
 # -- the writer handler ------------------------------------------------------
 
 
-def _handler_ctx(tmp_path):
-    from app.factory.build.authority import BuildRole
-    from app.factory.build.roles import RoleContext
-    from app.factory.build.workspace import RoleWorkspace
-
-    ws = RoleWorkspace(BuildRole.WRITER, tmp_path / "build")
-    return RoleContext(
-        role=BuildRole.WRITER,
-        workspace=ws,
-        blueprint=SimpleNamespace(product_id="p", product_name="n", vertical="v", summary="s"),
-        plan=None,
-        state={"tenant_store": _binding("handler"), "session_id": "s"},
-    )
-
-
-@pytest.mark.parametrize("fanout,sessions", [("1", 5), ("", 1)])
-def test_writer_handler_dispatches_the_specialists_only_when_on(
-    tmp_path, monkeypatch, fanout, sessions
-):
-    from app.factory.build.roles_handlers import _run_writer_via_codewhale_worker
-
-    monkeypatch.setenv(fan.FANOUT_ENV, fanout)
-    monkeypatch.setenv(PROCESS_CAP_ENV, "6")
-    prompts = []
-
-    def fake_run(prompt, checkout, **kw):
-        scope = kw.get("slot_scope")
-        with scope() if scope is not None else nullcontext():
-            prompts.append(prompt)
-            _write(Path(checkout), f"app/actions/a{len(prompts)}.py", 'AUTHORED_BY = "codewhale exec"\n')
-        return SimpleNamespace(
-            status="completed",
-            termination_reason="done",
-            error_category=None,
-            rounds={},
-            tools=[],
-            provider="deepseek",
-            model="m",
-            output="",
-            error=None,
-            to_dict=lambda: {"status": "completed"},
-        )
-
-    monkeypatch.setattr(codewhale_worker, "run_worker_job", fake_run)
-    monkeypatch.setattr(
-        "app.factory.build.roles_handlers._writer_slot_wait_left", lambda ctx: _within()
-    )
-    ctx = _handler_ctx(tmp_path)
-    ctx.note = lambda *a, **k: None
-    _run_writer_via_codewhale_worker(ctx)
-    assert len(prompts) == sessions
-    writer_prompt = next(p for p in prompts if "WRITER role" in p)
-    assert (SPECIALISTS_HEAD in writer_prompt) == (fanout == "")
-    assert ("writer_specialists" in ctx.state) == (fanout == "1")
-    assert worker_slots_snapshot()["total"] == 0

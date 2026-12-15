@@ -23,7 +23,6 @@ import pytest
 
 from app.factory.blueprint import load_blueprint
 from app.factory.build import brief_gates
-from app.factory.build import roles_handlers
 from app.factory.build import runner as runner_mod
 from app.factory.build.acceptance_floor import PRODUCT, enforced_ids, owner_of
 from app.factory.build.authority import BUILD_PHASES, BuildRole
@@ -376,20 +375,6 @@ def test_a_factory_owned_store_line_never_becomes_a_verdict():
 
 def _harness_text(blueprint) -> str:
     return factory_renders("platform", (), blueprint)[ACCEPTANCE_SCRIPT_REL]
-
-
-def test_the_writer_starts_with_the_gates_own_harness(blueprint, tmp_path, monkeypatch):
-    seen = {}
-
-    def codewhale_writer(ctx):
-        script = Path(ctx.workspace.workspace) / ACCEPTANCE_SCRIPT_REL
-        seen["text"] = script.read_text(encoding="utf-8") if script.is_file() else None
-        return RoleResult(ok=False, reason="stub_writer", location="WRITER", detail="stub")
-
-    monkeypatch.setattr(roles_handlers, "writer_uses_codewhale", lambda env=None: True)
-    monkeypatch.setattr(roles_handlers, "_run_writer_via_codewhale_worker", codewhale_writer)
-    RoleRunner(blueprint, tmp_path / "build", brief='{"ask": "Count the items on hand.", "documents": {"file_types": [], "uploads": false}}').run()
-    assert seen.get("text") == _harness_text(blueprint)
 
 
 def test_a_writer_trimmed_harness_is_restamped(blueprint, tmp_path):

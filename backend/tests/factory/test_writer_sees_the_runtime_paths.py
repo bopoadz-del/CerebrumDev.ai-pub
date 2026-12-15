@@ -28,7 +28,6 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-import pytest
 
 from app.factory.build import image_sufficiency
 from app.factory.build.writer_prompt import render_writer_prompt
@@ -129,63 +128,6 @@ def _receipt():
     return type("R", (), base)()
 
 
-def test_a_staged_writer_is_told_the_paths_its_checkout_does_not_show(tmp_path, monkeypatch):
-    """The live shape: the CLONER's tree is in the destination, the writer's
-    checkout (staging) starts without it."""
-    from app.factory.build.authority import BuildRole
-    from app.factory.build.roles import RoleContext
-    from app.factory.build.roles_handlers import _run_writer_via_codewhale_worker
-    from app.factory.build.workspace import RoleWorkspace
-
-    product = _locked_product(
-        tmp_path / "build", {"alpha": "stock/blocks/alpha", "beta": "stock/blocks/beta"}
-    )
-    staging = tmp_path / ".build.staging-writer"
-    ws = RoleWorkspace(BuildRole.WRITER, product, staging=staging)
-    ctx = RoleContext(role=BuildRole.WRITER, workspace=ws, blueprint=_Bp(), plan=None, state={})
-    seen = {}
-
-    def fake_run(prompt, dest, **_kw):
-        seen["prompt"] = prompt
-        seen["checkout"] = Path(dest)
-        actions = Path(dest) / "app" / "actions"
-        actions.mkdir(parents=True, exist_ok=True)
-        (actions / "cap.py").write_text('AUTHORED_BY = "codewhale exec"\n', encoding="utf-8")
-        return _receipt()
-
-    monkeypatch.setattr("app.factory.flow.codewhale_worker.run_worker_job", fake_run)
-    _run_writer_via_codewhale_worker(ctx)
-
-    assert not (seen["checkout"] / "stock").exists(), "precondition: the checkout does not show the stock"
-    section = _section(seen["prompt"])
-    assert "stock/blocks/alpha" in section and "stock/blocks/beta" in section
-
-
-def test_an_unstaged_writer_that_sees_the_paths_is_not_told_they_are_absent(tmp_path, monkeypatch):
-    """The section claims the paths are not in the checkout; when the writer
-    works in the product tree itself, that would be untrue, so it is not said."""
-    from app.factory.build.authority import BuildRole
-    from app.factory.build.roles import RoleContext
-    from app.factory.build.roles_handlers import _run_writer_via_codewhale_worker
-    from app.factory.build.workspace import RoleWorkspace
-
-    product = _locked_product(tmp_path / "build", {"alpha": "stock/blocks/alpha"})
-    ws = RoleWorkspace(BuildRole.WRITER, product)
-    ctx = RoleContext(role=BuildRole.WRITER, workspace=ws, blueprint=_Bp(), plan=None, state={})
-    seen = {}
-
-    def fake_run(prompt, dest, **_kw):
-        seen["prompt"] = prompt
-        actions = Path(dest) / "app" / "actions"
-        actions.mkdir(parents=True, exist_ok=True)
-        (actions / "cap.py").write_text('AUTHORED_BY = "codewhale exec"\n', encoding="utf-8")
-        return _receipt()
-
-    monkeypatch.setattr("app.factory.flow.codewhale_worker.run_worker_job", fake_run)
-    _run_writer_via_codewhale_worker(ctx)
-    assert "BUILD CONTEXT" not in seen["prompt"]
-
-
 # -- the rework cause says where the build context is ---------------------------------
 
 
@@ -199,76 +141,3 @@ def test_the_missing_copy_cause_says_the_context_is_the_merged_product_tree(tmp_
     assert "product tree" in cause and "even when your checkout does not" in cause
 
 
-@pytest.mark.parametrize("done_text", ["completed alpha work", "completed beta work"])
-def test_resumed_writer_prompt_carries_the_done_section(tmp_path, monkeypatch, done_text):
-    from app.factory.build.authority import BuildRole
-    from app.factory.build.roles import RoleContext
-    from app.factory.build.roles_handlers import _run_writer_via_codewhale_worker
-    from app.factory.build.workspace import RoleWorkspace
-    from app.factory.build import writer_continuation as continuation
-
-    product = _locked_product(tmp_path / "build", {"alpha": "stock/blocks/alpha"})
-    ws = RoleWorkspace(BuildRole.WRITER, product, staging=tmp_path / ".build.staging-writer")
-    ctx = RoleContext(
-        role=BuildRole.WRITER,
-        workspace=ws,
-        blueprint=_Bp(),
-        plan=None,
-        state={"writer_resumed": True, continuation.RESUMED_KEY: True},
-    )
-    seen = {}
-
-    def fake_run(prompt, dest, **_kwargs):
-        seen["prompt"] = prompt
-        actions = Path(dest) / "app" / "actions"
-        actions.mkdir(parents=True, exist_ok=True)
-        (actions / "cap.py").write_text('AUTHORED_BY = "codewhale exec"\n', encoding="utf-8")
-        return _receipt()
-
-    monkeypatch.setattr("app.factory.flow.codewhale_worker.run_worker_job", fake_run)
-    monkeypatch.setattr(continuation, "render_done_section", lambda *args, **kwargs: done_text)
-    _run_writer_via_codewhale_worker(ctx)
-    assert done_text in seen["prompt"]
-
-
-@pytest.mark.parametrize("detail", ["queue one exhausted", "queue two exhausted"])
-def test_slot_wait_exhaustion_keeps_its_typed_role_error(tmp_path, monkeypatch, detail):
-    from app.factory.build.authority import BuildRole
-    from app.factory.flow.codewhale_worker import SLOT_WAIT_EXHAUSTED, WorkerError
-    from app.factory.build.roles import RoleContext, RoleError
-    from app.factory.build.roles_handlers import _run_writer_via_codewhale_worker
-    from app.factory.build.workspace import RoleWorkspace
-
-    product = _locked_product(tmp_path / "build", {"alpha": "stock/blocks/alpha"})
-    ws = RoleWorkspace(BuildRole.WRITER, product, staging=tmp_path / ".build.staging-writer")
-    ctx = RoleContext(role=BuildRole.WRITER, workspace=ws, blueprint=_Bp(), plan=None, state={})
-
-    def fake_run(*_args, **_kwargs):
-        raise WorkerError(f"{SLOT_WAIT_EXHAUSTED}: {detail}")
-
-    monkeypatch.setattr("app.factory.flow.codewhale_worker.run_worker_job", fake_run)
-    with pytest.raises(RoleError) as raised:
-        _run_writer_via_codewhale_worker(ctx)
-    assert raised.value.reason == SLOT_WAIT_EXHAUSTED
-
-
-@pytest.mark.parametrize("detail", ["provider one failed", "provider two failed"])
-def test_generic_worker_error_is_wrapped_by_the_outer_role_error(tmp_path, monkeypatch, detail):
-    from app.factory.build.authority import BuildRole
-    from app.factory.flow.codewhale_worker import WorkerError
-    from app.factory.build.roles import RoleContext, RoleError
-    from app.factory.build.roles_handlers import _run_writer_via_codewhale_worker
-    from app.factory.build.workspace import RoleWorkspace
-
-    product = _locked_product(tmp_path / "build", {"alpha": "stock/blocks/alpha"})
-    ws = RoleWorkspace(BuildRole.WRITER, product, staging=tmp_path / ".build.staging-writer")
-    ctx = RoleContext(role=BuildRole.WRITER, workspace=ws, blueprint=_Bp(), plan=None, state={})
-
-    def fake_run(*_args, **_kwargs):
-        raise WorkerError(detail)
-
-    monkeypatch.setattr("app.factory.flow.codewhale_worker.run_worker_job", fake_run)
-    with pytest.raises(RoleError) as raised:
-        _run_writer_via_codewhale_worker(ctx)
-    assert raised.value.reason == "codewhale_worker_failed"
-    assert detail in str(raised.value)

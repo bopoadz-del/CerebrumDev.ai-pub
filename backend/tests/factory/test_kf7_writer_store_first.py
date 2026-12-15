@@ -68,7 +68,6 @@ def test_store_coverage_index_reads_the_vertical_off_the_store(tmp_path, vertica
         assert kinds[i] == ("kit_invariant" if i.startswith("INV") else "pack_formula")
 
 
-
 @pytest.mark.parametrize("kernel, store, sha", [
     ([{"id": "kx_v1", "address": "universal:kx_v1"}], [{"id": "p.f9", "kind": "pack_formula", "source": "domain_packs/p/pack.json"}], "a" * 40),
     ([{"id": "ky_v2", "address": "universal:ky_v2"}], [{"id": "INV-Q", "kind": "kit_invariant", "source": "app/blocks/q/invariants.yaml"}], "b" * 40),
@@ -142,79 +141,6 @@ def test_s7_blank_formula_ids_are_dropped(tmp_path, fids, expect):
 
 class _Stop(Exception):
     pass
-
-
-@pytest.mark.parametrize("sources", [
-    {"kernel_index": [{"id": "kq", "address": "u:kq"}], "store_index": [], "store_sha": "c" * 40},
-    {"kernel_index": [], "store_index": [{"id": "sq", "kind": "pack_formula", "source": "p"}], "store_sha": None},
-])
-def test_s8_writer_run_passes_formula_sources_to_the_prompt(monkeypatch, tmp_path, sources):
-    from app.factory.build import roles_handlers as rh
-    from app.factory.build import writer_prompt as wp
-    from app.factory.build import image_sufficiency as img
-    from app.factory.flow import codewhale_worker as cw
-
-    seen = {}
-
-    def fake_render(blueprint, **kw):
-        seen.update(kw)
-        raise _Stop
-
-    monkeypatch.setattr(wp, "render_writer_prompt", fake_render)
-    monkeypatch.setattr(rh, "_formula_sources", lambda ctx: dict(sources))
-    monkeypatch.setattr(rh, "persist_workspace_root", lambda ws: tmp_path)
-    monkeypatch.setattr(rh, "_compiled_writer_brief", lambda ctx: "b")
-    monkeypatch.setattr(img, "runtime_paths", lambda tree: [])
-    monkeypatch.setattr(img, "locked_entries", lambda tree: {})
-    monkeypatch.setattr(cw, "writer_specialist_cap", lambda: 1)
-
-    class Ctx:
-        blueprint = _BP("v")
-        workspace = None
-        state = {}
-
-    with pytest.raises(_Stop):
-        rh._run_writer_via_codewhale_worker(Ctx())
-    for k, v in sources.items():
-        assert seen.get(k) == v, k
-
-
-@pytest.mark.parametrize("findings", [
-    ("cap_a: did not fail closed",),
-    ("cap_b: route missing", "cap_c: gate not green"),
-])
-def test_s8_writer_run_passes_rework_findings_to_the_prompt(monkeypatch, tmp_path, findings):
-    """The rework work list reaches the codewhale prompt as findings (v16):
-    a rework round renders REWORK FINDINGS from ctx.work_list, not just the
-    formula sources."""
-    from app.factory.build import roles_handlers as rh
-    from app.factory.build import writer_prompt as wp
-    from app.factory.build import image_sufficiency as img
-    from app.factory.flow import codewhale_worker as cw
-
-    seen = {}
-
-    def fake_render(blueprint, **kw):
-        seen.update(kw)
-        raise _Stop
-
-    monkeypatch.setattr(wp, "render_writer_prompt", fake_render)
-    monkeypatch.setattr(rh, "_formula_sources", lambda ctx: {})
-    monkeypatch.setattr(rh, "persist_workspace_root", lambda ws: tmp_path)
-    monkeypatch.setattr(rh, "_compiled_writer_brief", lambda ctx: "b")
-    monkeypatch.setattr(img, "runtime_paths", lambda tree: [])
-    monkeypatch.setattr(img, "locked_entries", lambda tree: {})
-    monkeypatch.setattr(cw, "writer_specialist_cap", lambda: 1)
-
-    class Ctx:
-        blueprint = _BP("v")
-        workspace = None
-        state = {}
-        work_list = findings
-
-    with pytest.raises(_Stop):
-        rh._run_writer_via_codewhale_worker(Ctx())
-    assert seen.get("findings") == findings
 
 
 # --- F-9c split: one test per G2 survivor of 84bf10d (own file) -------------

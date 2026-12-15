@@ -39,8 +39,6 @@ from typing import Any, Callable, Collection, Dict, List, Mapping, Optional, Seq
 
 from app.factory.build.coder_session_status import (
     OwnerStopped,
-    current_owner_control,
-    owner_control_scope,
 )
 
 #: Operator switch. Off by default: the single-writer pass is unchanged until
@@ -385,76 +383,3 @@ def _writer_name() -> str:
     return WRITER_SPECIALIST
 
 
-def start_for_writer(
-    stack: Any,
-    dest: Path | str,
-    *,
-    brief: str,
-    note: Callable[..., None],
-    tenant_store: Any,
-    session_id: str,
-    product_id: str,
-    timeout_s: Optional[float],
-    live_time_left: Optional[Callable[[], Optional[float]]],
-    slot_wait_left: Callable[[], Optional[float]],
-    on_slot_wait: Optional[Callable[[Dict[str, Any]], None]],
-    turn_wall_s: Optional[float],
-) -> tuple:
-    """Hold the tenant's writer slot on ``stack`` for the whole pass and start
-    the parallel specialists under child slots of it.
-
-    Returns ``(fanout, held_scope)``: ``held_scope`` is what the writer
-    session itself runs under (the slot already held -- never a second one).
-    """
-    from contextlib import nullcontext
-
-    from app.factory.flow.codewhale_worker import (
-        run_worker_job_with_stall_retry,
-        specialist_child_slot,
-        worker_job_slot,
-    )
-    from app.factory.build.factory_owned import factory_owned_paths
-
-    held = stack.enter_context(
-        worker_job_slot(
-            tenant_store,
-            holder={"session_id": session_id or None, "product_id": product_id or Path(dest).name},
-            wait_left=slot_wait_left,
-            on_wait=on_slot_wait,
-        )
-    )
-
-    def held_scope() -> Any:
-        return nullcontext(held)
-
-    def child_scope() -> Any:
-        return specialist_child_slot(tenant_store, wait_left=slot_wait_left)
-
-    # F-U1a: the specialists run on their own threads; they read the same
-    # owner control as the writer that started them.
-    control = current_owner_control()
-
-    def launch(name: str, prompt: str, checkout: Path, progress: Any) -> Any:
-        extra: Dict[str, Any] = {}
-        if turn_wall_s is not None:
-            extra["turn_wall_s"] = turn_wall_s
-        with owner_control_scope(control):
-            return run_worker_job_with_stall_retry(
-                prompt,
-                checkout,
-                tenant_store=tenant_store,
-                timeout_s=timeout_s,
-                session_id=session_id,
-                product_id=product_id,
-                progress=progress,
-                live_time_left=live_time_left,
-                slot_wait_left=slot_wait_left,
-                slot_scope=child_scope,
-                **extra,
-            )
-
-    fanout = SpecialistFanout(
-        dest, brief=brief, launch=launch, note=note, owned=factory_owned_paths()
-    )
-    fanout.start()
-    return fanout, held_scope
