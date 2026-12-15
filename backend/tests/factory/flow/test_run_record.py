@@ -51,11 +51,12 @@ def test_the_two_facts_do_not_overwrite_each_other(root, state):
     assert br.model_call_open(root) is state
 
 
-def test_the_record_is_outside_the_workspace_and_per_product(root):
+@pytest.mark.parametrize("sibling", ["another", "second-product"])
+def test_the_record_is_outside_the_workspace_and_per_product(root, sibling):
     br.request_stop(root)
     assert root.resolve() not in br.run_record_dir(root).parents
     assert list(root.iterdir()) == []
-    br.check_stop(root.parent / "another")
+    br.check_stop(root.parent / sibling)
 
 
 @pytest.mark.parametrize("text", ["{not json", '{"requested": "yes"}'])
