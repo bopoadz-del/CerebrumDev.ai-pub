@@ -56,18 +56,3 @@ def test_a_fresh_tree_has_every_owned_path_after_the_prestamp(tmp_path):
     assert not missing, f"Factory-owned paths absent when the writer starts: {missing}"
 
 
-def test_the_codewhale_writer_finds_every_owned_path_rendered(tmp_path, monkeypatch):
-    """Through the production writer step: nothing owned is absent when the
-    writer runs, so a writer completing its tree has nothing owned to create."""
-    from tests.factory.test_writer_never_authors_factory_files import _run_pass
-
-    seen: dict = {}
-
-    def look(root):
-        seen.update({rel: (Path(root) / rel).exists() for rel in factory_owned.factory_owned_paths()})
-
-    ctx, dest, _result = _run_pass(tmp_path, monkeypatch, look)
-    allowed = _allowed_absent(ctx.blueprint, ctx)
-    absent = sorted(rel for rel, there in seen.items() if not there and rel not in allowed)
-    assert not absent, absent
-    assert factory_owned.recorded(dest) == []

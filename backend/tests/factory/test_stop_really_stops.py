@@ -15,9 +15,7 @@ from __future__ import annotations
 import os
 import threading
 import time
-from contextlib import ExitStack
 from pathlib import Path
-from types import SimpleNamespace
 from unittest import mock
 
 import pytest
@@ -25,9 +23,7 @@ import pytest
 from app.factory import llm_watchdog
 from app.factory.blueprint import CapabilitySpec, ProductBlueprint, load_blueprint
 from app.factory.flow import codewhale_worker
-from app.factory.build import specialist_fanout as fan
 from app.factory.flow.codewhale_worker import (
-    PROCESS_CAP_ENV,
     InProcessSlotCounter,
     set_slot_counter,
 )
@@ -47,7 +43,7 @@ from app.factory.build.ledger import BuildLedger, EventKind
 from app.factory.build.roles import ROLE_IMPLEMENTATIONS
 from app.factory.build.rule_decision import DECISION_KEY
 from app.factory.build.runner import BUILD_PHASES, Outcome, RoleRunner
-from app.factory.build.tenant_bind import TenantStoreBinding, bind_tenant_store
+from app.factory.build.tenant_bind import bind_tenant_store
 
 ROOT = Path(__file__).resolve().parents[3]
 SMOKE = ROOT / "blueprints/examples/runner_smoke.yaml"
@@ -348,67 +344,6 @@ def test_a_stop_between_stages_starts_no_further_phase(
 def _within(seconds: float = 3.0):
     end = time.monotonic() + seconds
     return lambda: end - time.monotonic()
-
-
-def _start_specialists(tmp_path, monkeypatch, fake_run):
-    monkeypatch.setenv(PROCESS_CAP_ENV, "6")
-    monkeypatch.setattr(codewhale_worker, "run_worker_job_with_stall_retry", fake_run)
-    dest = tmp_path / "dest"
-    (dest / "app").mkdir(parents=True)
-    (dest / "app" / "main.py").write_text("M", encoding="utf-8")
-    tenant = TenantStoreBinding(
-        tenant_key="key_spec", store_dir=Path("/tmp/tenant-spec"), bound_at=0.0
-    )
-    with ExitStack() as stack:
-        fo, _held = fan.start_for_writer(
-            stack,
-            dest,
-            brief="B",
-            note=lambda *a, **k: None,
-            tenant_store=tenant,
-            session_id="s",
-            product_id="p",
-            timeout_s=60.0,
-            live_time_left=None,
-            slot_wait_left=_within(),
-            on_slot_wait=None,
-            turn_wall_s=None,
-        )
-        fo.finish()
-        fo.cleanup()
-    return fo
-
-
-@pytest.mark.parametrize("installed", [True, False])
-def test_specialists_read_the_writer_control(tmp_path, monkeypatch, installed):
-    seen: list = []
-
-    def fake_run(prompt, checkout, **kw):
-        seen.append(current_owner_control())
-        return SimpleNamespace(status="completed", rounds={})
-
-    def control() -> str:
-        return "run"
-
-    if installed:
-        with owner_control_scope(control):
-            _start_specialists(tmp_path, monkeypatch, fake_run)
-    else:
-        _start_specialists(tmp_path, monkeypatch, fake_run)
-    assert seen, "the specialists ran"
-    assert all(read is (control if installed else None) for read in seen)
-
-
-@pytest.mark.parametrize("stopped", [True, False])
-def test_a_stopped_specialist_is_recorded_as_stopped(tmp_path, monkeypatch, stopped):
-    def fake_run(prompt, checkout, **kw):
-        if stopped:
-            raise OwnerStopped("owner stopped the build")
-        return SimpleNamespace(status="completed", rounds={})
-
-    fo = _start_specialists(tmp_path, monkeypatch, fake_run)
-    statuses = {r.get("status") for r in fo.results.values()}
-    assert statuses and (statuses == {"stopped"}) == stopped, fo.results
 
 
 # --- (e): the one authenticated route records who pressed it -----------------

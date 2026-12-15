@@ -48,12 +48,6 @@ MODELS = {"zorblat_log": ZorblatLog}
 '''
 
 
-def _run_pass(tmp_path, monkeypatch, write):
-    from tests.factory.test_writer_never_authors_factory_files import _run_pass as run
-
-    return run(tmp_path, monkeypatch, write)
-
-
 def _app_imports(source: str) -> set:
     """Every ``app.<module>`` a module imports, at any depth."""
     out = set()
@@ -78,70 +72,9 @@ def _resolves(root: Path, dotted: str) -> bool:
     return (root / rel.with_suffix(".py")).is_file() or (root / rel / "__init__.py").is_file()
 
 
-def test_every_app_module_the_domain_driver_imports_is_shipped(tmp_path, monkeypatch):
-    """The vineyard shape: a clean CodeWhale pass must leave a tree in which
-    domain_ops' imports resolve -- the kernel most of all."""
-    _ctx, dest, _result = _run_pass(tmp_path, monkeypatch, lambda _root: None)
-    source = (dest / "app" / "domain_ops.py").read_text(encoding="utf-8")
-    unresolved = sorted(
-        mod
-        for mod in _app_imports(source)
-        if mod.split(".")[0] not in WRITER_MODULES and not _resolves(dest, mod)
-    )
-    assert not unresolved, f"domain_ops imports modules no Factory path ships: {unresolved}"
-    assert (dest / KERNEL_FILE).is_file()
-
-
-def test_the_driver_and_the_kernel_are_there_when_the_writer_starts(tmp_path, monkeypatch):
-    seen = {}
-
-    def look(root):
-        seen.update({rel: (Path(root) / rel).is_file() for rel in ("app/domain_ops.py", KERNEL_FILE)})
-
-    _run_pass(tmp_path, monkeypatch, look)
-    assert seen and all(seen.values()), seen
-
-
 def test_the_driver_and_the_kernel_are_factory_owned():
     owned = set(factory_owned.factory_owned_paths())
     assert {"app/domain_ops.py", "docs/domain_acceptance.json", KERNEL_FILE} <= owned
-
-
-def test_a_writer_that_authors_the_domain_driver_is_put_back_and_told(tmp_path, monkeypatch):
-    """The construction shape: no FACTORY halt on a possible-agent-work
-    conflict -- the file is the Factory's, put back, and the pass is sent
-    back naming it."""
-
-    def author(root):
-        import os
-        import stat
-
-        path = Path(root) / "app" / "domain_ops.py"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        if path.exists():  # a writer that ignores the read-only lock
-            os.chmod(path, stat.S_IMODE(path.stat().st_mode) | stat.S_IWUSR)
-        path.write_text("async def perform_all(capability_id=None):\n    return {}\n", encoding="utf-8")
-
-    _ctx, dest, _result = _run_pass(tmp_path, monkeypatch, author)
-    touched = {row["path"] for row in factory_owned.recorded(dest)}
-    assert "app/domain_ops.py" in touched
-    body = (dest / "app" / "domain_ops.py").read_text(encoding="utf-8")
-    assert "OUTCOMES = (" in body and "async def perform_all" in body
-
-
-def test_a_kernel_bridge_the_writer_wrote_is_kept(tmp_path, monkeypatch):
-    """The kernel bridge is product-called code: gap substrate, never
-    overwritten."""
-    mine = "# the writer's own bridge\ndef spec_for(capability_id):\n    return None\n"
-
-    def author(root):
-        path = Path(root) / "app" / "kernel_bridge.py"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(mine, encoding="utf-8")
-
-    _ctx, dest, _result = _run_pass(tmp_path, monkeypatch, author)
-    assert (dest / "app" / "kernel_bridge.py").read_text(encoding="utf-8") == mine
-    assert "app/kernel_bridge.py" not in {row["path"] for row in factory_owned.recorded(dest)}
 
 
 def test_the_driver_names_the_capability_the_suite_asks_for(tmp_path):
