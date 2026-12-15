@@ -13,7 +13,9 @@ and refuses a receipt that differs.
 from __future__ import annotations
 
 import json
+import os
 import re
+import tempfile
 from pathlib import Path
 from typing import Literal
 
@@ -232,3 +234,86 @@ def load_receipt(root: Path) -> BuildReceipt:
         return BuildReceipt.model_validate(json.loads(path.read_text(encoding="utf-8")))
     except (ValueError, ValidationError) as exc:
         raise ReceiptInvalid(f"the build receipt at {path} is not valid: {exc}") from exc
+
+
+# ---- the run record -------------------------------------------------------
+#
+# What is true while a round is still running: whether the owner asked it to
+# stop, and whether the model call is open. The receipt is written at the
+# close, so it cannot carry either. The record lives beside the product root,
+# not inside it: the Writer's workspace is the product root. Each fact has its
+# own file and every write replaces the whole file, so the writer of one fact
+# never overwrites the other.
+
+RUN_RECORD_SUFFIX = ".run_record"
+_STOP = "stop.json"
+_MODEL_CALL = "model_call.json"
+
+
+class OwnerStopped(BaseException):
+    """The owner asked the run to stop. A BaseException, so that no
+    ``except Exception`` on the way out turns a stop into a retry or a failure."""
+
+
+class StopRecord(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    requested: bool = Field(strict=True)
+    by: str | None = None
+
+
+class ModelCallRecord(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    open: bool = Field(strict=True)
+
+
+def run_record_dir(root: Path) -> Path:
+    resolved = Path(root).resolve()
+    return resolved.parent / (resolved.name + RUN_RECORD_SUFFIX)
+
+
+def _write_record(root: Path, name: str, record: BaseModel) -> None:
+    folder = run_record_dir(root)
+    folder.mkdir(parents=True, exist_ok=True)
+    handle, staging = tempfile.mkstemp(dir=folder, suffix=".tmp")
+    with os.fdopen(handle, "w", encoding="utf-8") as stream:
+        stream.write(record.model_dump_json() + "\n")
+    os.replace(staging, folder / name)
+
+
+def _read_record(root: Path, name: str, shape: type[BaseModel]) -> BaseModel | None:
+    """The record, or None when none was written. A record that is there and
+    cannot be read raises ``ReceiptInvalid``: it is not the same as none."""
+    path = run_record_dir(root) / name
+    try:
+        return shape.model_validate_json(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as exc:
+        raise ReceiptInvalid(f"the run record at {path} could not be read: {exc}") from exc
+
+
+def request_stop(root: Path, *, by: str | None = None) -> None:
+    _write_record(root, _STOP, StopRecord(requested=True, by=by))
+
+
+def clear_stop(root: Path) -> None:
+    _write_record(root, _STOP, StopRecord(requested=False))
+
+
+def check_stop(root: Path) -> None:
+    """Call before a model call and while one runs: raises ``OwnerStopped``
+    when a stop was asked for."""
+    record = _read_record(root, _STOP, StopRecord)
+    if record is not None and record.requested:
+        raise OwnerStopped(f"the run was stopped by {record.by or 'the owner'}")
+
+
+def set_model_call(root: Path, *, open: bool) -> None:
+    _write_record(root, _MODEL_CALL, ModelCallRecord(open=open))
+
+
+def model_call_open(root: Path) -> bool:
+    record = _read_record(root, _MODEL_CALL, ModelCallRecord)
+    return record is not None and record.open
