@@ -378,5 +378,5 @@ def test_a_route_with_named_fields_carries_them_on_its_plan_line(request_fields,
     ],
 )
 def test_the_writer_teaching_asks_for_route_fields_and_readiness_files(sentence):
-    system = wp.plan_messages("brief", COLLECTION)[0]["content"]
+    system = wp.plan_messages("brief", COLLECTION, "prototype")[0]["content"]
     assert sentence in " ".join(system.split())
