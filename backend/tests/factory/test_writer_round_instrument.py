@@ -383,6 +383,35 @@ def test_suite_runs_in_counts_only_non_targeted(command, targeted, count):
     assert len(calls) == 1
 
 
+def _tree(root: Path, touched: str) -> None:
+    from app.factory.flow.writer_behaviour import SELF_CHECK_REL
+
+    (root / "app" / "actions").mkdir(parents=True)
+    (root / "tests").mkdir()
+    (root / "tests" / "test_alpha.py").write_text("from app.actions import alpha\n")
+    (root / "tests" / "test_beta.py").write_text("from app.actions import beta\n")
+    for name in ("alpha", "beta"):
+        (root / "app" / "actions" / f"{name}.py").write_text("x = 1\n")
+    stamp = root / SELF_CHECK_REL
+    stamp.parent.mkdir(parents=True)
+    stamp.write_text("# stamp\n")
+    import os
+    import time
+
+    marker = os.path.getmtime(stamp)
+    for name in ("alpha", "beta"):
+        p = root / "app" / "actions" / f"{name}.py"
+        os.utime(p, (time.time(), marker - 10))
+    changed = root / "app" / "actions" / f"{touched}.py"
+    os.utime(changed, (time.time(), marker + 10))
+
+
+@pytest.mark.parametrize("touched", ["alpha", "beta"])
+def test_targeted_tests_now_follows_what_changed(tmp_path, touched):
+    _tree(tmp_path, touched)
+    assert worker_mod.targeted_tests_now(tmp_path) == [f"tests/test_{touched}.py"]
+
+
 def test_suite_runs_rides_the_summary_line():
     assert "suite_runs=2" in rounds_summary_line({"rounds": 3, "suite_runs": 2})
     assert "suite_runs=-" in rounds_summary_line({"rounds": 3})

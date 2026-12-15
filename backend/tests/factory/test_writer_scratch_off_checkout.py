@@ -279,18 +279,30 @@ def _owner_stopped(*a, **k):
     raise codewhale_worker.OwnerStopped("owner pressed stop")
 
 
+def _policy_unwritable(*a, **k):
+    raise OSError("read-only policy dir")
+
+
 @pytest.mark.parametrize(
     "where,dev_root,dev_cwd",
-    [("owner", 1, 2), ("owner", 8, 5)],
+    [("owner", 1, 2), ("owner", 8, 5), ("policy", 1, 2), ("policy", 30, 6)],
 )
 def test_a_pass_ended_before_the_cli_starts_removes_its_scratch(
     tmp_path, monkeypatch, where, dev_root, dev_cwd
 ):
-    # The worker reads ``check_stop(cwd)`` before it starts the CLI: a stop that
-    # lands first drops the scratch and never spawns a process. (The parallel
-    # case where the pytest policy stamp refuses the dispatch comes back in
-    # PR 7, when the stamp is re-armed in the worker.)
-    monkeypatch.setattr(codewhale_worker, "check_stop", _owner_stopped)
+    # A pass that ends before the CLI starts still removes its scratch. Two
+    # ways to end there: the owner pressed Stop (the worker reads
+    # ``check_stop(cwd)`` before it starts the CLI), or the pytest policy stamp
+    # could not be written (a writer without the policy is not the writer
+    # ordered -- a named dispatch failure).
+    from app.factory.flow import pytest_policy
+
+    if where == "owner":
+        monkeypatch.setattr(codewhale_worker, "check_stop", _owner_stopped)
+        raises = codewhale_worker.OwnerStopped
+    else:
+        monkeypatch.setattr(pytest_policy, "stamp_policy", _policy_unwritable)
+        raises = WorkerError
     started = []
     seen, local, out, _ = _dispatch(
         tmp_path,
@@ -298,10 +310,12 @@ def test_a_pass_ended_before_the_cli_starts_removes_its_scratch(
         dev_root=dev_root,
         dev_cwd=dev_cwd,
         popen=lambda: started.append(1) or _DoneProc(0),
-        raises=codewhale_worker.OwnerStopped,
+        raises=raises,
     )
     assert started == []
     assert Path(seen["scratch"]).parent == local
+    if where == "policy":
+        assert seen["error"].startswith("worker_policy_unwritable:")
     assert list(local.iterdir()) == []
 
 
