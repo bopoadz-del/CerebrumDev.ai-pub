@@ -77,7 +77,7 @@ class _Transport:
 PAIRS = [
     (
         ("writer", "deepseek", "host-a.invalid", "model-a", "key-a"),
-        ("coder_subagent", "deepseek", "host-b.invalid", "model-b", "key-b"),
+        ("grader", "deepseek", "host-b.invalid", "model-b", "key-b"),
     ),
     (
         ("architect", "claude", "host-c.invalid", "model-c", "key-c"),
@@ -105,7 +105,7 @@ def test_two_roles_reach_the_transport_with_their_own_settings(first, second):
     "role, name",
     [
         ("writer", "MODEL"),
-        ("coder_subagent", "BASE_URL"),
+        ("writer", "BASE_URL"),
         ("grader", "PROVIDER"),
         ("architect", "API_KEY"),
     ],
@@ -133,7 +133,7 @@ def test_an_unset_role_never_falls_through_to_the_shared_slots(role):
         assert roles.setting_key(role, name) in str(err.value)
 
 
-@pytest.mark.parametrize("role, status", [("writer", 503), ("coder_subagent", 429)])
+@pytest.mark.parametrize("role, status", [("writer", 503), ("grader", 429)])
 def test_a_refused_rung_fails_naming_the_role_and_tries_no_shared_fallback(role, status):
     env = {**SHARED_SLOTS, **_settings(role, "deepseek", "host-a.invalid", "model-a", "key-a")}
     post = _Transport(status=status)

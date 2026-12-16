@@ -1,41 +1,102 @@
 """Chain: a product root with an approved plan, a run record and a sealed QA
-brief -> ``build_round.run_step7_round`` -> the Writer's loop -> the receipt
--> the run's step-7 entry.
+brief -> ``build_round.run_step7_round`` -> the moved CodeWhale Writer's pass ->
+the close from the Writer's declaration -> the run's step-7 entry.
 
-The run's build id and round come from the record. A retry's facts are the
-last step-8 round's failed behaviour only (never its reasons, never list
-text); every prompt passes the Blind Rule check before the Writer sees it.
-Each refusal happens before any Writer call."""
+The Writer is a ``WriterJob`` (``(prompt, root) -> WorkerReceipt``): the moved
+CodeWhale worker writes the product files and, at the end of its pass, its
+close declaration (``docs/CLOSE_DECLARATION.json``). Code reads that file and
+closes the build through ``build_run.close_build`` -- which runs the declared
+self-test once in a clean process -- then records the round as the run's step 7.
+
+The run's build id and round come from the record. A retry's facts are the last
+step-8 round's failed behaviour only (never its reasons, never list text); every
+prompt passes the Blind Rule check before the Writer sees it (first round and
+every retry). A pass that did not end well, or a missing/invalid close
+declaration, is a named fact for the Writer (``WorkerPassNotBuilt``), never a
+closed build. Each refusal happens before any Writer call.
+
+The old JSON loop (``build_loop``/``build_actions``) and its coder sub-agent are
+gone; its delegate/accept and blind-sub-agent cases are retired with it (see the
+PR body)."""
 
 from __future__ import annotations
 
 import dataclasses
+import json
 import sys
 
 import pytest
-
-import app.factory.flow.build_loop as bl
 
 import app.factory.flow.build_round as br
 import app.factory.flow.flow_run as flow_run
 import app.factory.flow.plan_review as plan_review
 import app.factory.flow.qa_brief as qa_brief
-import app.factory.flow.roles as roles
-from app.factory.flow import architect_order
+from app.factory.flow import architect_order, close_declaration, factory_stamp
 from app.factory.flow.brief_compiler import BLIND_SENTENCE
 from app.factory.flow.build_receipt import RECEIPT_RELPATH
+from app.factory.flow.codewhale_worker import WorkerReceipt
 from app.factory.flow.plan_review import sha256_of
 from app.factory.flow.qa_receipts import GraderReceipt, TesterReceipt
 from app.factory.flow.qa_round import RoundOutcome
 from tests.factory.flow.build_root import make_root
-from tests.factory.flow.test_build_actions_chain import FakeAgent
-from tests.factory.flow.test_build_loop_chain import FakeWriter
 
 BUILD = "b" * 32
 START = {"argv": ["run"], "port": 8000, "health": "/health"}
 GREEN = [sys.executable, "-c", "print('ok')"]
+RED = [sys.executable, "-c", "raise SystemExit(3)"]
 ORDER_ONLY = "a line of the user's order that the brief never repeats"
 CRITERION = "the sealed grading criterion text that only the Grader holds"
+
+_DEFAULT_DECL = object()
+
+
+class FakeCodeWhale:
+    """A CodeWhale Writer stand-in: a ``WriterJob``. It records every prompt it
+    is handed, writes the given product files and (unless told not to) a close
+    declaration into the product root, then returns a ``WorkerReceipt`` of the
+    given status. No network, no CLI -- the one seam a run drives with a double."""
+
+    def __init__(
+        self,
+        writes=None,
+        *,
+        test_command=None,
+        declaration=_DEFAULT_DECL,
+        status="completed",
+        error=None,
+        termination_reason=None,
+    ):
+        self.writes = dict(writes or {})
+        self.test_command = list(test_command) if test_command is not None else list(GREEN)
+        self.declaration = declaration
+        self.status = status
+        self.error = error
+        self.termination_reason = termination_reason
+        self.prompts = []
+
+    def __call__(self, prompt, root):
+        from pathlib import Path
+
+        self.prompts.append(prompt)
+        root = Path(root)
+        for rel, content in self.writes.items():
+            path = root / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content, encoding="utf-8")
+        decl = self.declaration
+        if decl is _DEFAULT_DECL:
+            decl = {"start": START, "environment": [], "test_command": self.test_command}
+        if decl is not None:
+            path = root / close_declaration.CLOSE_DECLARATION_RELPATH
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(decl), encoding="utf-8")
+        return WorkerReceipt(
+            status=self.status,
+            termination_reason=self.termination_reason,
+            provider="fake",
+            model="fake",
+            error=self.error,
+        )
 
 
 def _product(tmp_path, level, steps, paths=("svc/a.py",)):
@@ -108,30 +169,13 @@ def _outcome(status, round_, feedback, reasons=()):
     return RoundOutcome(status, round_, tester, grader, list(feedback), list(reasons))
 
 
-def _writer(paths):
-    return FakeWriter(
-        [
-            {
-                "actions": [
-                    *({"action": "write", "path": p, "content": f"{p}\n"} for p in paths),
-                    {"action": "close", "start": START},
-                ]
-            }
-        ]
-    )
+def _writer(paths, **kw):
+    """A CodeWhale double that writes ``paths`` and a default close declaration."""
+    return FakeCodeWhale({p: f"{p}\n" for p in paths}, **kw)
 
 
-def _round(product, qa, writer, retry, selftest=GREEN, max_turns=3):
-    return br.run_step7_round(
-        product,
-        qa,
-        writer=writer,
-        subagent=FakeAgent([]),
-        retry=retry,
-        max_turns=max_turns,
-        selftest_argv=selftest,
-        timeout_s=30,
-    )
+def _round(product, qa, writer, retry, timeout_s=30):
+    return br.run_step7_round(product, qa, writer_job=writer, retry=retry, timeout_s=timeout_s)
 
 
 FIRST = [(2, "written"), (3, "written"), (4, "written"), (5, "approved"), (6, "written")]
@@ -149,9 +193,13 @@ def test_the_first_round_runs_under_the_records_build_and_round_one_with_no_qa_f
     _record, receipt = _round(product, qa, writer, None)
     assert (receipt.build_id, receipt.round) == (BUILD, 1)
     assert (product / RECEIPT_RELPATH).is_file()
+    prompt = writer.prompts[0]
     lead = br.retry_facts.__defaults__[0].read_text(encoding="utf-8")
-    assert BLIND_SENTENCE in writer.prompts()[0]
-    assert "Step 8, round" not in writer.prompts()[0] and "Step 8, round" in lead
+    # The prompt passes the Blind Rule, and it carries the close-declaration
+    # instructions so the Writer knows where and what to write.
+    assert BLIND_SENTENCE in prompt
+    assert close_declaration.CLOSE_DECLARATION_RELPATH.as_posix() in prompt
+    assert "Step 8, round" not in prompt and "Step 8, round" in lead
 
 
 @pytest.mark.parametrize(
@@ -169,10 +217,12 @@ def test_a_retry_gives_the_writer_the_failed_behaviour_only_and_runs_as_round_tw
         product, qa, writer, _outcome("RETRY", 1, feedback, reasons=[secret, "g1: why"])
     )
     assert (receipt.build_id, receipt.round) == (BUILD, 2)
-    prompt = writer.prompts()[0]
+    prompt = writer.prompts[0]
     assert facts[0] == "Step 8, round 1: " + facts[0].split(": ", 1)[1] and facts[1:] == feedback
     assert all(line in prompt for line in facts)
+    # The retry prompt is Blind-checked too: no sealed list text reaches the Writer.
     assert secret not in prompt and "g1: why" not in prompt and CRITERION not in prompt
+    assert BLIND_SENTENCE in prompt
 
 
 @pytest.mark.parametrize("leak", [CRITERION, f"make this hold: {CRITERION}"])
@@ -181,7 +231,7 @@ def test_feedback_carrying_sealed_list_text_is_refused_before_any_writer_call(tm
     writer = _writer(["svc/a.py"])
     with pytest.raises(flow_run.BlindRuleBroken):
         _round(product, qa, writer, _outcome("RETRY", 1, [leak]))
-    assert writer.sent == []
+    assert writer.prompts == []
     assert not (product / RECEIPT_RELPATH).exists()
 
 
@@ -203,7 +253,7 @@ def test_qa_feedback_that_is_not_the_last_rounds_retry_is_refused_before_any_wri
     writer = _writer(["svc/a.py"])
     with pytest.raises(br.RetryOutOfTurn, match=match):
         _round(product, qa, writer, retry)
-    assert writer.sent == []
+    assert writer.prompts == []
 
 
 @pytest.mark.parametrize(
@@ -222,7 +272,7 @@ def test_no_round_past_the_cap_or_after_the_run_ended(tmp_path, steps, outcome, 
     writer = _writer(["svc/a.py"])
     with pytest.raises(error):
         _round(product, qa, writer, _outcome("RETRY", 2, [ORDER_ONLY]))
-    assert writer.sent == []
+    assert writer.prompts == []
 
 
 @pytest.mark.parametrize("inside", ["qa", "docs/qa"])
@@ -231,7 +281,7 @@ def test_a_qa_root_inside_the_product_is_refused_before_any_writer_call(tmp_path
     writer = _writer(["svc/a.py"])
     with pytest.raises(qa_brief.QaRootInsideProduct):
         _round(product, product / inside, writer, None)
-    assert writer.sent == []
+    assert writer.prompts == []
 
 
 @pytest.mark.parametrize("round_", [1, 2])
@@ -246,9 +296,6 @@ def test_the_lead_line_comes_from_the_json_hints(tmp_path, round_):
     ]
 
 
-RED = [sys.executable, "-c", "raise SystemExit(3)"]
-
-
 @pytest.mark.parametrize(
     "steps,retry,selftest,status",
     [
@@ -260,7 +307,8 @@ def test_the_round_is_recorded_as_the_runs_step_7_from_the_receipt_it_wrote(
     tmp_path, steps, retry, selftest, status
 ):
     product, qa = _product(tmp_path, "prototype", steps)
-    record, receipt = _round(product, qa, _writer(["svc/a.py"]), retry, selftest)
+    writer = _writer(["svc/a.py"], test_command=selftest)
+    record, receipt = _round(product, qa, writer, retry)
     assert receipt.status == status
     assert record == flow_run.load_flow_run(product)
     assert len(record["steps"]) == len(steps) + 1 and record["outcome"] == "running"
@@ -271,16 +319,29 @@ def test_the_round_is_recorded_as_the_runs_step_7_from_the_receipt_it_wrote(
     }
 
 
-@pytest.mark.parametrize("steps,max_turns", [(FIRST, 1), (AFTER_RETRY, 2)])
-def test_a_round_the_writer_never_closes_records_no_step_7(tmp_path, steps, max_turns):
-    product, qa = _product(tmp_path, "prototype", steps)
-    retry = _outcome("RETRY", 1, [ORDER_ONLY]) if steps == AFTER_RETRY else None
+@pytest.mark.parametrize(
+    "writer,match",
+    [
+        # A pass that did not end well is never closed as built (R-b).
+        (
+            FakeCodeWhale({"svc/a.py": "x\n"}, status="error", termination_reason="cli_crash",
+                          error="the CLI crashed"),
+            "did not end well",
+        ),
+        # A pass that ended well but wrote no close declaration.
+        (FakeCodeWhale({"svc/a.py": "x\n"}, declaration=None), "no close declaration"),
+        # A pass whose close declaration does not meet the form.
+        (
+            FakeCodeWhale({"svc/a.py": "x\n"}, declaration={"start": START, "environment": []}),
+            "does not meet the form",
+        ),
+    ],
+)
+def test_a_pass_not_closed_as_built_records_no_step_7_and_names_the_fact(tmp_path, writer, match):
+    product, qa = _product(tmp_path, "prototype", FIRST)
     before = flow_run.load_flow_run(product)
-    writer = FakeWriter(
-        [{"actions": [{"action": "write", "path": "svc/a.py", "content": "x\n"}]}] * max_turns
-    )
-    with pytest.raises(bl.BuildNotClosed):
-        _round(product, qa, writer, retry, max_turns=max_turns)
+    with pytest.raises(br.WorkerPassNotBuilt, match=match):
+        _round(product, qa, writer, None)
     assert flow_run.load_flow_run(product) == before
     assert not (product / RECEIPT_RELPATH).exists()
 
@@ -316,62 +377,6 @@ def test_the_tester_runs_only_after_the_round_recorded_step_7(tmp_path, monkeypa
     assert len(calls) == 1
 
 
-# --- #418 grade 1, fault 2: every coder sub-agent prompt passes the Blind Rule check ---
-
-
-def _delegating_writer(task, path="svc/a.py"):
-    return FakeWriter(
-        [{"actions": [{"action": "delegate", "paths": [path], "agent": "one", "task": task}]}]
-    )
-
-
-@pytest.mark.parametrize(
-    "task,on_disk",
-    [
-        (f"make this hold: {CRITERION}", None),
-        ("write the module", f"# {CRITERION}\n"),
-    ],
-)
-def test_a_subagent_prompt_carrying_sealed_list_text_is_refused_before_the_subagent_call(
-    tmp_path, task, on_disk
-):
-    product, qa = _product(tmp_path, "prototype", FIRST)
-    if on_disk is not None:
-        (product / "svc").mkdir(exist_ok=True)
-        (product / "svc" / "a.py").write_text(on_disk, encoding="utf-8")
-    agent = FakeAgent([{"actions": [{"action": "write", "path": "svc/a.py", "content": "x\n"}]}])
-    with pytest.raises(flow_run.BlindRuleBroken):
-        br.run_step7_round(
-            product,
-            qa,
-            writer=_delegating_writer(task),
-            subagent=agent,
-            retry=None,
-            max_turns=3,
-            selftest_argv=GREEN,
-            timeout_s=30,
-        )
-    assert agent.sent == []
-    assert not (product / RECEIPT_RELPATH).exists()
-
-
-@pytest.mark.parametrize("task", ["write the module", "make svc/a.py answer its route"])
-def test_blind_subagent_passes_a_clean_prompt_and_refuses_a_leak(tmp_path, task):
-    product, qa = _product(tmp_path, "prototype", FIRST)
-    agent = FakeAgent([{"actions": []}])
-    guarded = br.blind_subagent(agent, qa, product)
-    clean = [
-        {"role": "system", "content": BLIND_SENTENCE},
-        {"role": "user", "content": task},
-    ]
-    assert guarded(clean) == {"actions": []} and agent.sent == [clean]
-    with pytest.raises(flow_run.BlindRuleBroken):
-        guarded([clean[0], {"role": "user", "content": f"{task} {CRITERION}"}])
-    with pytest.raises(flow_run.BlindRuleBroken):
-        guarded([{"role": "user", "content": task}])
-    assert agent.sent == [clean]
-
-
 # --- #418 grade 1, fault 3 and the also-fix: the outcome's types and its build ---
 
 
@@ -400,7 +405,7 @@ def test_an_outcome_of_the_wrong_form_or_another_build_is_refused_before_any_wri
     writer = _writer(["svc/a.py"])
     with pytest.raises(br.RetryOutOfTurn, match=match):
         _round(product, qa, writer, retry)
-    assert writer.sent == []
+    assert writer.prompts == []
     assert not (product / RECEIPT_RELPATH).exists()
 
 
@@ -411,111 +416,119 @@ def test_retry_facts_takes_a_well_formed_outcome_of_this_build(tmp_path, feedbac
     assert facts[1:] == feedback
 
 
-# --- #418 grade 1, fault 1: step 7's two calls are built from their own role settings ---
+# --- step 7 from the role settings: the moved worker, closed from its declaration ---
 
 
-class _ScriptedTransport:
-    """Answers each host from its own queue of replies; records every request."""
+def _fake_worker_writing(paths, *, declaration=_DEFAULT_DECL, status="completed", error=None):
+    """A ``run_worker_job`` double: writes ``paths`` and (by default) a valid
+    close declaration into the checkout, records the call, returns a receipt."""
+    from pathlib import Path
 
-    def __init__(self, replies_by_host):
-        self.replies = {host: list(r) for host, r in replies_by_host.items()}
-        self.calls = []
+    seen = {}
 
-    def __call__(self, url, *, json, headers, timeout):
-        host = url.split("/")[2]
-        self.calls.append({"host": host, "model": json["model"], "url": url})
-        text = __import__("json").dumps(self.replies[host].pop(0))
+    def worker(prompt, checkout_dir, *, tenant_store=None, timeout_s=None, product_id="",
+               progress=None, **_ignored):
+        seen["prompt"] = prompt
+        seen["root"] = Path(checkout_dir)
+        seen["timeout_s"] = timeout_s
+        seen["tenant_store"] = tenant_store
+        seen["product_id"] = product_id
+        root = Path(checkout_dir)
+        for p in paths:
+            path = root / p
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(f"{p}\n", encoding="utf-8")
+        decl = declaration
+        if decl is _DEFAULT_DECL:
+            decl = {"start": START, "environment": [], "test_command": GREEN}
+        if decl is not None:
+            path = root / close_declaration.CLOSE_DECLARATION_RELPATH
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(decl), encoding="utf-8")
+        return WorkerReceipt(status=status, termination_reason=None, provider="fake",
+                             model="fake", error=error)
 
-        class _Resp:
-            def raise_for_status(self):
-                return None
-
-            def json(self):
-                if "/v1/messages" in url:
-                    return {"content": [{"type": "text", "text": text}]}
-                return {"choices": [{"message": {"content": text}, "finish_reason": "stop"}]}
-
-        return _Resp()
-
-
-def _role_env(role, provider, host, model):
-    return {
-        roles.setting_key(role, "PROVIDER"): provider,
-        roles.setting_key(role, "BASE_URL"): f"https://{host}/v1",
-        roles.setting_key(role, "MODEL"): model,
-        roles.setting_key(role, "API_KEY"): f"key-{host}",
-    }
+    return worker, seen
 
 
 @pytest.mark.parametrize(
-    "writer_role,coder_role",
-    [
-        (("deepseek", "w-host.invalid", "w-model"), ("deepseek", "c-host.invalid", "c-model")),
-        (("claude", "w2-host.invalid", "w2-model"), ("cursor", "c2-host.invalid", "c2-model")),
-    ],
+    "paths,tenant,pid",
+    [(["svc/a.py"], "ts", "pid"), (["pkg/x.py", "pkg/y.py"], None, "")],
 )
-def test_step7_from_roles_calls_the_writer_and_the_coder_on_their_own_settings(
-    tmp_path, writer_role, coder_role
+def test_step7_from_roles_runs_the_moved_worker_and_closes_from_its_declaration(
+    tmp_path, monkeypatch, paths, tenant, pid
 ):
-    product, qa = _product(tmp_path, "prototype", FIRST, paths=("svc/a.py", "svc/b.py"))
-    env = {**_role_env("writer", *writer_role), **_role_env("coder_subagent", *coder_role)}
-    w_host, c_host = writer_role[1], coder_role[1]
-    post = _ScriptedTransport(
-        {
-            w_host: [
-                {
-                    "actions": [
-                        {"action": "write", "path": "svc/a.py", "content": "a\n"},
-                        {"action": "delegate", "paths": ["svc/b.py"], "agent": "one", "task": "t"},
-                    ]
-                },
-                {
-                    "actions": [
-                        {"action": "accept", "paths": ["svc/b.py"], "agent": "one"},
-                        {"action": "close", "start": START},
-                    ]
-                },
-            ],
-            c_host: [{"actions": [{"action": "write", "path": "svc/b.py", "content": "b\n"}]}],
-        }
-    )
+    product, qa = _product(tmp_path, "prototype", FIRST, paths=tuple(paths))
+    worker, seen = _fake_worker_writing(paths)
+    monkeypatch.setattr(br, "run_worker_job", worker)
     record, receipt = br.run_step7_from_roles(
-        product,
-        qa,
-        retry=None,
-        max_turns=3,
-        selftest_argv=GREEN,
-        timeout_s=30,
-        env=env,
-        post=post,
+        product, qa, retry=None, timeout_s=30, tenant_store=tenant, product_id=pid
     )
     assert receipt.status == "BUILT" and record["steps"][-1]["step"] == 7
-    assert [(c["host"], c["model"]) for c in post.calls] == [
-        (w_host, writer_role[2]),
-        (c_host, coder_role[2]),
-        (w_host, writer_role[2]),
-    ]
+    # The adapter is thin: it hands the worker the Blind-checked prompt and the
+    # product root, and threads the run's inputs straight through.
+    assert BLIND_SENTENCE in seen["prompt"]
+    assert seen["root"] == product and seen["timeout_s"] == 30
+    assert seen["tenant_store"] == tenant and seen["product_id"] == pid
 
 
-@pytest.mark.parametrize("unset", ["writer", "coder_subagent"])
-def test_step7_from_roles_refuses_an_unset_role_by_name_before_any_call(tmp_path, unset):
+def test_step7_from_roles_does_not_close_a_pass_that_did_not_end_well(tmp_path, monkeypatch):
     product, qa = _product(tmp_path, "prototype", FIRST)
-    env = {
-        **_role_env("writer", "deepseek", "w.invalid", "m"),
-        **_role_env("coder_subagent", "deepseek", "c.invalid", "m"),
-    }
-    env = {k: v for k, v in env.items() if not k.startswith(f"FLOW_{unset.upper()}_")}
-    post = _ScriptedTransport({})
-    with pytest.raises(roles.RoleNotConfigured, match=f"role {unset}"):
-        br.run_step7_from_roles(
-            product,
-            qa,
-            retry=None,
-            max_turns=3,
-            selftest_argv=GREEN,
-            timeout_s=30,
-            env=env,
-            post=post,
-        )
-    assert post.calls == []
+    worker, _seen = _fake_worker_writing(["svc/a.py"], status="error", error="the CLI crashed")
+    monkeypatch.setattr(br, "run_worker_job", worker)
+    with pytest.raises(br.WorkerPassNotBuilt, match="did not end well"):
+        br.run_step7_from_roles(product, qa, retry=None, timeout_s=30)
+    assert not (product / RECEIPT_RELPATH).exists()
+
+
+@pytest.mark.parametrize(
+    "declaration,match",
+    [
+        (None, "no close declaration"),
+        ({"start": START, "environment": []}, "does not meet the form"),
+        ({"start": START, "environment": [], "test_command": []}, "does not meet the form"),
+    ],
+)
+def test_step7_from_roles_returns_a_missing_or_bad_declaration_as_a_named_fact(
+    tmp_path, monkeypatch, declaration, match
+):
+    product, qa = _product(tmp_path, "prototype", FIRST)
+    worker, _seen = _fake_worker_writing(["svc/a.py"], declaration=declaration)
+    monkeypatch.setattr(br, "run_worker_job", worker)
+    with pytest.raises(br.WorkerPassNotBuilt, match=match):
+        br.run_step7_from_roles(product, qa, retry=None, timeout_s=30)
+    assert not (product / RECEIPT_RELPATH).exists()
+
+
+# --- the Factory-owned guard, re-homed from the retired loop into the adapter ---
+
+
+@pytest.mark.parametrize(
+    "owned_rel", ["factory_stamped/constraints.txt", "factory_stamped/money_settings.py"]
+)
+def test_a_pass_that_writes_a_factory_owned_file_is_taken_back_and_not_built(tmp_path, owned_rel):
+    product, qa = _product(tmp_path, "pilot", FIRST, paths=("svc/a.py",))
+    factory_stamp.stamp(product, "pilot")
+    owned = product / owned_rel
+    before = owned.read_bytes()
+    writer = FakeCodeWhale({"svc/a.py": "a\n", owned_rel: "tampered\n"})
+    with pytest.raises(br.WorkerPassNotBuilt, match="pass changed Factory-owned files"):
+        _round(product, qa, writer, None)
+    assert owned.read_bytes() == before  # taken back
+    assert not (product / RECEIPT_RELPATH).exists()  # never closed as built
+
+
+@pytest.mark.parametrize(
+    "owned_rel", ["factory_stamped/constraints.txt", "factory_stamped/money_settings.py"]
+)
+def test_a_self_test_that_writes_a_factory_owned_file_leaves_no_receipt(tmp_path, owned_rel):
+    product, qa = _product(tmp_path, "pilot", FIRST, paths=("svc/a.py",))
+    factory_stamp.stamp(product, "pilot")
+    owned = product / owned_rel
+    before = owned.read_bytes()
+    selftest = [sys.executable, "-c", f"open({str(owned)!r}, 'a').write('x')"]
+    writer = FakeCodeWhale({"svc/a.py": "a\n"}, test_command=selftest)
+    with pytest.raises(br.WorkerPassNotBuilt, match="self-test changed Factory-owned"):
+        _round(product, qa, writer, None)
+    assert owned.read_bytes() == before
     assert not (product / RECEIPT_RELPATH).exists()

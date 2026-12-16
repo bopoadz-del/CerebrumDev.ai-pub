@@ -5,29 +5,30 @@ Modules: app.factory.flow.factory_stamp (stamp, render_constraints,
 money_applies, writer_lines), app.factory.flow.factory_owned (owned_record,
 owned_copy, owned_changes, refuse_changes), app.factory.flow.money_settings
 (country, currency, tax_rate, rate), app.factory.flow.collector (collect),
-app.factory.flow.build_loop (run_writer_loop), app.factory.flow.runner
-(_step).
+app.factory.flow.runner (_step).
+
+The Factory-owned guard that once ran inside ``build_loop.run_writer_loop`` is
+now in the step-7 adapter (``build_round.run_step7_round``), so its
+through-the-build cases live in ``test_build_round_chain``; this file keeps the
+``factory_owned`` unit cases and the stamping chain.
 """
 
 from __future__ import annotations
 
 import importlib.util
 import json
-import sys
 from pathlib import Path
 
 import pytest
 
-from app.factory.flow import build_loop, collector, factory_stamp, levels, money_settings, runner
+from app.factory.flow import collector, factory_stamp, levels, money_settings, runner
 from app.factory.flow.architect_order import validate_order
-from app.factory.flow.build_receipt import RECEIPT_RELPATH
 from app.factory.flow.build_run import writer_prompt
 from app.factory.flow.factory_owned import owned_changes, owned_copy, owned_record, refuse_changes
 from app.factory.flow.ledger import Ledger
 from app.factory.flow.prompt import FACTORY_FILES_HEADER
 from app.factory.flow.store import MANIFEST, REGISTRY
 from tests.factory.flow.build_root import make_root
-from tests.factory.flow.test_build_actions_chain import FakeAgent
 from tests.factory.flow.test_build_run import _approve
 
 REQUIREMENTS = Path(__file__).resolve().parents[3] / "requirements.txt"
@@ -263,105 +264,12 @@ def test_a_link_is_recorded_as_a_link_and_never_followed(tmp_path, name):
     assert [line.split(":")[0] for line in owned_changes(ws, record)] == [f"vendor/blocks/alpha/{name} was modified"]
 
 
-# ---- the guard through the Writer's loop -----------------------------------
-
-OWNED = ["vendor/blocks/alpha/block.py", "factory_stamped/money_settings.py", "factory_stamped/constraints.txt"]
-GREEN = [sys.executable, "-c", "print('ok')"]
-CLOSE = {"action": "close", "start": {"argv": ["run"], "port": 8000, "health": "/health"}}
-
-
-def _product(tmp_path, target):
-    make_root(tmp_path, ["svc/a.py", target], write_files=False)
-    _approve(tmp_path)
-    factory_stamp.stamp(tmp_path, "pilot")
-    block = tmp_path / "vendor" / "blocks" / "alpha" / "block.py"
-    block.parent.mkdir(parents=True)
-    block.write_bytes(b"A = 1\n")
-    return (tmp_path / target).read_bytes()
-
-
-def _write(path):
-    return {"action": "write", "path": path, "content": "changed\n"}
-
-
-def _loop(root, turns, *, subagent=None, selftest=GREEN, max_turns=None):
-    writer = FakeAgent(turns)
-    receipt = build_loop.run_writer_loop(
-        root, writer=writer, subagent=subagent or FakeAgent([]), facts=[], max_turns=max_turns or len(turns),
-        build_id="b1", round=1, selftest_argv=selftest, timeout_s=30, check_prompt=lambda prompt: prompt)
-    return receipt, [m[0]["content"] for m in writer.sent]
-
-
-def _refusal(target, how="modified"):
-    return f"{target} was {how}: it is Factory-owned, leave it as the Factory made it (the change was taken back)"
-
-
-@pytest.mark.parametrize("target", OWNED)
-def test_the_loop_refuses_a_written_factory_file_and_takes_it_back(tmp_path, target):
-    before = _product(tmp_path, target)
-    receipt, prompts = _loop(tmp_path, [{"actions": [_write("svc/a.py"), _write(target), CLOSE]}, {"actions": [CLOSE]}])
-    assert receipt.status == "BUILT" and len(prompts) == 2
-    assert _refusal(target) in prompts[1] and "close not run" in prompts[1]
-    assert (tmp_path / target).read_bytes() == before
-
-
-@pytest.mark.parametrize("target", OWNED)
-def test_a_build_that_only_closes_over_a_change_is_not_built(tmp_path, target):
-    before = _product(tmp_path, target)
-    with pytest.raises(build_loop.BuildNotClosed):
-        _loop(tmp_path, [{"actions": [_write("svc/a.py"), _write(target), CLOSE]}])
-    assert not (tmp_path / RECEIPT_RELPATH).exists()
-    assert (tmp_path / target).read_bytes() == before
-
-
-@pytest.mark.parametrize("target", OWNED[:2])
-def test_a_helpers_write_to_a_factory_file_is_refused_too(tmp_path, target):
-    before = _product(tmp_path, target)
-    task = {"action": "delegate", "paths": [target], "agent": "one", "task": "t"}
-    accept = {"action": "accept", "paths": [target], "agent": "one"}
-    _, prompts = _loop(
-        tmp_path, [{"actions": [_write("svc/a.py"), task]}, {"actions": [accept, CLOSE]}],
-        subagent=FakeAgent([{"actions": [_write(target)]}]))
-    assert _refusal(target) in prompts[1]
-    assert (tmp_path / target).read_bytes() == before
-
-
-@pytest.mark.parametrize("target", OWNED[:2])
-def test_a_turn_that_stops_with_an_error_still_leaves_no_change(tmp_path, target):
-    before = _product(tmp_path, target)
-
-    def subagent(messages):
-        raise RuntimeError("provider down")
-
-    task = {"action": "delegate", "paths": ["svc/a.py"], "agent": "one", "task": "t"}
-    with pytest.raises(RuntimeError, match="provider down"):
-        _loop(tmp_path, [{"actions": [_write(target), task]}], subagent=subagent)
-    assert (tmp_path / target).read_bytes() == before
-
-
-@pytest.mark.parametrize("target", OWNED[:2])
-def test_a_self_test_that_changes_a_factory_file_leaves_no_receipt(tmp_path, target):
-    before = _product(tmp_path, target)
-    selftest = [sys.executable, "-c", f"open({target!r}, 'a').write('x')"]
-    with pytest.raises(build_loop.BuildNotClosed):
-        _loop(tmp_path, [{"actions": [_write("svc/a.py"), CLOSE]}], selftest=selftest)
-    assert not (tmp_path / RECEIPT_RELPATH).exists()
-    assert (tmp_path / target).read_bytes() == before
-
-
-@pytest.mark.parametrize("target", OWNED)
-def test_a_close_that_stops_with_an_error_after_the_self_test_still_leaves_no_change(tmp_path, target):
-    # second grade F1: the self-test changes a Factory file, then the close itself raises
-    before = _product(tmp_path, target)
-    selftest = [sys.executable, "-c", f"open({target!r}, 'a').write('x')"]
-    outside = {**CLOSE, "environment": [{"id": "anything", "paths": ["../outside.env"]}]}
-    with pytest.raises(Exception) as stopped:
-        _loop(tmp_path, [{"actions": [_write("svc/a.py"), outside]}], selftest=selftest)
-    assert not isinstance(stopped.value, build_loop.BuildNotClosed)   # the close raised; the loop did not run out
-    assert (tmp_path / target).read_bytes() == before
-    # the next round on the same tree closes over the file as the Factory made it
-    receipt, _ = _loop(tmp_path, [{"actions": [CLOSE]}])
-    assert receipt.status == "BUILT" and (tmp_path / target).read_bytes() == before
+# NOTE: the "guard through the Writer's loop" cases drove the retired JSON loop
+# (build_loop.run_writer_loop). The guard now runs in the step-7 adapter, so its
+# through-the-build behaviour -- a pass that writes a Factory-owned file is taken
+# back and not closed as built, and a self-test that touches one leaves no
+# receipt -- is proven in test_build_round_chain. The factory_owned unit cases
+# stay here.
 
 
 @pytest.mark.parametrize("folder", ["vendor/blocks/alpha", "factory_stamped"])
