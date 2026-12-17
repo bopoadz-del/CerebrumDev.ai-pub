@@ -1,0 +1,307 @@
+"""Tests for the flow mount's routing seam: the flow endpoints and the chat
+flow branch, so every changed function has a covering test (CI-M mutation gate).
+
+All value tests are parametrized (CI-M-b two-input lint). No Store, no network,
+no DB: the session guard and the flow engine are monkeypatched at the seam.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from fastapi import BackgroundTasks, HTTPException, Response
+
+from app.factory.floor_actions import FloorAction
+from app.factory.flow.chat_session import ChatSession
+from app.routers import chat as chat_router
+from app.routers import flow_build as flow_build_router
+
+
+def _state(level: str | None = None, output_dir: Path | None = None, session_id: str = "s1"):
+    generation = (
+        {"engine": "flow", "output_dir": str(output_dir), "build_id": "b1"} if output_dir else None
+    )
+    pd = SimpleNamespace(
+        build_level=level,
+        generation=generation,
+        last_error=None,
+        platform_id=None,
+    )
+    return SimpleNamespace(session_id=session_id, product_design=pd, chat_history=[])
+
+
+async def _collect(agen):
+    return [chunk async for chunk in agen]
+
+
+# ---- flow_build endpoints ---------------------------------------------------
+
+
+@pytest.mark.parametrize("sid", ["s1", "s2"])
+def test_flow_require_session(monkeypatch: pytest.MonkeyPatch, sid: str) -> None:
+    sentinel = object()
+    monkeypatch.setattr(flow_build_router, "owned_session_or_404", lambda s, p: sentinel)
+    assert flow_build_router._require_session(sid, None) is sentinel
+
+
+@pytest.mark.parametrize("sid", ["s1", "s2"])
+def test_flow_workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sid: str) -> None:
+    monkeypatch.setattr(flow_build_router, "factory_outputs_root", lambda: tmp_path)
+    ws = flow_build_router._flow_workspace(sid)
+    assert ws.parent == tmp_path / "sessions" / sid
+    assert ws.name.startswith("flow_")
+
+
+@pytest.mark.parametrize("code", ["ValueError", "RuntimeError"])
+def test_flow_error(tmp_path: Path, code: str) -> None:
+    assert flow_build_router._flow_error(tmp_path) is None
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "FLOW_ERROR.json").write_text(
+        json.dumps({"error": code, "message": "boom"}), encoding="utf-8"
+    )
+    got = flow_build_router._flow_error(tmp_path)
+    assert got["error"] == code
+
+
+@pytest.mark.parametrize("level", ["prototype", "pilot"])
+def test_start_flow_core(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, level: str) -> None:
+    import app.factory.flow.flow_run as flow_run_mod
+
+    calls = []
+    monkeypatch.setattr(flow_build_router, "factory_outputs_root", lambda: tmp_path)
+    monkeypatch.setattr(flow_build_router, "update_session", lambda sid, st: calls.append((sid, st)))
+    monkeypatch.setattr(flow_run_mod, "start_run", lambda ws: {"build_id": "b1"})
+    state = _state()
+    brief, ws, build_id, got_level = flow_build_router.start_flow_core(
+        "s1", state, {"level": level, "text": "x"}, tmp_path
+    )
+    assert got_level == level
+    assert build_id == "b1"
+    assert brief["level"] == level
+    assert (ws / "docs" / "CHAT_BRIEF.json").is_file()
+    assert calls and calls[0][0] == "s1"
+
+
+@pytest.mark.parametrize("brief", [{"level": None}, {"level": "nope"}])
+def test_start_flow_core_refuses_no_level(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, brief: dict
+) -> None:
+    monkeypatch.setattr(flow_build_router, "factory_outputs_root", lambda: tmp_path)
+    with pytest.raises(ValueError):
+        flow_build_router.start_flow_core("s1", _state(), brief, tmp_path)
+
+
+@pytest.mark.parametrize("text", ["one", "two"])
+def test_run_flow_build_success(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, text: str
+) -> None:
+    calls = []
+    monkeypatch.setattr(
+        flow_build_router, "run_new_engine", lambda *a, **k: calls.append((a, k)) or {}
+    )
+    monkeypatch.setattr(
+        flow_build_router,
+        "flow_config_defaults",
+        lambda: {"timeout_s": 1.0, "evidence_max_bytes": 1, "boot_timeout_s": 1.0, "http_timeout_s": 1.0},
+    )
+    flow_build_router._run_flow_build(
+        {"level": "prototype", "text": text}, tmp_path, tmp_path / "store", "s1", _state()
+    )
+    assert calls and calls[0][1]["run_started"] is True
+
+
+@pytest.mark.parametrize("exc", [RuntimeError("boom"), ValueError("bad")])
+def test_run_flow_build_failure_writes_marker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, exc: Exception
+) -> None:
+    def boom(*a, **k):
+        raise exc
+
+    monkeypatch.setattr(flow_build_router, "run_new_engine", boom)
+    monkeypatch.setattr(flow_build_router, "flow_config_defaults", lambda: {})
+    monkeypatch.setattr(flow_build_router, "update_session", lambda sid, st: None)
+    state = _state()
+    flow_build_router._run_flow_build(
+        {"level": "prototype"}, tmp_path, tmp_path / "store", "s1", state
+    )
+    doc = json.loads((tmp_path / "docs" / "FLOW_ERROR.json").read_text(encoding="utf-8"))
+    assert doc["error"] == type(exc).__name__
+    assert state.product_design.last_error.startswith("FLOW_ERROR")
+
+
+@pytest.mark.parametrize("prepare", ["none", "record"])
+def test_get_flow_status(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, prepare: str
+) -> None:
+    state = _state(output_dir=tmp_path if prepare == "record" else None)
+    if prepare == "record":
+        (tmp_path / "docs").mkdir()
+        (tmp_path / "docs" / "FLOW_RUN.json").write_text(
+            json.dumps(
+                {
+                    "schema": "flow_run.v1",
+                    "build_id": "b9",
+                    "outcome": "running",
+                    "steps": [
+                        {"step": 2, "status": "done", "files": [{"file": "STEP2.json", "sha256": "a" * 64}]}
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+    monkeypatch.setattr(flow_build_router, "_require_session", lambda sid, p: state)
+    payload = flow_build_router.get_flow_status("s1", Response(), principal=None)
+    if prepare == "none":
+        assert payload["outcome"] == "not_started"
+    else:
+        assert payload["build_id"] == "b9"
+        assert payload["artifact_link"] is None
+
+
+@pytest.mark.parametrize("engine_open", [True, False])
+def test_start_flow_build_door(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, engine_open: bool
+) -> None:
+    state = _state()
+    monkeypatch.setattr(flow_build_router, "_require_session", lambda sid, p: state)
+    monkeypatch.setattr(flow_build_router, "flow_engine_selected", lambda: engine_open)
+    monkeypatch.setattr(flow_build_router, "resolve_blocks_root", lambda: tmp_path / "store")
+    monkeypatch.setattr(
+        flow_build_router,
+        "start_flow_core",
+        lambda *a, **k: ({"level": "prototype"}, tmp_path / "ws", "b1", "prototype"),
+    )
+    body = SimpleNamespace(chat_brief={"level": "prototype"})
+    tasks = BackgroundTasks()
+    if engine_open:
+        out = flow_build_router.start_flow_build("s1", body, tasks, principal=None)
+        assert out["build_id"] == "b1"
+        assert out["status"] == "queued"
+        assert len(tasks.tasks) == 1
+    else:
+        with pytest.raises(HTTPException) as excinfo:
+            flow_build_router.start_flow_build("s1", body, tasks, principal=None)
+        assert excinfo.value.status_code == 409
+
+
+# ---- chat flow branch -------------------------------------------------------
+
+
+@pytest.mark.parametrize("sid", ["s1", "s2"])
+def test_flow_session_for(monkeypatch: pytest.MonkeyPatch, sid: str) -> None:
+    monkeypatch.setattr(chat_router, "_FLOW_SESSIONS", {})
+    state = _state(session_id=sid)
+    first = chat_router._flow_session_for(state)
+    second = chat_router._flow_session_for(state)
+    assert first is second
+    assert isinstance(first, ChatSession)
+
+
+@pytest.mark.parametrize("level", ["prototype", "pilot"])
+def test_flow_stream_saves_level(monkeypatch: pytest.MonkeyPatch, level: str) -> None:
+    monkeypatch.setattr(chat_router, "_FLOW_SESSIONS", {})
+    monkeypatch.setattr(chat_router, "update_session", lambda sid, st: None)
+    state = _state()
+    chunks = asyncio.run(_collect(chat_router._flow_stream(state, "", FloorAction.SET_BUILD_LEVEL, level)))
+    joined = "".join(chunks)
+    assert "Build level saved" in joined
+    assert state.product_design.build_level == level
+
+
+@pytest.mark.parametrize("bad", ["nope", "bogus"])
+def test_flow_stream_refuses_bad_level(monkeypatch: pytest.MonkeyPatch, bad: str) -> None:
+    monkeypatch.setattr(chat_router, "_FLOW_SESSIONS", {})
+    monkeypatch.setattr(chat_router, "update_session", lambda sid, st: None)
+    state = _state()
+    chunks = asyncio.run(_collect(chat_router._flow_stream(state, "", FloorAction.SET_BUILD_LEVEL, bad)))
+    assert "not one of the available levels" in "".join(chunks)
+
+
+@pytest.mark.parametrize("message", ["hello", "build a bakery"])
+def test_flow_stream_chat_turn(monkeypatch: pytest.MonkeyPatch, message: str) -> None:
+    monkeypatch.setattr(chat_router, "_FLOW_SESSIONS", {})
+    monkeypatch.setattr(chat_router, "update_session", lambda sid, st: None)
+    monkeypatch.setattr(chat_router, "chat_llm", lambda: object())
+
+    def fake_turn(state, session, msg, llm):
+        state.chat_history = [{"role": "user", "content": msg}]
+        return SimpleNamespace(message="ok", kind=None, controls=[], chat_brief=None)
+
+    monkeypatch.setattr(chat_router, "flow_chat_turn", fake_turn)
+    state = _state()
+    chunks = asyncio.run(_collect(chat_router._flow_stream(state, message, None, None)))
+    joined = "".join(chunks)
+    assert "summary" in joined
+    assert "event: delta" in joined
+    assert message in state.chat_history[0]["content"]
+
+
+@pytest.mark.parametrize(
+    "brief",
+    [{"schema": "chat_brief.v1", "level": "prototype"}, {"schema": "chat_brief.v1", "level": "pilot"}],
+)
+def test_flow_stream_emits_chat_brief(monkeypatch: pytest.MonkeyPatch, brief: dict) -> None:
+    monkeypatch.setattr(chat_router, "_FLOW_SESSIONS", {})
+    monkeypatch.setattr(chat_router, "update_session", lambda sid, st: None)
+    monkeypatch.setattr(chat_router, "chat_llm", lambda: object())
+    monkeypatch.setattr(
+        chat_router,
+        "flow_chat_turn",
+        lambda state, session, msg, llm: SimpleNamespace(
+            message="drafted", kind=None, controls=[], chat_brief=brief
+        ),
+    )
+    chunks = asyncio.run(_collect(chat_router._flow_stream(_state(), "brief", None, None)))
+    joined = "".join(chunks)
+    assert "event: chat_brief" in joined
+    assert brief["level"] in joined
+
+
+@pytest.mark.parametrize("sid", ["s1", "s2"])
+def test_flow_stream_approve_without_brief(monkeypatch: pytest.MonkeyPatch, sid: str) -> None:
+    monkeypatch.setattr(chat_router, "_FLOW_SESSIONS", {sid: ChatSession()})
+    state = _state(session_id=sid)
+    chunks = asyncio.run(_collect(chat_router._flow_stream(state, "", FloorAction.APPROVE, None)))
+    assert "nothing to build yet" in "".join(chunks)
+
+
+@pytest.mark.parametrize("sid", ["s1", "s2"])
+def test_flow_stream_approve_starts_build(monkeypatch: pytest.MonkeyPatch, sid: str) -> None:
+    session = ChatSession()
+    session.chat_brief = {"schema": "chat_brief.v1", "level": "prototype"}
+    monkeypatch.setattr(chat_router, "_FLOW_SESSIONS", {sid: session})
+    monkeypatch.setattr(chat_router, "update_session", lambda s, st: None)
+
+    import app.factory.blocks_source as blocks_source
+
+    monkeypatch.setattr(blocks_source, "resolve_blocks_root", lambda: Path("store"))
+    monkeypatch.setattr(
+        flow_build_router,
+        "start_flow_core",
+        lambda *a, **k: ({"schema": "chat_brief.v1", "level": "prototype"}, Path("ws"), "b1", "prototype"),
+    )
+    monkeypatch.setattr(flow_build_router, "_run_flow_build", lambda *a, **k: None)
+    state = _state(session_id=sid)
+    chunks = asyncio.run(_collect(chat_router._flow_stream(state, "", FloorAction.APPROVE, None)))
+    joined = "".join(chunks)
+    assert "Build started" in joined
+    assert "b1" in joined
+
+
+@pytest.mark.parametrize("message", ["hi", "yo"])
+def test_flow_stream_chat_model_unconfigured(monkeypatch: pytest.MonkeyPatch, message: str) -> None:
+    monkeypatch.setattr(chat_router, "_FLOW_SESSIONS", {})
+    monkeypatch.setattr(chat_router, "update_session", lambda sid, st: None)
+
+    def boom():
+        from app.factory.flow_adapter import MissingFlowRole
+
+        raise MissingFlowRole("no chat model")
+
+    monkeypatch.setattr(chat_router, "chat_llm", boom)
+    chunks = asyncio.run(_collect(chat_router._flow_stream(_state(), message, None, None)))
+    assert "no chat model" in "".join(chunks)

@@ -358,7 +358,7 @@ async def _flow_stream(state, message: str, action, value):
     from ..factory.flow.chat_session import set_level
     from ..factory.flow_adapter import reply_payload
 
-    def _emit(summary: str, controls=None):
+    async def _emit(summary: str, controls=None):
         payload: dict = {"summary": summary, "sse": "info"}
         if controls is not None:
             payload["controls"] = controls
