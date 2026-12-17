@@ -54,6 +54,24 @@ def _clear_llm_env(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv(name, raising=False)
 
 
+def test_inflight_legacy_builds(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import app.factory.build_jobs as build_jobs
+    from app.factory.flow_adapter import inflight_legacy_builds
+
+    states = {}
+    for name, state in (("a", "building"), ("b", "succeeded"), ("c", "failed"), ("d", "waiting")):
+        d = tmp_path / name
+        d.mkdir()
+        (d / "build_ledger.jsonl").write_text("", encoding="utf-8")
+        states[str(d)] = {"state": state}
+    (tmp_path / "no_ledger").mkdir()  # not a legacy build workspace
+    monkeypatch.setattr(build_jobs, "build_status", lambda out, **k: states[str(out)])
+    got = inflight_legacy_builds(tmp_path)
+    assert [g["output_dir"] for g in got] == [str(tmp_path / "a"), str(tmp_path / "d")]
+    assert [g["state"] for g in got] == ["building", "waiting"]
+    assert inflight_legacy_builds(tmp_path / "does_not_exist") == []
+
+
 def test_chat_brief_from_blueprint() -> None:
     from types import SimpleNamespace
     from app.factory.flow import levels

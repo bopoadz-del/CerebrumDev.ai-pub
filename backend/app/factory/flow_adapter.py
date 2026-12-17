@@ -429,3 +429,34 @@ def run_new_engine(
         http_timeout_s=http_timeout_s,
         env=merged,
     )
+
+
+#: The old engine's per-product ledger. A workspace holding one was started by
+#: the old engine and must finish there.
+LEGACY_LEDGER_NAME = "build_ledger.jsonl"
+#: Legacy states that mean "a build is still in flight" (do not flip the door).
+INFLIGHT_LEGACY_STATES = frozenset({"building", "waiting"})
+
+
+def inflight_legacy_builds(outputs_root: Path) -> List[Dict[str, str]]:
+    """Legacy (old-engine) workspaces whose build is still mid-build.
+
+    Cutover preflight: the default is not flipped while an old build is in
+    flight — build-started-under-old must finish under old. Returns
+    ``[{output_dir, state}]``; empty means it is safe to flip.
+    """
+    from app.factory.build_jobs import build_status
+
+    root = Path(outputs_root)
+    if not root.is_dir():
+        return []
+    blocking: List[Dict[str, str]] = []
+    for ledger in sorted(root.rglob(LEGACY_LEDGER_NAME)):
+        product_root = ledger.parent
+        try:
+            state = str(build_status(product_root).get("state") or "")
+        except Exception:  # noqa: BLE001 — an unreadable status is not "done"
+            state = "unreadable"
+        if state in INFLIGHT_LEGACY_STATES or state == "unreadable":
+            blocking.append({"output_dir": str(product_root), "state": state})
+    return blocking
