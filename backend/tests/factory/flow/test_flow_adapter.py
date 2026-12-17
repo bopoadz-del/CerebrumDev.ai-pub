@@ -55,6 +55,22 @@ def _clear_llm_env(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv(name, raising=False)
 
 
+def test_flow_live_proof_sse_parser() -> None:
+    import importlib.util
+
+    script = Path(__file__).resolve().parents[4] / "scripts" / "flow_live_proof.py"
+    spec = importlib.util.spec_from_file_location("flow_live_proof", script)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    raw = (
+        'event: info\ndata: {"summary": "hi", "controls": ["approve"]}\n\n'
+        'event: done\ndata: ""\n\n'
+    )
+    assert mod._summary(raw) == "hi"
+    assert mod._controls(raw) == ["approve"]
+
+
 def test_reply_payload_carries_controls_and_brief() -> None:
     from types import SimpleNamespace
     from app.factory.flow.chat import Control, ReplyKind
