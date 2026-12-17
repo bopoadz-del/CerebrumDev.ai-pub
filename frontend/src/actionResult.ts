@@ -21,6 +21,9 @@ export interface InfoReply {
   stream_delta?: boolean
   /** The build was already running: the press started nothing new. */
   already_running?: boolean
+  /** Flow chat: the typed controls the Floor can offer (set_build_level,
+   *  confirm_level, approve). Absent on the legacy platform stream. */
+  controls?: string[]
 }
 
 export type OutcomeTone = 'done' | 'refused' | 'error'
