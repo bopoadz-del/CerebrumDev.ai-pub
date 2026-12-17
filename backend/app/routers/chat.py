@@ -28,6 +28,13 @@ from ..core.rule_injector import inject_rules
 from ..core.llm_throttle import require_llm_rate
 from ..core.trial_limits import TrialLimitExceeded, require_remaining, require_within_limit
 from ..factory import platform_chat_flow, platform_chat_llm
+from ..factory.flow_adapter import (
+    chat_llm,
+    flow_chat_session_from_state,
+    flow_chat_turn,
+    flow_engine_selected,
+    valid_level,
+)
 from ..factory.floor_actions import (
     INTAKE_ACTIONS,
     REFINEMENT_ACTIONS,
@@ -319,6 +326,66 @@ async def _stream_response(
 
 def _sse_event(event: str, data: str) -> str:
     return f"event: {event}\ndata: {json.dumps(data)}\n\n"
+
+
+#: Warm flow step-1 ChatSessions by session id (the durable record is
+#: ``chat_history`` + ``build_level``; this keeps the per-turn working counters
+#: alive while the process is up).
+_FLOW_SESSIONS: dict = {}
+
+
+def _flow_session_for(state) -> object:
+    sid = getattr(state, "session_id", "")
+    session = _FLOW_SESSIONS.get(sid)
+    if session is None:
+        session = flow_chat_session_from_state(state)
+        _FLOW_SESSIONS[sid] = session
+    return session
+
+
+async def _flow_stream(state, message: str, action, value):
+    """One flow step-1 chat turn, written through to the session record.
+
+    Gated by ``FACTORY_BUILD_ENGINE=flow``; the old platform_chat stream is
+    untouched otherwise. Level-first is enforced by the flow's own chat logic
+    (the level question comes first; the typed Save stores the level).
+    """
+    from ..factory.flow.chat_session import set_level
+
+    def _emit(summary: str):
+        yield _sse_event("info", json.dumps({"summary": summary, "sse": "info"}))
+        if summary:
+            for word in summary.split(" "):
+                yield _sse_event("delta", word + " ")
+        yield _sse_event("done", "")
+
+    session = _flow_session_for(state)
+    if action is FloorAction.SET_BUILD_LEVEL and value:
+        level = valid_level(value)
+        if level is None:
+            async for chunk in _emit("That build level is not one of the available levels."):
+                yield chunk
+            return
+        set_level(session, level)
+        pd = getattr(state, "product_design", None)
+        if pd is not None:
+            pd.build_level = level
+        update_session(state.session_id, state)
+        async for chunk in _emit(f"Build level saved: {level}."):
+            yield chunk
+        return
+
+    try:
+        llm = chat_llm()
+    except Exception as exc:  # noqa: BLE001 — the chat model is a deploy setting
+        async for chunk in _emit(str(exc)):
+            yield chunk
+        return
+
+    reply = flow_chat_turn(state, session, message, llm)
+    update_session(state.session_id, state)
+    async for chunk in _emit(reply.message or ""):
+        yield chunk
 
 
 async def _yield_platform_result(result: dict) -> AsyncGenerator[str, None]:
@@ -688,6 +755,11 @@ async def chat(
 
         _require_build_tenant(state, principal)
         assert_entitled(principal)
+    if flow_engine_selected():
+        return StreamingResponse(
+            _flow_stream(state, body.message, action, body.value),
+            media_type="text/event-stream",
+        )
     # The industry, country, currency and build level the user sent ride
     # beside the action as typed fields. One write path: they change the
     # pending proposal, persisted before the stream reloads the session, and

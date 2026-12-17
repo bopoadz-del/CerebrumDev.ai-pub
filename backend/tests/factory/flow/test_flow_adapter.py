@@ -9,6 +9,7 @@ import pytest
 
 from app.factory.flow_adapter import (
     MissingFlowRole,
+    chat_llm,
     flow_build_status,
     flow_chat_session_from_state,
     flow_chat_turn,
@@ -21,6 +22,22 @@ from app.factory.flow_adapter import (
     turns_to_history,
     valid_level,
 )
+
+
+def test_chat_llm_unconfigured_names_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("LLM_PROVIDER", "CEREBRUM_CHAT_LLM_API_KEY", "CEREBRUM_LLM_API_KEY", "ANTHROPIC_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    with pytest.raises(MissingFlowRole):
+        chat_llm()
+
+
+def test_chat_llm_configured(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LLM_PROVIDER", "deepseek")
+    monkeypatch.setenv("CEREBRUM_CHAT_LLM_API_KEY", "sk-chat")
+    monkeypatch.setenv("CEREBRUM_CHAT_LLM_MODEL", "deepseek-flash")
+    llm = chat_llm()
+    assert llm.config["provider"] == "deepseek"
+    assert llm.config["model"] == "deepseek-flash"
 
 
 def test_flow_chat_session_from_state() -> None:

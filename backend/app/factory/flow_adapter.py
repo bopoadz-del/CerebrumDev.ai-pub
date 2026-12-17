@@ -120,6 +120,23 @@ def flow_chat_session_from_state(state: Any) -> ChatSession:
     return session
 
 
+def chat_llm() -> Any:
+    """The step-1 chat model call, from the chat slot (flash).
+
+    Built as a ``JsonCall`` on the chat role's own config (provider, base_url,
+    model, key); refused by name when the chat model is not configured.
+    """
+    from app.factory.flow.llm import JsonCall
+
+    cfg = _role_config("chat")
+    if not all(cfg.get(k) for k in ("provider", "base_url", "model", "api_key")):
+        raise MissingFlowRole(
+            "the chat model is not configured: set CEREBRUM_CHAT_LLM_API_KEY "
+            "(and CEREBRUM_CHAT_LLM_BASE_URL / CEREBRUM_CHAT_LLM_MODEL) or the shared CEREBRUM_LLM_*"
+        )
+    return JsonCall(config=cfg)
+
+
 # ---- role model mapping (ruling 3) ---------------------------------------
 
 
