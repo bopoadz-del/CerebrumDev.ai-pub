@@ -17,6 +17,7 @@ from fastapi import BackgroundTasks, HTTPException, Response
 
 from app.factory.floor_actions import FloorAction
 from app.factory.flow.chat_session import ChatSession
+from app.factory.flow_adapter import FlowBuildInFlight
 import app.routers.chat as chat_router
 import app.routers.flow_build as flow_build_router
 
@@ -93,6 +94,54 @@ def test_start_flow_core_refuses_no_level(
     monkeypatch.setattr(flow_build_router, "factory_outputs_root", lambda: tmp_path)
     with pytest.raises(ValueError):
         flow_build_router.start_flow_core("s1", _state(), brief, tmp_path)
+
+
+@pytest.mark.parametrize("session_id", ["s1", "s2"])
+def test_start_flow_core_refuses_in_flight(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, session_id: str
+) -> None:
+    ws = tmp_path / "prev"
+    (ws / "docs").mkdir(parents=True)
+    (ws / "docs" / "FLOW_RUN.json").write_text(
+        json.dumps(
+            {
+                "schema": "flow_run.v1",
+                "build_id": "b0",
+                "outcome": "running",
+                "steps": [{"step": 2, "status": "done", "files": [{"file": "S.json", "sha256": "a" * 64}]}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    state = SimpleNamespace(
+        session_id=session_id,
+        product_design=SimpleNamespace(
+            build_level=None, generation={"engine": "flow", "output_dir": str(ws)}, last_error=None
+        ),
+        chat_history=[],
+    )
+    monkeypatch.setattr(flow_build_router, "factory_outputs_root", lambda: tmp_path)
+    with pytest.raises(FlowBuildInFlight):
+        flow_build_router.start_flow_core(session_id, state, {"level": "prototype"}, tmp_path)
+
+
+@pytest.mark.parametrize("sid", ["s1", "s2"])
+def test_start_flow_build_in_flight_409(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sid: str
+) -> None:
+    monkeypatch.setattr(flow_build_router, "_require_session", lambda s, p: _state())
+    monkeypatch.setattr(flow_build_router, "flow_engine_selected", lambda: True)
+    monkeypatch.setattr(flow_build_router, "resolve_blocks_root", lambda: tmp_path)
+
+    def boom(*a, **k):
+        raise FlowBuildInFlight("a flow build is already running for this session")
+
+    monkeypatch.setattr(flow_build_router, "start_flow_core", boom)
+    with pytest.raises(HTTPException) as excinfo:
+        flow_build_router.start_flow_build(
+            sid, SimpleNamespace(chat_brief={"level": "prototype"}), BackgroundTasks(), principal=None
+        )
+    assert excinfo.value.status_code == 409
 
 
 @pytest.mark.parametrize("text", ["one", "two"])

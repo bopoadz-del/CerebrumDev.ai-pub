@@ -25,6 +25,7 @@ from app.factory.flow_adapter import (
     flow_chat_turn,
     flow_engine_selected,
     flow_role_env,
+    flow_build_in_flight,
     history_entry,
     inflight_legacy_builds,
     missing_flow_roles,
@@ -436,6 +437,22 @@ def test_missing_roles_named(monkeypatch: pytest.MonkeyPatch, noise_name: str) -
     _clear_llm_env(monkeypatch)
     monkeypatch.setenv(noise_name, "kimi" if noise_name == "LLM_PROVIDER" else "some-model")
     assert set(missing_flow_roles()) == {"architect", "writer", "grader"}
+
+
+@pytest.mark.parametrize("outcome,in_flight", [("running", True), ("store_green", False)])
+def test_flow_build_in_flight(tmp_path: Path, outcome: str, in_flight: bool) -> None:
+    steps = [_step(2)] if outcome == "running" else [_step(i) for i in range(2, 10)]
+    _write_run(tmp_path, outcome, steps)
+    assert flow_build_in_flight(tmp_path) is in_flight
+
+
+@pytest.mark.parametrize("marker,in_flight", [("FLOW_ERROR.json", False), ("other.json", True)])
+def test_flow_build_in_flight_ignores_errored_start(
+    tmp_path: Path, marker: str, in_flight: bool
+) -> None:
+    _write_run(tmp_path, "running", [_step(2)])
+    (tmp_path / "docs" / marker).write_text("{}", encoding="utf-8")
+    assert flow_build_in_flight(tmp_path) is in_flight
 
 
 @pytest.mark.parametrize("build_id,outcome", [("b123", "store_green"), ("b456", "running")])

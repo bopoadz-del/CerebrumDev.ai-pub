@@ -44,6 +44,10 @@ class MissingFlowRole(RuntimeError):
     """A required flow role has no configured model; ``str`` names the role."""
 
 
+class FlowBuildInFlight(RuntimeError):
+    """A flow build for this session is still running; a second start is refused."""
+
+
 def flow_engine_selected() -> bool:
     """True when ``FACTORY_BUILD_ENGINE=flow`` makes the new engine the door."""
     return os.getenv("FACTORY_BUILD_ENGINE", "").strip().lower() == FLOW
@@ -459,6 +463,20 @@ def run_new_engine(
 LEGACY_LEDGER_NAME = "build_ledger.jsonl"
 #: Legacy states that mean "a build is still in flight" (do not flip the door).
 INFLIGHT_LEGACY_STATES = frozenset({"building", "waiting"})
+
+
+def flow_build_in_flight(workspace: Path) -> bool:
+    """True when the workspace's flow run is still running and did not fail early.
+
+    The build-start door refuses a second start while this is true (single
+    flight per session, like the old generation door). A step 2-4 failure writes
+    ``docs/FLOW_ERROR.json`` and leaves the record ``running``; that is a failed
+    start, not a run in flight, so a retry is allowed.
+    """
+    ws = Path(workspace)
+    if not ws.is_dir() or (ws / "docs" / "FLOW_ERROR.json").is_file():
+        return False
+    return flow_build_status(ws, qa_root_for(ws)).get("outcome") == "running"
 
 
 def inflight_legacy_builds(outputs_root: Path) -> List[Dict[str, str]]:

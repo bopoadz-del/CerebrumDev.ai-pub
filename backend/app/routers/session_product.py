@@ -1499,7 +1499,7 @@ def generate_approved_product(
         raise HTTPException(status_code=400, detail="no blueprint")
 
     # ---- door switch: engine=flow routes this old door to the flow build ----
-    from app.factory.flow_adapter import chat_brief_from_blueprint, flow_engine_selected
+    from app.factory.flow_adapter import FlowBuildInFlight, chat_brief_from_blueprint, flow_engine_selected
 
     if flow_engine_selected():
         from .flow_build import _run_flow_build, start_flow_core
@@ -1516,6 +1516,8 @@ def generate_approved_product(
             brief_value, workspace, build_id, level = start_flow_core(
                 session_id, state, brief_payload, store_root
             )
+        except FlowBuildInFlight as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         background_tasks.add_task(

@@ -36,9 +36,11 @@ from app.core.session_guard import owned_session_or_404
 from app.core.session_store import update_session
 from app.factory.blocks_source import resolve_blocks_root
 from app.factory.flow_adapter import (
+    FlowBuildInFlight,
     flow_build_status,
     flow_config_defaults,
     flow_engine_selected,
+    flow_build_in_flight,
     qa_root_for,
     run_new_engine,
     valid_level,
@@ -162,6 +164,16 @@ def start_flow_core(session_id: str, state: Any, chat_brief: Dict[str, Any], sto
         raise ValueError("a build level must be chosen before a build can start (level-first)")
     brief["level"] = level
 
+    # Single flight: a second start while a flow run is still running is refused.
+    previous = getattr(pd, "generation", None) if pd is not None else None
+    if (
+        isinstance(previous, dict)
+        and previous.get("engine") == "flow"
+        and previous.get("output_dir")
+        and flow_build_in_flight(Path(str(previous["output_dir"])))
+    ):
+        raise FlowBuildInFlight("a flow build is already running for this session")
+
     workspace = _flow_workspace(session_id)
     workspace.mkdir(parents=True, exist_ok=True)
     (workspace / "docs").mkdir(parents=True, exist_ok=True)
@@ -212,6 +224,8 @@ def start_flow_build(
         )
     try:
         brief, workspace, build_id, level = start_flow_core(session_id, state, body.chat_brief, store_root)
+    except FlowBuildInFlight as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     background_tasks.add_task(
