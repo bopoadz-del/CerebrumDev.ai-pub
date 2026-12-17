@@ -17,8 +17,8 @@ from fastapi import BackgroundTasks, HTTPException, Response
 
 from app.factory.floor_actions import FloorAction
 from app.factory.flow.chat_session import ChatSession
-from app.routers import chat as chat_router
-from app.routers import flow_build as flow_build_router
+import app.routers.chat as chat_router
+import app.routers.flow_build as flow_build_router
 
 
 def _state(level: str | None = None, output_dir: Path | None = None, session_id: str = "s1"):
@@ -209,6 +209,7 @@ def test_flow_stream_saves_level(monkeypatch: pytest.MonkeyPatch, level: str) ->
     chunks = asyncio.run(_collect(chat_router._flow_stream(state, "", FloorAction.SET_BUILD_LEVEL, level)))
     joined = "".join(chunks)
     assert "Build level saved" in joined
+    assert "controls" in joined  # the reply's typed controls ride the info event
     assert state.product_design.build_level == level
 
 

@@ -153,12 +153,18 @@ def test_inflight_legacy_builds(
 
 
 @pytest.mark.parametrize("description", ["Manage orders", "Track stock"])
-def test_chat_brief_from_blueprint(description: str) -> None:
+@pytest.mark.parametrize("cap_kind", ["dict", "object"])
+def test_chat_brief_from_blueprint(description: str, cap_kind: str) -> None:
     level_id = levels.level_ids()[0]
+    cap = (
+        {"id": "cap_a", "description": description}
+        if cap_kind == "dict"
+        else SimpleNamespace(id="cap_a", description=description)
+    )
     bp = SimpleNamespace(
         build_level=level_id,
         product_name="Bakery Ops",
-        capabilities=[SimpleNamespace(id="cap_a", description=description)],
+        capabilities=[cap],
     )
     brief = chat_brief_from_blueprint(bp, "build a bakery app")
     assert brief["schema"] == "chat_brief.v1"
@@ -178,6 +184,9 @@ def test_chat_llm_configured(monkeypatch: pytest.MonkeyPatch, model: str) -> Non
     monkeypatch.setenv("LLM_PROVIDER", "deepseek")
     monkeypatch.setenv("CEREBRUM_CHAT_LLM_API_KEY", "sk-chat")
     monkeypatch.setenv("CEREBRUM_CHAT_LLM_MODEL", model)
+    # The factory slot differs, so a chat slot that wrongly read it fails here.
+    monkeypatch.setenv("CEREBRUM_FACTORY_LLM_API_KEY", "sk-factory")
+    monkeypatch.setenv("CEREBRUM_FACTORY_LLM_MODEL", "factory-model")
     llm = chat_llm()
     assert llm.config["provider"] == "deepseek"
     assert llm.config["model"] == model
@@ -406,6 +415,18 @@ def test_flow_role_override_wins(
     env = flow_role_env()
     assert env["FLOW_WRITER_LLM_PROVIDER"] == provider
     assert env["FLOW_WRITER_LLM_MODEL"] == model
+
+
+@pytest.mark.parametrize("provider", ["openai", "anthropic"])
+def test_flow_role_env_accepts_explicit_env(role_env: None, provider: str) -> None:
+    override = {
+        "FLOW_WRITER_LLM_PROVIDER": provider,
+        "FLOW_WRITER_LLM_BASE_URL": "https://ex.example/v1",
+        "FLOW_WRITER_LLM_MODEL": "m1",
+        "FLOW_WRITER_LLM_API_KEY": "k1",
+    }
+    env = flow_role_env(override)
+    assert env["FLOW_WRITER_LLM_PROVIDER"] == provider
 
 
 @pytest.mark.parametrize("noise_name", ["LLM_PROVIDER", "CEREBRUM_LLM_MODEL"])

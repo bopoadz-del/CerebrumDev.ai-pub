@@ -471,10 +471,12 @@ def inflight_legacy_builds(outputs_root: Path) -> List[Dict[str, str]]:
     from app.factory.build_jobs import build_status
 
     root = Path(outputs_root)
-    if not root.is_dir():
-        return []
+    if root.is_dir():
+        ledgers = sorted(root.rglob(LEGACY_LEDGER_NAME))
+    else:
+        ledgers = []
     blocking: List[Dict[str, str]] = []
-    for ledger in sorted(root.rglob(LEGACY_LEDGER_NAME)):
+    for ledger in ledgers:
         product_root = ledger.parent
         try:
             state = str(build_status(product_root).get("state") or "")
