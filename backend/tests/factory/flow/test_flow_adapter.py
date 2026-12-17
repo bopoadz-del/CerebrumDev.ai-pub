@@ -24,6 +24,35 @@ from app.factory.flow_adapter import (
     valid_level,
 )
 
+# CI exports LLM_PROVIDER=kimi and CEREBRUM_LLM_API_KEY (stub). The missing-role
+# tests must clear every key the adapter maps from — not just the role-specific
+# ones — or CI resolves roles the test says are absent.
+_LLM_ENV_NAMES = (
+    "LLM_PROVIDER",
+    "CEREBRUM_LLM_API_KEY",
+    "CEREBRUM_LLM_BASE_URL",
+    "CEREBRUM_LLM_MODEL",
+    "CEREBRUM_CHAT_LLM_API_KEY",
+    "CEREBRUM_CHAT_LLM_BASE_URL",
+    "CEREBRUM_CHAT_LLM_MODEL",
+    "CEREBRUM_FACTORY_LLM_API_KEY",
+    "CEREBRUM_FACTORY_LLM_BASE_URL",
+    "CEREBRUM_FACTORY_LLM_MODEL",
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_BASE_URL",
+    "ANTHROPIC_MODEL",
+    "CLAUDE_API_KEY",
+    "CLAUDE_MODEL",
+    "DEEPSEEK_API_KEY",
+    "KIMI_API_KEY",
+    "OPENROUTER_API_KEY",
+)
+
+
+def _clear_llm_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in _LLM_ENV_NAMES:
+        monkeypatch.delenv(name, raising=False)
+
 
 def test_chat_brief_from_blueprint() -> None:
     from types import SimpleNamespace
@@ -43,8 +72,7 @@ def test_chat_brief_from_blueprint() -> None:
 
 
 def test_chat_llm_unconfigured_names_error(monkeypatch: pytest.MonkeyPatch) -> None:
-    for name in ("LLM_PROVIDER", "CEREBRUM_CHAT_LLM_API_KEY", "CEREBRUM_LLM_API_KEY", "ANTHROPIC_API_KEY"):
-        monkeypatch.delenv(name, raising=False)
+    _clear_llm_env(monkeypatch)
     with pytest.raises(MissingFlowRole):
         chat_llm()
 
@@ -226,6 +254,7 @@ def test_run_new_engine_run_started_skips_mint(tmp_path: Path, role_env: None, m
 @pytest.fixture
 def role_env(monkeypatch: pytest.MonkeyPatch) -> None:
     """A complete role configuration so the flow can resolve all three roles."""
+    _clear_llm_env(monkeypatch)
     monkeypatch.setenv("LLM_PROVIDER", "deepseek")
     monkeypatch.setenv("CEREBRUM_CHAT_LLM_API_KEY", "sk-chat")
     monkeypatch.setenv("CEREBRUM_CHAT_LLM_MODEL", "deepseek-flash")
@@ -263,8 +292,7 @@ def test_flow_role_override_wins(role_env: None, monkeypatch: pytest.MonkeyPatch
 
 def test_missing_roles_named(monkeypatch: pytest.MonkeyPatch) -> None:
     # No LLM keys at all: every flow role is missing.
-    for name in ("LLM_PROVIDER", "CEREBRUM_CHAT_LLM_API_KEY", "CEREBRUM_FACTORY_LLM_API_KEY", "ANTHROPIC_API_KEY"):
-        monkeypatch.delenv(name, raising=False)
+    _clear_llm_env(monkeypatch)
     assert set(missing_flow_roles()) == {"architect", "writer", "grader"}
 
 
@@ -292,8 +320,7 @@ def test_flow_build_status_not_started(tmp_path: Path) -> None:
 def test_missing_flow_role_raises(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from app.factory.flow_adapter import run_new_engine
 
-    for name in ("LLM_PROVIDER", "CEREBRUM_CHAT_LLM_API_KEY", "CEREBRUM_FACTORY_LLM_API_KEY", "ANTHROPIC_API_KEY"):
-        monkeypatch.delenv(name, raising=False)
+    _clear_llm_env(monkeypatch)
     with pytest.raises(MissingFlowRole):
         run_new_engine(
             {"level": "prototype"},
