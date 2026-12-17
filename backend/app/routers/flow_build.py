@@ -41,6 +41,7 @@ from app.factory.flow_adapter import (
     flow_engine_selected,
     qa_root_for,
     run_new_engine,
+    valid_level,
 )
 from app.factory.paths import factory_outputs_root
 
@@ -167,8 +168,24 @@ def start_flow_build(
             status_code=503,
             detail="the Store root is unavailable; the flow build cannot start",
         )
+
+    # Level-first: no build starts until a level has been chosen and saved.
+    pd = getattr(state, "product_design", None)
+    brief = dict(body.chat_brief) if isinstance(body.chat_brief, dict) else {}
+    level = valid_level(brief.get("level")) or valid_level(getattr(pd, "build_level", None) if pd else None)
+    if level is None:
+        raise HTTPException(
+            status_code=400,
+            detail="a build level must be chosen before a build can start (level-first)",
+        )
+    brief["level"] = level
+
     workspace = _flow_workspace(session_id)
     workspace.mkdir(parents=True, exist_ok=True)
+    (workspace / "docs").mkdir(parents=True, exist_ok=True)
+    (workspace / "docs" / "CHAT_BRIEF.json").write_text(
+        json.dumps(brief, indent=2, sort_keys=True), encoding="utf-8"
+    )
 
     # Mint the run record up front so build_id is known before the slow steps
     # 2-4, and the status endpoint shows "running" immediately (never a
@@ -178,19 +195,21 @@ def start_flow_build(
     record = flow_run_mod.start_run(workspace)
     build_id = record["build_id"]
 
-    pd = getattr(state, "product_design", None)
     if pd is not None:
         pd.generation = {
             "engine": "flow",
             "output_dir": str(workspace),
             "build_id": build_id,
+            "level": level,
+            "chat_brief": brief,
         }
+        pd.build_level = level
         pd.last_error = None
         update_session(session_id, state)
 
     background_tasks.add_task(
         _run_flow_build,
-        body.chat_brief,
+        brief,
         workspace,
         store_root,
         session_id,
@@ -200,5 +219,6 @@ def start_flow_build(
         "ok": True,
         "status": "queued",
         "build_id": build_id,
+        "level": level,
         "status_url": f"/v1/sessions/{session_id}/product/flow-status",
     }

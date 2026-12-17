@@ -30,7 +30,7 @@ from typing import Any, Dict, List, Mapping, Optional
 
 from app.core import llm_config
 from app.factory.flow import chat as flow_chat
-from app.factory.flow import flow_run, roles, run_flow, runner
+from app.factory.flow import flow_run, levels, roles, run_flow, runner
 from app.factory.flow.chat_session import Role
 
 FLOW = "flow"
@@ -47,6 +47,16 @@ class MissingFlowRole(RuntimeError):
 def flow_engine_selected() -> bool:
     """True when ``FACTORY_BUILD_ENGINE=flow`` makes the new engine the door."""
     return os.getenv("FACTORY_BUILD_ENGINE", "").strip().lower() == FLOW
+
+
+def valid_level(level: Any) -> Optional[str]:
+    """The build level id when it is one of the flow's levels, else None.
+
+    Level-first: a build cannot start until a level has been chosen (the
+    chat's level question must be answered and saved), so the build-start door
+    refuses a brief with no valid level.
+    """
+    return level if isinstance(level, str) and level in levels.level_ids() else None
 
 
 def qa_root_for(output_dir: Path) -> Path:

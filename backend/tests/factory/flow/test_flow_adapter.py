@@ -18,7 +18,18 @@ from app.factory.flow_adapter import (
     qa_root_for,
     read_flow_run,
     turns_to_history,
+    valid_level,
 )
+
+
+def test_valid_level() -> None:
+    from app.factory.flow import levels
+
+    ids = levels.level_ids()
+    assert valid_level(ids[0]) == ids[0]
+    assert valid_level("not-a-level") is None
+    assert valid_level(None) is None
+    assert valid_level("") is None
 from app.factory.flow.chat_session import ChatSession, Role, Turn
 
 
