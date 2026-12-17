@@ -26,6 +26,48 @@ def test_qa_root_is_outside_product_root() -> None:
     assert str(out) not in str(qa) or str(out) + ".qa" == str(qa)
 
 
+def test_flow_config_defaults_read_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.factory.flow_adapter import flow_config_defaults
+
+    monkeypatch.delenv("FACTORY_FLOW_TIMEOUT_S", raising=False)
+    monkeypatch.delenv("FACTORY_FLOW_EVIDENCE_MAX_BYTES", raising=False)
+    cfg = flow_config_defaults()
+    assert cfg["timeout_s"] == 3600.0
+    assert cfg["evidence_max_bytes"] == 1_000_000
+    monkeypatch.setenv("FACTORY_FLOW_TIMEOUT_S", "120")
+    monkeypatch.setenv("FACTORY_FLOW_EVIDENCE_MAX_BYTES", "5000")
+    cfg = flow_config_defaults()
+    assert cfg["timeout_s"] == 120.0
+    assert cfg["evidence_max_bytes"] == 5000
+
+
+def test_run_new_engine_sequence(tmp_path: Path, role_env: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    """run_new_engine drives: runner.run (2-4) -> start_run -> record_planned -> run_flow (5-9)."""
+    from app.factory.flow_adapter import run_new_engine
+    import app.factory.flow.flow_run as flow_run_mod
+    import app.factory.flow.run_flow as run_flow_mod
+    import app.factory.flow.runner as runner_mod
+
+    order: list[str] = []
+    monkeypatch.setattr(runner_mod, "run", lambda *a, **k: order.append("runner.run"))
+    monkeypatch.setattr(flow_run_mod, "start_run", lambda p: order.append("start_run"))
+    monkeypatch.setattr(flow_run_mod, "record_planned", lambda p: order.append("record_planned"))
+    monkeypatch.setattr(
+        run_flow_mod,
+        "run_flow",
+        lambda *a, **k: order.append("run_flow") or {"build_id": "b", "outcome": "store_green", "steps": []},
+    )
+    run_new_engine(
+        {"level": "prototype"},
+        workspace=tmp_path / "product",
+        store_root=tmp_path / "store",
+        qa_root=tmp_path / "qa",
+        timeout_s=60.0,
+        evidence_max_bytes=1_000,
+    )
+    assert order == ["runner.run", "start_run", "record_planned", "run_flow"]
+
+
 
 @pytest.fixture
 def role_env(monkeypatch: pytest.MonkeyPatch) -> None:

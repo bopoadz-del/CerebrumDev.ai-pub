@@ -1,6 +1,7 @@
-"""Session-scoped flow-engine status (owner ruling 1, the new status endpoint).
+"""Session-scoped flow-engine endpoints (owner rulings 1 and 2, backend wiring).
 
-GET /v1/sessions/{id}/product/flow-status
+GET  /v1/sessions/{id}/product/flow-status
+POST /v1/sessions/{id}/product/flow/start
 
 The new flow engine's run is read straight off its files — ``docs/FLOW_RUN.json``
 in the product root, the plan review, the QA receipts (in the QA root, outside
@@ -11,6 +12,10 @@ gate ``STORE_GREEN | NOT_READY``. Nothing is renamed or folded into the old
 ``generation`` shape; the old ``/product/build-status`` route stays for legacy
 builds only.
 
+A step 2-4 failure (before the run record is minted) writes ``docs/FLOW_ERROR.json``;
+the status endpoint surfaces it under ``error`` so the build never reads as
+``not_started`` while it has actually failed.
+
 ``artifact_link`` is ``null`` for now: the existing ``/product/package`` route
 reads the OLD build ledger, not the flow run record, so a flow-aware download
 route is a separate slice (surfaced as a contract gap rather than reused).
@@ -18,14 +23,26 @@ route is a separate slice (surfaced as a contract gap rather than reused).
 
 from __future__ import annotations
 
+import json
+import uuid
 from pathlib import Path
 from typing import Any, Dict
 
-from fastapi import APIRouter, Depends, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Response
+from pydantic import BaseModel
 
 from app.core.auth import Principal, require_api_key
 from app.core.session_guard import owned_session_or_404
-from app.factory.flow_adapter import flow_build_status, qa_root_for
+from app.core.session_store import update_session
+from app.factory.blocks_source import resolve_blocks_root
+from app.factory.flow_adapter import (
+    flow_build_status,
+    flow_config_defaults,
+    flow_engine_selected,
+    qa_root_for,
+    run_new_engine,
+)
+from app.factory.paths import factory_outputs_root
 
 router = APIRouter()
 
@@ -33,6 +50,26 @@ router = APIRouter()
 def _require_session(session_id: str, principal: Principal):
     """Same ownership rule as every other session-scoped router."""
     return owned_session_or_404(session_id, principal)
+
+
+class FlowStartBody(BaseModel):
+    chat_brief: Dict[str, Any]
+
+
+def _flow_workspace(session_id: str) -> Path:
+    """A fresh product root per flow start, under the factory outputs root."""
+    return factory_outputs_root() / "sessions" / session_id / f"flow_{uuid.uuid4().hex[:12]}"
+
+
+def _flow_error(workspace: Path) -> Optional[Dict[str, Any]]:
+    """A step 2-4 failure marker, or None."""
+    path = workspace / "docs" / "FLOW_ERROR.json"
+    if not path.is_file():
+        return None
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"error": "unreadable", "message": "FLOW_ERROR.json is not valid JSON"}
 
 
 @router.get("/{session_id}/product/flow-status")
@@ -56,7 +93,7 @@ def get_flow_status(
         }
 
     status = flow_build_status(Path(output_dir), qa_root_for(Path(output_dir)))
-    return {
+    payload: Dict[str, Any] = {
         "ok": True,
         "project_id": getattr(pd, "platform_id", None),
         "build_id": status["build_id"],
@@ -71,4 +108,88 @@ def get_flow_status(
         # The old /product/package reads the old ledger; a flow-aware download
         # route is the next slice (see the module docstring).
         "artifact_link": None,
+    }
+    error = _flow_error(Path(output_dir))
+    if error is not None:
+        payload["error"] = error
+    return payload
+
+
+def _run_flow_build(
+    chat_brief: Dict[str, Any],
+    workspace: Path,
+    store_root: Path,
+    session_id: str,
+    state: Any,
+) -> None:
+    """The background build: steps 2-4 then 5-9. A failure is recorded to disk."""
+    try:
+        run_new_engine(
+            chat_brief,
+            workspace=workspace,
+            store_root=store_root,
+            qa_root=qa_root_for(workspace),
+            **flow_config_defaults(),
+        )
+    except Exception as exc:  # noqa: BLE001 — a build failure is a product fact, not a crash
+        (workspace / "docs").mkdir(parents=True, exist_ok=True)
+        (workspace / "docs" / "FLOW_ERROR.json").write_text(
+            json.dumps({"error": type(exc).__name__, "message": str(exc)}),
+            encoding="utf-8",
+        )
+        pd = getattr(state, "product_design", None)
+        if pd is not None:
+            pd.last_error = f"FLOW_ERROR: {type(exc).__name__}: {exc}"
+            try:
+                update_session(session_id, state)
+            except Exception:  # noqa: BLE001 — the on-disk marker is the record of truth
+                pass
+
+
+@router.post("/{session_id}/product/flow/start", status_code=202)
+def start_flow_build(
+    session_id: str,
+    body: FlowStartBody,
+    background_tasks: BackgroundTasks,
+    principal: Principal = Depends(require_api_key),
+) -> Dict[str, Any]:
+    """Start a flow build from a chat brief (steps 1-9, background)."""
+    state = _require_session(session_id, principal)
+    if not flow_engine_selected():
+        raise HTTPException(
+            status_code=409,
+            detail="FACTORY_BUILD_ENGINE is not flow — the flow door is closed",
+        )
+    store_root = resolve_blocks_root()
+    if store_root is None:
+        raise HTTPException(
+            status_code=503,
+            detail="the Store root is unavailable; the flow build cannot start",
+        )
+    workspace = _flow_workspace(session_id)
+    workspace.mkdir(parents=True, exist_ok=True)
+
+    pd = getattr(state, "product_design", None)
+    if pd is not None:
+        pd.generation = {
+            "engine": "flow",
+            "output_dir": str(workspace),
+            "build_id": "",
+        }
+        pd.last_error = None
+        update_session(session_id, state)
+
+    background_tasks.add_task(
+        _run_flow_build,
+        body.chat_brief,
+        workspace,
+        store_root,
+        session_id,
+        state,
+    )
+    return {
+        "ok": True,
+        "status": "queued",
+        "build_id": "",
+        "status_url": f"/v1/sessions/{session_id}/product/flow-status",
     }

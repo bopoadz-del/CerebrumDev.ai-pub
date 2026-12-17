@@ -41,6 +41,7 @@ logger = logging.getLogger("cerebrumdev.factory.build_jobs")
 BUILD_ENGINE_ENV = "FACTORY_BUILD_ENGINE"
 RUNNER = "runner"
 TEMPLATE = "template"
+FLOW = "flow"
 
 #: Wall-clock ceiling for a production Floor build. Code-only stays a
 #: 20–30 min coder pass. Keyed auto-pilot starts the same ~30 min stage,
@@ -105,7 +106,11 @@ _STALE_AFTER_S = 180.0
 def build_engine() -> str:
     """Which engine production builds with. Runner unless told otherwise."""
     raw = os.getenv(BUILD_ENGINE_ENV, RUNNER).strip().lower()
-    return TEMPLATE if raw in {TEMPLATE, "legacy", "generator"} else RUNNER
+    if raw in {TEMPLATE, "legacy", "generator"}:
+        return TEMPLATE
+    if raw == FLOW:
+        return FLOW
+    return RUNNER
 
 
 def _uses_pilot_budget(cycle: str = "code", auto_pilot: bool = False) -> bool:

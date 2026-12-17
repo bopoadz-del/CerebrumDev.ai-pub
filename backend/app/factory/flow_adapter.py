@@ -141,6 +141,23 @@ def missing_flow_roles(env: Optional[Mapping[str, str]] = None) -> List[str]:
     return missing
 
 
+def flow_config_defaults() -> Dict[str, Any]:
+    """The build-run limits, read from config with defaults (never hardwired in callers)."""
+    def _num(name: str, default: float) -> float:
+        raw = os.getenv(name, "").strip()
+        try:
+            return float(raw) if raw else default
+        except ValueError:
+            return default
+
+    return {
+        "timeout_s": _num("FACTORY_FLOW_TIMEOUT_S", 3600.0),
+        "evidence_max_bytes": int(_num("FACTORY_FLOW_EVIDENCE_MAX_BYTES", 1_000_000)),
+        "boot_timeout_s": _num("FACTORY_FLOW_BOOT_TIMEOUT_S", 300.0),
+        "http_timeout_s": _num("FACTORY_FLOW_HTTP_TIMEOUT_S", 60.0),
+    }
+
+
 # ---- status reader (ruling 1) --------------------------------------------
 
 
@@ -266,17 +283,24 @@ def run_new_engine(
         raise MissingFlowRole(
             f"the flow build cannot start: no model configured for role(s) {', '.join(missing)}"
         )
+    workspace = Path(workspace)
+    store_root = Path(store_root)
+    # Steps 2-4: the Architect order, the compiled brief and the Writer's plan.
     runner.run(
         chat_brief,
-        workspace=Path(workspace),
-        store_root=Path(store_root),
+        workspace=workspace,
+        store_root=store_root,
         through=4,
         env=merged,
     )
+    # Mint the run record and record steps 2-4 onto its spine before step 5.
+    flow_run.start_run(workspace)
+    flow_run.record_planned(workspace)
+    # Steps 5-9: plan review, QA brief, build, Tester/Grader, Store gate.
     return run_flow.run_flow(
-        Path(workspace),
+        workspace,
         Path(qa_root),
-        Path(store_root),
+        store_root,
         timeout_s=timeout_s,
         evidence_max_bytes=evidence_max_bytes,
         boot_timeout_s=boot_timeout_s,
