@@ -1,12 +1,21 @@
-"""Tests for the flow adapter: the call-site switch onto the new engine."""
+"""Tests for the flow adapter: the call-site switch onto the new engine.
+
+New value tests are parametrized with >= 2 distinct inputs (CI-M-b two-input
+lint); the @parametrize cases are genuine variations of the input.
+"""
 
 from __future__ import annotations
 
+import importlib.util
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from app.factory.flow import levels
+from app.factory.flow.chat import Control, ReplyKind
+from app.factory.flow.chat_session import ChatSession, Role, Turn
 from app.factory.flow_adapter import (
     MissingFlowRole,
     chat_brief_from_blueprint,
@@ -17,10 +26,12 @@ from app.factory.flow_adapter import (
     flow_engine_selected,
     flow_role_env,
     history_entry,
+    inflight_legacy_builds,
     missing_flow_roles,
     qa_root_for,
     read_flow_run,
     reply_payload,
+    run_new_engine,
     turns_to_history,
     valid_level,
 )
@@ -55,54 +66,80 @@ def _clear_llm_env(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv(name, raising=False)
 
 
-def test_flow_live_proof_sse_parser() -> None:
-    import importlib.util
+@pytest.fixture
+def role_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A complete role configuration so the flow can resolve all three roles."""
+    _clear_llm_env(monkeypatch)
+    monkeypatch.setenv("LLM_PROVIDER", "deepseek")
+    monkeypatch.setenv("CEREBRUM_CHAT_LLM_API_KEY", "sk-chat")
+    monkeypatch.setenv("CEREBRUM_CHAT_LLM_MODEL", "deepseek-flash")
+    monkeypatch.setenv("CEREBRUM_FACTORY_LLM_API_KEY", "sk-factory")
+    monkeypatch.setenv("CEREBRUM_FACTORY_LLM_MODEL", "deepseek-v4-pro")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant")
 
+
+def _write_run(workspace: Path, outcome: str, steps: list[dict], build_id: str = "b123") -> None:
+    docs = workspace / "docs"
+    docs.mkdir(exist_ok=True)
+    record = {"schema": "flow_run.v1", "build_id": build_id, "outcome": outcome, "steps": steps}
+    (docs / "FLOW_RUN.json").write_text(json.dumps(record), encoding="utf-8")
+
+
+def _step(step: int) -> dict:
+    return {"step": step, "status": "done", "files": [{"file": f"STEP{step}.json", "sha256": "a" * 64}]}
+
+
+@pytest.mark.parametrize("summary", ["hi", "hello"])
+def test_flow_live_proof_sse_parser(summary: str) -> None:
     script = Path(__file__).resolve().parents[4] / "scripts" / "flow_live_proof.py"
     spec = importlib.util.spec_from_file_location("flow_live_proof", script)
     assert spec and spec.loader
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     raw = (
-        'event: info\ndata: {"summary": "hi", "controls": ["approve"]}\n\n'
+        f'event: info\ndata: {{"summary": "{summary}", "controls": ["approve"]}}\n\n'
         'event: done\ndata: ""\n\n'
     )
-    assert mod._summary(raw) == "hi"
+    assert mod._summary(raw) == summary
     assert mod._controls(raw) == ["approve"]
 
 
-def test_reply_payload_carries_controls_and_brief() -> None:
-    from types import SimpleNamespace
-    from app.factory.flow.chat import Control, ReplyKind
-
+@pytest.mark.parametrize(
+    "controls",
+    [[Control.approve, Control.set_build_level], [Control.confirm_level]],
+)
+def test_reply_payload_carries_controls_and_brief(controls: list) -> None:
     reply = SimpleNamespace(
         message="Draft ready",
         kind=ReplyKind.brief,
-        controls=[Control.approve, Control.set_build_level],
+        controls=controls,
         chat_brief={"schema": "chat_brief.v1"},
     )
     payload = reply_payload(reply)
     assert payload["summary"] == "Draft ready"
     assert payload["kind"] == "brief"
-    assert payload["controls"] == ["approve", "set_build_level"]
+    assert payload["controls"] == [c.value for c in controls]
     assert payload["chat_brief"]["schema"] == "chat_brief.v1"
 
 
-def test_reply_payload_without_controls() -> None:
-    from types import SimpleNamespace
-    from app.factory.flow.chat import ReplyKind
-
-    payload = reply_payload(SimpleNamespace(message="hi", kind=ReplyKind.reply, controls=None, chat_brief=None))
+@pytest.mark.parametrize("message", ["hi", "hello"])
+def test_reply_payload_without_controls(message: str) -> None:
+    payload = reply_payload(
+        SimpleNamespace(message=message, kind=ReplyKind.reply, controls=None, chat_brief=None)
+    )
+    assert payload["summary"] == message
     assert payload["controls"] == []
     assert "chat_brief" not in payload
 
 
-def test_inflight_legacy_builds(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("inflight_state", ["building", "waiting"])
+def test_inflight_legacy_builds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, inflight_state: str
+) -> None:
     import app.factory.build_jobs as build_jobs
-    from app.factory.flow_adapter import inflight_legacy_builds
 
     states = {}
-    for name, state in (("a", "building"), ("b", "succeeded"), ("c", "failed"), ("d", "waiting")):
+    for name, state in (("a", inflight_state), ("b", "succeeded"), ("c", "failed")):
         d = tmp_path / name
         d.mkdir()
         (d / "build_ledger.jsonl").write_text("", encoding="utf-8")
@@ -110,26 +147,24 @@ def test_inflight_legacy_builds(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     (tmp_path / "no_ledger").mkdir()  # not a legacy build workspace
     monkeypatch.setattr(build_jobs, "build_status", lambda out, **k: states[str(out)])
     got = inflight_legacy_builds(tmp_path)
-    assert [g["output_dir"] for g in got] == [str(tmp_path / "a"), str(tmp_path / "d")]
-    assert [g["state"] for g in got] == ["building", "waiting"]
+    assert [g["output_dir"] for g in got] == [str(tmp_path / "a")]
+    assert [g["state"] for g in got] == [inflight_state]
     assert inflight_legacy_builds(tmp_path / "does_not_exist") == []
 
 
-def test_chat_brief_from_blueprint() -> None:
-    from types import SimpleNamespace
-    from app.factory.flow import levels
-
+@pytest.mark.parametrize("description", ["Manage orders", "Track stock"])
+def test_chat_brief_from_blueprint(description: str) -> None:
     level_id = levels.level_ids()[0]
     bp = SimpleNamespace(
         build_level=level_id,
         product_name="Bakery Ops",
-        capabilities=[SimpleNamespace(id="cap_a", description="Manage orders")],
+        capabilities=[SimpleNamespace(id="cap_a", description=description)],
     )
     brief = chat_brief_from_blueprint(bp, "build a bakery app")
     assert brief["schema"] == "chat_brief.v1"
     assert brief["level"] == level_id
     assert brief["user_turns"][0]["text"] == "build a bakery app"
-    assert brief["features"][0]["text"] == "Manage orders"
+    assert brief["features"][0]["text"] == description
 
 
 def test_chat_llm_unconfigured_names_error(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -138,20 +173,19 @@ def test_chat_llm_unconfigured_names_error(monkeypatch: pytest.MonkeyPatch) -> N
         chat_llm()
 
 
-def test_chat_llm_configured(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("model", ["deepseek-flash", "deepseek-chat"])
+def test_chat_llm_configured(monkeypatch: pytest.MonkeyPatch, model: str) -> None:
     monkeypatch.setenv("LLM_PROVIDER", "deepseek")
     monkeypatch.setenv("CEREBRUM_CHAT_LLM_API_KEY", "sk-chat")
-    monkeypatch.setenv("CEREBRUM_CHAT_LLM_MODEL", "deepseek-flash")
+    monkeypatch.setenv("CEREBRUM_CHAT_LLM_MODEL", model)
     llm = chat_llm()
     assert llm.config["provider"] == "deepseek"
-    assert llm.config["model"] == "deepseek-flash"
+    assert llm.config["model"] == model
 
 
-def test_flow_chat_session_from_state() -> None:
-    from types import SimpleNamespace
-    from app.factory.flow import levels
-
-    level_id = levels.level_ids()[0]
+@pytest.mark.parametrize("level_index", [0, 1])
+def test_flow_chat_session_from_state(level_index: int) -> None:
+    level_id = levels.level_ids()[level_index]
 
     class PD:
         build_level = level_id
@@ -170,20 +204,18 @@ def test_flow_chat_session_from_state() -> None:
     assert session.conversation[1].role is Role.floor
 
 
-def test_valid_level() -> None:
-    from app.factory.flow import levels
-
+@pytest.mark.parametrize("level_index", [0, 1])
+def test_valid_level(level_index: int) -> None:
     ids = levels.level_ids()
-    assert valid_level(ids[0]) == ids[0]
+    assert valid_level(ids[level_index]) == ids[level_index]
     assert valid_level("not-a-level") is None
     assert valid_level(None) is None
     assert valid_level("") is None
-from app.factory.flow.chat_session import ChatSession, Role, Turn
 
 
-def test_flow_chat_turn_writes_through(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("message", ["hello", "build a bakery"])
+def test_flow_chat_turn_writes_through(monkeypatch: pytest.MonkeyPatch, message: str) -> None:
     import app.factory.flow.chat as flow_chat_mod
-    from types import SimpleNamespace
 
     monkeypatch.setattr(flow_chat_mod, "chat_enabled", lambda: True)
     session = ChatSession()
@@ -194,21 +226,22 @@ def test_flow_chat_turn_writes_through(monkeypatch: pytest.MonkeyPatch) -> None:
 
     pd = PD()
     state = SimpleNamespace(chat_history=[], product_design=pd)
-    flow_chat_turn(state, session, "hello", llm)
+    flow_chat_turn(state, session, message, llm)
     assert state.chat_history == [
-        {"role": "user", "content": "hello"},
+        {"role": "user", "content": message},
         {"role": "assistant", "content": "ok"},
     ]
     assert pd.build_level is None
 
 
-def test_flow_chat_turn_mirrors_level(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("level_index", [0, 1])
+def test_flow_chat_turn_mirrors_level(monkeypatch: pytest.MonkeyPatch, level_index: int) -> None:
     import app.factory.flow.chat as flow_chat_mod
-    from types import SimpleNamespace
 
+    level = levels.level_ids()[level_index]
     monkeypatch.setattr(flow_chat_mod, "chat_enabled", lambda: True)
     session = ChatSession()
-    session.level = "prototype"
+    session.level = level
     llm = lambda messages: {"action": "reply", "message": "ok"}
 
     class PD:
@@ -217,31 +250,52 @@ def test_flow_chat_turn_mirrors_level(monkeypatch: pytest.MonkeyPatch) -> None:
     pd = PD()
     state = SimpleNamespace(chat_history=[], product_design=pd)
     flow_chat_turn(state, session, "hello", llm)
-    assert pd.build_level == "prototype"
+    assert pd.build_level == level
 
 
-def test_history_entry_role_mapping() -> None:
-    assert history_entry(Role.user, "hi") == {"role": "user", "content": "hi"}
-    assert history_entry(Role.floor, "hello") == {"role": "assistant", "content": "hello"}
+@pytest.mark.parametrize(
+    "role,expected",
+    [(Role.user, "user"), (Role.floor, "assistant")],
+)
+def test_history_entry_role_mapping(role: Role, expected: str) -> None:
+    assert history_entry(role, "hi") == {"role": expected, "content": "hi"}
 
 
-def test_turns_to_history() -> None:
-    turns = [Turn(Role.user, "build a bakery"), Turn(Role.floor, "which level?")]
-    assert turns_to_history(turns) == [
-        {"role": "user", "content": "build a bakery"},
-        {"role": "assistant", "content": "which level?"},
-    ]
+@pytest.mark.parametrize(
+    "turns,expected",
+    [
+        (
+            [Turn(Role.user, "build a bakery"), Turn(Role.floor, "which level?")],
+            [
+                {"role": "user", "content": "build a bakery"},
+                {"role": "assistant", "content": "which level?"},
+            ],
+        ),
+        ([Turn(Role.floor, "hi")], [{"role": "assistant", "content": "hi"}]),
+    ],
+)
+def test_turns_to_history(turns: list, expected: list) -> None:
+    assert turns_to_history(turns) == expected
 
 
-def test_qa_root_is_outside_product_root() -> None:
-    out = Path("C:/workspaces/plt_abc")
+@pytest.mark.parametrize(
+    "output_dir,expected",
+    [
+        ("C:/workspaces/plt_abc", "C:/workspaces/plt_abc.qa"),
+        ("/tmp/plt_xyz", "/tmp/plt_xyz.qa"),
+    ],
+)
+def test_qa_root_is_outside_product_root(output_dir: str, expected: str) -> None:
+    out = Path(output_dir)
     qa = qa_root_for(out)
-    assert qa == Path("C:/workspaces/plt_abc.qa")
+    assert qa == Path(expected)
     assert qa != out
-    assert str(out) not in str(qa) or str(out) + ".qa" == str(qa)
 
 
-def test_flow_config_defaults_read_env(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("timeout,evidence", [("120", "5000"), ("30", "250")])
+def test_flow_config_defaults_read_env(
+    monkeypatch: pytest.MonkeyPatch, timeout: str, evidence: str
+) -> None:
     from app.factory.flow_adapter import flow_config_defaults
 
     monkeypatch.delenv("FACTORY_FLOW_TIMEOUT_S", raising=False)
@@ -249,16 +303,18 @@ def test_flow_config_defaults_read_env(monkeypatch: pytest.MonkeyPatch) -> None:
     cfg = flow_config_defaults()
     assert cfg["timeout_s"] == 3600.0
     assert cfg["evidence_max_bytes"] == 1_000_000
-    monkeypatch.setenv("FACTORY_FLOW_TIMEOUT_S", "120")
-    monkeypatch.setenv("FACTORY_FLOW_EVIDENCE_MAX_BYTES", "5000")
+    monkeypatch.setenv("FACTORY_FLOW_TIMEOUT_S", timeout)
+    monkeypatch.setenv("FACTORY_FLOW_EVIDENCE_MAX_BYTES", evidence)
     cfg = flow_config_defaults()
-    assert cfg["timeout_s"] == 120.0
-    assert cfg["evidence_max_bytes"] == 5000
+    assert cfg["timeout_s"] == float(timeout)
+    assert cfg["evidence_max_bytes"] == int(evidence)
 
 
-def test_run_new_engine_sequence(tmp_path: Path, role_env: None, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("level", ["prototype", "pilot"])
+def test_run_new_engine_sequence(
+    tmp_path: Path, role_env: None, monkeypatch: pytest.MonkeyPatch, level: str
+) -> None:
     """run_new_engine drives: start_run -> runner.run (2-4) -> record_planned -> run_flow (5-9)."""
-    from app.factory.flow_adapter import run_new_engine
     import app.factory.flow.flow_run as flow_run_mod
     import app.factory.flow.run_flow as run_flow_mod
     import app.factory.flow.runner as runner_mod
@@ -270,10 +326,11 @@ def test_run_new_engine_sequence(tmp_path: Path, role_env: None, monkeypatch: py
     monkeypatch.setattr(
         run_flow_mod,
         "run_flow",
-        lambda *a, **k: order.append("run_flow") or {"build_id": "b", "outcome": "store_green", "steps": []},
+        lambda *a, **k: order.append("run_flow")
+        or {"build_id": "b", "outcome": "store_green", "steps": []},
     )
     run_new_engine(
-        {"level": "prototype"},
+        {"level": level},
         workspace=tmp_path / "product",
         store_root=tmp_path / "store",
         qa_root=tmp_path / "qa",
@@ -283,9 +340,11 @@ def test_run_new_engine_sequence(tmp_path: Path, role_env: None, monkeypatch: py
     assert order == ["start_run", "runner.run", "record_planned", "run_flow"]
 
 
-def test_run_new_engine_run_started_skips_mint(tmp_path: Path, role_env: None, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("level", ["prototype", "pilot"])
+def test_run_new_engine_run_started_skips_mint(
+    tmp_path: Path, role_env: None, monkeypatch: pytest.MonkeyPatch, level: str
+) -> None:
     """With run_started=True the caller already minted the record; no second start_run."""
-    from app.factory.flow_adapter import run_new_engine
     import app.factory.flow.flow_run as flow_run_mod
     import app.factory.flow.run_flow as run_flow_mod
     import app.factory.flow.runner as runner_mod
@@ -297,10 +356,11 @@ def test_run_new_engine_run_started_skips_mint(tmp_path: Path, role_env: None, m
     monkeypatch.setattr(
         run_flow_mod,
         "run_flow",
-        lambda *a, **k: order.append("run_flow") or {"build_id": "b", "outcome": "store_green", "steps": []},
+        lambda *a, **k: order.append("run_flow")
+        or {"build_id": "b", "outcome": "store_green", "steps": []},
     )
     run_new_engine(
-        {"level": "prototype"},
+        {"level": level},
         workspace=tmp_path / "product",
         store_root=tmp_path / "store",
         qa_root=tmp_path / "qa",
@@ -311,19 +371,6 @@ def test_run_new_engine_run_started_skips_mint(tmp_path: Path, role_env: None, m
     assert order == ["runner.run", "record_planned", "run_flow"]
 
 
-
-@pytest.fixture
-def role_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A complete role configuration so the flow can resolve all three roles."""
-    _clear_llm_env(monkeypatch)
-    monkeypatch.setenv("LLM_PROVIDER", "deepseek")
-    monkeypatch.setenv("CEREBRUM_CHAT_LLM_API_KEY", "sk-chat")
-    monkeypatch.setenv("CEREBRUM_CHAT_LLM_MODEL", "deepseek-flash")
-    monkeypatch.setenv("CEREBRUM_FACTORY_LLM_API_KEY", "sk-factory")
-    monkeypatch.setenv("CEREBRUM_FACTORY_LLM_MODEL", "deepseek-v4-pro")
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant")
-
-
 def test_flow_engine_selected(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FACTORY_BUILD_ENGINE", "flow")
     assert flow_engine_selected() is True
@@ -331,56 +378,71 @@ def test_flow_engine_selected(monkeypatch: pytest.MonkeyPatch) -> None:
     assert flow_engine_selected() is False
 
 
-def test_flow_role_env_maps_ladder(role_env: None) -> None:
+@pytest.mark.parametrize("architect_model", ["deepseek-v4-pro", "deepseek-v4-mini"])
+def test_flow_role_env_maps_ladder(
+    role_env: None, monkeypatch: pytest.MonkeyPatch, architect_model: str
+) -> None:
+    monkeypatch.setenv("CEREBRUM_FACTORY_LLM_MODEL", architect_model)
     env = flow_role_env()
     assert env["FLOW_ARCHITECT_LLM_PROVIDER"] == "deepseek"
-    assert env["FLOW_ARCHITECT_LLM_MODEL"] == "deepseek-v4-pro"
-    assert env["FLOW_WRITER_LLM_MODEL"] == "deepseek-v4-pro"
+    assert env["FLOW_ARCHITECT_LLM_MODEL"] == architect_model
+    assert env["FLOW_WRITER_LLM_MODEL"] == architect_model
     assert env["FLOW_GRADER_LLM_PROVIDER"] == "claude"
     assert env["FLOW_GRADER_LLM_MODEL"] == "claude-sonnet-4-5"
     assert missing_flow_roles() == []
 
 
-def test_flow_role_override_wins(role_env: None, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("FLOW_WRITER_LLM_PROVIDER", "openai")
+@pytest.mark.parametrize(
+    "provider,model",
+    [("openai", "writer-pro"), ("deepseek", "writer-pro-2")],
+)
+def test_flow_role_override_wins(
+    role_env: None, monkeypatch: pytest.MonkeyPatch, provider: str, model: str
+) -> None:
+    monkeypatch.setenv("FLOW_WRITER_LLM_PROVIDER", provider)
     monkeypatch.setenv("FLOW_WRITER_LLM_BASE_URL", "https://override.example/v1")
-    monkeypatch.setenv("FLOW_WRITER_LLM_MODEL", "writer-pro")
+    monkeypatch.setenv("FLOW_WRITER_LLM_MODEL", model)
     monkeypatch.setenv("FLOW_WRITER_LLM_API_KEY", "sk-writer")
     env = flow_role_env()
-    assert env["FLOW_WRITER_LLM_PROVIDER"] == "openai"
-    assert env["FLOW_WRITER_LLM_MODEL"] == "writer-pro"
+    assert env["FLOW_WRITER_LLM_PROVIDER"] == provider
+    assert env["FLOW_WRITER_LLM_MODEL"] == model
 
 
-def test_missing_roles_named(monkeypatch: pytest.MonkeyPatch) -> None:
-    # No LLM keys at all: every flow role is missing.
+@pytest.mark.parametrize("noise_name", ["LLM_PROVIDER", "CEREBRUM_LLM_MODEL"])
+def test_missing_roles_named(monkeypatch: pytest.MonkeyPatch, noise_name: str) -> None:
+    # No LLM keys at all: every flow role is missing, even with a stray
+    # provider/model chosen and no key to reach it.
     _clear_llm_env(monkeypatch)
+    monkeypatch.setenv(noise_name, "kimi" if noise_name == "LLM_PROVIDER" else "some-model")
     assert set(missing_flow_roles()) == {"architect", "writer", "grader"}
 
 
-def test_flow_build_status_reads_record(tmp_path: Path) -> None:
+@pytest.mark.parametrize("build_id,outcome", [("b123", "store_green"), ("b456", "running")])
+def test_flow_build_status_reads_record(tmp_path: Path, build_id: str, outcome: str) -> None:
     docs = tmp_path / "docs"
     docs.mkdir()
     steps = [
         {"step": i, "status": "done", "files": [{"file": f"STEP{i}.json", "sha256": "a" * 64}]}
         for i in range(2, 10)
     ]
-    record = {"schema": "flow_run.v1", "build_id": "b123", "outcome": "store_green", "steps": steps}
+    record = {"schema": "flow_run.v1", "build_id": build_id, "outcome": outcome, "steps": steps}
     (docs / "FLOW_RUN.json").write_text(json.dumps(record), encoding="utf-8")
     status = flow_build_status(tmp_path)
-    assert status["build_id"] == "b123"
-    assert status["outcome"] == "store_green"
+    assert status["build_id"] == build_id
+    assert status["outcome"] == outcome
     assert status["current_step"] == 9
     assert len(status["steps"]) == 8
 
 
-def test_flow_build_status_not_started(tmp_path: Path) -> None:
-    assert read_flow_run(tmp_path) == {"build_id": "", "outcome": "not_started", "steps": []}
-    assert flow_build_status(tmp_path)["outcome"] == "not_started"
+@pytest.mark.parametrize("dirname", ["empty", "fresh"])
+def test_flow_build_status_not_started(tmp_path: Path, dirname: str) -> None:
+    root = tmp_path / dirname
+    root.mkdir()
+    assert read_flow_run(root) == {"build_id": "", "outcome": "not_started", "steps": []}
+    assert flow_build_status(root)["outcome"] == "not_started"
 
 
 def test_missing_flow_role_raises(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from app.factory.flow_adapter import run_new_engine
-
     _clear_llm_env(monkeypatch)
     with pytest.raises(MissingFlowRole):
         run_new_engine(
@@ -393,18 +455,8 @@ def test_missing_flow_role_raises(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
         )
 
 
-def _write_run(workspace: Path, outcome: str, steps: list[dict]) -> None:
-    docs = workspace / "docs"
-    docs.mkdir(exist_ok=True)
-    record = {"schema": "flow_run.v1", "build_id": "b123", "outcome": outcome, "steps": steps}
-    (docs / "FLOW_RUN.json").write_text(json.dumps(record), encoding="utf-8")
-
-
-def _step(step: int) -> dict:
-    return {"step": step, "status": "done", "files": [{"file": f"STEP{step}.json", "sha256": "a" * 64}]}
-
-
-def test_flow_build_status_plan_blocked(tmp_path: Path) -> None:
+@pytest.mark.parametrize("blocked_reason", ["off_track", "round2_fail"])
+def test_flow_build_status_plan_blocked(tmp_path: Path, blocked_reason: str) -> None:
     _write_run(tmp_path, "plan_blocked", [_step(i) for i in (2, 3, 4, 5)])
     (tmp_path / "docs" / "PLAN_REVIEW.json").write_text(
         json.dumps(
@@ -413,7 +465,7 @@ def test_flow_build_status_plan_blocked(tmp_path: Path) -> None:
                 "build_id": "b123",
                 "level": "prototype",
                 "decision": "plan_blocked",
-                "blocked_reason": "off_track",
+                "blocked_reason": blocked_reason,
                 "restart_suggestion": "describe the bakery again",
                 "coder_trace": "absent",
                 "rounds": [],
@@ -424,12 +476,13 @@ def test_flow_build_status_plan_blocked(tmp_path: Path) -> None:
     status = flow_build_status(tmp_path)
     assert status["outcome"] == "plan_blocked"
     assert status["level"] == "prototype"
-    assert status["blocked_reason"] == "off_track"
+    assert status["blocked_reason"] == blocked_reason
     assert status["restart_suggestion"] == "describe the bakery again"
 
 
-def test_flow_build_status_held_qa_with_receipts(tmp_path: Path) -> None:
-    _write_run(tmp_path, "held_qa", [_step(i) for i in range(2, 10)])
+@pytest.mark.parametrize("build_id", ["b123", "b456"])
+def test_flow_build_status_held_qa_with_receipts(tmp_path: Path, build_id: str) -> None:
+    _write_run(tmp_path, "held_qa", [_step(i) for i in range(2, 10)], build_id=build_id)
     qa = tmp_path / "qa"
     qa.mkdir()
     (qa / "TESTER_RECEIPT.json").write_text(
@@ -437,7 +490,7 @@ def test_flow_build_status_held_qa_with_receipts(tmp_path: Path) -> None:
             {
                 "schema": "qa_receipt.v1",
                 "role": "tester",
-                "build_id": "b123",
+                "build_id": build_id,
                 "fingerprint": "fp",
                 "status": "FAIL",
                 "results": [{"item_id": "t1", "ran": True, "observation": "x", "unmet": ["bad"]}],
@@ -451,7 +504,7 @@ def test_flow_build_status_held_qa_with_receipts(tmp_path: Path) -> None:
             {
                 "schema": "qa_receipt.v1",
                 "role": "grader",
-                "build_id": "b123",
+                "build_id": build_id,
                 "fingerprint": "fp",
                 "level": "prototype",
                 "status": "FAIL",
@@ -470,14 +523,15 @@ def test_flow_build_status_held_qa_with_receipts(tmp_path: Path) -> None:
     assert status["receipts"]["tester"].endswith("TESTER_RECEIPT.json")
 
 
-def test_flow_build_status_store_green(tmp_path: Path) -> None:
+@pytest.mark.parametrize("level", ["prototype", "pilot"])
+def test_flow_build_status_store_green(tmp_path: Path, level: str) -> None:
     _write_run(tmp_path, "store_green", [_step(i) for i in range(2, 10)])
     (tmp_path / "docs" / "STORE_GATE.json").write_text(
         json.dumps(
             {
                 "schema": "store_gate.v1",
                 "build_id": "b123",
-                "level": "prototype",
+                "level": level,
                 "status": "STORE_GREEN",
                 "checks": [{"check": "qa_receipts", "state": "passed", "reasons": [], "advisory": []}],
             }
