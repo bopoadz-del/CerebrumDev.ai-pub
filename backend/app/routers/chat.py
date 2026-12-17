@@ -375,6 +375,33 @@ async def _flow_stream(state, message: str, action, value):
             yield chunk
         return
 
+    if action is FloorAction.APPROVE:
+        cb = getattr(session, "chat_brief", None)
+        if not cb:
+            async for chunk in _emit("There is nothing to build yet — draft the platform first."):
+                yield chunk
+            return
+        from ..factory.blocks_source import resolve_blocks_root
+        from .flow_build import _run_flow_build, start_flow_core
+
+        store_root = resolve_blocks_root()
+        if store_root is None:
+            async for chunk in _emit("The Store root is unavailable; the build cannot start."):
+                yield chunk
+            return
+        try:
+            brief, workspace, build_id, level = start_flow_core(state.session_id, state, cb, store_root)
+        except Exception as exc:  # noqa: BLE001 — surface a refused start in the stream
+            async for chunk in _emit(f"The build could not start: {exc}"):
+                yield chunk
+            return
+        asyncio.get_event_loop().run_in_executor(
+            None, _run_flow_build, brief, workspace, store_root, state.session_id, state
+        )
+        async for chunk in _emit(f"Build started ({build_id}). The Factory is building your platform."):
+            yield chunk
+        return
+
     try:
         llm = chat_llm()
     except Exception as exc:  # noqa: BLE001 — the chat model is a deploy setting
@@ -756,6 +783,11 @@ async def chat(
         _require_build_tenant(state, principal)
         assert_entitled(principal)
     if flow_engine_selected():
+        if action is FloorAction.APPROVE:
+            from .session_product import _require_build_tenant
+
+            _require_build_tenant(state, principal)
+            assert_entitled(principal)
         return StreamingResponse(
             _flow_stream(state, body.message, action, body.value),
             media_type="text/event-stream",

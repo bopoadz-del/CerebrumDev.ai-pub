@@ -9,6 +9,7 @@ import pytest
 
 from app.factory.flow_adapter import (
     MissingFlowRole,
+    chat_brief_from_blueprint,
     chat_llm,
     flow_build_status,
     flow_chat_session_from_state,
@@ -22,6 +23,23 @@ from app.factory.flow_adapter import (
     turns_to_history,
     valid_level,
 )
+
+
+def test_chat_brief_from_blueprint() -> None:
+    from types import SimpleNamespace
+    from app.factory.flow import levels
+
+    level_id = levels.level_ids()[0]
+    bp = SimpleNamespace(
+        build_level=level_id,
+        product_name="Bakery Ops",
+        capabilities=[SimpleNamespace(id="cap_a", description="Manage orders")],
+    )
+    brief = chat_brief_from_blueprint(bp, "build a bakery app")
+    assert brief["schema"] == "chat_brief.v1"
+    assert brief["level"] == level_id
+    assert brief["user_turns"][0]["text"] == "build a bakery app"
+    assert brief["features"][0]["text"] == "Manage orders"
 
 
 def test_chat_llm_unconfigured_names_error(monkeypatch: pytest.MonkeyPatch) -> None:

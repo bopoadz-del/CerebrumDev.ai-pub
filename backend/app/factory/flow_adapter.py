@@ -137,6 +137,41 @@ def chat_llm() -> Any:
     return JsonCall(config=cfg)
 
 
+def chat_brief_from_blueprint(blueprint: Any, brief: str = "") -> Dict[str, Any]:
+    """A minimal ``chat_brief.v1`` built from an old ``ProductBlueprint``.
+
+    Door bridge for the old ``/product/generate`` route when engine=flow: the
+    flow's own chat (step 1) remains the primary intake; this turns an already
+    drafted blueprint (capability descriptions + level + brief) into the brief
+    step 2 reads.
+    """
+    def _get(obj: Any, key: str, default: Any = None) -> Any:
+        return obj.get(key, default) if isinstance(obj, dict) else getattr(obj, key, default)
+
+    level = valid_level(_get(blueprint, "build_level"))
+    caps = _get(blueprint, "capabilities", []) or []
+    feature_texts: List[str] = []
+    for cap in caps:
+        if isinstance(cap, dict):
+            text = cap.get("description") or cap.get("id") or ""
+        else:
+            text = getattr(cap, "description", "") or getattr(cap, "id", "")
+        if text:
+            feature_texts.append(str(text))
+    user_turn = (brief or "").strip() or str(_get(blueprint, "product_name", "") or "the platform")
+    features = [{"turn_index": 0, "text": t} for t in feature_texts]
+    text = "\n".join([user_turn] + feature_texts)
+    return {
+        "schema": "chat_brief.v1",
+        "level": level,
+        "answers": [],
+        "user_turns": [{"turn_index": 0, "text": user_turn}],
+        "features": features,
+        "out_of_scope": [],
+        "text": text,
+    }
+
+
 # ---- role model mapping (ruling 3) ---------------------------------------
 
 
