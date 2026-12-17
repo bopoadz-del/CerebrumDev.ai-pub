@@ -97,3 +97,100 @@ def test_missing_flow_role_raises(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
             timeout_s=60.0,
             evidence_max_bytes=1_000_000,
         )
+
+
+def _write_run(workspace: Path, outcome: str, steps: list[dict]) -> None:
+    docs = workspace / "docs"
+    docs.mkdir(exist_ok=True)
+    record = {"schema": "flow_run.v1", "build_id": "b123", "outcome": outcome, "steps": steps}
+    (docs / "FLOW_RUN.json").write_text(json.dumps(record), encoding="utf-8")
+
+
+def _step(step: int) -> dict:
+    return {"step": step, "status": "done", "files": [{"file": f"STEP{step}.json", "sha256": "a" * 64}]}
+
+
+def test_flow_build_status_plan_blocked(tmp_path: Path) -> None:
+    _write_run(tmp_path, "plan_blocked", [_step(i) for i in (2, 3, 4, 5)])
+    (tmp_path / "docs" / "PLAN_REVIEW.json").write_text(
+        json.dumps(
+            {
+                "schema": "plan_review.v1",
+                "build_id": "b123",
+                "level": "prototype",
+                "decision": "plan_blocked",
+                "blocked_reason": "off_track",
+                "restart_suggestion": "describe the bakery again",
+                "coder_trace": "absent",
+                "rounds": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    status = flow_build_status(tmp_path)
+    assert status["outcome"] == "plan_blocked"
+    assert status["level"] == "prototype"
+    assert status["blocked_reason"] == "off_track"
+    assert status["restart_suggestion"] == "describe the bakery again"
+
+
+def test_flow_build_status_held_qa_with_receipts(tmp_path: Path) -> None:
+    _write_run(tmp_path, "held_qa", [_step(i) for i in range(2, 10)])
+    qa = tmp_path / "qa"
+    qa.mkdir()
+    (qa / "TESTER_RECEIPT.json").write_text(
+        json.dumps(
+            {
+                "schema": "qa_receipt.v1",
+                "role": "tester",
+                "build_id": "b123",
+                "fingerprint": "fp",
+                "status": "FAIL",
+                "results": [{"item_id": "t1", "ran": True, "observation": "x", "unmet": ["bad"]}],
+                "reason": "one probe failed",
+            }
+        ),
+        encoding="utf-8",
+    )
+    (qa / "GRADER_RECEIPT.json").write_text(
+        json.dumps(
+            {
+                "schema": "qa_receipt.v1",
+                "role": "grader",
+                "build_id": "b123",
+                "fingerprint": "fp",
+                "level": "prototype",
+                "status": "FAIL",
+                "verdicts": [{"item_id": "g1", "verdict": "not_met", "evidence": "", "why": "nope"}],
+                "level_breaches": [],
+                "reason": "one item not met",
+            }
+        ),
+        encoding="utf-8",
+    )
+    status = flow_build_status(tmp_path, qa_root=qa)
+    assert status["outcome"] == "held_qa"
+    assert status["qa_round"]["status"] == "HOLD"
+    assert status["qa_round"]["tester"] == "FAIL"
+    assert status["qa_round"]["grader"] == "FAIL"
+    assert status["receipts"]["tester"].endswith("TESTER_RECEIPT.json")
+
+
+def test_flow_build_status_store_green(tmp_path: Path) -> None:
+    _write_run(tmp_path, "store_green", [_step(i) for i in range(2, 10)])
+    (tmp_path / "docs" / "STORE_GATE.json").write_text(
+        json.dumps(
+            {
+                "schema": "store_gate.v1",
+                "build_id": "b123",
+                "level": "prototype",
+                "status": "STORE_GREEN",
+                "checks": [{"check": "qa_receipts", "state": "passed", "reasons": [], "advisory": []}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    status = flow_build_status(tmp_path)
+    assert status["outcome"] == "store_green"
+    assert status["gate"]["status"] == "STORE_GREEN"
+    assert status["qa_round"] is None or status["qa_round"]["status"] == "PASS"

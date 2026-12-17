@@ -147,16 +147,86 @@ def read_flow_run(workspace: Path) -> Dict[str, Any]:
     )
 
 
-def flow_build_status(workspace: Path) -> Dict[str, Any]:
-    """The new status endpoint's payload: the engine's real vocabulary only."""
+def _read_json(path: Path) -> Optional[Any]:
+    """A JSON file's object, or None when absent or unreadable (never raises)."""
+    try:
+        return json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def flow_build_status(workspace: Path, qa_root: Optional[Path] = None) -> Dict[str, Any]:
+    """The new status endpoint's payload: the engine's real vocabulary only.
+
+    ``workspace`` is the product root; ``qa_root`` is the QA root that sits
+    OUTSIDE it (the Blind Rule), where the boot/Tester/Grader receipts live.
+    ``project_id`` and ``artifact_links`` are session/app facts, so the router
+    adds them; this function returns the flow-record truth.
+    """
+    workspace = Path(workspace)
     record = read_flow_run(workspace)
     steps = record["steps"]
     current_step = steps[-1]["step"] if steps else None
+
+    # level / blocked reason / restart suggestion come from the plan review.
+    review = _read_json(workspace / "docs" / "PLAN_REVIEW.json")
+    level = review.get("level") if isinstance(review, dict) else None
+    blocked_reason = review.get("blocked_reason") if isinstance(review, dict) else None
+    restart_suggestion = review.get("restart_suggestion") if isinstance(review, dict) else None
+
+    # QA receipts live in qa_root, outside the Writer's product root.
+    qa_round: Optional[Dict[str, Any]] = None
+    receipts: Dict[str, str] = {
+        "build": str(workspace / "docs" / "BUILD_RECEIPT.json"),
+        "store_gate": str(workspace / "docs" / "STORE_GATE.json"),
+    }
+    if qa_root is not None:
+        qa_root = Path(qa_root)
+        tester = _read_json(qa_root / "TESTER_RECEIPT.json")
+        grader = _read_json(qa_root / "GRADER_RECEIPT.json")
+        receipts["boot"] = str(qa_root / "BOOT_RECEIPT.json")
+        receipts["tester"] = str(qa_root / "TESTER_RECEIPT.json")
+        receipts["grader"] = str(qa_root / "GRADER_RECEIPT.json")
+        if isinstance(tester, dict) or isinstance(grader, dict):
+            eights = [s for s in steps if s.get("step") == 8]
+            qa_round = {
+                "round": len(eights),
+                "tester": tester.get("status") if isinstance(tester, dict) else None,
+                "grader": grader.get("status") if isinstance(grader, dict) else None,
+            }
+
+    # The QA round's own status, derived from the run record's outcome:
+    # running with the last step a 7 means a RETRY round is re-building;
+    # running with the last step an 8 means a round is in flight.
+    if record["outcome"] == "held_qa":
+        qa_status = "HOLD"
+    elif record["outcome"] in ("store_green", "not_ready"):
+        qa_status = "PASS"
+    elif record["outcome"] == "running" and current_step == 7:
+        qa_status = "RETRY"
+    elif record["outcome"] == "running" and current_step == 8:
+        qa_status = "RUNNING"
+    else:
+        qa_status = None
+    if qa_round is not None:
+        qa_round["status"] = qa_status
+
+    gate = None
+    gate_json = _read_json(workspace / "docs" / "STORE_GATE.json")
+    if isinstance(gate_json, dict):
+        gate = {"status": gate_json.get("status"), "checks": gate_json.get("checks", [])}
+
     return {
         "build_id": record["build_id"],
         "outcome": record["outcome"],
+        "level": level,
         "current_step": current_step,
         "steps": steps,
+        "blocked_reason": blocked_reason,
+        "restart_suggestion": restart_suggestion,
+        "qa_round": qa_round,
+        "gate": gate,
+        "receipts": receipts,
     }
 
 
