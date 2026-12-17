@@ -12,10 +12,26 @@ from app.factory.flow_adapter import (
     flow_build_status,
     flow_engine_selected,
     flow_role_env,
+    history_entry,
     missing_flow_roles,
     qa_root_for,
     read_flow_run,
+    turns_to_history,
 )
+from app.factory.flow.chat_session import Role, Turn
+
+
+def test_history_entry_role_mapping() -> None:
+    assert history_entry(Role.user, "hi") == {"role": "user", "content": "hi"}
+    assert history_entry(Role.floor, "hello") == {"role": "assistant", "content": "hello"}
+
+
+def test_turns_to_history() -> None:
+    turns = [Turn(Role.user, "build a bakery"), Turn(Role.floor, "which level?")]
+    assert turns_to_history(turns) == [
+        {"role": "user", "content": "build a bakery"},
+        {"role": "assistant", "content": "which level?"},
+    ]
 
 
 def test_qa_root_is_outside_product_root() -> None:

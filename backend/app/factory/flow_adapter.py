@@ -30,6 +30,7 @@ from typing import Any, Dict, List, Mapping, Optional
 
 from app.core import llm_config
 from app.factory.flow import flow_run, roles, run_flow, runner
+from app.factory.flow.chat_session import Role
 
 FLOW = "flow"
 
@@ -55,6 +56,21 @@ def qa_root_for(output_dir: Path) -> Path:
     halves can never disagree about where the receipts live.
     """
     return Path(str(output_dir) + ".qa")
+
+
+def history_entry(role: Role, text: str) -> Dict[str, str]:
+    """One flow chat turn as the app's ``chat_history`` entry.
+
+    The frontend reads ``chat_history`` as ``{role, content}`` rows (``user`` or
+    ``assistant``); the flow's ``Role.floor`` is the Factory's own reply, so it
+    maps to ``assistant``.
+    """
+    return {"role": "user" if role is Role.user else "assistant", "content": text}
+
+
+def turns_to_history(turns: Any) -> List[Dict[str, str]]:
+    """The flow's turns in the app's ``chat_history`` shape, in order."""
+    return [history_entry(turn.role, turn.text) for turn in turns]
 
 
 # ---- role model mapping (ruling 3) ---------------------------------------
