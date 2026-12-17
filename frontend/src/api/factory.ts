@@ -438,6 +438,24 @@ export interface GoldenSuggestion {
   label: string
 }
 
+/** Flow-engine status (the new engine's real vocabulary, ruling 1). */
+export interface FlowStatus {
+  ok: boolean
+  project_id?: string | null
+  build_id?: string
+  outcome: string
+  level?: string | null
+  current_step?: number | null
+  steps?: unknown[]
+  blocked_reason?: string | null
+  restart_suggestion?: string | null
+  qa_round?: Record<string, unknown> | null
+  gate?: Record<string, unknown> | null
+  receipts?: Record<string, string>
+  error?: { error?: string; message?: string } | null
+  artifact_link?: string | null
+}
+
 export interface ProductDesign {
   session_id?: string
   mode?: string
@@ -535,6 +553,16 @@ export const product = {
     // The server's allowed actions travel with the build they belong to.
     return Array.isArray(body.actions) ? { ...body, build: { ...body.build, actions: body.actions } } : body
   },
+  /** Flow-engine build status (the new engine's real vocabulary, ruling 1). */
+  flowStatus: (sid: string) =>
+    req<FlowStatus>('GET', `/v1/sessions/${sid}/product/flow-status`),
+  /** Start a flow build (steps 1-9, background) from a chat brief. */
+  flowStart: (sid: string, chatBrief: Record<string, unknown>) =>
+    req<{ ok: boolean; status: string; build_id: string; level?: string | null; status_url: string }>(
+      'POST',
+      `/v1/sessions/${sid}/product/flow/start`,
+      { chat_brief: chatBrief },
+    ),
   coderControl: (sid: string, action: 'pause' | 'stop' | 'resume') =>
     req<{ ok: boolean; control: { action: string } }>(
       'POST',

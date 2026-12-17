@@ -87,6 +87,14 @@ def generation_with_live_build(
     out = generation.get("output_dir")
     if not out:
         return generation
+    if generation.get("engine") == "flow":
+        from app.factory.flow_adapter import flow_build_status, qa_root_for
+
+        attached = dict(generation)
+        # A flow build's state is the flow run record + receipts, never the old
+        # runner ledger (which would answer "unknown" for this workspace).
+        attached["build"] = flow_build_status(Path(out), qa_root_for(Path(out)))
+        return attached
     from app.factory.build_jobs import build_status
 
     live = build_status(Path(out), blueprint=blueprint, plan=plan)
