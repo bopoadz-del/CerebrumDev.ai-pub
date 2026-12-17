@@ -13,8 +13,18 @@ from app.factory.flow_adapter import (
     flow_engine_selected,
     flow_role_env,
     missing_flow_roles,
+    qa_root_for,
     read_flow_run,
 )
+
+
+def test_qa_root_is_outside_product_root() -> None:
+    out = Path("C:/workspaces/plt_abc")
+    qa = qa_root_for(out)
+    assert qa == Path("C:/workspaces/plt_abc.qa")
+    assert qa != out
+    assert str(out) not in str(qa) or str(out) + ".qa" == str(qa)
+
 
 
 @pytest.fixture

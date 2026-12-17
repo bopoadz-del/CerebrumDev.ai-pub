@@ -47,6 +47,16 @@ def flow_engine_selected() -> bool:
     return os.getenv("FACTORY_BUILD_ENGINE", "").strip().lower() == FLOW
 
 
+def qa_root_for(output_dir: Path) -> Path:
+    """The QA root for a product root: a sibling directory, outside the
+    Writer's product workspace (the Blind Rule's physical isolation).
+
+    The build-start endpoint and the status endpoint both use this, so the two
+    halves can never disagree about where the receipts live.
+    """
+    return Path(str(output_dir) + ".qa")
+
+
 # ---- role model mapping (ruling 3) ---------------------------------------
 
 
