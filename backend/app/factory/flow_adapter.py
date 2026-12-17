@@ -31,7 +31,7 @@ from typing import Any, Dict, List, Mapping, Optional
 from app.core import llm_config
 from app.factory.flow import chat as flow_chat
 from app.factory.flow import flow_run, levels, roles, run_flow, runner
-from app.factory.flow.chat_session import Role
+from app.factory.flow.chat_session import ChatSession, Role, record_turn, set_level
 
 FLOW = "flow"
 
@@ -98,6 +98,26 @@ def flow_chat_turn(state: Any, flow_session: Any, message: str, llm: Any) -> Any
     if pd is not None and flow_session.level is not None:
         pd.build_level = flow_session.level
     return reply
+
+
+def flow_chat_session_from_state(state: Any) -> ChatSession:
+    """Rebuild the flow step-1 ``ChatSession`` from the app's durable record.
+
+    ``chat_history`` + ``build_level`` are the one persisted conversation; this
+    is the cold-start reconstruction. It replays the turns in order and saves
+    the level at the end of history (the per-turn ``level_start`` /
+    ``questions_asked`` working counters are not separately persisted, so a
+    warm in-memory session is preferred while it exists).
+    """
+    session = ChatSession()
+    for entry in getattr(state, "chat_history", []) or []:
+        role = Role.user if entry.get("role") == "user" else Role.floor
+        record_turn(session, role, str(entry.get("content", "")))
+    pd = getattr(state, "product_design", None)
+    level = valid_level(getattr(pd, "build_level", None) if pd else None)
+    if level is not None:
+        set_level(session, level)
+    return session
 
 
 # ---- role model mapping (ruling 3) ---------------------------------------

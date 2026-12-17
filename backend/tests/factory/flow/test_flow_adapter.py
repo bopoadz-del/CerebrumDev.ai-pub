@@ -10,6 +10,7 @@ import pytest
 from app.factory.flow_adapter import (
     MissingFlowRole,
     flow_build_status,
+    flow_chat_session_from_state,
     flow_chat_turn,
     flow_engine_selected,
     flow_role_env,
@@ -20,6 +21,29 @@ from app.factory.flow_adapter import (
     turns_to_history,
     valid_level,
 )
+
+
+def test_flow_chat_session_from_state() -> None:
+    from types import SimpleNamespace
+    from app.factory.flow import levels
+
+    level_id = levels.level_ids()[0]
+
+    class PD:
+        build_level = level_id
+
+    state = SimpleNamespace(
+        chat_history=[
+            {"role": "user", "content": "I need a bakery app"},
+            {"role": "assistant", "content": "Which level?"},
+        ],
+        product_design=PD(),
+    )
+    session = flow_chat_session_from_state(state)
+    assert session.level == level_id
+    assert [t.text for t in session.conversation] == ["I need a bakery app", "Which level?"]
+    assert session.conversation[0].role is Role.user
+    assert session.conversation[1].role is Role.floor
 
 
 def test_valid_level() -> None:
