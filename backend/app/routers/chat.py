@@ -349,11 +349,20 @@ async def _flow_stream(state, message: str, action, value):
     Gated by ``FACTORY_BUILD_ENGINE=flow``; the old platform_chat stream is
     untouched otherwise. Level-first is enforced by the flow's own chat logic
     (the level question comes first; the typed Save stores the level).
-    """
-    from ..factory.flow.chat_session import set_level
 
-    def _emit(summary: str):
-        yield _sse_event("info", json.dumps({"summary": summary, "sse": "info"}))
+    The reply's ``controls`` (set_build_level / confirm_level / approve) and its
+    drafted ``chat_brief`` ride the SSE events so the Floor can offer the next
+    typed action instead of leaving the user with prose only.
+    """
+    from ..factory.flow import chat as flow_chat_mod
+    from ..factory.flow.chat_session import set_level
+    from ..factory.flow_adapter import reply_payload
+
+    def _emit(summary: str, controls=None):
+        payload: dict = {"summary": summary, "sse": "info"}
+        if controls is not None:
+            payload["controls"] = controls
+        yield _sse_event("info", json.dumps(payload))
         if summary:
             for word in summary.split(" "):
                 yield _sse_event("delta", word + " ")
@@ -371,7 +380,8 @@ async def _flow_stream(state, message: str, action, value):
         if pd is not None:
             pd.build_level = level
         update_session(state.session_id, state)
-        async for chunk in _emit(f"Build level saved: {level}."):
+        controls = [c.value for c in flow_chat_mod.controls(session)]
+        async for chunk in _emit(f"Build level saved: {level}.", controls):
             yield chunk
         return
 
@@ -398,7 +408,7 @@ async def _flow_stream(state, message: str, action, value):
         asyncio.get_event_loop().run_in_executor(
             None, _run_flow_build, brief, workspace, store_root, state.session_id, state
         )
-        async for chunk in _emit(f"Build started ({build_id}). The Factory is building your platform."):
+        async for chunk in _emit(f"Build started ({build_id}). The Factory is building your platform.", []):
             yield chunk
         return
 
@@ -411,8 +421,15 @@ async def _flow_stream(state, message: str, action, value):
 
     reply = flow_chat_turn(state, session, message, llm)
     update_session(state.session_id, state)
-    async for chunk in _emit(reply.message or ""):
-        yield chunk
+    payload = reply_payload(reply)
+    yield _sse_event("info", json.dumps(payload))
+    if payload.get("chat_brief") is not None:
+        yield _sse_event("chat_brief", json.dumps(payload["chat_brief"]))
+    summary = payload.get("summary") or ""
+    if summary:
+        for word in summary.split(" "):
+            yield _sse_event("delta", word + " ")
+    yield _sse_event("done", "")
 
 
 async def _yield_platform_result(result: dict) -> AsyncGenerator[str, None]:

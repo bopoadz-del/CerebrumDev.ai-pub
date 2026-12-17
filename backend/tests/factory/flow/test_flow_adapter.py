@@ -20,6 +20,7 @@ from app.factory.flow_adapter import (
     missing_flow_roles,
     qa_root_for,
     read_flow_run,
+    reply_payload,
     turns_to_history,
     valid_level,
 )
@@ -52,6 +53,32 @@ _LLM_ENV_NAMES = (
 def _clear_llm_env(monkeypatch: pytest.MonkeyPatch) -> None:
     for name in _LLM_ENV_NAMES:
         monkeypatch.delenv(name, raising=False)
+
+
+def test_reply_payload_carries_controls_and_brief() -> None:
+    from types import SimpleNamespace
+    from app.factory.flow.chat import Control, ReplyKind
+
+    reply = SimpleNamespace(
+        message="Draft ready",
+        kind=ReplyKind.brief,
+        controls=[Control.approve, Control.set_build_level],
+        chat_brief={"schema": "chat_brief.v1"},
+    )
+    payload = reply_payload(reply)
+    assert payload["summary"] == "Draft ready"
+    assert payload["kind"] == "brief"
+    assert payload["controls"] == ["approve", "set_build_level"]
+    assert payload["chat_brief"]["schema"] == "chat_brief.v1"
+
+
+def test_reply_payload_without_controls() -> None:
+    from types import SimpleNamespace
+    from app.factory.flow.chat import ReplyKind
+
+    payload = reply_payload(SimpleNamespace(message="hi", kind=ReplyKind.reply, controls=None, chat_brief=None))
+    assert payload["controls"] == []
+    assert "chat_brief" not in payload
 
 
 def test_inflight_legacy_builds(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

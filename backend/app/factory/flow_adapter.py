@@ -100,6 +100,29 @@ def flow_chat_turn(state: Any, flow_session: Any, message: str, llm: Any) -> Any
     return reply
 
 
+def reply_payload(reply: Any) -> Dict[str, Any]:
+    """The SSE ``info`` payload for a flow ``ChatReply``.
+
+    Carries the reply's text plus its ``kind`` and the typed ``controls`` the
+    Floor can offer (``set_build_level`` / ``confirm_level`` / ``approve``),
+    and the ``chat_brief`` once the chat has drafted it. Without these the
+    flow intake could never reach the Approve control from the UI.
+    """
+    def _value(obj: Any) -> str:
+        return str(getattr(obj, "value", obj))
+
+    payload: Dict[str, Any] = {
+        "summary": getattr(reply, "message", "") or "",
+        "sse": "info",
+        "kind": _value(getattr(reply, "kind", "")),
+        "controls": [_value(c) for c in (getattr(reply, "controls", None) or [])],
+    }
+    brief = getattr(reply, "chat_brief", None)
+    if brief is not None:
+        payload["chat_brief"] = brief
+    return payload
+
+
 def flow_chat_session_from_state(state: Any) -> ChatSession:
     """Rebuild the flow step-1 ``ChatSession`` from the app's durable record.
 
