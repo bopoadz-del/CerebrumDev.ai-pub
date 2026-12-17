@@ -237,6 +237,50 @@ def test_start_flow_build_door(
         assert excinfo.value.status_code == 409
 
 
+# ---- door switch / product view guards --------------------------------------
+
+
+@pytest.mark.parametrize("generation", [None, {}])
+def test_generation_with_live_build_empty(generation) -> None:
+    from app.routers.session_product import generation_with_live_build
+
+    assert generation_with_live_build(generation) == generation
+
+
+@pytest.mark.parametrize("engine", ["flow", " Flow "])
+def test_generate_product_refuses_flow(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, engine: str
+) -> None:
+    import app.factory.compliance_gate as compliance_gate
+    import app.factory.product_architect as product_architect
+    from app.factory.blueprint import load_blueprint
+
+    root = Path(__file__).resolve().parents[4]
+    bp = load_blueprint(root / "blueprints" / "examples" / "runner_smoke.yaml")
+    monkeypatch.setenv("FACTORY_BUILD_ENGINE", engine)
+
+    class _FakePlanner:
+        def __init__(self, blocks):
+            self.blocks = blocks
+
+        def plan(self, blueprint):
+            return object()
+
+    class _TemplateReached(RuntimeError):
+        pass
+
+    def _boom(*a, **k):
+        raise _TemplateReached("the template generator was reached")
+
+    monkeypatch.setattr(product_architect, "CapabilityPlanner", _FakePlanner)
+    monkeypatch.setattr(product_architect, "ProductGenerator", _boom)
+    monkeypatch.setattr(compliance_gate, "assert_compliant", lambda *a, **k: None)
+    monkeypatch.setattr(compliance_gate, "load_trust_tiers", lambda: None)
+    with pytest.raises(RuntimeError) as excinfo:
+        product_architect.generate_product(bp, tmp_path / "out", blocks_root=tmp_path)
+    assert "FACTORY_BUILD_ENGINE=flow" in str(excinfo.value)
+
+
 # ---- chat flow branch -------------------------------------------------------
 
 
