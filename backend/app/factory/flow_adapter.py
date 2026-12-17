@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional
 
 from app.core import llm_config
+from app.factory.flow import chat as flow_chat
 from app.factory.flow import flow_run, roles, run_flow, runner
 from app.factory.flow.chat_session import Role
 
@@ -71,6 +72,22 @@ def history_entry(role: Role, text: str) -> Dict[str, str]:
 def turns_to_history(turns: Any) -> List[Dict[str, str]]:
     """The flow's turns in the app's ``chat_history`` shape, in order."""
     return [history_entry(turn.role, turn.text) for turn in turns]
+
+
+def flow_chat_turn(state: Any, flow_session: Any, message: str, llm: Any) -> Any:
+    """One flow chat turn (step 1), written through to the app's session state.
+
+    The flow's in-memory ``ChatSession`` is the working store; the app's
+    ``chat_history`` and ``build_level`` are its durable mirror, so the
+    frontend's existing chat-history read and the level gate keep working.
+    Returns the flow ``ChatReply``.
+    """
+    reply = flow_chat.chat_turn(flow_session, message, llm)
+    state.chat_history = turns_to_history(flow_session.conversation)
+    pd = getattr(state, "product_design", None)
+    if pd is not None and flow_session.level is not None:
+        pd.build_level = flow_session.level
+    return reply
 
 
 # ---- role model mapping (ruling 3) ---------------------------------------

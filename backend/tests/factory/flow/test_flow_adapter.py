@@ -10,6 +10,7 @@ import pytest
 from app.factory.flow_adapter import (
     MissingFlowRole,
     flow_build_status,
+    flow_chat_turn,
     flow_engine_selected,
     flow_role_env,
     history_entry,
@@ -18,7 +19,46 @@ from app.factory.flow_adapter import (
     read_flow_run,
     turns_to_history,
 )
-from app.factory.flow.chat_session import Role, Turn
+from app.factory.flow.chat_session import ChatSession, Role, Turn
+
+
+def test_flow_chat_turn_writes_through(monkeypatch: pytest.MonkeyPatch) -> None:
+    import app.factory.flow.chat as flow_chat_mod
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(flow_chat_mod, "chat_enabled", lambda: True)
+    session = ChatSession()
+    llm = lambda messages: {"action": "reply", "message": "ok"}
+
+    class PD:
+        build_level = None
+
+    pd = PD()
+    state = SimpleNamespace(chat_history=[], product_design=pd)
+    flow_chat_turn(state, session, "hello", llm)
+    assert state.chat_history == [
+        {"role": "user", "content": "hello"},
+        {"role": "assistant", "content": "ok"},
+    ]
+    assert pd.build_level is None
+
+
+def test_flow_chat_turn_mirrors_level(monkeypatch: pytest.MonkeyPatch) -> None:
+    import app.factory.flow.chat as flow_chat_mod
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(flow_chat_mod, "chat_enabled", lambda: True)
+    session = ChatSession()
+    session.level = "prototype"
+    llm = lambda messages: {"action": "reply", "message": "ok"}
+
+    class PD:
+        build_level = None
+
+    pd = PD()
+    state = SimpleNamespace(chat_history=[], product_design=pd)
+    flow_chat_turn(state, session, "hello", llm)
+    assert pd.build_level == "prototype"
 
 
 def test_history_entry_role_mapping() -> None:
