@@ -129,6 +129,7 @@ def _run_flow_build(
             workspace=workspace,
             store_root=store_root,
             qa_root=qa_root_for(workspace),
+            run_started=True,
             **flow_config_defaults(),
         )
     except Exception as exc:  # noqa: BLE001 — a build failure is a product fact, not a crash
@@ -169,12 +170,20 @@ def start_flow_build(
     workspace = _flow_workspace(session_id)
     workspace.mkdir(parents=True, exist_ok=True)
 
+    # Mint the run record up front so build_id is known before the slow steps
+    # 2-4, and the status endpoint shows "running" immediately (never a
+    # not_started window during the Architect draft).
+    from app.factory.flow import flow_run as flow_run_mod
+
+    record = flow_run_mod.start_run(workspace)
+    build_id = record["build_id"]
+
     pd = getattr(state, "product_design", None)
     if pd is not None:
         pd.generation = {
             "engine": "flow",
             "output_dir": str(workspace),
-            "build_id": "",
+            "build_id": build_id,
         }
         pd.last_error = None
         update_session(session_id, state)
@@ -190,6 +199,6 @@ def start_flow_build(
     return {
         "ok": True,
         "status": "queued",
-        "build_id": "",
+        "build_id": build_id,
         "status_url": f"/v1/sessions/{session_id}/product/flow-status",
     }

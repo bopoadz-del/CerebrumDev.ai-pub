@@ -304,11 +304,17 @@ def run_new_engine(
     boot_timeout_s: Optional[float] = None,
     http_timeout_s: Optional[float] = None,
     env: Optional[Mapping[str, str]] = None,
+    run_started: bool = False,
 ) -> Dict[str, Any]:
     """Run steps 2-4 (``runner.run``) then steps 5-9 (``run_flow.run_flow``).
 
     Fails loudly before any step runs when a required role has no model
     (``MissingFlowRole``). Returns the last ``flow_run.v1`` record written.
+
+    ``run_started`` is True when the caller already minted the run record via
+    ``flow_run.start_run`` (so ``build_id`` is known before the slow steps 2-4);
+    the default mints it here, before step 2, so the record spine always exists
+    once the run is underway.
     """
     merged = flow_role_env(env)
     missing = missing_flow_roles(merged)
@@ -318,6 +324,8 @@ def run_new_engine(
         )
     workspace = Path(workspace)
     store_root = Path(store_root)
+    if not run_started:
+        flow_run.start_run(workspace)
     # Steps 2-4: the Architect order, the compiled brief and the Writer's plan.
     runner.run(
         chat_brief,
@@ -326,8 +334,7 @@ def run_new_engine(
         through=4,
         env=merged,
     )
-    # Mint the run record and record steps 2-4 onto its spine before step 5.
-    flow_run.start_run(workspace)
+    # Record steps 2-4 onto the run spine before step 5.
     flow_run.record_planned(workspace)
     # Steps 5-9: plan review, QA brief, build, Tester/Grader, Store gate.
     return run_flow.run_flow(

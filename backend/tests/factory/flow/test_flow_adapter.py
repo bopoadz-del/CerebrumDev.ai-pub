@@ -98,7 +98,7 @@ def test_flow_config_defaults_read_env(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_run_new_engine_sequence(tmp_path: Path, role_env: None, monkeypatch: pytest.MonkeyPatch) -> None:
-    """run_new_engine drives: runner.run (2-4) -> start_run -> record_planned -> run_flow (5-9)."""
+    """run_new_engine drives: start_run -> runner.run (2-4) -> record_planned -> run_flow (5-9)."""
     from app.factory.flow_adapter import run_new_engine
     import app.factory.flow.flow_run as flow_run_mod
     import app.factory.flow.run_flow as run_flow_mod
@@ -121,7 +121,35 @@ def test_run_new_engine_sequence(tmp_path: Path, role_env: None, monkeypatch: py
         timeout_s=60.0,
         evidence_max_bytes=1_000,
     )
-    assert order == ["runner.run", "start_run", "record_planned", "run_flow"]
+    assert order == ["start_run", "runner.run", "record_planned", "run_flow"]
+
+
+def test_run_new_engine_run_started_skips_mint(tmp_path: Path, role_env: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    """With run_started=True the caller already minted the record; no second start_run."""
+    from app.factory.flow_adapter import run_new_engine
+    import app.factory.flow.flow_run as flow_run_mod
+    import app.factory.flow.run_flow as run_flow_mod
+    import app.factory.flow.runner as runner_mod
+
+    order: list[str] = []
+    monkeypatch.setattr(runner_mod, "run", lambda *a, **k: order.append("runner.run"))
+    monkeypatch.setattr(flow_run_mod, "start_run", lambda p: order.append("start_run"))
+    monkeypatch.setattr(flow_run_mod, "record_planned", lambda p: order.append("record_planned"))
+    monkeypatch.setattr(
+        run_flow_mod,
+        "run_flow",
+        lambda *a, **k: order.append("run_flow") or {"build_id": "b", "outcome": "store_green", "steps": []},
+    )
+    run_new_engine(
+        {"level": "prototype"},
+        workspace=tmp_path / "product",
+        store_root=tmp_path / "store",
+        qa_root=tmp_path / "qa",
+        timeout_s=60.0,
+        evidence_max_bytes=1_000,
+        run_started=True,
+    )
+    assert order == ["runner.run", "record_planned", "run_flow"]
 
 
 
