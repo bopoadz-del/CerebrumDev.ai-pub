@@ -43,6 +43,7 @@ import { actionOutcome, doneText, holdCardTop, humanError, type ActionOutcome, t
 import { BriefCard, briefStatus } from './briefCard'
 import { BriefSheet, type BriefAnswers } from './briefSheet'
 import { FloorUpload } from './FloorUpload'
+import { FlowBuildPanel } from './flowBuildPanel'
 import { displayProductName, humanizeProductId, latestBlueprintIn } from './productDisplay'
 import { distanceFromBottom, scrollBehavior, settledKey, shouldFollow } from './floorScroll'
 
@@ -497,6 +498,9 @@ export function Floor({
   const [coderBuild, setCoderBuild] = useState<BuildStatus | null>(null)
   const [productDesign, setProductDesign] = useState<ProductDesign | null>(null)
   const [coderActive, setCoderActive] = useState(false)
+  // A flow-engine build is read from its own run record (/product/flow-status),
+  // never the legacy build ledger.
+  const flowActive = productDesign?.generation?.engine === 'flow'
   const [watchEpoch, setWatchEpoch] = useState(0)
   const [downloading, setDownloading] = useState(false)
   const [newSessionBusy, setNewSessionBusy] = useState(false)
@@ -1401,6 +1405,7 @@ export function Floor({
               </div>
             )
           })}
+        {flowActive && <FlowBuildPanel sessionId={sessionId} />}
         {coderActive && (
           <BuildCard
             cardRef={takeoverRef}
