@@ -442,6 +442,13 @@ def get_product_design(
     last_error = _clear_sticky_thin_authorship_error(
         session_id, state, live_generation
     )
+    # The selected build engine and its level list tell the Floor which intake
+    # UI applies before any build exists: flow mode has three levels and the
+    # chat is the intake (no separate brief Save).
+    from app.factory.flow import levels as flow_levels
+    from app.factory.flow_adapter import flow_engine_selected
+
+    flow_selected = flow_engine_selected()
     return {
         "session_id": session_id,
         "mode": pd.mode,
@@ -455,6 +462,8 @@ def get_product_design(
         "generation": live_generation,
         "last_error": last_error,
         "brief_diag": pd.brief_diag,
+        "build_engine": "flow" if flow_selected else "runner",
+        "build_levels": flow_levels.level_ids() if flow_selected else None,
     }
 
 

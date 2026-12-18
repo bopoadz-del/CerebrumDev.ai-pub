@@ -180,14 +180,15 @@ def test_chat_llm_unconfigured_names_error(monkeypatch: pytest.MonkeyPatch) -> N
         chat_llm()
 
 
-@pytest.mark.parametrize("model", ["deepseek-flash", "deepseek-chat"])
+@pytest.mark.parametrize("model", ["deepseek-v4-pro", "deepseek-v4-mini"])
 def test_chat_llm_configured(monkeypatch: pytest.MonkeyPatch, model: str) -> None:
+    """The flow chat reads the architect/factory slot (owner ruling), not the chat slot."""
     monkeypatch.setenv("LLM_PROVIDER", "deepseek")
-    monkeypatch.setenv("CEREBRUM_CHAT_LLM_API_KEY", "sk-chat")
-    monkeypatch.setenv("CEREBRUM_CHAT_LLM_MODEL", model)
-    # The factory slot differs, so a chat slot that wrongly read it fails here.
     monkeypatch.setenv("CEREBRUM_FACTORY_LLM_API_KEY", "sk-factory")
-    monkeypatch.setenv("CEREBRUM_FACTORY_LLM_MODEL", "factory-model")
+    monkeypatch.setenv("CEREBRUM_FACTORY_LLM_MODEL", model)
+    # The chat slot differs, so a chat model that wrongly read it fails here.
+    monkeypatch.setenv("CEREBRUM_CHAT_LLM_API_KEY", "sk-chat")
+    monkeypatch.setenv("CEREBRUM_CHAT_LLM_MODEL", "deepseek-flash")
     llm = chat_llm()
     assert llm.config["provider"] == "deepseek"
     assert llm.config["model"] == model
@@ -393,13 +394,43 @@ def test_flow_role_env_maps_ladder(
     role_env: None, monkeypatch: pytest.MonkeyPatch, architect_model: str
 ) -> None:
     monkeypatch.setenv("CEREBRUM_FACTORY_LLM_MODEL", architect_model)
+    monkeypatch.setenv("CEREBRUM_CHAT_LLM_MODEL", "deepseek-flash")
     env = flow_role_env()
     assert env["FLOW_ARCHITECT_LLM_PROVIDER"] == "deepseek"
     assert env["FLOW_ARCHITECT_LLM_MODEL"] == architect_model
-    assert env["FLOW_WRITER_LLM_MODEL"] == architect_model
+    assert env["FLOW_WRITER_LLM_MODEL"] == "deepseek-flash"
     assert env["FLOW_GRADER_LLM_PROVIDER"] == "claude"
     assert env["FLOW_GRADER_LLM_MODEL"] == "claude-sonnet-4-5"
     assert missing_flow_roles() == []
+
+
+@pytest.mark.parametrize(
+    "factory_model, chat_model",
+    [("deepseek-v4-pro", "deepseek-flash"), ("deepseek-v4-mini", "deepseek-flash-lite")],
+)
+def test_flow_writer_seat_is_the_chat_slot(
+    role_env: None, monkeypatch: pytest.MonkeyPatch, factory_model: str, chat_model: str
+) -> None:
+    """Owner ruling: architect = factory slot (pro); writer = chat slot (flash)."""
+    monkeypatch.setenv("CEREBRUM_FACTORY_LLM_MODEL", factory_model)
+    monkeypatch.setenv("CEREBRUM_CHAT_LLM_MODEL", chat_model)
+    env = flow_role_env()
+    assert env["FLOW_ARCHITECT_LLM_MODEL"] == factory_model
+    assert env["FLOW_ARCHITECT_LLM_API_KEY"] == "sk-factory"
+    assert env["FLOW_WRITER_LLM_MODEL"] == chat_model
+    assert env["FLOW_WRITER_LLM_API_KEY"] == "sk-chat"
+    assert env["FLOW_GRADER_LLM_MODEL"] == "claude-sonnet-4-5"
+
+
+@pytest.mark.parametrize("pro_model", ["deepseek-v4-pro", "deepseek-v4-max"])
+def test_setting_the_chat_slot_to_pro_promotes_the_writer(
+    role_env: None, monkeypatch: pytest.MonkeyPatch, pro_model: str
+) -> None:
+    """The coupling is named, not silent: the writer follows CEREBRUM_CHAT_LLM_MODEL.
+    That is why the deploy list leaves the chat slot at deepseek-flash (no 0.4/0.5)."""
+    monkeypatch.setenv("CEREBRUM_CHAT_LLM_MODEL", pro_model)
+    env = flow_role_env()
+    assert env["FLOW_WRITER_LLM_MODEL"] == pro_model
 
 
 @pytest.mark.parametrize(

@@ -21,7 +21,8 @@
         {"topic": "Data", "text": "the records those features need, saved and still there after a reload."},
         {"topic": "Screens", "text": "one working screen per feature, from the real page."},
         {"topic": "Figures", "text": "right on one simple case."},
-        {"topic": "Chat", "text": "general knowledge only. No uploads, no database connection."}
+        {"topic": "Chat", "text": "general knowledge only. No uploads, no database connection."},
+        {"topic": "Import", "text": "files into structured records are in scope and built net-new; a file into grounded document answers is not."}
       ],
       "not_at_this_level": [
         "outside systems",

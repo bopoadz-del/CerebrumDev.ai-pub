@@ -69,6 +69,12 @@ def _with_blueprint(level_id, count=2, *lines):
     return session
 
 
+def _with_brief(level_id, *lines):
+    session = _session(level_id, *lines)
+    session.chat_brief = {"schema": "chat_brief.v1", "level": level_id}
+    return session
+
+
 # ---- the kernel ------------------------------------------------------------
 
 
@@ -82,7 +88,8 @@ def test_with_no_level_the_kernel_asks_the_level_question_only(proposed):
     for item in levels.load_levels():
         assert f"- {item['id']}: {item['goal']}" in kernel
         assert not any(q["text"] in kernel for q in item["questions"])
-    assert (f"The user named {proposed};" in kernel) == (proposed is not None)
+    assert "the Factory stores it for the session directly" in kernel
+    assert "waits for the user's Save" not in kernel
 
 
 @pytest.mark.parametrize("level_id", LEVELS)
@@ -353,11 +360,11 @@ def test_an_accepted_decision_is_not_sent_back(reply):
 
 
 @pytest.mark.parametrize("saved,proposed", [(None, LEVELS[1]), (LEVELS[0], LEVELS[2])])
-def test_the_model_only_proposes_a_level(saved, proposed):
+def test_the_model_sets_the_named_level_directly(saved, proposed):
     session = _session(saved, "I want the other level")
     reply = chat.apply_decision(session, "x", chat.Decision(chat.Action.reply, message="ok", level=proposed))
-    assert (session.level, session.proposed_level) == (saved, proposed)
-    assert chat.Control.confirm_level in reply.controls
+    assert (session.level, session.proposed_level) == (proposed, None)
+    assert chat.Control.confirm_level not in reply.controls
 
 
 @pytest.mark.parametrize("saved", [LEVELS[0], LEVELS[2]])
@@ -369,7 +376,7 @@ def test_proposing_the_saved_level_proposes_nothing(saved):
 
 @pytest.mark.parametrize("pending", [True, False])
 def test_start_coder_only_points_at_the_approve_control(pending):
-    session = _with_blueprint(LEVELS[1], 1, "go") if pending else _session(LEVELS[1], "go")
+    session = _with_brief(LEVELS[1], "go") if pending else _session(LEVELS[1], "go")
     reply = chat.apply_decision(session, "go", chat.Decision(chat.Action.start_coder, message="Press Approve."))
     assert (reply.kind, reply.control, reply.ok) == (chat.ReplyKind.pointer, chat.Control.approve, True)
     assert session.build is cs.BuildState.none
@@ -423,17 +430,15 @@ def test_the_chat_is_enabled_only_when_a_chat_provider_is_configured(monkeypatch
 
 
 @pytest.mark.parametrize(
-    "saved,proposed,approved,expected",
+    "has_brief,approved,expected",
     [
-        (None, None, None, [chat.Control.set_build_level]),
-        (None, LEVELS[0], None, [chat.Control.set_build_level, chat.Control.confirm_level]),
-        (LEVELS[1], None, False, [chat.Control.set_build_level, chat.Control.approve]),
-        (LEVELS[1], None, True, []),
+        (False, False, []),
+        (True, False, [chat.Control.approve]),
+        (True, True, []),
     ],
 )
-def test_the_controls_follow_the_session(saved, proposed, approved, expected):
-    session = _session(saved) if approved is None else _with_blueprint(saved, 1)
-    session.proposed_level = proposed
+def test_the_controls_follow_the_session(has_brief, approved, expected):
+    session = _with_brief(LEVELS[1], "x") if has_brief else _session(LEVELS[1], "x")
     session.blueprint_approved = bool(approved)
     assert chat.controls(session) == expected
 
@@ -447,7 +452,7 @@ def test_with_no_chat_model_the_turn_ends_typed_with_the_controls(monkeypatch, e
     reply = chat.chat_turn(session, "hello", None if enabled else model)
     assert (reply.kind, reply.ok, reply.message) == (chat.ReplyKind.no_chat_model, False, "")
     assert reply.reason == floor_unavailable_reason(None)
-    assert reply.controls == [chat.Control.set_build_level]
+    assert reply.controls == []
     assert cs.user_texts(session) == ["hello"] and model.seen == []
 
 

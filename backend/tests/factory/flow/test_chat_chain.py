@@ -1,6 +1,6 @@
-"""Step 1 proven as a chain: a fresh session, the level question, the model's
-level proposal and the user's typed Save, the level's own questions answered,
-the chat brief, and step 2's Architect accepting that brief.
+"""Step 1 proven as a chain: a fresh session, the level question, the level the
+model names in chat (stored directly — no separate Save), the level's own
+questions answered, the chat brief, and step 2's Architect accepting that brief.
 
 The chat model is a test double that reads ONLY what the chat sends it: the
 level list and the questions come from the kernel it is given, the turn
@@ -37,7 +37,7 @@ class _Interviewer:
         if "No build level is saved" in system:
             ids = re.findall(r"^- ([a-z_]+): ", system, flags=re.M)
             named = [lid for lid in ids if lid in said.split()]
-            question = re.search(r'Ask this and nothing else: "([^"]+)"', system).group(1)
+            question = re.search(r'ask this and nothing else: "([^"]+)"', system).group(1)
             return {"action": "reply" if named else "ask_user", "message": question, "level": named[0] if named else ""}
         questions = re.findall(r"^- \[([a-z_]+)\] (.+)$", system, flags=re.M)
         turns = [int(n) for n in re.findall(r"^\[(\d+)\] ", user, flags=re.M)]
@@ -83,9 +83,9 @@ def test_a_fresh_session_runs_to_a_brief_the_architect_accepts(configured, level
     assert session.level is None and session.questions_asked == 0
 
     named = chat.chat_turn(session, f"the {level_id} level please", model)
-    assert (named.kind, session.level, session.proposed_level) == (chat.ReplyKind.reply, None, level_id)
-    assert chat.Control.confirm_level in named.controls
-    cs.confirm_level(session)
+    # the level named in chat is stored directly (owner ruling): no Save control
+    assert (named.kind, session.level, session.proposed_level) == (chat.ReplyKind.reply, level_id, None)
+    assert chat.Control.confirm_level not in named.controls
     assert (session.level, session.level_start) == (level_id, 2)
 
     questions = levels.questions_for(level_id)

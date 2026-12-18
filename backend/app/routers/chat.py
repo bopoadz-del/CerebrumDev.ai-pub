@@ -405,6 +405,7 @@ async def _flow_stream(state, message: str, action, value):
             async for chunk in _emit(f"The build could not start: {exc}"):
                 yield chunk
             return
+        session.blueprint_approved = True
         asyncio.get_event_loop().run_in_executor(
             None, _run_flow_build, brief, workspace, store_root, state.session_id, state
         )

@@ -12,10 +12,13 @@ Rulings it encodes (owner, 2026-12-18):
 * ``FACTORY_BUILD_ENGINE=flow`` selects the new engine; the old runner stays
   the default until the live end-to-end proof flips it. There is no silent
   fallback to ``ProductGenerator.generate``.
-* Role models come from the app's existing ``llm_config`` (chat=flash,
-  architect/writer=pro, grader=Sonnet/Claude), with ``FLOW_<ROLE>_LLM_*`` as an
-  override. A required role with no configured model is refused by name before
-  any step runs (``MissingFlowRole``).
+* Role models come from the app's existing ``llm_config``: chat (step 1) and
+  architect (draft, review, QA brief) read the architect/factory slot;
+  **writer** (steps 4 and 7) reads the **chat slot** (flash); grader reads
+  Claude. ``FLOW_<ROLE>_LLM_*`` is the operator override. A required role with
+  no configured model is refused by name before any step runs
+  (``MissingFlowRole``). The writer's seat is the one coupling to watch: it
+  follows ``CEREBRUM_CHAT_LLM_MODEL``, so the deploy keeps that slot on flash.
 * ``flow_build_status`` returns the engine's real vocabulary verbatim
   (``running | plan_blocked | held_qa | not_ready | store_green``); nothing is
   renamed or mapped into the old ``generation`` shape.
@@ -35,8 +38,9 @@ from app.factory.flow.chat_session import ChatSession, Role, record_turn, set_le
 
 FLOW = "flow"
 
-#: The roles the flow's steps 2-9 call. Step 1 (chat) is not a flow role;
-#: the chat model is the app's existing Floor chat config.
+#: The roles the flow's steps 2-9 call. Step 1 (chat) is not a flow role; its
+#: model is read from the same architect/factory slot the architect uses
+#: (``_role_config("chat")``), not the chat slot.
 FLOW_ROLES = roles.ROLES
 
 
@@ -148,7 +152,7 @@ def flow_chat_session_from_state(state: Any) -> ChatSession:
 
 
 def chat_llm() -> Any:
-    """The step-1 chat model call, from the chat slot (flash).
+    """The step-1 chat model call, from the architect/factory slot (pro).
 
     Built as a ``JsonCall`` on the chat role's own config (provider, base_url,
     model, key); refused by name when the chat model is not configured.
@@ -239,11 +243,17 @@ def _claude_config() -> Dict[str, str]:
 
 
 def _role_config(role: str) -> Dict[str, str]:
-    """The app's existing config mapped to one flow role.
+    """The app's existing config mapped to one flow role (owner ruling).
 
-    ``architect`` / ``writer`` read ``get_factory_llm_config`` (the Architect
-    and coder slot). ``grader`` reads the Claude slot (Sonnet). ``chat`` (step
-    1, not a flow role) reads ``get_llm_config`` (the Floor chat slot).
+    ``chat`` (step 1) and ``architect`` (draft, review, QA brief) read
+    ``get_factory_llm_config`` — the architect/factory slot (pro).
+    ``writer`` (step-4 plan and step-7 build) reads ``get_llm_config`` — the
+    **chat slot** (flash). That is the code mapping the owner approved: the
+    writer stays on the cheap chat model and the deploy leaves the chat slot
+    alone. The writer therefore follows ``CEREBRUM_CHAT_LLM_MODEL``: setting
+    it to the pro model would silently promote the writer, which the tests
+    name (``test_flow_adapter``: writer seat + coupling). ``grader`` reads the
+    Claude slot (Sonnet).
 
     The provider is whatever the app resolved (``cursor`` names the coding
     family; the real HTTP host rides in ``base_url``). The flow engine only
@@ -251,10 +261,10 @@ def _role_config(role: str) -> Dict[str, str]:
     to ``api.cursor.com`` (its ``_is_cursor_chat_host`` guard), so a ``cursor``
     label is safe and needs no re-mapping here.
     """
-    if role == "chat":
-        cfg = llm_config.get_llm_config()
-    elif role == "grader":
+    if role == "grader":
         cfg = _claude_config()
+    elif role == "writer":
+        cfg = llm_config.get_llm_config()
     else:
         cfg = llm_config.get_factory_llm_config()
     return {

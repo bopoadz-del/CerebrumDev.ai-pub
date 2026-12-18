@@ -472,6 +472,10 @@ export interface ProductDesign {
    * in. None below the overlap threshold / on no match.
    */
   golden_suggestion?: GoldenSuggestion | null
+  /** The build engine selected by the server (flow | runner). */
+  build_engine?: string
+  /** The flow engine's build levels (prototype | pilot | production). */
+  build_levels?: string[] | null
   generation?: {
     output_dir?: string
     inputs_hash?: string
