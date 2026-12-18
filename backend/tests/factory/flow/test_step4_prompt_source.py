@@ -16,8 +16,9 @@ import app.factory.flow.prompt as prompt
 import app.factory.flow.rules as rules
 import app.factory.flow.work_plan as wp
 from app.factory.flow.architect_order import ArchitectOrder, OrderBlock, OrderCapability, Usage
-from app.factory.flow.brief_compiler import compile_brief, pulled_line, scratch_lines
+from app.factory.flow.brief_compiler import compile_brief, pulled_line, quoted, scratch_lines
 from app.factory.flow.collector import Collection
+from app.factory.flow.work_plan import _source_faults
 
 
 def _order(requirements=("read a file",), **change):
@@ -178,3 +179,29 @@ def test_an_adapter_inside_another_blocks_folder_is_refused():
 
 def test_an_adapter_outside_the_block_folder_passes():
     wp.check_plan(_plan(), ORDER, COLLECTION)
+
+
+# --- the three single-source word guards each fire when the brief drops its line.
+# CI-M: _source_faults' unassigned_requirements and out_of_scope guards had no test
+# (survivor on drop_rule); the capability guard keeps its own coverage here too. ---
+@pytest.mark.parametrize(
+    "order_kwargs, line, says",
+    [
+        ({"requirements": ["read a file"]}, "read a file",
+         "lacks the user's words for capability c1"),
+        ({"unassigned_requirements": ["a line no capability carries"]},
+         "a line no capability carries", "lacks the user's line no capability carries"),
+        ({"out_of_scope": ["never send email to anyone"]},
+         "never send email to anyone", "lacks the user's out-of-scope line"),
+    ],
+)
+def test_each_single_source_word_guard_fires_when_the_brief_drops_its_line(order_kwargs, line, says):
+    order = _order(**order_kwargs)
+    brief = compile_brief(order, COLLECTION)
+    blocks = _blocks(COLLECTION)
+    # The line is in the brief, so this guard does not fire (the passing case).
+    assert quoted(line) in brief
+    assert not [f for f in _source_faults(brief, blocks, order, COLLECTION) if says in f]
+    # Drop the line, and the guard names the exact fault.
+    dropped = brief.replace(quoted(line), "", 1)
+    assert [f for f in _source_faults(dropped, blocks, order, COLLECTION) if says in f]
