@@ -198,6 +198,5 @@ from app.factory.flow.prompt import (  # noqa: F401
     TWO_FAILS_ALERT,
     WRITER_TEACHING,
     WriterPromptError,
-    compile_writer_prompt,
     two_fails_alert,
 )

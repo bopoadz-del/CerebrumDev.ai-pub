@@ -24,7 +24,7 @@ import pytest
 
 from app.factory.flow import collector, factory_stamp, levels, money_settings, runner
 from app.factory.flow.architect_order import validate_order
-from app.factory.flow.build_run import writer_prompt
+from app.factory.flow.build_run import execution_handoff
 from app.factory.flow.factory_owned import owned_changes, owned_copy, owned_record, refuse_changes
 from app.factory.flow.ledger import Ledger
 from app.factory.flow.prompt import FACTORY_FILES_HEADER
@@ -213,9 +213,9 @@ def test_a_rate_name_that_is_not_lower_snake_case_is_refused(name):
 def test_the_writers_prompt_names_the_stamped_files(tmp_path, paths, level_id):
     make_root(tmp_path, paths, level=level_id)
     _approve(tmp_path, level=level_id)
-    assert FACTORY_FILES_HEADER not in writer_prompt(tmp_path, facts=[])
+    assert FACTORY_FILES_HEADER not in execution_handoff(tmp_path, facts=[])
     factory_stamp.stamp(tmp_path, level_id)
-    prompt = writer_prompt(tmp_path, facts=[])
+    prompt = execution_handoff(tmp_path, facts=[])
     assert FACTORY_FILES_HEADER in prompt
     assert all(f"- {line}" in prompt for line in factory_stamp.writer_lines(tmp_path))
 

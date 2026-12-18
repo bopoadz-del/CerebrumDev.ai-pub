@@ -21,7 +21,7 @@ import sys
 
 import pytest
 
-from app.factory.flow import build_round, flow_run, plan_review, qa_brief
+from app.factory.flow import brief_compiler, build_round, flow_run, plan_review, qa_brief
 from app.factory.flow.architect_order import ArchitectOrder, OrderBlock, OrderCapability, write_order
 from app.factory.flow.build_receipt import RECEIPT_RELPATH
 from app.factory.flow.collector import collect
@@ -115,8 +115,8 @@ def _world(tmp_path, case):
     store = _store(tmp_path, [case["fetched"], "blk_other"])
     order = _order(case)
     write_order(product, order)
-    collect(order, store, product)
-    (product / "docs" / "BUILD_BRIEF.md").write_text("brief", encoding="utf-8")
+    collection = collect(order, store, product)
+    brief_compiler.write_brief(product, order, collection)
     _scratch(product, case["scratch"])
     _plan(product, order, case)
     _approved(product)

@@ -1,38 +1,26 @@
-"""The Writer's prompt: the ONE door (spec W1).
+"""The Writer's prompt text: the blind sentence, the two-fails alert, and the plan
+prompt door.
 
-Every prompt the Writer receives is built here and leaves through
-``flow_run.check_blind``: the plan pass and the plan revise (``plan_pass_prompt``,
-``plan_revise_prompt``), and each build pass including the retry after step 8
-(``flow_run.step7_prompt`` / ``flow_run.writer_turn_prompt``, which compose through
-``compile_writer_prompt`` here). Step 7 itself runs as it does today; this module
-is where the text it hands the Writer is made.
+The build prompt (step 7) is the **execution handoff** built in
+``build_run.execution_handoff``: the same stage-4 prompt the plan pass read (the
+single source plus the shared rules block) with the approved plan block added.
+There is no second prompt bundle here. Every handoff leaves through
+``flow_run.check_blind``.
 
 A plan prompt is made before step 6, when no QA list exists yet: with no
 list file in the sealed root there is nothing to compare, and with one there
 it leaves through ``check_blind`` as the build prompts do.
 
-The teaching below carries the meaning the spec names from the old Writer's
-prompt, written for the new engine: rules 1 and 2 with the fixed two-fails
-alert, the blind sentence, how a pass runs, the process rules, and how a
-helper is briefed. No progress log is ordered here: step 7 writes only the
-approved file manifest. Nothing names a product frame: no fixed
-file layout, no fixed specialist list, no Factory-written check command.
-
-Every input is text the caller already holds. Nothing here opens a product
-file, so no QA file or QA folder can reach the Writer through this door; a
-path or any non-text input is refused. The level checks' requirement text
-(spec W3) is passed in by ``build_run.writer_prompt``, which reads it from
-``flow/standards/level_checks.json``.
-
-Every prompt made here is a ``WriterPrompt``: its ``held`` text is that same
-prompt with only the caller's facts or feedback lines blanked, so the Blind
-Rule allows what the Factory sends in this prompt and nothing it does not send.
+The teaching lives in ``flow.rules`` (one shared rules block). Every prompt
+made here is a ``WriterPrompt``: its ``held`` text is that same prompt with only
+the caller's facts or feedback lines blanked, so the Blind Rule allows what the
+Factory sends in this prompt and nothing it does not send.
 """
 
 from __future__ import annotations
 
 from pathlib import Path
-from typing import List, Sequence
+from typing import List
 
 from app.factory.flow.rules import (  # noqa: F401 — the rules block's shared constants
     BLIND_SENTENCE,
@@ -45,7 +33,7 @@ from app.factory.flow.rules import (  # noqa: F401 — the rules block's shared 
 )
 
 TWO_FAILS_ALERT = (
-    "[SYSTEM ALERT: Sub-agent {name} has failed twice. "
+    "[SYSTEM ALERT: Sub-agent {name} has failed twice on work item {work_item}. "
     "Take over and write this code yourself. Do not delegate again.]"
 )
 
@@ -68,12 +56,16 @@ def _compose(before: List[str], checked: List[str], after: List[str]) -> WriterP
     return prompt
 
 
-def two_fails_alert(sub_agent: str) -> str:
-    """The two-fails alert for *sub_agent*, in its fixed words."""
+def two_fails_alert(sub_agent: str, work_item: str) -> str:
+    """The two-fails alert for *sub_agent* on *work_item* (the ledger's key), in
+    its fixed words: rotating agents never read as resetting the ledger."""
     name = sub_agent.strip()
     if not name:
         raise WriterPromptError("the two-fails alert needs the sub-agent's name")
-    return TWO_FAILS_ALERT.format(name=name)
+    item = work_item.strip()
+    if not item:
+        raise WriterPromptError("the two-fails alert needs the work item's key")
+    return TWO_FAILS_ALERT.format(name=name, work_item=item)
 
 
 def _texts(label: str, values: object) -> List[str]:
@@ -82,45 +74,6 @@ def _texts(label: str, values: object) -> List[str]:
     if not all(isinstance(v, str) for v in values):
         raise WriterPromptError(f"every item of {label} must be text")
     return [v for v in values if v.strip()]
-
-
-def compile_writer_prompt(
-    build_brief_md: str,
-    *,
-    system_alerts: List[str],
-    facts: List[str],
-    level_checks: Sequence[str] = (),
-    factory_files: Sequence[str] = (),
-) -> WriterPrompt:
-    """The Writer's prompt for one build turn: its teaching (rules, how a pass
-    runs, the process rules, how a helper is briefed), the
-    blind sentence, every system alert word for word, the level checks'
-    requirement text (``level_checks``; empty means no level-checks section),
-    what to do with the stamped files (``factory_files``; empty means none),
-    the facts (on a retry, the QA feedback as the failed behaviour only), then
-    the build brief.
-
-    Every input is text the caller already holds. Nothing here opens a file,
-    so no QA file or QA folder can reach the Writer through this door; a path
-    or any non-text input is refused."""
-    if not isinstance(build_brief_md, str):
-        raise WriterPromptError("the build brief must be passed as its text, never as a path")
-    if not build_brief_md.strip():
-        raise WriterPromptError("the build brief is empty")
-    alerts = _texts("system_alerts", system_alerts)
-    checks = _texts("level_checks", level_checks)
-    known = _texts("facts", facts)
-    stamped = _texts("factory_files", factory_files)
-    parts = [WRITER_TEACHING, "", PASS_RULES, "", PROCESS_RULES, "", HELPER_BRIEFING, "", BLIND_SENTENCE]
-    if alerts:
-        parts += ["", *alerts]
-    if stamped:
-        parts += ["", FACTORY_FILES_HEADER, *(f"- {text}" for text in stamped)]
-    if checks:
-        parts += ["", LEVEL_CHECKS_HEADER, *(f"- {text}" for text in checks)]
-    if known:
-        parts += ["", "## Facts"]
-    return _compose(parts, known, ["", build_brief_md.rstrip("\n")])
 
 
 def plan_pass_prompt(build_brief_md: str, *, plan_teaching: str, product_root: Path, qa_root: Path) -> WriterPrompt:

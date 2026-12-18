@@ -25,8 +25,7 @@ build brief and the Writer's work plan. Step 5
 ``build_run.close_build`` closed is recorded by ``record_step7`` from its
 receipt. Step 8 (``qa_round.run_qa_round``) is called by ``run_step8`` and
 step 9 (``store_gate.run_store_gate``) by ``run_step9``. Every prompt the run hands to
-the Writer at step 7 (``build_run.run_build`` and each later
-``build_run.writer_prompt``) passes ``check_blind`` first.
+the Writer at step 7 (``build_run.execution_handoff``) passes ``check_blind`` first.
 """
 from __future__ import annotations
 
@@ -34,7 +33,7 @@ import json
 import shutil
 import uuid
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from app.factory.flow import architect_order, build_facts, build_receipt, build_run, grader, plan_review, qa_brief
 from app.factory.flow import brief_compiler, qa_receipts, qa_round, store_gate, work_plan
@@ -430,30 +429,11 @@ def check_blind(prompt: str, qa_root: Path, product_root: Path) -> str:
     return prompt
 
 
-def step7_prompt(product_root: Path, qa_root: Path, *, facts: List[str]) -> str:
-    """The Writer's first step-7 prompt: ``build_run.run_build`` (behind the
-    one approval gate), passed through ``check_blind``. Step 7 comes next
-    only after step 6, or after step 8 for the retry; a retry's QA feedback
-    reaches the Writer only through ``facts``."""
+def execution_handoff(product_root: Path, qa_root: Path, *, facts: List[str]) -> str:
+    """Step 7's execution handoff: ``build_run.execution_handoff`` (the same
+    stage-4 prompt + the approved plan block, behind the one approval gate),
+    passed through ``check_blind``. Step 7 comes next only after step 6, or
+    after step 8 for the retry; a retry's QA feedback reaches the Writer only
+    through ``facts``."""
     require_next(load_flow_run(product_root), 7, max_rounds=MAX_ROUNDS)
-    return check_blind(build_run.run_build(product_root, facts=facts), qa_root, product_root)
-
-
-def writer_turn_prompt(product_root: Path, qa_root: Path, *, facts: List[str]) -> str:
-    """Every later Writer prompt of a step-7 round (``build_run.writer_prompt``,
-    with its two-fails alerts, behind the same approval gate), passed through
-    ``check_blind``. It is made only while the run is running and its last
-    recorded step is 7."""
-    require_current(load_flow_run(product_root), 7)
-    return check_blind(build_run.writer_prompt(product_root, facts=facts), qa_root, product_root)
-
-
-def blind_compiler(compiler: Callable[..., str], qa_root: Path, product_root: Path) -> Callable[..., str]:
-    """Wrap the Writer-prompt compiler so every prompt it gives, retry rounds
-    included, passes ``check_blind`` before it reaches the Writer."""
-    qa_brief.sealed_root(product_root, qa_root)
-
-    def compile_blind(build_brief_md: str, *, system_alerts: List[str], facts: List[str]) -> str:
-        return check_blind(compiler(build_brief_md, system_alerts=system_alerts, facts=facts), qa_root, product_root)
-
-    return compile_blind
+    return check_blind(build_run.execution_handoff(product_root, facts=facts), qa_root, product_root)

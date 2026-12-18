@@ -12,8 +12,8 @@ import pytest
 
 from app.factory.flow.brief_compiler import two_fails_alert
 from app.factory.flow.build_receipt import load_receipt
-from app.factory.flow.build_referee import DispatchRefused
-from app.factory.flow.build_run import close_build, open_ledger, writer_prompt
+from app.factory.flow.build_referee import DispatchRefused, work_item_id
+from app.factory.flow.build_run import close_build, execution_handoff, open_ledger
 from tests.factory.flow.build_root import make_root
 
 START = {"argv": ["run"], "port": 8000, "health": "/health"}
@@ -44,7 +44,8 @@ def _approve(root, *, decision="approved", level="prototype"):
 def test_two_fails_reach_the_prompt_and_the_receipt(tmp_path, paths, failing, agents):
     make_root(tmp_path, paths)
     _approve(tmp_path)
-    assert two_fails_alert(agents[-1]) not in writer_prompt(tmp_path, facts=[])
+    wid = work_item_id(failing)
+    assert two_fails_alert(agents[-1], wid) not in execution_handoff(tmp_path, facts=[])
     ledger = open_ledger(tmp_path)
     for agent in agents:
         ledger.check_dispatch(failing, agent)
@@ -53,9 +54,10 @@ def test_two_fails_reach_the_prompt_and_the_receipt(tmp_path, paths, failing, ag
     with pytest.raises(DispatchRefused):
         open_ledger(tmp_path).check_dispatch(failing, "late")
 
-    prompt = writer_prompt(tmp_path, facts=["the form rejects empty input"])
-    assert two_fails_alert(agents[-1]) in prompt
-    assert two_fails_alert(agents[0]) not in prompt
+    prompt = execution_handoff(tmp_path, facts=["the form rejects empty input"])
+    assert two_fails_alert(agents[-1], wid) in prompt
+    assert two_fails_alert(agents[0], wid) not in prompt
+    assert f"on work item {wid}" in prompt
     assert "- the form rejects empty input" in prompt
 
     receipt = close_build(tmp_path, build_id="b1", round=1, start=START, selftest_argv=GREEN, timeout_s=30)
@@ -89,20 +91,19 @@ def test_close_runs_the_selftest_itself(tmp_path, code):
 
 @pytest.mark.parametrize("facts", [[], ["a fact"]])
 def test_run_build_needs_the_approved_plan(tmp_path, facts):
-    from app.factory.flow.build_run import run_build
     from app.factory.flow.plan_review import PlanNotApproved
 
     make_root(tmp_path, ["svc/a.py"])
     with pytest.raises(PlanNotApproved):
-        run_build(tmp_path, facts=facts)
+        execution_handoff(tmp_path, facts=facts)
     _approve(tmp_path, decision="plan_blocked")
     with pytest.raises(PlanNotApproved):
-        run_build(tmp_path, facts=facts)
+        execution_handoff(tmp_path, facts=facts)
     _approve(tmp_path)
-    assert run_build(tmp_path, facts=facts) == writer_prompt(tmp_path, facts=facts)
+    assert execution_handoff(tmp_path, facts=facts)
     (tmp_path / "docs" / "BUILD_BRIEF.md").write_text("changed\n", encoding="utf-8")
     with pytest.raises(PlanNotApproved):
-        run_build(tmp_path, facts=facts)
+        execution_handoff(tmp_path, facts=facts)
 
 
 @pytest.mark.parametrize("brief_edit", [None, "changed after approval\n"])
@@ -202,15 +203,18 @@ def test_writer_prompt_needs_the_approved_plan(tmp_path, brief_edit):
     make_root(tmp_path, ["svc/a.py", "svc/b.py"])
     if brief_edit is not None:
         _approve(tmp_path)
-        (tmp_path / "docs" / "BUILD_BRIEF.md").write_text(brief_edit, encoding="utf-8")
+        (tmp_path / "docs" / "BUILD_BRIEF.md").write_text(
+            (tmp_path / "docs" / "BUILD_BRIEF.md").read_text(encoding="utf-8") + "\n" + brief_edit,
+            encoding="utf-8",
+        )
     with pytest.raises(PlanNotApproved):
-        writer_prompt(tmp_path, facts=["a fact"])
+        execution_handoff(tmp_path, facts=["a fact"])
     _approve(tmp_path, decision="plan_blocked")
     with pytest.raises(PlanNotApproved):
-        writer_prompt(tmp_path, facts=["a fact"])
+        execution_handoff(tmp_path, facts=["a fact"])
     _approve(tmp_path)
     brief = (tmp_path / "docs" / "BUILD_BRIEF.md").read_text(encoding="utf-8")
-    prompt = writer_prompt(tmp_path, facts=["a fact"])
+    prompt = execution_handoff(tmp_path, facts=["a fact"])
     assert brief.strip() in prompt and "- a fact" in prompt
 
 
@@ -261,9 +265,38 @@ def test_approved_plan_section_is_the_approved_work_plan(tmp_path, paths):
     assert section.splitlines()[:3] == [
         APPROVED_PLAN_HEADER, f"(docs/WORK_PLAN.md, sha256 {review.approved_plan_sha256})", APPROVED_PLAN_RULE]
     assert section.endswith(plan) and all(p in section for p in paths)
-    prompt = writer_prompt(tmp_path, facts=[])
+    prompt = execution_handoff(tmp_path, facts=[])
     brief = (tmp_path / pr.BRIEF_RELPATH).read_text(encoding="utf-8").rstrip("\n")
     assert prompt.index(brief) < prompt.index(section)
     _approve(tmp_path, decision="plan_blocked")
     with pytest.raises(pr.PlanNotApproved):
-        writer_prompt(tmp_path, facts=[])
+        execution_handoff(tmp_path, facts=[])
+
+
+@pytest.mark.parametrize("paths", [["svc/a.py"], ["svc/a.py", "svc/b.py"]])
+def test_the_handoff_is_the_step_four_prompt_plus_the_approval_block(tmp_path, paths):
+    """The step-7 prompt is the stage-4 prompt builder's output + the approval
+    block: no second teaching bundle, no brief re-inline beyond step 4's own."""
+    from app.factory.flow import architect_order as ao
+    from app.factory.flow import collector as col
+    from app.factory.flow import plan_review as pr
+    from app.factory.flow import work_plan as wp
+    from app.factory.flow.build_run import APPROVED_PLAN_HEADER, APPROVED_PLAN_RULE, approved_plan_section
+    from app.factory.flow.factory_stamp import writer_lines
+
+    make_root(tmp_path, paths)
+    _approve(tmp_path)
+    order = ao.load_order(tmp_path)
+    collection = col.load_collection(tmp_path)
+    brief = (tmp_path / "docs" / "BUILD_BRIEF.md").read_text(encoding="utf-8")
+    blocks = (tmp_path / "docs" / "BLOCKS_COLLECTED.json").read_text(encoding="utf-8")
+    system, user = wp.plan_messages(brief, blocks, order, collection, order.level, factory_files=writer_lines(tmp_path))
+    review = pr.require_approved(tmp_path)
+    expected = system["content"] + "\n\n" + user["content"] + "\n\n" + approved_plan_section(tmp_path, review) + "\n"
+    handoff = execution_handoff(tmp_path, facts=[])
+    assert handoff == expected
+    assert handoff.count(brief.rstrip("\n")) == 1
+    assert handoff.count("Return ONLY a JSON object with this shape") == 1
+    assert handoff.count("You are the Writer of a software Factory") == 1
+    assert APPROVED_PLAN_HEADER in handoff and APPROVED_PLAN_RULE in handoff
+    assert handoff.index(brief.rstrip("\n")) < handoff.index(APPROVED_PLAN_HEADER)

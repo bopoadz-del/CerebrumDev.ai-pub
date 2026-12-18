@@ -2,19 +2,15 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import pytest
 
 import app.factory.flow.levels as levels
 from app.factory.flow.architect_order import validate_order
 from app.factory.flow.brief_compiler import (
-    BLIND_SENTENCE,
     WRITER_TEACHING,
     NONE_LINE,
     WriterPromptError,
     compile_brief,
-    compile_writer_prompt,
     quoted,
     scratch_lines,
     two_fails_alert,
@@ -123,53 +119,22 @@ BRIEF = "# BUILD BRIEF: Visita\nlogs visits\n"
 
 
 @pytest.mark.parametrize(
-    "alerts, facts",
-    [([], []), ([two_fails_alert("coder-2")], ["The visit list shows no time."])],
-)
-def test_the_writer_prompt_always_has_the_blind_sentence_and_the_brief(alerts, facts):
-    prompt = compile_writer_prompt(BRIEF, system_alerts=alerts, facts=facts)
-    assert prompt.startswith(WRITER_TEACHING)
-    assert prompt.count(BLIND_SENTENCE) == 1
-    assert prompt.rstrip("\n").endswith(BRIEF.rstrip("\n"))
-    for alert in alerts:
-        assert f"\n{alert}\n" in prompt
-    for fact in facts:
-        assert f"- {fact}" in prompt
-    assert ("## Facts" in prompt) == bool(facts)
-
-
-@pytest.mark.parametrize(
-    "name, expected",
+    "name, item, expected",
     [
-        ("coder-2", "[SYSTEM ALERT: Sub-agent coder-2 has failed twice. "
-                    "Take over and write this code yourself. Do not delegate again.]"),
-        (" ui ", "[SYSTEM ALERT: Sub-agent ui has failed twice. "
-                 "Take over and write this code yourself. Do not delegate again.]"),
+        ("coder-2", "app/list.py", "[SYSTEM ALERT: Sub-agent coder-2 has failed twice on work item app/list.py. "
+                                    "Take over and write this code yourself. Do not delegate again.]"),
+        (" ui ", "app/a.py|app/b.py", "[SYSTEM ALERT: Sub-agent ui has failed twice on work item app/a.py|app/b.py. "
+                                       "Take over and write this code yourself. Do not delegate again.]"),
     ],
 )
-def test_the_two_fails_alert_keeps_its_words(name, expected):
-    assert two_fails_alert(name) == expected
+def test_the_two_fails_alert_keeps_its_words_and_names_the_work_item(name, item, expected):
+    assert two_fails_alert(name, item) == expected
 
 
-@pytest.mark.parametrize(
-    "brief, alerts, facts, message",
-    [
-        (Path("qa/tests.py"), [], [], "never as a path"),
-        ("   ", [], [], "empty"),
-        (BRIEF, "one alert", [], "system_alerts must be a list"),
-        (BRIEF, [], [Path("qa")], "every item of facts"),
-    ],
-)
-def test_the_writer_prompt_refuses_anything_but_text(brief, alerts, facts, message):
-    with pytest.raises(WriterPromptError, match=message):
-        compile_writer_prompt(brief, system_alerts=alerts, facts=facts)
-
-
-@pytest.mark.parametrize("name", ["", "  "])
-def test_the_two_fails_alert_needs_a_name(name):
+@pytest.mark.parametrize("name, item", [("", "a.py"), ("  ", "a.py"), ("ui", ""), ("ui", "  ")])
+def test_the_two_fails_alert_needs_a_name_and_a_work_item(name, item):
     with pytest.raises(WriterPromptError):
-        two_fails_alert(name)
-
+        two_fails_alert(name, item)
 
 
 @pytest.mark.parametrize(
@@ -184,4 +149,4 @@ def test_the_two_fails_alert_needs_a_name(name):
     ],
 )
 def test_the_teaching_asks_for_a_block_json_only_for_a_block_built_new(words):
-    assert words in compile_writer_prompt(BRIEF, system_alerts=[], facts=[])
+    assert words in WRITER_TEACHING
