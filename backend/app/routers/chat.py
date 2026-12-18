@@ -28,6 +28,13 @@ from ..core.rule_injector import inject_rules
 from ..core.llm_throttle import require_llm_rate
 from ..core.trial_limits import TrialLimitExceeded, require_remaining, require_within_limit
 from ..factory import platform_chat_flow, platform_chat_llm
+from ..factory.flow_adapter import (
+    chat_llm,
+    flow_chat_session_from_state,
+    flow_chat_turn,
+    flow_engine_selected,
+    valid_level,
+)
 from ..factory.floor_actions import (
     INTAKE_ACTIONS,
     REFINEMENT_ACTIONS,
@@ -319,6 +326,110 @@ async def _stream_response(
 
 def _sse_event(event: str, data: str) -> str:
     return f"event: {event}\ndata: {json.dumps(data)}\n\n"
+
+
+#: Warm flow step-1 ChatSessions by session id (the durable record is
+#: ``chat_history`` + ``build_level``; this keeps the per-turn working counters
+#: alive while the process is up).
+_FLOW_SESSIONS: dict = {}
+
+
+def _flow_session_for(state) -> object:
+    sid = getattr(state, "session_id", "")
+    session = _FLOW_SESSIONS.get(sid)
+    if session is None:
+        session = flow_chat_session_from_state(state)
+        _FLOW_SESSIONS[sid] = session
+    return session
+
+
+async def _flow_stream(state, message: str, action, value):
+    """One flow step-1 chat turn, written through to the session record.
+
+    Gated by ``FACTORY_BUILD_ENGINE=flow``; the old platform_chat stream is
+    untouched otherwise. Level-first is enforced by the flow's own chat logic
+    (the level question comes first; the typed Save stores the level).
+
+    The reply's ``controls`` (set_build_level / confirm_level / approve) and its
+    drafted ``chat_brief`` ride the SSE events so the Floor can offer the next
+    typed action instead of leaving the user with prose only.
+    """
+    from ..factory.flow import chat as flow_chat_mod
+    from ..factory.flow.chat_session import set_level
+    from ..factory.flow_adapter import reply_payload
+
+    async def _emit(summary: str, controls=None):
+        payload: dict = {"summary": summary, "sse": "info"}
+        if controls is not None:
+            payload["controls"] = controls
+        yield _sse_event("info", json.dumps(payload))
+        if summary:
+            for word in summary.split(" "):
+                yield _sse_event("delta", word + " ")
+        yield _sse_event("done", "")
+
+    session = _flow_session_for(state)
+    if action is FloorAction.SET_BUILD_LEVEL and value:
+        level = valid_level(value)
+        if level is None:
+            async for chunk in _emit("That build level is not one of the available levels."):
+                yield chunk
+            return
+        set_level(session, level)
+        pd = getattr(state, "product_design", None)
+        if pd is not None:
+            pd.build_level = level
+        update_session(state.session_id, state)
+        controls = [c.value for c in flow_chat_mod.controls(session)]
+        async for chunk in _emit(f"Build level saved: {level}.", controls):
+            yield chunk
+        return
+
+    if action is FloorAction.APPROVE:
+        cb = getattr(session, "chat_brief", None)
+        if not cb:
+            async for chunk in _emit("There is nothing to build yet — draft the platform first."):
+                yield chunk
+            return
+        from ..factory.blocks_source import resolve_blocks_root
+        from .flow_build import _run_flow_build, start_flow_core
+
+        store_root = resolve_blocks_root()
+        if store_root is None:
+            async for chunk in _emit("The Store root is unavailable; the build cannot start."):
+                yield chunk
+            return
+        try:
+            brief, workspace, build_id, level = start_flow_core(state.session_id, state, cb, store_root)
+        except Exception as exc:  # noqa: BLE001 — surface a refused start in the stream
+            async for chunk in _emit(f"The build could not start: {exc}"):
+                yield chunk
+            return
+        asyncio.get_event_loop().run_in_executor(
+            None, _run_flow_build, brief, workspace, store_root, state.session_id, state
+        )
+        async for chunk in _emit(f"Build started ({build_id}). The Factory is building your platform.", []):
+            yield chunk
+        return
+
+    try:
+        llm = chat_llm()
+    except Exception as exc:  # noqa: BLE001 — the chat model is a deploy setting
+        async for chunk in _emit(str(exc)):
+            yield chunk
+        return
+
+    reply = flow_chat_turn(state, session, message, llm)
+    update_session(state.session_id, state)
+    payload = reply_payload(reply)
+    yield _sse_event("info", json.dumps(payload))
+    if payload.get("chat_brief") is not None:
+        yield _sse_event("chat_brief", json.dumps(payload["chat_brief"]))
+    summary = payload.get("summary") or ""
+    if summary:
+        for word in summary.split(" "):
+            yield _sse_event("delta", word + " ")
+    yield _sse_event("done", "")
 
 
 async def _yield_platform_result(result: dict) -> AsyncGenerator[str, None]:
@@ -688,6 +799,16 @@ async def chat(
 
         _require_build_tenant(state, principal)
         assert_entitled(principal)
+    if flow_engine_selected():
+        if action is FloorAction.APPROVE:
+            from .session_product import _require_build_tenant
+
+            _require_build_tenant(state, principal)
+            assert_entitled(principal)
+        return StreamingResponse(
+            _flow_stream(state, body.message, action, body.value),
+            media_type="text/event-stream",
+        )
     # The industry, country, currency and build level the user sent ride
     # beside the action as typed fields. One write path: they change the
     # pending proposal, persisted before the stream reloads the session, and

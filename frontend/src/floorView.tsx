@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
+  BUILD_LEVELS,
   awaitBuild,
   chatEventText,
   chatStream,
@@ -43,6 +44,7 @@ import { actionOutcome, doneText, holdCardTop, humanError, type ActionOutcome, t
 import { BriefCard, briefStatus } from './briefCard'
 import { BriefSheet, type BriefAnswers } from './briefSheet'
 import { FloorUpload } from './FloorUpload'
+import { FlowBuildPanel } from './flowBuildPanel'
 import { displayProductName, humanizeProductId, latestBlueprintIn } from './productDisplay'
 import { distanceFromBottom, scrollBehavior, settledKey, shouldFollow } from './floorScroll'
 
@@ -497,6 +499,13 @@ export function Floor({
   const [coderBuild, setCoderBuild] = useState<BuildStatus | null>(null)
   const [productDesign, setProductDesign] = useState<ProductDesign | null>(null)
   const [coderActive, setCoderActive] = useState(false)
+  // A flow-engine build is read from its own run record (/product/flow-status),
+  // never the legacy build ledger.
+  const flowActive = productDesign?.generation?.engine === 'flow'
+  // The flow chat's typed controls (set_build_level / confirm_level / approve)
+  // and the level the user picked before Save.
+  const [flowControls, setFlowControls] = useState<string[]>([])
+  const [flowLevel, setFlowLevel] = useState('')
   const [watchEpoch, setWatchEpoch] = useState(0)
   const [downloading, setDownloading] = useState(false)
   const [newSessionBusy, setNewSessionBusy] = useState(false)
@@ -761,6 +770,7 @@ export function Floor({
             const d = (typeof ev.data === 'string' ? safeJson(ev.data) : ev.data) as InfoReply | null
             if (!d || typeof d !== 'object') return
             info = d
+            setFlowControls(Array.isArray(d.controls) ? d.controls : [])
             if (d.ok === false) refused = d.summary || 'Refused.'
             // A reply whose words are not streamed is never an empty bubble.
             if (d.stream_delta === false && d.summary) {
@@ -1401,6 +1411,7 @@ export function Floor({
               </div>
             )
           })}
+        {flowActive && <FlowBuildPanel sessionId={sessionId} />}
         {coderActive && (
           <BuildCard
             cardRef={takeoverRef}
@@ -1458,6 +1469,48 @@ export function Floor({
       </div>
       <div className="floor-footer">
         {!wide && actionBar}
+        {flowActive && flowControls.length > 0 && (
+          <div className="floor-flow-controls" data-testid="floor-flow-controls">
+            {flowControls.includes('set_build_level') && (
+              <>
+                <select
+                  aria-label="Build level"
+                  data-testid="floor-flow-level"
+                  value={flowLevel}
+                  onChange={(e) => setFlowLevel(e.target.value)}
+                  disabled={busy || accessPaused}
+                >
+                  <option value="">Choose a build level…</option>
+                  {BUILD_LEVELS.map((level) => (
+                    <option key={level} value={level}>
+                      {level}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  className="ghost"
+                  data-testid="floor-flow-level-save"
+                  disabled={busy || accessPaused || !flowLevel}
+                  onClick={() => void sendTyped({ action: 'set_build_level', value: flowLevel })}
+                >
+                  Save level
+                </button>
+              </>
+            )}
+            {flowControls.includes('approve') && (
+              <button
+                type="button"
+                className="primary"
+                data-testid="floor-flow-approve"
+                disabled={busy || accessPaused}
+                onClick={() => void sendTyped({ action: 'approve' })}
+              >
+                Approve &amp; build
+              </button>
+            )}
+          </div>
+        )}
         <form
           className="composer"
           onSubmit={(e) => {

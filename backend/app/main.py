@@ -65,6 +65,7 @@ from .routers import (
     chat,
     deploy,
     factory_drive,
+    flow_build,
     session_product,
     delivery_standard,
     registry_reuse,
@@ -344,6 +345,12 @@ app.include_router(
     session_product.router,
     prefix="/v1/sessions",
     tags=["session-product"],
+    dependencies=[Depends(require_api_key)],
+)
+app.include_router(
+    flow_build.router,
+    prefix="/v1/sessions",
+    tags=["flow-build"],
     dependencies=[Depends(require_api_key)],
 )
 app.include_router(

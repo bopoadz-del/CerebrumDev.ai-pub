@@ -1021,7 +1021,14 @@ def generate_product(
         trust_tiers=load_trust_tiers(),
     )
 
-    from app.factory.build_jobs import RUNNER, build_engine, start_runner_build
+    from app.factory.build_jobs import FLOW, RUNNER, build_engine, start_runner_build
+
+    if build_engine() == FLOW:
+        raise RuntimeError(
+            "FACTORY_BUILD_ENGINE=flow: generate_product is the old engine's door; "
+            "the flow build starts from the level-first chat and never falls "
+            "through to the template generator"
+        )
 
     if build_engine() == RUNNER:
         return start_runner_build(

@@ -19,7 +19,7 @@ import zipfile
 from pathlib import Path
 from typing import Any, Dict, Literal, Optional, Sequence
 
-from fastapi import APIRouter, Depends, File, HTTPException, Response, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Response, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, ValidationError
 
@@ -87,6 +87,14 @@ def generation_with_live_build(
     out = generation.get("output_dir")
     if not out:
         return generation
+    if generation.get("engine") == "flow":
+        from app.factory.flow_adapter import flow_build_status, qa_root_for
+
+        attached = dict(generation)
+        # A flow build's state is the flow run record + receipts, never the old
+        # runner ledger (which would answer "unknown" for this workspace).
+        attached["build"] = flow_build_status(Path(out), qa_root_for(Path(out)))
+        return attached
     from app.factory.build_jobs import build_status
 
     live = build_status(Path(out), blueprint=blueprint, plan=plan)
@@ -1447,6 +1455,7 @@ def n3_reseed_product(
 @router.post("/{session_id}/product/generate")
 def generate_approved_product(
     session_id: str,
+    background_tasks: BackgroundTasks,
     body: Optional[GenerateBody] = None,
     principal: Principal = Depends(require_entitled),
 ) -> Dict[str, Any]:
@@ -1488,6 +1497,40 @@ def generate_approved_product(
         raise HTTPException(status_code=400, detail="approve blueprint before generate")
     if not state.product_design.blueprint:
         raise HTTPException(status_code=400, detail="no blueprint")
+
+    # ---- door switch: engine=flow routes this old door to the flow build ----
+    from app.factory.flow_adapter import FlowBuildInFlight, chat_brief_from_blueprint, flow_engine_selected
+
+    if flow_engine_selected():
+        from .flow_build import _run_flow_build, start_flow_core
+
+        store_root = resolve_blocks_root()
+        if store_root is None:
+            raise HTTPException(
+                status_code=503,
+                detail="the Store root is unavailable; the flow build cannot start",
+            )
+        bp = ProductBlueprint.model_validate(state.product_design.blueprint)
+        brief_payload = chat_brief_from_blueprint(bp, str(state.product_design.brief or ""))
+        try:
+            brief_value, workspace, build_id, level = start_flow_core(
+                session_id, state, brief_payload, store_root
+            )
+        except FlowBuildInFlight as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        background_tasks.add_task(
+            _run_flow_build, brief_value, workspace, store_root, session_id, state
+        )
+        return {
+            "ok": True,
+            "status": "queued",
+            "build_id": build_id,
+            "level": level,
+            "status_url": f"/v1/sessions/{session_id}/product/flow-status",
+        }
+
     from app.factory.platform_chat_flow import has_running_build
 
     if has_running_build(state):
