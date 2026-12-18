@@ -247,9 +247,9 @@ def test_a_pulled_block_line_carries_its_declared_values_and_import_facts(block,
 def _store(root, files):
     folder = root / REGISTRY / "alpha"
     folder.mkdir(parents=True)
-    digests = {name: hashlib.sha256(body.encode("utf-8")).hexdigest() for name, body in files.items()}
-    manifest = {"id": "alpha", "description": "does alpha",
-                "digests": digests or {"block.py": hashlib.sha256(b"").hexdigest()}}
+    digests = {MANIFEST: "0" * 64}
+    digests.update({name: hashlib.sha256(body.encode("utf-8")).hexdigest() for name, body in files.items()})
+    manifest = {"id": "alpha", "description": "does alpha", "digests": digests}
     (folder / MANIFEST).write_text(json.dumps(manifest), encoding="utf-8")
     for name, body in files.items():
         (folder / name).parent.mkdir(parents=True, exist_ok=True)
