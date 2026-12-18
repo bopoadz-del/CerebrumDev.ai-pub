@@ -82,15 +82,16 @@ def test_a_fresh_session_runs_to_a_brief_the_architect_accepts(configured, level
     assert (first.kind, first.message) == (chat.ReplyKind.ask, levels.level_question())
     assert session.level is None and session.questions_asked == 0
 
+    questions = levels.questions_for(level_id)
     named = chat.chat_turn(session, f"the {level_id} level please", model)
-    # the level named in chat is stored directly (owner ruling): no Save control
-    assert (named.kind, session.level, session.proposed_level) == (chat.ReplyKind.reply, level_id, None)
+    # the level named in chat is stored directly (owner ruling): no Save control,
+    # and the same turn is decided at that level, so its first question comes back
+    assert (named.kind, session.level, session.proposed_level) == (chat.ReplyKind.ask, level_id, None)
     assert chat.Control.confirm_level not in named.controls
     assert (session.level, session.level_start) == (level_id, 2)
 
-    questions = levels.questions_for(level_id)
     answers = [f"answer {n} for {q['id']}, in my own words" for n, q in enumerate(questions)]
-    reply = chat.chat_turn(session, "saved", model)
+    reply = named
     for n, answer in enumerate(answers):
         assert (reply.kind, reply.message) == (chat.ReplyKind.ask, questions[n]["text"])
         reply = chat.chat_turn(session, answer, model)
@@ -103,16 +104,16 @@ def test_a_fresh_session_runs_to_a_brief_the_architect_accepts(configured, level
     assert [(a["question_id"], a["text"]) for a in brief["answers"]] == [
         (q["id"], a) for q, a in zip(questions, answers)
     ]
-    assert brief["features"] == [{"turn_index": 3, "text": answers[0]}]
+    assert brief["features"] == [{"turn_index": 2, "text": answers[0]}]
     lines = architect_draft.user_lines(brief)
-    assert lines == ["saved", *answers]
+    assert lines == answers
 
     draft = {
         "level": level_id,
         "product_name": "Yard",
         "summary": "s",
         "capabilities": [
-            {"id": f"cap_{q['id']}", "description": "d", "origin": "user", "requirement_refs": [n + 2], "blocks": []}
+            {"id": f"cap_{q['id']}", "description": "d", "origin": "user", "requirement_refs": [n + 1], "blocks": []}
             for n, q in enumerate(questions[: levels.max_capabilities(level_id)])
         ],
     }
@@ -120,6 +121,6 @@ def test_a_fresh_session_runs_to_a_brief_the_architect_accepts(configured, level
     order = architect_draft.draft_order(brief, level_id, [], architect)
     assert isinstance(order, ArchitectOrder) and order.level == level_id
     assert [c.requirements for c in order.capabilities] == [[a] for a in answers]
-    assert order.unassigned_requirements == ["saved"]
-    assert "1. saved" in architect.seen[0][1]["content"]
+    assert order.unassigned_requirements == []
+    assert f"1. {answers[0]}" in architect.seen[0][1]["content"]
     assert "I run a yard" not in architect.seen[0][1]["content"]

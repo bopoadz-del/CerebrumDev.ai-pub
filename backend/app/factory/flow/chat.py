@@ -487,11 +487,36 @@ def _checked(session: ChatSession, raw: Any) -> tuple[Optional[Decision], List[s
     return decision, faults
 
 
+def _store_named_level(session: ChatSession, raw: Any) -> bool:
+    """Store the build level the model's answer names when the session has
+    none, and say whether it did.
+
+    The level is the user's own word, read by the model; it is a fact of the
+    session whatever else the answer holds. Storing it here, before the
+    checks, keeps a check from refusing the answer as "no build level is
+    saved" on the very turn the user named one (the refusal then cost the
+    level: the retry asked the level question again). A level the data does
+    not hold is left to ``read_decision`` to name as a fault."""
+    if session.level is not None:
+        return False
+    decision, _ = read_decision(raw)
+    if decision is None or not decision.level:
+        return False
+    set_level(session, decision.level)
+    return True
+
+
 def decide(session: ChatSession, message: str, llm: LlmCall) -> Decision:
     """Ask the model for the turn's decision; a refused decision goes back once
     with every reason found, numbered, then ``DecisionRefused``."""
     messages = chat_messages(session, message)
     raw = llm(messages)
+    if _store_named_level(session, raw):
+        # The level is saved now, so this turn is decided under that level's
+        # intake: the model was asked with the no-level intake and never saw
+        # the level's questions.
+        messages = chat_messages(session, message)
+        raw = llm(messages)
     decision, faults = _checked(session, raw)
     if not faults and decision is not None:
         return decision
