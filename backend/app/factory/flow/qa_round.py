@@ -1,4 +1,4 @@
-"""Step 8 as one round: the Tester, then the Grader, then the round's outcome.
+"""Step 8 as one round: the Grader, then the Tester, then the round's outcome.
 
 The rule (owner, 12 Dec): the build PASSES when every probe ran and met its
 expectation and every grading item was judged met with nothing from a higher
@@ -6,6 +6,12 @@ level. Otherwise the Writer gets only the failed behaviour, never the tests,
 the build goes back to step 7, and step 8 runs again on the SAME lists. At
 most ``max_rounds`` rounds; a failing last round HOLDS the build, with the
 specific reasons for the user.
+
+The two seats are independent: the Grader judges the grading list from the
+product's files, then the Tester runs the probe list against the rebooted
+product. Round 1 is the first round for both; a RETRY returns to step 7 and the
+next round runs both again. A round PASS requires both to PASS in the same
+round.
 
 The lists are passed in; this module loads nothing and the caller owns them.
 
@@ -106,21 +112,10 @@ def run_qa_round(
     http_timeout_s: float,
     host_boot: Optional[HostBoot] = None,
 ) -> RoundOutcome:
-    """Run the Tester and the Grader on the built product and decide the round."""
+    """Run the Grader, then the Tester, on the built product and decide the round."""
     if not (isinstance(max_rounds, int) and not isinstance(max_rounds, bool) and max_rounds >= 1):
         raise MaxRoundsInvalid(f"max_rounds must be a whole number of 1 or more, not {max_rounds!r}")
     targets: Dict[str, str] = {t.key: t.text for t in coverage_targets(order, level_id)}
-    tester = tester_mod.run_testing_list(
-        build,
-        round_,
-        product_root,
-        qa_root,
-        testing_items,
-        fingerprint=fingerprint,
-        boot_timeout_s=boot_timeout_s,
-        http_timeout_s=http_timeout_s,
-        host_boot=host_boot,
-    )
     grader = grader_mod.run_grading(
         build,
         round_,
@@ -131,6 +126,17 @@ def run_qa_round(
         level_id=level_id,
         llm=llm,
         reply_returns=reply_returns,
+    )
+    tester = tester_mod.run_testing_list(
+        build,
+        round_,
+        product_root,
+        qa_root,
+        testing_items,
+        fingerprint=fingerprint,
+        boot_timeout_s=boot_timeout_s,
+        http_timeout_s=http_timeout_s,
+        host_boot=host_boot,
     )
     if tester.status == "PASS" and grader.status == "PASS":
         return RoundOutcome("PASS", round_, tester, grader)

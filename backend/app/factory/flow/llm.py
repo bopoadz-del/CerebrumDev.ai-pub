@@ -155,6 +155,8 @@ def anthropic_request(rung: Rung, messages: Messages, model: str, allowance: int
     if system:
         body["system"] = system
     base = (rung.base_url or "https://api.anthropic.com").rstrip("/")
+    if base.endswith("/v1"):
+        base = base[: -len("/v1")]
     return f"{base}/v1/messages", body, headers
 
 
