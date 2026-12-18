@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
 
@@ -16,7 +17,10 @@ def _store(root, blocks):
     for bid, files in blocks.items():
         folder = root / REGISTRY / bid
         folder.mkdir(parents=True)
-        (folder / MANIFEST).write_text(json.dumps({"id": bid, "description": f"does {bid}"}), encoding="utf-8")
+        digests = {name: hashlib.sha256(body.encode("utf-8")).hexdigest() for name, body in files.items()}
+        manifest = {"id": bid, "description": f"does {bid}",
+                    "digests": digests or {"block.py": hashlib.sha256(b"").hexdigest()}}
+        (folder / MANIFEST).write_text(json.dumps(manifest), encoding="utf-8")
         for name, body in files.items():
             (folder / name).write_text(body, encoding="utf-8")
     return root

@@ -8,6 +8,7 @@ name the module does not have fails that test alone."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 
 import pytest
@@ -246,7 +247,10 @@ def test_a_pulled_block_line_carries_its_declared_values_and_import_facts(block,
 def _store(root, files):
     folder = root / REGISTRY / "alpha"
     folder.mkdir(parents=True)
-    (folder / MANIFEST).write_text(json.dumps({"id": "alpha", "description": "does alpha"}), encoding="utf-8")
+    digests = {name: hashlib.sha256(body.encode("utf-8")).hexdigest() for name, body in files.items()}
+    manifest = {"id": "alpha", "description": "does alpha",
+                "digests": digests or {"block.py": hashlib.sha256(b"").hexdigest()}}
+    (folder / MANIFEST).write_text(json.dumps(manifest), encoding="utf-8")
     for name, body in files.items():
         (folder / name).parent.mkdir(parents=True, exist_ok=True)
         (folder / name).write_text(body, encoding="utf-8")
