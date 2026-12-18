@@ -211,3 +211,54 @@ def test_failed_behaviour_a_cover_that_is_not_a_target_is_a_typed_error(
         _round(tmp_path, tests, _llm(verdict), grading_cover=grading_cover)
     assert key in str(err.value)
     assert not isinstance(err.value, KeyError)
+
+
+# ---- owner oracle: Grader then Tester; two independent seats; PASS needs both -----
+
+
+@pytest.mark.parametrize(
+    "tests",
+    [
+        [_probe("p1", "/ping", REQ0)],
+        [_probe("p1", "/ping", REQ0), _probe("p2", "/ping", REQ0)],
+    ],
+)
+def test_the_grader_runs_before_the_tester(tmp_path, monkeypatch, tests):
+    calls = []
+    tester = qa_round.tester_mod.run_testing_list
+    grader = qa_round.grader_mod.run_grading
+
+    def record_grader(*args, **kwargs):
+        calls.append("grader")
+        return grader(*args, **kwargs)
+
+    def record_tester(*args, **kwargs):
+        calls.append("tester")
+        return tester(*args, **kwargs)
+
+    monkeypatch.setattr(qa_round.grader_mod, "run_grading", record_grader)
+    monkeypatch.setattr(qa_round.tester_mod, "run_testing_list", record_tester)
+    out, _ = _round(tmp_path, tests, _llm())
+    assert calls == ["grader", "tester"]
+    assert out.status == "PASS"
+
+
+@pytest.mark.parametrize("round_, expected", [(1, "RETRY"), (2, "HOLD")])
+def test_a_grader_pass_with_a_tester_fail_never_passes_the_round(tmp_path, round_, expected):
+    out, _ = _round(tmp_path, [_probe("p1", "/missing", REQ0)], _llm("met"), round_=round_)
+    assert (out.grader.status, out.tester.status) == ("PASS", "FAIL")
+    assert out.status == expected
+
+
+@pytest.mark.parametrize("round_, expected", [(1, "RETRY"), (2, "HOLD")])
+def test_a_tester_pass_with_a_grader_fail_never_passes_the_round(tmp_path, round_, expected):
+    out, _ = _round(tmp_path, [_probe("p1", "/ping", REQ0)], _llm("not_met"), round_=round_)
+    assert (out.tester.status, out.grader.status) == ("PASS", "FAIL")
+    assert out.status == expected
+
+
+@pytest.mark.parametrize("round_, expected", [(1, "PASS"), (2, "PASS")])
+def test_both_seats_pass_in_the_same_round_is_a_round_pass(tmp_path, round_, expected):
+    out, _ = _round(tmp_path, [_probe("p1", "/ping", REQ0)], _llm("met"), round_=round_)
+    assert (out.grader.status, out.tester.status) == ("PASS", "PASS")
+    assert out.status == expected

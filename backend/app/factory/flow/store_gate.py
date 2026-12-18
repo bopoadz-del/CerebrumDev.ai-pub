@@ -28,7 +28,7 @@ from app.factory.flow import levels
 from app.factory.flow.architect_order import load_order
 from app.factory.flow.build_facts import PLAN_JSON_RELPATH, FactsError, derive_facts, on_disk, plan_files
 from app.factory.flow.build_receipt import ReceiptError, load_receipt
-from app.factory.flow.collector import COLLECTION_RELPATH, VENDOR_RELPATH, tree_sha256
+from app.factory.flow.collector import COLLECTION_RELPATH, VENDOR_RELPATH, copied_files, tree_sha256
 from app.factory.flow.qa_brief import BOOT_RECEIPT_PROOF, cover_key, environment_key, load_qa_brief
 from app.factory.flow.qa_receipts import ReceiptMalformed, ReceiptMissing, load_receipts
 from app.factory.flow.store import read_blocks
@@ -147,7 +147,14 @@ def check_qa_receipts(qa_root: Path) -> CheckResult:
 
 
 def _compare_fetched(block_id: str, vendored: Path, source: Path) -> Dict[str, Any]:
-    have, want = _files(vendored), _files(source)
+    # The Store side is what the Collector copies -- a block's declared files,
+    # or, for a folder with no digests, the pack copy's kept files (collector
+    # ``copied_files``) -- never every file of the Store folder, which carries
+    # undeclared caches the Collector left behind. The fetched side stays every
+    # file in the vendored copy, so a declared file the Writer changed or
+    # deleted, or a file it added inside the block, still fails the certificate.
+    have = _files(vendored)
+    want = {path.relative_to(source).as_posix(): path for path in copied_files(source)}
     differs = [f"{name}: changed" for name in sorted(have.keys() & want.keys())
                if have[name].read_bytes() != want[name].read_bytes()]
     differs += [f"{name}: missing" for name in sorted(want.keys() - have.keys())]
