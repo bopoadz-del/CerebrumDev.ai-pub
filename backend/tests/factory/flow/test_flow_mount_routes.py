@@ -32,7 +32,15 @@ def _state(level: str | None = None, output_dir: Path | None = None, session_id:
         last_error=None,
         platform_id=None,
     )
-    return SimpleNamespace(session_id=session_id, product_design=pd, chat_history=[])
+    return SimpleNamespace(
+        session_id=session_id, product_design=pd, chat_history=[], user_id="acct1"
+    )
+
+
+def _principal(kind: str = "user", account_id: str | None = "acct1"):
+    from app.core.auth import Principal
+
+    return Principal(kind=kind, account_id=account_id)
 
 
 async def _collect(agen):
@@ -139,7 +147,10 @@ def test_start_flow_build_in_flight_409(
     monkeypatch.setattr(flow_build_router, "start_flow_core", boom)
     with pytest.raises(HTTPException) as excinfo:
         flow_build_router.start_flow_build(
-            sid, SimpleNamespace(chat_brief={"level": "prototype"}), BackgroundTasks(), principal=None
+            sid,
+            SimpleNamespace(chat_brief={"level": "prototype"}),
+            BackgroundTasks(),
+            principal=_principal(),
         )
     assert excinfo.value.status_code == 409
 
@@ -226,15 +237,94 @@ def test_start_flow_build_door(
     )
     body = SimpleNamespace(chat_brief={"level": "prototype"})
     tasks = BackgroundTasks()
+    owner = _principal()
     if engine_open:
-        out = flow_build_router.start_flow_build("s1", body, tasks, principal=None)
+        out = flow_build_router.start_flow_build("s1", body, tasks, principal=owner)
         assert out["build_id"] == "b1"
         assert out["status"] == "queued"
         assert len(tasks.tasks) == 1
     else:
         with pytest.raises(HTTPException) as excinfo:
-            flow_build_router.start_flow_build("s1", body, tasks, principal=None)
+            flow_build_router.start_flow_build("s1", body, tasks, principal=owner)
         assert excinfo.value.status_code == 409
+
+
+@pytest.fixture
+def flow_billing(monkeypatch, tmp_path):
+    """An isolated account DB with billing enforcement ON (the paywall path)."""
+    monkeypatch.setenv("STORAGE_PATH", str(tmp_path / "storage"))
+    monkeypatch.setenv("ACCOUNTS_DB_PATH", str(tmp_path / "accounts.db"))
+    monkeypatch.delenv("ACCOUNTS_DATABASE_URL", raising=False)
+    monkeypatch.setenv("BILLING_ENFORCEMENT", "1")
+    from app.core.rate_limit import reset_rate_limits
+
+    reset_rate_limits()
+    return tmp_path
+
+
+def _flow_start_client(principal):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from app.core.auth import require_api_key
+
+    app = FastAPI()
+    app.include_router(flow_build_router.router, prefix="/v1/sessions")
+    app.dependency_overrides[require_api_key] = lambda: principal
+    return TestClient(app)
+
+
+@pytest.mark.parametrize("subscription", ["canceled", "past_due"])
+def test_flow_start_route_refuses_unentitled(
+    flow_billing, monkeypatch: pytest.MonkeyPatch, subscription: str
+) -> None:
+    from app.core import accounts_store
+
+    account = accounts_store.create_account(f"{subscription}@example.com", "pw-12345678")
+    accounts_store.set_subscription(account["account_id"], subscription)
+    monkeypatch.setattr(flow_build_router, "_require_session", lambda sid, p: _state(session_id=sid))
+    client = _flow_start_client(_principal(account_id=account["account_id"]))
+    r = client.post("/v1/sessions/s1/product/flow/start", json={"chat_brief": {"level": "prototype"}})
+    assert r.status_code == 402
+    assert r.json()["detail"] == "trial_expired"
+
+
+@pytest.mark.parametrize("subscription", ["active", "trialing"])
+def test_flow_start_route_allows_entitled(
+    flow_billing, monkeypatch: pytest.MonkeyPatch, subscription: str
+) -> None:
+    from app.core import accounts_store
+
+    account = accounts_store.create_account(f"{subscription}@example.com", "pw-12345678")
+    accounts_store.set_subscription(account["account_id"], subscription)
+    state = _state(session_id="s1")
+    state.user_id = account["account_id"]
+    monkeypatch.setattr(flow_build_router, "_require_session", lambda sid, p: state)
+    monkeypatch.setattr(flow_build_router, "flow_engine_selected", lambda: True)
+    monkeypatch.setattr(flow_build_router, "resolve_blocks_root", lambda: flow_billing)
+    monkeypatch.setattr(
+        flow_build_router,
+        "start_flow_core",
+        lambda *a, **k: ({"level": "prototype"}, flow_billing / "ws", "b1", "prototype"),
+    )
+    monkeypatch.setattr(flow_build_router, "_run_flow_build", lambda *a, **k: None)
+    client = _flow_start_client(_principal(account_id=account["account_id"]))
+    r = client.post("/v1/sessions/s1/product/flow/start", json={"chat_brief": {"level": "prototype"}})
+    assert r.status_code == 202
+    assert r.json()["build_id"] == "b1"
+
+
+@pytest.mark.parametrize("kind,detail", [("admin", "no_tenant"), ("dev", "tenant_mismatch")])
+def test_flow_start_route_refuses_cross_tenant_kind(
+    flow_billing, monkeypatch: pytest.MonkeyPatch, kind: str, detail: str
+) -> None:
+    state = _state(session_id="s1")  # user_id is acct1, not the dev tenant
+    monkeypatch.setattr(flow_build_router, "_require_session", lambda sid, p: state)
+    monkeypatch.setattr(flow_build_router, "flow_engine_selected", lambda: True)
+    client = _flow_start_client(_principal(kind=kind, account_id=None))
+    r = client.post("/v1/sessions/s1/product/flow/start", json={"chat_brief": {"level": "prototype"}})
+    assert r.status_code == 403
+    assert r.json()["detail"]["error"] == detail
 
 
 # ---- door switch / product view guards --------------------------------------

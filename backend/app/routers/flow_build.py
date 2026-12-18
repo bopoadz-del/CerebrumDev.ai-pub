@@ -32,6 +32,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Response
 from pydantic import BaseModel
 
 from app.core.auth import Principal, require_api_key
+from app.core.billing import require_entitled
 from app.core.session_guard import owned_session_or_404
 from app.core.session_store import update_session
 from app.factory.blocks_source import resolve_blocks_root
@@ -207,10 +208,20 @@ def start_flow_build(
     session_id: str,
     body: FlowStartBody,
     background_tasks: BackgroundTasks,
-    principal: Principal = Depends(require_api_key),
+    principal: Principal = Depends(require_entitled),
 ) -> Dict[str, Any]:
-    """Start a flow build from a chat brief (steps 1-9, background)."""
+    """Start a flow build from a chat brief (steps 1-9, background).
+
+    Guarded like every other build-start door: the entitlement paywall
+    (``require_entitled``, the same dependency the old /product/generate uses)
+    and the cross-tenant build guard (``_require_build_tenant``, the same one
+    the chat approve door applies) both fire before any workspace or job is
+    created.
+    """
     state = _require_session(session_id, principal)
+    from .session_product import _require_build_tenant
+
+    _require_build_tenant(state, principal)
     if not flow_engine_selected():
         raise HTTPException(
             status_code=409,
