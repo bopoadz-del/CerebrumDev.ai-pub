@@ -19,14 +19,14 @@ BODY = "A = 1\n"
 DIGESTS = {"block.py": hashlib.sha256(BODY.encode("utf-8")).hexdigest()}
 
 
-def _store(root, blocks):
+def _store(root, blocks, body=BODY):
     """blocks: block id -> its manifest fields (``id``/``description`` added)."""
     for bid, fields in blocks.items():
         folder = root / REGISTRY / bid
         folder.mkdir(parents=True)
         manifest = {"id": bid, "description": f"does {bid}", **fields}
         (folder / MANIFEST).write_text(json.dumps(manifest), encoding="utf-8")
-        (folder / "block.py").write_text(BODY, encoding="utf-8")
+        (folder / "block.py").write_text(body, encoding="utf-8")
     return root
 
 
@@ -80,11 +80,13 @@ def test_the_offending_ids_are_all_named(tmp_path):
     assert "good" not in str(err.value).split("have missing")[0]
 
 
-def test_a_block_with_a_valid_digests_map_is_hashed_and_copied(tmp_path):
-    store = _store(tmp_path / "store", {"alpha": {"digests": DIGESTS}})
+@pytest.mark.parametrize("body", [BODY, "B = 2\n"])
+def test_a_block_with_a_valid_digests_map_is_hashed_and_copied(tmp_path, body):
+    digests = {"block.py": hashlib.sha256(body.encode("utf-8")).hexdigest()}
+    store = _store(tmp_path / "store", {"alpha": {"digests": digests}}, body=body)
     ws = tmp_path / "ws"
     got = collector.collect(_order("alpha"), store, ws)
     dest = ws / collector.VENDOR_RELPATH / "alpha"
-    assert (dest / "block.py").read_text(encoding="utf-8") == BODY
+    assert (dest / "block.py").read_text(encoding="utf-8") == body
     assert got.pulled["alpha"]["sha256"] == collector.tree_sha256(store / REGISTRY / "alpha")
-    assert got.pulled["alpha"]["block"]["digests"] == DIGESTS
+    assert got.pulled["alpha"]["block"]["digests"] == digests
