@@ -430,6 +430,21 @@ def test_flow_role_env_accepts_explicit_env(role_env: None, provider: str) -> No
     assert env["FLOW_WRITER_LLM_PROVIDER"] == provider
 
 
+@pytest.mark.parametrize("model", ["claude-sonnet-5-5", "claude-sonnet-4-5"])
+def test_grader_reads_cerebrum_grader_slot(
+    role_env: None, monkeypatch: pytest.MonkeyPatch, model: str
+) -> None:
+    """The grader resolves from the app's own grader slot (CEREBRUM_GRADER_LLM_*),
+    the same one the old kernel's product grader reads — not only ANTHROPIC_*."""
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.setenv("CEREBRUM_GRADER_LLM_API_KEY", "sk-grader")
+    monkeypatch.setenv("CEREBRUM_GRADER_LLM_BASE_URL", "https://api.anthropic.com/v1")
+    monkeypatch.setenv("CEREBRUM_GRADER_LLM_MODEL", model)
+    env = flow_role_env()
+    assert env["FLOW_GRADER_LLM_PROVIDER"] == "claude"
+    assert env["FLOW_GRADER_LLM_MODEL"] == model
+    assert missing_flow_roles() == []
+
 @pytest.mark.parametrize("noise_name", ["LLM_PROVIDER", "CEREBRUM_LLM_MODEL"])
 def test_missing_roles_named(monkeypatch: pytest.MonkeyPatch, noise_name: str) -> None:
     # No LLM keys at all: every flow role is missing, even with a stray

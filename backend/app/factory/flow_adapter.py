@@ -203,18 +203,30 @@ def chat_brief_from_blueprint(blueprint: Any, brief: str = "") -> Dict[str, Any]
 
 
 def _claude_config() -> Dict[str, str]:
-    """The grader's Claude (Sonnet) config from the app's existing slots."""
+    """The grader's Claude (Sonnet) config from the app's existing slots.
+
+    Production keeps the independent grader under ``CEREBRUM_GRADER_LLM_*``
+    (the same slot the old kernel's product grader reads via
+    ``app.factory.build.grader.grader_llm_config``); read that first, then the
+    ANTHROPIC/CLAUDE fallback, so the flow grader resolves wherever the grader
+    already lives. Without any of these the grader role is missing and the
+    build-start fails loudly (``MissingFlowRole``) — never silently re-graded
+    by the writer's model.
+    """
     key = (
-        os.getenv("ANTHROPIC_API_KEY", "").strip()
+        os.getenv("CEREBRUM_GRADER_LLM_API_KEY", "").strip()
+        or os.getenv("ANTHROPIC_API_KEY", "").strip()
         or os.getenv("CLAUDE_API_KEY", "").strip()
         or os.getenv("CEREBRUM_LLM_API_KEY", "").strip()
     )
     base = (
-        os.getenv("ANTHROPIC_BASE_URL", "").strip()
+        os.getenv("CEREBRUM_GRADER_LLM_BASE_URL", "").strip()
+        or os.getenv("ANTHROPIC_BASE_URL", "").strip()
         or "https://api.anthropic.com/v1"
     )
     model = (
-        os.getenv("ANTHROPIC_MODEL", "").strip()
+        os.getenv("CEREBRUM_GRADER_LLM_MODEL", "").strip()
+        or os.getenv("ANTHROPIC_MODEL", "").strip()
         or os.getenv("CLAUDE_MODEL", "").strip()
         or "claude-sonnet-4-5"
     )
