@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
-  BUILD_LEVELS,
   awaitBuild,
   chatEventText,
   chatStream,
@@ -84,6 +83,14 @@ interface ChatMsg {
     golden_suggestion?: GoldenSuggestion | null
   }
   plainLanguage?: string
+  /** The flow chat's drafted brief (step 1): the feature list to approve. */
+  flowBrief?: {
+    level?: string
+    answers?: { question_id?: string; text?: string }[]
+    features?: { turn_index?: number; text?: string }[]
+    out_of_scope?: { turn_index?: number; text?: string }[]
+    text?: string
+  }
 }
 
 /** What the user pressed, shown in the chat log (a typed action is not text). */
@@ -502,10 +509,11 @@ export function Floor({
   // A flow-engine build is read from its own run record (/product/flow-status),
   // never the legacy build ledger.
   const flowActive = productDesign?.generation?.engine === 'flow'
-  // The flow chat's typed controls (set_build_level / confirm_level / approve)
-  // and the level the user picked before Save.
+  // The server's selected engine: in flow mode the chat is the intake and the
+  // old "Your brief" edit sheet does not apply.
+  const flowMode = productDesign?.build_engine === 'flow'
+  // The flow chat's typed controls (approve) — the chat sets the level itself.
   const [flowControls, setFlowControls] = useState<string[]>([])
-  const [flowLevel, setFlowLevel] = useState('')
   const [watchEpoch, setWatchEpoch] = useState(0)
   const [downloading, setDownloading] = useState(false)
   const [newSessionBusy, setNewSessionBusy] = useState(false)
@@ -781,6 +789,18 @@ export function Floor({
                 if (last?.role === 'factory' && !last.text.trim() && !last.card) {
                   copy[copy.length - 1] = { ...last, text, card: 'info' }
                 }
+                return copy
+              })
+            }
+            return
+          }
+          if (ev.event === 'chat_brief') {
+            const d = (typeof ev.data === 'string' ? JSON.parse(ev.data) : ev.data) as ChatMsg['flowBrief'] | null
+            if (d && typeof d === 'object') {
+              setMsgs((m) => {
+                const copy = [...m]
+                const last = copy[copy.length - 1]
+                if (last?.role === 'factory') copy[copy.length - 1] = { ...last, flowBrief: d }
                 return copy
               })
             }
@@ -1282,23 +1302,25 @@ export function Floor({
 
   return (
     <div className="floor">
-      <BriefCard
-        intake={intake}
-        status={statusOfBrief}
-        features={briefFeatures}
-        featuresApproved={featuresApproved}
-        productName={hasBlueprint ? productTitle : null}
-        delivery={briefDelivery}
-        firstAsk={firstAsk}
-        onShowConversation={() => streamRef.current?.scrollTo?.({ top: 0 })}
-        onTyped={(typed) => void sendTyped(typed)}
-        disabled={busy || accessPaused}
-        onEdit={() => {
-          setSheetError(null)
-          setSheetOpen(true)
-        }}
-      />
-      {sheetOpen && briefEditable && (
+      {!flowMode && (
+        <BriefCard
+          intake={intake}
+          status={statusOfBrief}
+          features={briefFeatures}
+          featuresApproved={featuresApproved}
+          productName={hasBlueprint ? productTitle : null}
+          delivery={briefDelivery}
+          firstAsk={firstAsk}
+          onShowConversation={() => streamRef.current?.scrollTo?.({ top: 0 })}
+          onTyped={(typed) => void sendTyped(typed)}
+          disabled={busy || accessPaused}
+          onEdit={() => {
+            setSheetError(null)
+            setSheetOpen(true)
+          }}
+        />
+      )}
+      {sheetOpen && briefEditable && !flowMode && (
         <BriefSheet
           initial={{ ...intake.declared, ...definedOnly(intake.proposal) }}
           verticals={verticalOptions}
@@ -1387,6 +1409,33 @@ export function Floor({
                       onDeclineGolden={() => void resolveGolden('decline')}
                     />
                   )}
+                  {m.flowBrief && (
+                    <div className="blueprint-card" data-testid="flow-brief-card">
+                      <div className="bp-header">
+                        <strong>Your brief</strong>
+                        <span className="bp-vertical">{m.flowBrief.level ?? '—'}</span>
+                      </div>
+                      {(m.flowBrief.features ?? []).length > 0 && (
+                        <ul className="bp-caps">
+                          {(m.flowBrief.features ?? []).map((f, j) => (
+                            <li key={'f' + j}>{f.text}</li>
+                          ))}
+                        </ul>
+                      )}
+                      {(m.flowBrief.answers ?? []).length > 0 && (
+                        <ul className="bp-caps">
+                          {(m.flowBrief.answers ?? []).map((a, j) => (
+                            <li key={'a' + j}>{a.text}</li>
+                          ))}
+                        </ul>
+                      )}
+                      {(m.flowBrief.out_of_scope ?? []).length > 0 && (
+                        <p className="bp-summary dim">
+                          Not included: {(m.flowBrief.out_of_scope ?? []).map((o) => o.text).join('; ')}
+                        </p>
+                      )}
+                    </div>
+                  )}
                   {m.card === 'generation' && (
                     <div className="card-actions">
                       {m.engine === 'runner' && (
@@ -1469,35 +1518,8 @@ export function Floor({
       </div>
       <div className="floor-footer">
         {!wide && actionBar}
-        {flowActive && flowControls.length > 0 && (
+        {flowControls.length > 0 && (
           <div className="floor-flow-controls" data-testid="floor-flow-controls">
-            {flowControls.includes('set_build_level') && (
-              <>
-                <select
-                  aria-label="Build level"
-                  data-testid="floor-flow-level"
-                  value={flowLevel}
-                  onChange={(e) => setFlowLevel(e.target.value)}
-                  disabled={busy || accessPaused}
-                >
-                  <option value="">Choose a build level…</option>
-                  {BUILD_LEVELS.map((level) => (
-                    <option key={level} value={level}>
-                      {level}
-                    </option>
-                  ))}
-                </select>
-                <button
-                  type="button"
-                  className="ghost"
-                  data-testid="floor-flow-level-save"
-                  disabled={busy || accessPaused || !flowLevel}
-                  onClick={() => void sendTyped({ action: 'set_build_level', value: flowLevel })}
-                >
-                  Save level
-                </button>
-              </>
-            )}
             {flowControls.includes('approve') && (
               <button
                 type="button"

@@ -12,11 +12,12 @@ decision, never picks an action from the user's words, and never answers in
 the model's place: with no chat provider the turn ends with a typed reason
 and the controls the user can press.
 
-The model may only PROPOSE a level; the user's typed Save stores it
-(``chat_session.set_level`` / ``confirm_level``). The model never starts a
-build: ``start_coder`` only points the user at the typed Approve control.
-The draft is the chat brief (``chat_brief.v1``) that step 2's Architect
-reads (``flow.architect_draft.draft_order``).
+The model names the build level in its decision and the Factory stores it
+in ``chat_session.set_level`` — the chat is enough, there is no Save
+control. The model never starts a build: ``start_coder`` only points the
+user at the typed Approve control. The draft is the chat brief
+(``chat_brief.v1``) that step 2's Architect reads
+(``flow.architect_draft.draft_order``).
 """
 
 from __future__ import annotations
@@ -41,6 +42,7 @@ from app.factory.flow.chat_session import (
     record_turn,
     render_conversation,
     session_facts,
+    set_level,
     uploads_digest,
     user_texts,
 )
@@ -159,7 +161,9 @@ numbers only: never retype the user's words, the Factory attaches them.
 remove a capability, rename the product, or list the capabilities.
 - start_coder: the user wants the build to start. You cannot start it: only \
 the user's Approve control does. Never say that a build started.
-- "level": you only PROPOSE a level; the user saves it with their own control.
+- "level": when the user names a build level, put it in "level" (one of the \
+levels the INTAKE lists). The Factory stores it for the session directly, so \
+never tell the user to press Save or Confirm and never ask again.
 """
 
 
@@ -172,14 +176,11 @@ def _intake_without_level(proposed: Optional[str]) -> str:
     choices = "\n".join(
         f"- {item['id']}: {item['goal']} {item['tier']}" for item in levels.load_levels()
     )
-    waiting = (
-        f"The user named {proposed}; it waits for the user's Save. Do not ask again.\n"
-        if proposed
-        else ""
-    )
     return (
-        "INTAKE. No build level is saved yet. Ask this and nothing else: "
-        f'"{levels.level_question()}"\nThe levels:\n{choices}\n{waiting}'
+        "INTAKE. No build level is saved yet. If the user named one, put it in "
+        '"level" — the Factory stores it for the session directly, so never '
+        'ask the user to press Save or Confirm. Otherwise ask this and nothing else: '
+        f'"{levels.level_question()}"\nThe levels:\n{choices}\n'
         "Do not ask any other question, do not evaluate anything else the user "
         "said, and do not draft until a level is saved."
     )
@@ -535,7 +536,11 @@ def _apply_refine(session: ChatSession, message: str, refine: Refine) -> ChatRep
 def apply_decision(session: ChatSession, message: str, decision: Decision) -> ChatReply:
     """Carry out a checked decision against the session."""
     if decision.level and decision.level != session.level:
-        session.proposed_level = decision.level
+        # The user named a level in the conversation: store it directly.
+        # The old engine asked the level as one of the few intake questions
+        # and never made the user press a separate "Save" control; matching
+        # that here (no propose-then-Save ceremony).
+        set_level(session, decision.level)
     action = decision.action
     if action is Action.start_coder:
         reply = ChatReply(kind=ReplyKind.pointer, ok=True, control=Control.approve)
@@ -566,15 +571,19 @@ def chat_enabled() -> bool:
 
 
 def controls(session: ChatSession) -> List[Control]:
-    """The typed controls the user can press now."""
+    """The typed controls the user can press now.
+
+    The chat sets the build level (the model's ``level`` in its decision is
+    stored directly), so there is no Save/Confirm control in the flow chat.
+    Approve opens on the drafted chat brief (step-1's output), which is what
+    the typed Approve action consumes — not on the step-2 ArchitectOrder
+    (``session.blueprint``) that only a refine ever sets.
+    """
     if frozen(session):
         return []
-    found = [Control.set_build_level]
-    if session.proposed_level is not None:
-        found.append(Control.confirm_level)
-    if blueprint_pending(session):
-        found.append(Control.approve)
-    return found
+    if session.chat_brief is not None and not session.blueprint_approved:
+        return [Control.approve]
+    return []
 
 
 def _unanswered(session: ChatSession, kind: ReplyKind, reason: str, refusal: str = "") -> ChatReply:
