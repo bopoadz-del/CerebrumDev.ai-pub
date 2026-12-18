@@ -23,6 +23,25 @@ COLLECTION = Collection(uses=[], pulled={"alpha": {"block": {"id": "alpha", "inp
                         from_scratch=["ghost"])
 
 
+def brief_for(order=ORDER, collection=COLLECTION):
+    """The BUILD_BRIEF.md step 3 writes for *order* and *collection*."""
+    from app.factory.flow.brief_compiler import compile_brief
+    return compile_brief(order, collection)
+
+
+def blocks_for(collection=COLLECTION):
+    """The BLOCKS_COLLECTED.json step 3 writes."""
+    return json.dumps(collection.as_json(), indent=2, sort_keys=True) + "\n"
+
+
+def messages(level="prototype", order=ORDER, collection=COLLECTION):
+    return wp.plan_messages(brief_for(order, collection), blocks_for(collection), order, collection, level)
+
+
+def draft(order, collection, llm, on_reask=None):
+    return wp.draft_plan(brief_for(order, collection), blocks_for(collection), order, collection, llm, on_reask)
+
+
 RENDER_ORDER = validate_order({
     "level": "prototype", "product_name": "P",
     "capabilities": [
@@ -68,7 +87,7 @@ class Llm:
     {"capability_id": "c1", "files": ["app/visits.py"], "approach": "a"},
     {"capability_id": "c2", "approach": "b"}]))])
 def test_a_good_plan_passes(raw):
-    got = wp.draft_plan("brief", ORDER, COLLECTION, Llm(raw))
+    got = draft(ORDER, COLLECTION, Llm(raw))
     assert [c.capability_id for c in got.capabilities] == ["c1", "c2"]
 
 
@@ -132,7 +151,7 @@ def test_a_good_plan_passes(raw):
 def test_a_plan_that_fails_a_check_goes_back_then_is_refused(raw, reason):
     llm = Llm(*[raw] * (MAX_RETRIES + 1))
     with pytest.raises(wp.PlanRefused, match=reason):
-        wp.draft_plan("brief", ORDER, COLLECTION, llm)
+        draft(ORDER, COLLECTION, llm)
     assert len(llm.seen) == MAX_RETRIES + 1
     assert reason.split(":")[0] in llm.seen[1][-1]["content"]
 
@@ -142,31 +161,34 @@ def test_a_plan_that_fails_a_check_goes_back_then_is_refused(raw, reason):
 )
 def test_a_block_built_new_may_hold_more_files_in_its_own_scratch_folder(extra):
     raw = plan(files=plan()["files"] + [{"path": extra, "purpose": "part of ghost"}])
-    got = wp.draft_plan("brief", ORDER, COLLECTION, Llm(raw))
+    got = draft(ORDER, COLLECTION, Llm(raw))
     assert extra in [f.path for f in got.files]
 
 
 @pytest.mark.parametrize("bad", ["{not json", plan(capabilities=[])])
 def test_a_returned_plan_can_be_corrected(bad):
     llm = Llm(bad, plan())
-    assert len(wp.draft_plan("brief", ORDER, COLLECTION, llm).files) == len(plan()["files"])
+    assert len(draft(ORDER, COLLECTION, llm).files) == len(plan()["files"])
     assert llm.seen[1][-2]["role"] == "assistant"
 
 
 @pytest.mark.parametrize("brief", ["b1", "b2"])
 def test_no_writer_llm_plans_nothing(brief):
     with pytest.raises(wp.WriterUnavailable):
-        wp.draft_plan(brief, ORDER, COLLECTION, None)
+        draft(ORDER, COLLECTION, None)
 
 
 @pytest.mark.parametrize(
-    "collection, specs",
-    [(COLLECTION, '"inputs": [\n    "x"\n  ]'), (Collection(uses=[]), "(no block was pulled from the Store)")],
+    "collection, fragment",
+    [(COLLECTION, '"inputs"'), (Collection(uses=[]), '"pulled": {}')],
 )
-def test_the_writer_kernel_carries_the_block_specs_and_the_brief(collection, specs):
-    system, user = wp.plan_messages("THE BRIEF", collection, "prototype")
-    assert specs in system["content"]
-    assert user["content"] == "THE BRIEF"
+def test_the_writer_kernel_carries_the_block_specs_and_the_brief(collection, fragment):
+    brief = brief_for(ORDER, collection)
+    blocks = blocks_for(collection)
+    system, user = wp.plan_messages(brief, blocks, ORDER, collection, "prototype")
+    assert brief.rstrip("\n") in user["content"]
+    assert blocks.rstrip("\n") in user["content"]
+    assert fragment in user["content"]
 
 
 @pytest.mark.parametrize(
@@ -197,7 +219,7 @@ def test_render_has_the_four_sections(raw, expected):
 )
 def test_a_refusal_carries_the_attempts_and_the_last_reason(raw, reason):
     with pytest.raises(wp.PlanRefused) as caught:
-        wp.draft_plan("brief", ORDER, COLLECTION, Llm(*[raw] * (MAX_RETRIES + 1)))
+        draft(ORDER, COLLECTION, Llm(*[raw] * (MAX_RETRIES + 1)))
     assert caught.value.attempts == MAX_RETRIES + 1
     assert isinstance(caught.value.last, wp.PlanError) and reason in str(caught.value.last)
     assert str(caught.value).startswith(f"the Writer's plan failed its checks {MAX_RETRIES + 1} times; last reason:")
@@ -216,7 +238,7 @@ def _kernel_lines(system):
 def test_the_plan_pass_carries_the_level_kernel_of_its_level_and_every_level_below(level, groups, count, carried, absent):
     """The Writer draws the plan knowing what the level demands: one kernel
     (``standards/level_checks.json``), every level together, none above."""
-    system = wp.plan_messages("brief", COLLECTION, level)[0]["content"]
+    system = messages(level)[0]["content"]
     lines = _kernel_lines(system)
     named = [line for line in system.splitlines() if line in ("prototype:", "pilot:", "production:")]
     assert (named, len(lines), any(carried in line for line in lines)) == (groups, count, True)
@@ -228,7 +250,7 @@ def test_the_plan_kernel_is_the_same_text_the_build_step_reads(level):
     """No second list: every requirement the build step can send is in the plan pass word for word."""
     from app.factory.flow import level_checks
 
-    system = wp.plan_messages("brief", COLLECTION, level)[0]["content"]
+    system = messages(level)[0]["content"]
     wanted = [check.requirement for check in level_checks.checks_for(level, frozenset(level_checks.Fact))]
     lines = _kernel_lines(system)
     assert len(wanted) == len(lines) and all(line.startswith(text) for line, text in zip(lines, wanted))
@@ -239,7 +261,7 @@ def test_the_plan_kernel_is_the_same_text_the_build_step_reads(level):
     ("A field with a fixed set of values", "(only if the product has: request fields, fixed set fields)"),
 ])
 def test_a_kernel_line_names_the_condition_it_turns_on_and_decides_nothing(fragment, condition):
-    lines = _kernel_lines(wp.plan_messages("brief", COLLECTION, "production")[0]["content"])
+    lines = _kernel_lines(messages("production")[0]["content"])
     assert [line.endswith(condition) for line in lines if fragment in line] == [True]
 
 
@@ -252,7 +274,7 @@ def test_a_kernel_line_names_the_condition_it_turns_on_and_decides_nothing(fragm
     ],
 )
 def test_the_writers_teaching_keeps_block_json_to_blocks_built_new(words):
-    system = wp.plan_messages("brief", COLLECTION, "prototype")[0]["content"]
+    system = messages("prototype")[0]["content"]
     assert words in " ".join(system.split())
 
 
@@ -323,7 +345,7 @@ def test_a_block_line_on_a_capability_or_a_none_block_comes_back_saying_what_it_
         order, collection, bad_blocks, good_blocks, extra, says, not_says):
     caps = [c.id for c in order.capabilities]
     llm = Llm(_real_plan(caps, bad_blocks, extra), _real_plan(caps, good_blocks, extra))
-    got = wp.draft_plan("brief", order, collection, llm)
+    got = draft(order, collection, llm)
     assert [b.block_id for b in got.blocks] == [b["block_id"] for b in good_blocks]
     returned = llm.seen[1][-1]["content"]
     assert all(s in returned for s in says) and not any(s in returned for s in not_says)
@@ -331,14 +353,14 @@ def test_a_block_line_on_a_capability_or_a_none_block_comes_back_saying_what_it_
 
 @pytest.mark.parametrize("pulled", [{}, {"alpha": {"block": {"id": "alpha"}, "path": "vendor/blocks/alpha"}}])
 def test_the_writer_is_taught_a_none_block_gets_no_line(pulled):
-    system = wp.plan_messages("brief", Collection(uses=[], pulled=pulled, from_scratch=[]), "prototype")[0]["content"]
+    system = messages("prototype", ORDER, Collection(uses=[], pulled=pulled, from_scratch=[]))[0]["content"]
     assert 'A block the brief marks "Usage: none" was not pulled: give it no line in "blocks".' in system
 
 
 @pytest.mark.parametrize("reason", ["the reply is empty", "the reply is cut"])
 def test_an_unreadable_reply_is_asked_again_and_reported(reason):
     llm, asks = Llm(NoJsonObject(reason), plan()), []
-    got = wp.draft_plan("brief", ORDER, COLLECTION, llm, lambda n, why: asks.append((n, why)))
+    got = draft(ORDER, COLLECTION, llm, lambda n, why: asks.append((n, why)))
     assert len(got.files) == len(plan()["files"])
     assert asks == [(1, reason)]
     assert llm.seen[1][-1]["content"].startswith(f"Your reply could not be read: {reason}.")
@@ -349,7 +371,7 @@ def test_unreadable_and_failed_plans_share_one_limit(bad):
     llm, asks = Llm(bad, NoJsonObject("first"), NoJsonObject("second")), []
     assert MAX_RETRIES == 2
     with pytest.raises(NoJsonObject, match="second"):
-        wp.draft_plan("brief", ORDER, COLLECTION, llm, lambda n, why: asks.append(n))
+        draft(ORDER, COLLECTION, llm, lambda n, why: asks.append(n))
     assert asks == [1, 2] and len(llm.seen) == 3
 
 
@@ -358,10 +380,10 @@ def test_unreadable_and_failed_plans_share_one_limit(bad):
     ("{not json", "the plan is not valid JSON"),
 ])
 def test_a_caller_with_no_recorder_still_gets_each_reask_on_the_plan(bad, reason):
-    got = wp.draft_plan("brief", ORDER, COLLECTION, Llm(bad, plan()))
+    got = draft(ORDER, COLLECTION, Llm(bad, plan()))
     assert [n for n, _ in got.reasks] == [1]
     assert got.reasks[0][1].startswith(reason)
-    assert wp.draft_plan("brief", ORDER, COLLECTION, Llm(plan())).reasks == ()
+    assert draft(ORDER, COLLECTION, Llm(plan())).reasks == ()
 
 
 @pytest.mark.parametrize("last, error", [
@@ -372,7 +394,7 @@ def test_a_caller_with_no_recorder_still_gets_each_reask_on_the_plan(bad, reason
 def test_an_error_after_reasks_carries_each_of_them(last, error):
     llm = Llm(NoJsonObject("first"), NoJsonObject("second"), last)
     with pytest.raises(error) as raised:
-        wp.draft_plan("brief", ORDER, COLLECTION, llm)
+        draft(ORDER, COLLECTION, llm)
     assert raised.value.reasks == ((1, "first"), (2, "second"))
 
 
@@ -452,7 +474,7 @@ def test_marks_and_readiness_pass_and_round_trip(routes, readiness, shown):
     ],
 )
 def test_the_plan_teaching_carries_the_marks_and_the_process_rules(words):
-    system = wp.plan_messages("brief", COLLECTION, "prototype")[0]["content"]
+    system = messages("prototype")[0]["content"]
     assert words in system
 
 
@@ -471,8 +493,8 @@ def test_the_plan_teaching_carries_the_marks_and_the_process_rules(words):
 def test_the_writer_is_told_each_item_its_plan_must_provide_from_the_kernel(level, told, not_told):
     from app.factory.flow import level_checks
 
-    system = wp.plan_messages("brief", COLLECTION, level)[0]["content"]
-    items = system[system.index("READINESS ITEMS ("):system.index("BLOCK SPECS")]
+    system = messages(level)[0]["content"]
+    items = system[system.index("READINESS ITEMS ("):]
     for line in told:
         assert line in items
     for line in not_told:
@@ -497,5 +519,5 @@ def test_the_plan_teaching_and_the_runners_say_the_input_checks_read_the_marks(r
     import inspect
     from app.factory.flow import level_checks
 
-    assert "The input checks read these marks" in wp.plan_messages("brief", COLLECTION, "pilot")[0]["content"]
+    assert "The input checks read these marks" in messages("pilot")[0]["content"]
     assert mark_source in inspect.getsource(getattr(level_checks, runner_name))

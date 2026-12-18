@@ -415,7 +415,10 @@ a plan for a bakery);
 has the files the level's Environment readiness list needs. The counted facts include, for the level checks that \
 apply to this plan, each file or route they need that the plan does not provide (``readiness_gap``); a plan with a \
 gap cannot pass.
-Facts counted by code are given below; you judge what they mean. You have no tools. The coder's behaviour is given \
+Facts counted by code are given below; you judge what they mean. A fact the plan contradicts (an unmapped \
+capability, an unknown block, a count over the level's limit, a manifest path inside a fetched block's folder, a \
+readiness gap) is a hard fact: your feedback from round 1 must name every hard fact and tell the Writer to fix it. \
+You have no tools. The coder's behaviour is given \
 as text, read-only, so you can advise.
 Reply with ONLY a JSON object:
 {"decision": "<one of the allowed decisions>",
@@ -477,6 +480,15 @@ def review_messages(
         lines += ["", "The plan could not be read, so it cannot pass: " + malformed]
     if facts is not None:
         lines += ["", "Facts counted by code:", facts.model_dump_json(indent=2)]
+    if round_no == 1 and facts is not None:
+        hard = hard_facts(facts)
+        if hard:
+            lines += [
+                "",
+                "Hard facts the plan contradicts — your round-1 feedback_to_writer must tell the Writer to fix "
+                "every one of them:",
+                *[f"- {text}" for text in hard],
+            ]
     lines += ["", coder_trace]
     return [{"role": "system", "content": _TEACHING}, {"role": "user", "content": "\n".join(lines)}]
 

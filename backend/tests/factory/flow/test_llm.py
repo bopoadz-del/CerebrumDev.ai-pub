@@ -133,6 +133,19 @@ def test_anthropic_request_puts_the_system_prompt_on_top(key, temperature):
     assert ("temperature" in body) == (temperature is not None)
 
 
+@pytest.mark.parametrize("base", [
+    "https://api.anthropic.com",
+    "https://api.anthropic.com/",
+    "https://api.anthropic.com/v1",
+    "https://api.anthropic.com/v1/",
+])
+def test_anthropic_request_normalises_a_base_that_already_ends_v1(base):
+    """The deployed grader slot may carry a trailing /v1: the URL must still be .../v1/messages."""
+    rung = Rung(provider="claude", base_url=base, api_key="ck", model="c")
+    url, _body, _headers = llm.anthropic_request(rung, MESSAGES, "c", 77)
+    assert url == "https://api.anthropic.com/v1/messages"
+
+
 @pytest.mark.parametrize(
     "base, key, json_mode",
     [("https://one.test/v1", "k", True), ("https://openrouter.ai/api/v1", "", False)],
