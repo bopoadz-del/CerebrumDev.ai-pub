@@ -38,12 +38,12 @@ REQUIREMENTS = Path(__file__).resolve().parents[3] / "requirements.txt"
 def _collect(tmp_path, level_id, files):
     folder = tmp_path / "store" / REGISTRY / "alpha"
     folder.mkdir(parents=True)
-    digests = {
+    digests = {MANIFEST: "0" * 64}
+    digests.update({
         name: hashlib.sha256(body if isinstance(body, bytes) else body.encode("utf-8")).hexdigest()
         for name, body in files.items()
-    }
-    manifest = {"id": "alpha", "description": "d",
-                "digests": digests or {"block.py": hashlib.sha256(b"").hexdigest()}}
+    })
+    manifest = {"id": "alpha", "description": "d", "digests": digests}
     (folder / MANIFEST).write_text(json.dumps(manifest), encoding="utf-8")
     for name, body in files.items():
         (folder / name).write_bytes(body.encode("utf-8") if isinstance(body, str) else body)

@@ -16,7 +16,7 @@ from app.factory.flow.architect_order import validate_order
 from app.factory.flow.store import MANIFEST, REGISTRY
 
 BODY = "A = 1\n"
-DIGESTS = {"block.py": hashlib.sha256(BODY.encode("utf-8")).hexdigest()}
+DIGESTS = {MANIFEST: "0" * 64, "block.py": hashlib.sha256(BODY.encode("utf-8")).hexdigest()}
 
 
 def _store(root, blocks, body=BODY):
@@ -82,7 +82,7 @@ def test_the_offending_ids_are_all_named(tmp_path):
 
 @pytest.mark.parametrize("body", [BODY, "B = 2\n"])
 def test_a_block_with_a_valid_digests_map_is_hashed_and_copied(tmp_path, body):
-    digests = {"block.py": hashlib.sha256(body.encode("utf-8")).hexdigest()}
+    digests = {MANIFEST: "0" * 64, "block.py": hashlib.sha256(body.encode("utf-8")).hexdigest()}
     store = _store(tmp_path / "store", {"alpha": {"digests": digests}}, body=body)
     ws = tmp_path / "ws"
     got = collector.collect(_order("alpha"), store, ws)
