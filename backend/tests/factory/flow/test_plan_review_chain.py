@@ -487,3 +487,16 @@ def test_review_messages_teach_the_writers_rule_and_show_environment_readiness(t
     assert plan_review.validate_verdict(ok, 1, _clean_facts()).findings[0].check == "writer_rules"
     with pytest.raises(plan_review.VerdictError):
         plan_review.validate_verdict(ok.replace("writer_rules", "style"), 1, _clean_facts())
+
+
+@pytest.mark.parametrize("level", ["prototype", "pilot"])
+def test_round_one_names_every_hard_fact_including_a_path_inside_a_fetched_block(tmp_path, level):
+    """A hard fact is raised in round-1 feedback, not left to round 2."""
+    write_inputs(tmp_path, level)
+    facts = _clean_facts().model_copy(update={"paths_inside_block_folder": ["vendor/blocks/alpha/glue.py"]})
+    messages = plan_review.review_messages(load_order(tmp_path), 1, plan_text(), BRIEF, facts, "coder_trace: absent")
+    user = messages[1]["content"]
+    assert "Hard facts the plan contradicts" in user
+    assert "paths inside a fetched block's folder" in user and "vendor/blocks/alpha/glue.py" in user
+    round_two = plan_review.review_messages(load_order(tmp_path), 2, plan_text(), BRIEF, facts, "coder_trace: absent")
+    assert "Hard facts the plan contradicts" not in round_two[1]["content"]
