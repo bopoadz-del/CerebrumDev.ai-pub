@@ -216,7 +216,14 @@ def test_failed_behaviour_a_cover_that_is_not_a_target_is_a_typed_error(
 # ---- owner oracle: Grader then Tester; two independent seats; PASS needs both -----
 
 
-def test_the_grader_runs_before_the_tester(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    "tests",
+    [
+        [_probe("p1", "/ping", REQ0)],
+        [_probe("p1", "/ping", REQ0), _probe("p2", "/ping", REQ0)],
+    ],
+)
+def test_the_grader_runs_before_the_tester(tmp_path, monkeypatch, tests):
     calls = []
     tester = qa_round.tester_mod.run_testing_list
     grader = qa_round.grader_mod.run_grading
@@ -231,7 +238,7 @@ def test_the_grader_runs_before_the_tester(tmp_path, monkeypatch):
 
     monkeypatch.setattr(qa_round.grader_mod, "run_grading", record_grader)
     monkeypatch.setattr(qa_round.tester_mod, "run_testing_list", record_tester)
-    out, _ = _round(tmp_path, [_probe("p1", "/ping", REQ0)], _llm())
+    out, _ = _round(tmp_path, tests, _llm())
     assert calls == ["grader", "tester"]
     assert out.status == "PASS"
 
