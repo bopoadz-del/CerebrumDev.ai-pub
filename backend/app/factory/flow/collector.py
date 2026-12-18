@@ -1,11 +1,12 @@
 """Step 3, the Collector and the Cloner (merged): check every block the
 Architect suggested against the Store and pull the ones it has.
 
-A suggested block the Store has is copied whole into
-``<workspace>/vendor/blocks/<id>/`` with the hash of its files, so the Store
+A suggested block the Store has is copied into
+``<workspace>/vendor/blocks/<id>/`` with only the files its ``block.json``
+declares in its ``digests`` map, and with the hash of its files, so the Store
 gate can later prove it was not changed. A suggested pack the Store has is
-copied the same way into ``<workspace>/vendor/packs/<id>/`` and recorded
-under ``packs``: a pack is suggested like any block and pulled like any
+copied whole (less bytecode caches) into ``<workspace>/vendor/packs/<id>/``
+and recorded under ``packs``: a pack is suggested like any block and pulled like any
 block, never forced by code. A suggestion the Store holds neither as a block
 nor as a pack goes on the "Build from Scratch" list; nothing halts. A block
 marked ``none`` is listed in the manifest and never pulled. A Store that
@@ -140,12 +141,47 @@ def import_facts(folder: Path) -> Dict[str, List[str]]:
     return {"imports_outside": sorted(outside), "unread": unread}
 
 
-def _pull(suggestion_id: str, source: Path, workspace: Path, vendor_relpath: Path) -> Path:
+def _declared_files(suggestion_id: str, source: Path, digests: Dict[str, Any]) -> List[Path]:
+    """The files a block declares in its ``block.json`` digests map, as
+    paths inside the Store folder. A declaration that is not a file inside the
+    block is refused by name."""
+    files: List[Path] = []
+    for name in sorted(digests):
+        rel = Path(str(name))
+        if rel.is_absolute() or ".." in rel.parts or not rel.parts:
+            raise CollectError(
+                f"{suggestion_id} declares {name!r} in its digests, which is not a file inside the block"
+            )
+        if not (source / rel).is_file():
+            raise CollectError(f"{suggestion_id} declares {name!r} in its digests but the Store has no such file")
+        files.append(rel)
+    return files
+
+
+#: A pack has no digests map; its whole folder is copied, less the caches a
+#: checkout or an import leaves behind.
+_PACK_IGNORE = shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo", ".git")
+
+
+def _pull(
+    suggestion_id: str,
+    source: Path,
+    workspace: Path,
+    vendor_relpath: Path,
+    declared: Dict[str, Any] | None = None,
+) -> Path:
     dest = Path(workspace) / vendor_relpath / suggestion_id
     if dest.exists():
         shutil.rmtree(dest)
     try:
-        shutil.copytree(source, dest)
+        if declared is None:
+            shutil.copytree(source, dest, ignore=_PACK_IGNORE)
+            return dest
+        dest.mkdir(parents=True, exist_ok=True)
+        for rel in _declared_files(suggestion_id, source, declared):
+            target = dest / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source / rel, target)
     except OSError as exc:
         raise CollectError(f"{suggestion_id} could not be copied from the Store: {exc}") from exc
     return dest
@@ -164,7 +200,7 @@ def collect(order: ArchitectOrder, store_root: Path, workspace: Path) -> Collect
             continue
         if use.block_id in store:
             source, manifest = store[use.block_id]
-            dest = _pull(use.block_id, source, workspace, VENDOR_RELPATH)
+            dest = _pull(use.block_id, source, workspace, VENDOR_RELPATH, declared=manifest["digests"])
             collection.pulled[use.block_id] = {
                 "path": (VENDOR_RELPATH / use.block_id).as_posix(),
                 "sha256": tree_sha256(dest),

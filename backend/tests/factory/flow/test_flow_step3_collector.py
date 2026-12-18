@@ -35,7 +35,10 @@ def store_root(tmp_path):
     for bid, code in {"neutral_alpha": "def run(x):\n    return x\n", "neutral_beta": "def run(y):\n    return [y]\n"}.items():
         folder = root / REGISTRY / bid
         folder.mkdir(parents=True)
-        (folder / MANIFEST).write_text(json.dumps({"id": bid, "description": f"neutral {bid}"}), encoding="utf-8")
+        (folder / MANIFEST).write_text(json.dumps({
+            "id": bid, "description": f"neutral {bid}",
+            "digests": {MANIFEST: "0" * 64, "block.py": "0" * 64},
+        }), encoding="utf-8")
         (folder / "block.py").write_text(code, encoding="utf-8")
     return root
 
@@ -130,7 +133,7 @@ def test_a_failed_copy_refuses_step3_and_writes_no_brief(tmp_path, store_root, m
     def refuse(src, dst):
         raise OSError(reason)
 
-    monkeypatch.setattr(shutil, "copytree", refuse)
+    monkeypatch.setattr(shutil, "copy2", refuse)
     ws = tmp_path / "ws"
     with pytest.raises(CollectError, match=reason):
         run(_chat_brief(LEVELS[0]), workspace=ws, store_root=store_root, env=role_env(), post=RolePost(architect=ScriptedLlm(_draft(LEVELS[0]))), through=COLLECT_STEP)

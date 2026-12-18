@@ -25,7 +25,7 @@ TESTING = [qa_brief.TestingItem(id="t1", covers=[qa_brief.Cover(unassigned=0)],
 GRADING = [qa_brief.GradingItem(id="g1", covers=[qa_brief.Cover(unassigned=0)], criterion="c", evidence="e")]
 FP = qa_brief.fingerprint(TESTING, GRADING)
 LEVELS = levels.level_ids()
-STORE_KEYS = {"id": None, "inputs": [], "outputs": [], "acceptance": ["x"], "digests": {}, "signature": "s"}
+STORE_KEYS = {"id": None, "inputs": [], "outputs": [], "acceptance": ["x"], "signature": "s"}
 ARGV = ["serve", "--port", "8000"]
 
 
@@ -40,7 +40,8 @@ def _store(tmp, ids):
     for bid in ids:
         folder = root / REGISTRY / bid
         folder.mkdir(parents=True)
-        (folder / MANIFEST).write_text(json.dumps({**STORE_KEYS, "id": bid}), encoding="utf-8")
+        data = {**STORE_KEYS, "id": bid, "digests": {MANIFEST: "0" * 64, "block.py": "0" * 64}}
+        (folder / MANIFEST).write_text(json.dumps(data), encoding="utf-8")
         (folder / "block.py").write_text(f"VALUE = '{bid}'\n", encoding="utf-8")
     return root
 

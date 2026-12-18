@@ -37,7 +37,10 @@ REQUIREMENTS = Path(__file__).resolve().parents[3] / "requirements.txt"
 def _collect(tmp_path, level_id, files):
     folder = tmp_path / "store" / REGISTRY / "alpha"
     folder.mkdir(parents=True)
-    (folder / MANIFEST).write_text(json.dumps({"id": "alpha", "description": "d"}), encoding="utf-8")
+    (folder / MANIFEST).write_text(json.dumps({
+        "id": "alpha", "description": "d",
+        "digests": {name: "0" * 64 for name in (MANIFEST, *files)},
+    }), encoding="utf-8")
     for name, body in files.items():
         (folder / name).write_bytes(body.encode("utf-8") if isinstance(body, str) else body)
     order = validate_order({

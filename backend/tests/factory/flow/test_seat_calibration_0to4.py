@@ -246,7 +246,10 @@ def test_a_pulled_block_line_carries_its_declared_values_and_import_facts(block,
 def _store(root, files):
     folder = root / REGISTRY / "alpha"
     folder.mkdir(parents=True)
-    (folder / MANIFEST).write_text(json.dumps({"id": "alpha", "description": "does alpha"}), encoding="utf-8")
+    (folder / MANIFEST).write_text(json.dumps({
+        "id": "alpha", "description": "does alpha",
+        "digests": {name: "0" * 64 for name in (MANIFEST, *files)},
+    }), encoding="utf-8")
     for name, body in files.items():
         (folder / name).parent.mkdir(parents=True, exist_ok=True)
         (folder / name).write_text(body, encoding="utf-8")

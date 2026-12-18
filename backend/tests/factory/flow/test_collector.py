@@ -16,7 +16,9 @@ def _store(root, blocks):
     for bid, files in blocks.items():
         folder = root / REGISTRY / bid
         folder.mkdir(parents=True)
-        (folder / MANIFEST).write_text(json.dumps({"id": bid, "description": f"does {bid}"}), encoding="utf-8")
+        manifest = {"id": bid, "description": f"does {bid}",
+                    "digests": {name: "0" * 64 for name in (MANIFEST, *files)}}
+        (folder / MANIFEST).write_text(json.dumps(manifest), encoding="utf-8")
         for name, body in files.items():
             (folder / name).write_text(body, encoding="utf-8")
     return root
@@ -82,7 +84,7 @@ def test_a_copy_that_fails_is_a_typed_error(tmp_path, monkeypatch, reason):
     def refuse(src, dst):
         raise OSError(reason)
 
-    monkeypatch.setattr(shutil, "copytree", refuse)
+    monkeypatch.setattr(shutil, "copy2", refuse)
     with pytest.raises(collector.CollectError, match=reason):
         collector.collect(_order([("c1", [("alpha", "whole", "")])]), store, tmp_path / "ws")
 

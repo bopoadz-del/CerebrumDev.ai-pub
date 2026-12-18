@@ -47,7 +47,8 @@ def store_root(tmp_path):
     folder = root / REGISTRY / "neutral_alpha"
     folder.mkdir(parents=True)
     (folder / MANIFEST).write_text(json.dumps({"id": "neutral_alpha", "description": "keeps records",
-                                               "inputs": [{"name": "record"}]}), encoding="utf-8")
+                                               "inputs": [{"name": "record"}],
+                                               "digests": {MANIFEST: "0" * 64, "block.py": "0" * 64}}), encoding="utf-8")
     (folder / "block.py").write_text("def run(x):\n    return x\n", encoding="utf-8")
     return root
 
