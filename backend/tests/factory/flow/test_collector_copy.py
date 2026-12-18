@@ -22,7 +22,13 @@ def _digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def _store_block(root: Path, *, extras: bool = False) -> Path:
+def _store_block(
+    root: Path,
+    *,
+    code: bytes = CODE,
+    dockerfile: bytes = DOCKERFILE,
+    extras: tuple[str, ...] | None = None,
+) -> Path:
     """A Store-shaped block: the three files its digests map declares, and
     optionally the artifacts a Store folder on disk carries beside them."""
     folder = root / REGISTRY / BLOCK_ID
@@ -37,18 +43,16 @@ def _store_block(root: Path, *, extras: bool = False) -> Path:
     canonical = json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode("utf-8")
     manifest["digests"] = {
         MANIFEST: _digest(canonical),
-        "block.py": _digest(CODE),
-        "Dockerfile": _digest(DOCKERFILE),
+        "block.py": _digest(code),
+        "Dockerfile": _digest(dockerfile),
     }
-    (folder / "block.py").write_bytes(CODE)
-    (folder / "Dockerfile").write_bytes(DOCKERFILE)
+    (folder / "block.py").write_bytes(code)
+    (folder / "Dockerfile").write_bytes(dockerfile)
     (folder / MANIFEST).write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-    if extras:
-        (folder / "__pycache__").mkdir()
-        (folder / "__pycache__" / "x.pyc").write_bytes(b"bytecode")
-        (folder / ".git").mkdir()
-        (folder / ".git" / "config").write_text("[core]\n", encoding="utf-8")
-        (folder / "extra.txt").write_text("not declared\n", encoding="utf-8")
+    for name in extras or ():
+        target = folder / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b"not declared\n")
     return folder
 
 
@@ -69,9 +73,13 @@ def _files(folder: Path):
     return sorted(p.relative_to(folder).as_posix() for p in folder.rglob("*") if p.is_file())
 
 
-def test_a_store_block_copies_its_declared_files_byte_equal(tmp_path):
+@pytest.mark.parametrize("code, dockerfile", [
+    (b"def run(x):\n    return x\n", b"FROM scratch\n"),
+    (b"def run(y):\n    return [y, 2]\n", b"FROM scratch AS build\n"),
+])
+def test_a_store_block_copies_its_declared_files_byte_equal(tmp_path, code, dockerfile):
     store = tmp_path / "store"
-    source = _store_block(store)
+    source = _store_block(store, code=code, dockerfile=dockerfile)
     ws = tmp_path / "ws"
     got = collector.collect(_order(), store, ws)
     dest = ws / collector.VENDOR_RELPATH / BLOCK_ID
@@ -83,18 +91,22 @@ def test_a_store_block_copies_its_declared_files_byte_equal(tmp_path):
     assert got.pulled[BLOCK_ID]["sha256"] == collector.tree_sha256(dest)
 
 
-def test_undeclared_store_files_are_not_copied(tmp_path):
+@pytest.mark.parametrize("extras", [
+    ("__pycache__/x.pyc", ".git/config", "extra.txt"),
+    ("__pycache__/block.cpython-311.pyc", ".git/HEAD", "notes.md"),
+])
+def test_undeclared_store_files_are_not_copied(tmp_path, extras):
     store = tmp_path / "store"
-    source = _store_block(store, extras=True)
+    source = _store_block(store, extras=extras)
     ws = tmp_path / "ws"
     got = collector.collect(_order(), store, ws)
     dest = ws / collector.VENDOR_RELPATH / BLOCK_ID
 
-    assert _files(source) == sorted([*DECLARED, "__pycache__/x.pyc", ".git/config", "extra.txt"])
+    assert _files(source) == sorted([*DECLARED, *extras])
     assert _files(dest) == sorted(DECLARED)
-    assert not (dest / "__pycache__").exists()
-    assert not (dest / ".git").exists()
-    assert not (dest / "extra.txt").exists()
+    for name in extras:
+        assert not (dest / name).exists()
+        assert not (dest / Path(name).parts[0]).exists()
     assert got.pulled[BLOCK_ID]["sha256"] == collector.tree_sha256(dest)
 
 
