@@ -15,6 +15,7 @@ through-the-build cases live in ``test_build_round_chain``; this file keeps the
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 from pathlib import Path
@@ -37,7 +38,13 @@ REQUIREMENTS = Path(__file__).resolve().parents[3] / "requirements.txt"
 def _collect(tmp_path, level_id, files):
     folder = tmp_path / "store" / REGISTRY / "alpha"
     folder.mkdir(parents=True)
-    (folder / MANIFEST).write_text(json.dumps({"id": "alpha", "description": "d"}), encoding="utf-8")
+    digests = {
+        name: hashlib.sha256(body if isinstance(body, bytes) else body.encode("utf-8")).hexdigest()
+        for name, body in files.items()
+    }
+    manifest = {"id": "alpha", "description": "d",
+                "digests": digests or {"block.py": hashlib.sha256(b"").hexdigest()}}
+    (folder / MANIFEST).write_text(json.dumps(manifest), encoding="utf-8")
     for name, body in files.items():
         (folder / name).write_bytes(body.encode("utf-8") if isinstance(body, str) else body)
     order = validate_order({

@@ -4,6 +4,7 @@ Store folder. A block the Store lacks never halts the run."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
 
@@ -35,7 +36,10 @@ def store_root(tmp_path):
     for bid, code in {"neutral_alpha": "def run(x):\n    return x\n", "neutral_beta": "def run(y):\n    return [y]\n"}.items():
         folder = root / REGISTRY / bid
         folder.mkdir(parents=True)
-        (folder / MANIFEST).write_text(json.dumps({"id": bid, "description": f"neutral {bid}"}), encoding="utf-8")
+        (folder / MANIFEST).write_text(json.dumps({
+            "id": bid, "description": f"neutral {bid}",
+            "digests": {"block.py": hashlib.sha256(code.encode("utf-8")).hexdigest()},
+        }), encoding="utf-8")
         (folder / "block.py").write_text(code, encoding="utf-8")
     return root
 
