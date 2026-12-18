@@ -26,6 +26,7 @@ After the pulls the Factory's own files are stamped into the workspace
 from __future__ import annotations
 
 import ast
+import fnmatch
 import hashlib
 import json
 import shutil
@@ -192,8 +193,38 @@ def _declared_copy_files(suggestion_id: str, source: Path, digests: Dict[str, An
 
 
 #: A pack has no digests map; its whole folder is copied, less the caches a
-#: checkout or an import leaves behind.
-_PACK_IGNORE = shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo", ".git")
+#: checkout or an import leaves behind. This one tuple is the pack copy rule,
+#: read by the pull below and by the Store gate's comparison -- one definition.
+_PACK_IGNORE_PATTERNS = ("__pycache__", "*.pyc", "*.pyo", ".git")
+
+
+def _pack_copy_files(source: Path) -> List[Path]:
+    """Every file the pack copy keeps out of ``source``: all files except those
+    whose own name or an enclosing directory name matches
+    ``_PACK_IGNORE_PATTERNS`` (bytecode caches, ``.git``)."""
+    source = Path(source)
+    kept: List[Path] = []
+    for path in source.rglob("*"):
+        if not path.is_file():
+            continue
+        parts = path.relative_to(source).parts
+        if any(fnmatch.fnmatch(part, pat) for part in parts for pat in _PACK_IGNORE_PATTERNS):
+            continue
+        kept.append(path)
+    return kept
+
+
+def copied_files(source: Path) -> List[Path]:
+    """The files the Collector copies out of a Store folder into the product: a
+    block's declared files (``block.json`` ``digests``, via ``_declared_files``)
+    or, for a folder with no digests (a pack or legacy block), every file the
+    pack copy keeps (``_pack_copy_files``). The one definition of "what is
+    copied", read by the pack pull below and by the Store gate when it proves a
+    fetched block was not changed."""
+    declared = _declared_files(source)
+    if declared is not None:
+        return [path for path in declared if path.is_file()]
+    return _pack_copy_files(source)
 
 
 def _pull(
@@ -208,7 +239,11 @@ def _pull(
         shutil.rmtree(dest)
     try:
         if declared is None:
-            shutil.copytree(source, dest, ignore=_PACK_IGNORE)
+            dest.mkdir(parents=True, exist_ok=True)
+            for src_file in _pack_copy_files(source):
+                target = dest / src_file.relative_to(source)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src_file, target)
             return dest
         dest.mkdir(parents=True, exist_ok=True)
         for rel in _declared_copy_files(suggestion_id, source, declared):
