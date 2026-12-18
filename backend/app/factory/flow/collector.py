@@ -141,7 +141,7 @@ def import_facts(folder: Path) -> Dict[str, List[str]]:
     return {"imports_outside": sorted(outside), "unread": unread}
 
 
-def _declared_files(suggestion_id: str, source: Path, digests: Dict[str, Any]) -> List[Path]:
+def _declared_copy_files(suggestion_id: str, source: Path, digests: Dict[str, Any]) -> List[Path]:
     """The files a block declares in its ``block.json`` digests map, as
     paths inside the Store folder. A declaration that is not a file inside the
     block is refused by name."""
@@ -178,7 +178,7 @@ def _pull(
             shutil.copytree(source, dest, ignore=_PACK_IGNORE)
             return dest
         dest.mkdir(parents=True, exist_ok=True)
-        for rel in _declared_files(suggestion_id, source, declared):
+        for rel in _declared_copy_files(suggestion_id, source, declared):
             target = dest / rel
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source / rel, target)
