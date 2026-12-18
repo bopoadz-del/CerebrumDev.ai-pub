@@ -53,15 +53,17 @@ def _hash_over(folder, names):
     return digest.hexdigest()
 
 
-def test_a_clean_block_hashes_to_the_stable_hash_over_its_declared_files(tmp_path):
-    block = _block(tmp_path / "clean")
+@pytest.mark.parametrize("body", ["def run():\n    return 1\n", "def run():\n    return 2\n"])
+def test_a_clean_block_hashes_to_the_stable_hash_over_its_declared_files(tmp_path, body):
+    block = _block(tmp_path / "clean", block_py=body)
     expected = _hash_over(block, DECLARED)
     assert collector.tree_sha256(block) == expected
     assert collector.tree_sha256(block) == expected
 
 
-def test_undeclared_files_on_disk_do_not_change_the_hash(tmp_path):
-    clean = _block(tmp_path / "clean")
+@pytest.mark.parametrize("body", ["def run():\n    return 1\n", "def run():\n    return 2\n"])
+def test_undeclared_files_on_disk_do_not_change_the_hash(tmp_path, body):
+    clean = _block(tmp_path / "clean", block_py=body)
     dirty = tmp_path / "dirty"
     shutil.copytree(clean, dirty)
     (dirty / "__pycache__").mkdir()
@@ -99,9 +101,10 @@ def test_changing_a_declared_file_changes_the_hash(tmp_path, name, mutate):
     assert collector.tree_sha256(changed) != collector.tree_sha256(clean)
 
 
-def test_a_folder_without_declared_digests_still_hashes_every_file(tmp_path):
+@pytest.mark.parametrize("body", ["A = 1\n", "B = 2\n"])
+def test_a_folder_without_declared_digests_still_hashes_every_file(tmp_path, body):
     folder = tmp_path / "legacy"
     folder.mkdir()
     (folder / "block.json").write_text(json.dumps({"id": "legacy"}), encoding="utf-8")
-    (folder / "block.py").write_text("A = 1\n", encoding="utf-8")
+    (folder / "block.py").write_text(body, encoding="utf-8")
     assert collector.tree_sha256(folder) == _hash_over(folder, ("block.json", "block.py"))
