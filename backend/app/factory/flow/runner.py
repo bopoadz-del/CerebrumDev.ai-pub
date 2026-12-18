@@ -32,10 +32,10 @@ from app.factory.flow.architect_draft import (
 )
 from app.factory.flow.architect_order import ArchitectOrder, OrderError, load_order, write_order
 from app.factory.flow.brief_compiler import BRIEF_RELPATH, write_brief
-from app.factory.flow.collector import CollectError, Collection, collect, load_collection
+from app.factory.flow.collector import COLLECTION_RELPATH, CollectError, Collection, collect, load_collection
 from app.factory.flow.ledger import Ledger, StepEvent
 from app.factory.flow import roles
-from app.factory.flow.factory_stamp import StampError
+from app.factory.flow.factory_stamp import StampError, writer_lines
 from app.factory.flow.llm import CallStopped, CallTimedOut, NoJsonObject, Post
 from app.factory.flow.store import StoreReadError, block_lines
 from app.factory.flow.work_plan import (
@@ -146,10 +146,21 @@ def _writer(workspace: Path, llm: LlmCall | None, ledger: Ledger) -> Tuple[WorkP
     brief_file = workspace / BRIEF_RELPATH
     if not brief_file.is_file():
         raise BriefMissing(f"step 3 has not written {BRIEF_RELPATH}; the Writer cannot plan")
+    blocks_file = workspace / COLLECTION_RELPATH
+    if not blocks_file.is_file():
+        raise BriefMissing(f"step 3 has not written {COLLECTION_RELPATH}; the Writer cannot plan")
     order = load_order(workspace)
     collection = load_collection(workspace)
     try:
-        plan = draft_plan(brief_file.read_text(encoding="utf-8"), order, collection, llm, _reasks(ledger))
+        plan = draft_plan(
+            brief_file.read_text(encoding="utf-8"),
+            blocks_file.read_text(encoding="utf-8"),
+            order,
+            collection,
+            llm,
+            _reasks(ledger),
+            factory_files=writer_lines(workspace),
+        )
     except NoJsonObject as err:
         raise WriterProviderFailure(f"the Writer's provider sent no JSON object: {err}") from err
     return plan, write_plan(workspace, plan, order)

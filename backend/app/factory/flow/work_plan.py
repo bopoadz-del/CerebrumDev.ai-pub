@@ -1,15 +1,16 @@
 """Step 4, the Writer's work plan: no production code yet.
 
-The Writer LLM reads ``docs/BUILD_BRIEF.md`` and the full specs of the blocks
-the Collector pulled (from the Store's own ``block.json``), and returns a JSON
-plan: a file manifest, a route map, a capability mapping and the block
-execution. The Writer decides what to use and how; the blocks reach it as
-suggestions only. Code checks the plan against the order and the collection;
-a plan that fails a check goes back to the Writer with the reason, and a reply
-that cannot be read (no JSON object, or cut at the length limit) is asked for
-again. The two share one limit of ``MAX_RETRIES`` re-asks; then the run stops
-with ``PlanRefused``, or the reply's own ``NoJsonObject``. The plan is written to
-``docs/WORK_PLAN.json`` and rendered to ``docs/WORK_PLAN.md``.
+The Writer LLM reads the single source the Collector wrote — ``docs/BUILD_BRIEF.md``
+(level spec, forbidden list, the user's words verbatim, both block lists) and
+``docs/BLOCKS_COLLECTED.json`` (pulled blocks, hashes, pulled block specs) — plus
+the shared rules block, and returns a JSON plan: a file manifest, a route map, a
+capability mapping and the block execution. The Writer decides what to use and
+how; the blocks reach it as suggestions only. Code checks the plan against the
+order and the collection; a plan that fails a check goes back to the Writer with
+the reason, and a reply that cannot be read (no JSON object, or cut at the length
+limit) is asked for again. The two share one limit of ``MAX_RETRIES`` re-asks; then
+the run stops with ``PlanRefused``, or the reply's own ``NoJsonObject``. The plan
+is written to ``docs/WORK_PLAN.json`` and rendered to ``docs/WORK_PLAN.md``.
 """
 
 from __future__ import annotations
@@ -18,92 +19,22 @@ import json
 from collections import Counter
 from enum import Enum
 from pathlib import Path, PurePosixPath
-from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple, Union
+from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple, Union
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationError
 
 from app.factory.flow.architect_draft import MAX_RETRIES, LlmCall, Messages
 from app.factory.flow.architect_order import ArchitectOrder, Usage, load_order
-from app.factory.flow.brief_compiler import BRIEF_RELPATH, level_kernel_lines
-from app.factory.flow.collector import VENDOR_RELPATH, Collection, block_uses, load_collection
+from app.factory.flow.brief_compiler import BRIEF_RELPATH, level_kernel_lines, pulled_line, quoted, scratch_lines
+from app.factory.flow.collector import COLLECTION_RELPATH, VENDOR_RELPATH, Collection, block_uses, load_collection
+from app.factory.flow.factory_stamp import writer_lines
 from app.factory.flow.llm import NoJsonObject
 from app.factory.flow.paths import inside_root
+from app.factory.flow.rules import BLIND_SENTENCE, FACTORY_FILES_HEADER, RULES_BLOCK
 
 PLAN_JSON_RELPATH = Path("docs") / "WORK_PLAN.json"
 PLAN_RELPATH = Path("docs") / "WORK_PLAN.md"
 SCRATCH_DIR = "scratch_blocks"
-
-_TEACHING = """You are the Writer of a software Factory. Before any code is \
-written you plan the build. Write no production code in the plan.
-
-Your own rules:
-1. No hardwiring, no stubs, no placeholders. Every file you plan does its job \
-for real. If a piece depends on something that is not there yet, say so in \
-its purpose; never plan an empty piece.
-2. The blocks in the brief are suggestions. You decide, per block, whether \
-you use it whole, use part of it, or do not use it. A block on the Build from \
-Scratch list named by a block id does not exist yet: you build it new or \
-leave it out. A Build from Scratch line named by a capability is not a block: \
-it is ordinary product code mapped under that capability, with no block \
-decision and no block.json. A block the brief marks "Usage: none" was not \
-pulled: give it no line in "blocks".
-
-Return ONLY a JSON object with this shape:
-{
-  "files": [{"path": "<relative path>", "purpose": "<what the file does>"}],
-  "routes": [{"method": "GET | POST | PUT | PATCH | DELETE", "path": "/...",
-              "file": "<the path from files that serves it>",
-              "purpose": "<what it serves>",
-              "request": ["<each field name the route takes>"],
-              "reply": ["<each field name the route answers with>"],
-              "required": ["<each request field the route refuses the call without>"],
-              "fixed_set": {"<a request field>": ["<each value it accepts>"]}}],
-  "capabilities": [{"capability_id": "<an id from the brief>",
-                    "files": ["<paths from files>"],
-                    "routes": ["<METHOD /path from routes>"],
-                    "approach": "<how the files and routes deliver it>"}],
-  "blocks": [{"block_id": "<a pulled or Build from Scratch block>",
-              "decision": "use_whole | use_part | not_used | build_new",
-              "how": "<how it is called or built, or why it is not used>",
-              "adapter": "<path from files that adapts a used block> | null"}],
-  "readiness": {"<an item from READINESS ITEMS>": "<the path from files, or the METHOD /path from routes, that provides it>"}
-}
-A block you build new ships scratch_blocks/<block id>/block.json in the Store's \
-block.json form (inputs, outputs, reads, writes, never, acceptance); list it \
-in "files". Plan no other file under scratch_blocks/.
-A used block stays as the Store gave it, in its own folder; any adapter lives \
-outside that folder. Only a block you use whole or in part may name an adapter.
-Map every capability in the brief exactly once. Give every pulled block and \
-every Build from Scratch block (a line named by a block id) exactly one \
-decision.
-For each route, give its request fields and its reply fields by name: the \
-probes and the code are both written to the names the plan gives. In \
-"required" name the request fields the route refuses the call without; in \
-"fixed_set" give, for each request field that takes a closed set of values, \
-the exact values it accepts. Every name in "required" or "fixed_set" must be \
-one of that route's "request" fields; leave a route's mark empty when it has \
-none.
-The input checks read these marks: the missing-field check leaves out each \
-"required" field one at a time and the route must refuse the call; the \
-fixed-set check sends each "fixed_set" field a value outside its set and the \
-route must refuse that too. A route that marks neither is not input-checked, \
-so mark every field the route truly refuses the call without, and every field \
-that takes only a closed set of values.
-Plan the files the brief's Environment readiness list needs: the product \
-ships with all of it. In "readiness" give, for each item under READINESS \
-ITEMS that your product has, what in your own plan provides it: for a file \
-item a path from "files", for a route item a METHOD /path from "routes", for \
-a routes item a list of them. An item with nothing planned for it, or one \
-that points at a file or route your plan does not have, blocks the plan at \
-review. Leave out an item your product does not have.
-
-HOW THIS PLAN PASS RUNS. You write only the plan now; no production code is \
-written in this pass. The plan is reviewed before any code. Round 1 of the \
-review always returns feedback; you send the whole plan again, revised, once; \
-round 2 either approves it or blocks the build. No code is written until the \
-plan is approved. Plan every piece to do its real job: no placeholder, no \
-stub, no "later", and no rule keyed on one name, one product or one project.
-"""
 
 
 class Decision(str, Enum):
@@ -210,6 +141,10 @@ class BriefMissing(RuntimeError):
     """Step 3 has not written the build brief; the Writer cannot plan."""
 
 
+class PromptSourceError(ValueError):
+    """The single source is incomplete; the step-4 Writer prompt is not built."""
+
+
 def parse_plan(raw: Any) -> WorkPlan:
     if isinstance(raw, (str, bytes)):
         try:
@@ -227,6 +162,12 @@ def _duplicates(values: List[str]) -> List[str]:
     return sorted(v for v, n in Counter(values).items() if n > 1)
 
 
+def _inside_block_folder(path: str) -> bool:
+    """True for a path under vendor/blocks/<block>/: a fetched block's own folder."""
+    parts = PurePosixPath(path.replace("\\", "/")).parts
+    return len(parts) >= 3 and parts[:2] == VENDOR_RELPATH.parts
+
+
 def _check_files(plan: WorkPlan) -> Iterator[str]:
     paths = [f.path for f in plan.files]
     twice = _duplicates(paths)
@@ -235,6 +176,12 @@ def _check_files(plan: WorkPlan) -> Iterator[str]:
     outside = [p for p in paths if not inside_root(p)]
     if outside:
         yield f"these paths leave the product folder: {', '.join(outside)}"
+    sourced = [p for p in paths if _inside_block_folder(p)]
+    if sourced:
+        yield (
+            "these files are inside a pulled block's folder (a block's source is never edited "
+            f"and its files are not listed in the plan): {', '.join(sourced)}"
+        )
 
 
 def _check_capabilities(plan: WorkPlan, order: ArchitectOrder) -> Iterator[str]:
@@ -361,6 +308,11 @@ def _check_adapter(plan: WorkPlan, block: BlockPlan) -> Iterator[str]:
     folder = (VENDOR_RELPATH / block.block_id).as_posix()
     if block.adapter == folder or block.adapter.startswith(folder + "/"):
         yield f"block {block.block_id!r}'s adapter sits inside its block folder {folder}: put it outside"
+    elif _inside_block_folder(block.adapter):
+        yield (
+            f"block {block.block_id!r}'s adapter sits inside a pulled block's folder "
+            f"({block.adapter}): put it outside"
+        )
 
 
 def _check_routes(plan: WorkPlan) -> Iterator[str]:
@@ -451,31 +403,93 @@ def check_plan(plan: WorkPlan, order: ArchitectOrder, collection: Collection) ->
         raise PlanError(numbered(faults))
 
 
-def plan_messages(brief: str, collection: Collection, level_id: str) -> Messages:
-    """The Writer's kernel: its teaching, what the product must meet at
-    *level_id* and every level below it (the level kernel, so the plan is
-    drawn knowing it) and the pulled blocks' own specs from the Store
-    (system), then the build brief (user)."""
-    specs = "\n".join(
-        f"{bid}:\n{json.dumps(entry['block'], indent=2, sort_keys=True)}"
-        for bid, entry in sorted(collection.pulled.items())
-    ) or "(no block was pulled from the Store)"
-    kernel = "\n".join(level_kernel_lines(level_id))
-    items = "\n".join(readiness_item_lines(level_id))
-    system = _TEACHING + f"\n{kernel}\n\n{items}\n\nBLOCK SPECS (from the Store):\n{specs}\n"
-    return [{"role": "system", "content": system}, {"role": "user", "content": brief}]
+def _source_faults(brief: str, blocks_collected: str, order: ArchitectOrder, collection: Collection) -> List[str]:
+    """What the single source lacks: the user's words, the two block lists, or a
+    BLOCKS_COLLECTED.json that does not match the collection."""
+    faults: List[str] = []
+    for cap in order.capabilities:
+        for text in cap.requirements:
+            if quoted(text) not in brief:
+                faults.append(f"the brief lacks the user's words for capability {cap.id}: {text!r}")
+    for text in order.unassigned_requirements:
+        if quoted(text) not in brief:
+            faults.append(f"the brief lacks the user's line no capability carries: {text!r}")
+    for text in order.out_of_scope:
+        if quoted(text) not in brief:
+            faults.append(f"the brief lacks the user's out-of-scope line: {text!r}")
+    for bid, entry in sorted(collection.pulled.items()):
+        if pulled_line(bid, entry) not in brief:
+            faults.append(f"the brief lacks the Store blocks pulled line for the block {bid}")
+    for line in scratch_lines(order, collection):
+        if line not in brief:
+            faults.append(f"the brief's Build from Scratch list lacks: {line!r}")
+    try:
+        data = json.loads(blocks_collected)
+    except ValueError as exc:
+        faults.append(f"BLOCKS_COLLECTED.json is not JSON: {exc}")
+    else:
+        if not isinstance(data, dict):
+            faults.append("BLOCKS_COLLECTED.json is not a JSON object")
+        else:
+            pulled, scratch = data.get("pulled"), data.get("from_scratch")
+            if not isinstance(pulled, dict):
+                faults.append('BLOCKS_COLLECTED.json has no "pulled" object')
+            elif set(pulled) != set(collection.pulled):
+                faults.append("BLOCKS_COLLECTED.json's pulled blocks do not match the collection")
+            if not isinstance(scratch, list):
+                faults.append('BLOCKS_COLLECTED.json has no "from_scratch" list')
+            elif sorted(scratch) != sorted(collection.from_scratch):
+                faults.append("BLOCKS_COLLECTED.json's from_scratch list does not match the collection")
+    return faults
+
+
+def plan_messages(
+    brief: str,
+    blocks_collected: str,
+    order: ArchitectOrder,
+    collection: Collection,
+    level_id: str,
+    *,
+    factory_files: Sequence[str] = (),
+) -> Messages:
+    """The one Writer prompt: the shared rules block, the Factory's stamped files,
+    the level kernel and the readiness items (system), then the single source
+    verbatim — ``docs/BUILD_BRIEF.md`` and ``docs/BLOCKS_COLLECTED.json`` (user)."""
+    if not isinstance(brief, str) or not brief.strip():
+        raise PromptSourceError("the build brief is empty; the Writer cannot plan")
+    if not isinstance(blocks_collected, str) or not blocks_collected.strip():
+        raise PromptSourceError("BLOCKS_COLLECTED.json is empty; the Writer cannot plan")
+    faults = _source_faults(brief, blocks_collected, order, collection)
+    if faults:
+        raise PromptSourceError(numbered(faults))
+    parts = [RULES_BLOCK, "", BLIND_SENTENCE]
+    stamped = [text for text in factory_files if text.strip()]
+    if stamped:
+        parts += ["", FACTORY_FILES_HEADER, *(f"- {text}" for text in stamped)]
+    parts += ["", "\n".join(level_kernel_lines(level_id)), "", "\n".join(readiness_item_lines(level_id))]
+    user = (
+        brief.rstrip("\n")
+        + "\n\n## Blocks collected (docs/BLOCKS_COLLECTED.json)\n"
+        + blocks_collected.rstrip("\n")
+        + "\n"
+    )
+    return [{"role": "system", "content": "\n".join(parts)}, {"role": "user", "content": user}]
 
 
 def draft_plan(
     brief: str,
+    blocks_collected: str,
     order: ArchitectOrder,
     collection: Collection,
     llm: LlmCall | None,
     on_reask: Optional[OnReask] = None,
+    *,
+    factory_files: Sequence[str] = (),
 ) -> WorkPlan:
     if llm is None:
         raise WriterUnavailable("no Writer LLM is configured; nothing was planned")
-    return _kept_plan_loop(plan_messages(brief, collection, order.level), order, collection, llm, on_reask)
+    messages = plan_messages(brief, blocks_collected, order, collection, order.level, factory_files=factory_files)
+    return _kept_plan_loop(messages, order, collection, llm, on_reask)
 
 
 def _kept_plan_loop(
@@ -655,12 +669,22 @@ def revise_plan(
     brief_file = root / BRIEF_RELPATH
     if not brief_file.is_file():
         raise BriefMissing(f"step 3 has not written {BRIEF_RELPATH}; the Writer cannot revise")
+    blocks_file = root / COLLECTION_RELPATH
+    if not blocks_file.is_file():
+        raise BriefMissing(f"step 3 has not written {COLLECTION_RELPATH}; the Writer cannot revise")
     plan_file = root / PLAN_JSON_RELPATH
     if not plan_file.is_file():
         raise PlanMissing(f"step 4 has not written {PLAN_JSON_RELPATH}; there is no plan to revise")
     previous = parse_plan(plan_file.read_text(encoding="utf-8"))
     order, collection = load_order(root), load_collection(root)
-    messages = plan_messages(brief_file.read_text(encoding="utf-8"), collection, order.level) + [
+    messages = plan_messages(
+        brief_file.read_text(encoding="utf-8"),
+        blocks_file.read_text(encoding="utf-8"),
+        order,
+        collection,
+        order.level,
+        factory_files=writer_lines(root),
+    ) + [
         {"role": "assistant", "content": previous.model_dump_json()},
         {
             "role": "user",

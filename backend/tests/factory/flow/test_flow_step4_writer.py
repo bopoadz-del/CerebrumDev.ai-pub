@@ -15,6 +15,7 @@ from tests.factory.flow.role_post import RolePost, role_env
 import app.factory.flow.levels as levels
 from app.factory.flow.architect_draft import MAX_RETRIES
 from app.factory.flow.brief_compiler import BRIEF_RELPATH
+from app.factory.flow.collector import COLLECTION_RELPATH
 from app.factory.flow.chat_brief import Citation, build_chat_brief
 from app.factory.flow.ledger import Ledger
 from app.factory.flow.runner import (
@@ -131,10 +132,11 @@ def test_step4_writes_the_work_plan_after_steps_2_and_3(tmp_path, store_root, le
     assert json.loads((ws / PLAN_JSON_RELPATH).read_text(encoding="utf-8"))["routes"][0]["path"] == "/visits"
     assert _events(ws) == [(s, e) for s in (ARCHITECT_STEP, COLLECT_STEP, WRITER_STEP)
                            for e in ("STEP_STARTED", "STEP_DONE")]
-    # The Writer reads the brief step 3 wrote, and the pulled block's own spec from the Store.
-    system, user = writer.seen[0][0]["content"], writer.seen[0][1]["content"]
-    assert user == (ws / BRIEF_RELPATH).read_text(encoding="utf-8")
-    assert '"description": "keeps records"' in system
+    # The Writer reads the single source step 3 wrote: the brief and the collection verbatim.
+    user = writer.seen[0][1]["content"]
+    assert user.startswith((ws / BRIEF_RELPATH).read_text(encoding="utf-8").rstrip("\n"))
+    assert (ws / COLLECTION_RELPATH).read_text(encoding="utf-8").rstrip("\n") in user
+    assert '"description": "keeps records"' in user
 
 
 @pytest.mark.parametrize("level_id", LEVELS)
@@ -214,7 +216,7 @@ def test_revise_rewrites_the_plan_against_the_feedback(tmp_path, store_root, lev
     sent = writer.seen[0]
     assert sent[-2]["role"] == "assistant" and json.loads(sent[-2]["content"])["files"] == PLAN["files"]
     assert sent[-1]["content"].startswith("A plan review returned your plan with this feedback: add a health page")
-    assert sent[1]["content"] == (ws / BRIEF_RELPATH).read_text(encoding="utf-8")
+    assert sent[1]["content"].startswith((ws / BRIEF_RELPATH).read_text(encoding="utf-8").rstrip("\n"))
     records = [r for r in Ledger(ws).read() if r["step"] == WRITER_STEP]
     assert [r["event"] for r in records][-2:] == ["STEP_STARTED", "STEP_DONE"]
     assert records[-1]["detail"] == "revise: docs/WORK_PLAN.md"

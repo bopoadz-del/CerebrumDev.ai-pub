@@ -315,6 +315,11 @@ COLLECTION = collector.Collection(
 )
 
 
+def _source(order=ORDER, collection=COLLECTION):
+    return (brief_compiler.compile_brief(order, collection),
+            json.dumps(collection.as_json(), indent=2, sort_keys=True) + "\n")
+
+
 def plan(**change):
     base = {
         "files": [{"path": "app/main.py", "purpose": "the app"}, {"path": "app/visits.py", "purpose": "visits"},
@@ -345,7 +350,7 @@ def plan(**change):
 )
 def test_a_plan_with_faults_in_two_checks_comes_back_once_with_all_of_them(raw, reasons):
     model = _Model(raw, plan())
-    wp.draft_plan("brief", ORDER, COLLECTION, model)
+    wp.draft_plan(*_source(), ORDER, COLLECTION, model)
     returned = model.seen[1][-1]["content"]
     for n, reason in enumerate(reasons, 1):
         assert f"{n}) " in returned and reason in returned
@@ -382,5 +387,5 @@ def test_a_route_with_named_fields_carries_them_on_its_plan_line(request_fields,
     ],
 )
 def test_the_writer_teaching_asks_for_route_fields_and_readiness_files(sentence):
-    system = wp.plan_messages("brief", COLLECTION, "prototype")[0]["content"]
+    system = wp.plan_messages(*_source(), ORDER, COLLECTION, "prototype")[0]["content"]
     assert sentence in " ".join(system.split())

@@ -34,52 +34,15 @@ from __future__ import annotations
 from pathlib import Path
 from typing import List, Sequence
 
-BLIND_SENTENCE = "You do not have access to the test cases. Build the feature as described."
-
-WRITER_TEACHING = """You are the Writer of a software Factory. Your two rules:
-1. No stubs and no placeholders. Every file you write does its job for real; \
-never ship an empty function, a canned return, a TODO or a feature wired to nothing. \
-No hardwiring: no fixed answer and no fake data stands in for a real path, in your \
-own work or in what you accept from a sub-agent.
-2. Two fails, then take over. When a sub-agent you gave a piece to has failed \
-it twice, write that code yourself and do not delegate it again.
-A Build from Scratch item named by a block id (the Store holds no such \
-block) is a block: when you build it new, it ships its own \
-scratch_blocks/<name>/block.json in the Store's block.json form (inputs, \
-outputs, reads, writes, never, acceptance), listed in the WORK_PLAN file \
-manifest, and it is not done without it. An item named by a capability (no \
-Store block was suggested for it, or every one is marked none) is ordinary \
-product code, not a Store block: plan its files under that capability and \
-ship no block.json for it."""
-
-PASS_RULES = """HOW A PASS RUNS:
-- NEVER START THE PRODUCT AS A SERVER (nothing left listening or running in \
-the background): a server never returns, your pass goes silent and the \
-Factory ends it as stalled. Every command you run must end by itself; give \
-any command that could wait a time limit, and when one is cut, read its \
-output and move on."""
-
-PROCESS_RULES = """PROCESSES (you share this machine with the Factory that is running you):
-- NEVER stop processes by name or pattern. The Factory's own server runs on \
-this machine; a name-based kill stops the Factory, and your build dies with it.
-- Stop ONLY processes you started yourself, by the exact PID you captured \
-when you started them. If you did not record a PID, leave the process alone.
-- Never bind or probe the port in $PORT -- it belongs to the Factory. Prefer \
-in-process test clients over starting a server at all; if you must start \
-one, use a high port of your own and stop it by PID."""
-
-HELPER_BRIEFING = """BRIEFING A HELPER (a helper you start sees none of this prompt and none of \
-your work so far -- only what you hand it):
-- Hand each helper a brief it can finish alone: the files it owns and the \
-files it must not touch (yours, the other helpers', and every Factory-owned \
-file); the contracts it writes to, copied into its brief, not referred to; \
-the command it runs to check itself before it reports; and what it reports \
-back (files written, tests added, anything it could not do).
-- When it returns, read what it wrote before you build on it: a helper's \
-"done" is a claim, not a result."""
-
-FACTORY_FILES_HEADER = "## Factory files (use them; never create, edit or delete them)"
-LEVEL_CHECKS_HEADER = "## Level checks (the product must meet each of these)"
+from app.factory.flow.rules import (  # noqa: F401 — the rules block's shared constants
+    BLIND_SENTENCE,
+    FACTORY_FILES_HEADER,
+    HELPER_BRIEFING,
+    LEVEL_CHECKS_HEADER,
+    PASS_RULES,
+    PROCESS_RULES,
+    WRITER_TEACHING,
+)
 
 TWO_FAILS_ALERT = (
     "[SYSTEM ALERT: Sub-agent {name} has failed twice. "
