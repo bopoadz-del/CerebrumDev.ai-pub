@@ -31,7 +31,7 @@ import app.factory.flow.build_round as br
 import app.factory.flow.flow_run as flow_run
 import app.factory.flow.plan_review as plan_review
 import app.factory.flow.qa_brief as qa_brief
-from app.factory.flow import architect_order, close_declaration, factory_stamp
+from app.factory.flow import architect_order, brief_compiler, close_declaration, collector, factory_stamp
 from app.factory.flow.brief_compiler import BLIND_SENTENCE
 from app.factory.flow.build_receipt import RECEIPT_RELPATH
 from app.factory.flow.codewhale_worker import WorkerReceipt
@@ -104,9 +104,9 @@ def _product(tmp_path, level, steps, paths=("svc/a.py",)):
     product.mkdir()
     make_root(product, list(paths), level=level, write_files=False)
     order = architect_order.load_order(product)
-    architect_order.write_order(
-        product, order.model_copy(update={"unassigned_requirements": [ORDER_ONLY]})
-    )
+    order = order.model_copy(update={"unassigned_requirements": [ORDER_ONLY]})
+    architect_order.write_order(product, order)
+    brief_compiler.write_brief(product, order, collector.load_collection(product))
     plan_review.write_review(
         product,
         plan_review.PlanReview(

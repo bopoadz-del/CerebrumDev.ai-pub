@@ -28,7 +28,9 @@ from pathlib import Path
 
 import pytest
 
+from app.factory.flow import brief_compiler, collector
 from app.factory.flow import architect_order, build_round, close_declaration, flow_run, plan_review, qa_brief
+from app.factory.flow.architect_order import OrderBlock, Usage
 from app.factory.flow.brief_compiler import BLIND_SENTENCE
 from app.factory.flow.build_receipt import RECEIPT_RELPATH
 from app.factory.flow.codewhale_worker import WorkerReceipt
@@ -61,6 +63,24 @@ def _fake_codewhale(seen, ids):
     return worker
 
 
+def _real_source(product, ids):
+    """The order, collection and brief step 3 leaves: the brief is the compiled
+    single source, so the step-7 handoff (stage-4 prompt + approval) is valid."""
+    order = architect_order.load_order(product)
+    caps = [c.model_copy(update={"blocks": [*c.blocks, OrderBlock(block_id="new_piece", usage=Usage.partial)]})
+            if c.id == ids[0] else c for c in order.capabilities]
+    order = order.model_copy(update={"capabilities": caps})
+    architect_order.write_order(product, order)
+    collection = collector.Collection(
+        uses=collector.block_uses(order),
+        pulled={"blk_one": {"path": "vendor/blocks/blk_one", "sha256": "0" * 64, "block": {"id": "blk_one"}}},
+        from_scratch=["new_piece"],
+    )
+    (product / collector.COLLECTION_RELPATH).write_text(
+        json.dumps(collection.as_json(), indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    brief_compiler.write_brief(product, order, collection)
+
+
 @pytest.mark.parametrize("ids", [("cap_a", "cap_b"), ("cap_a",)])
 def test_a_brief_runs_steps_1_to_7_as_one_chain_each_reading_the_prior(tmp_path, monkeypatch, ids):
     product, qa = tmp_path / "product", tmp_path / "qa"
@@ -68,6 +88,7 @@ def test_a_brief_runs_steps_1_to_7_as_one_chain_each_reading_the_prior(tmp_path,
 
     # Steps 2-4: the Architect order, the compiled brief, the Writer's plan.
     write_inputs(product, "prototype", ids=ids)
+    _real_source(product, ids)
     assert (product / "docs" / "ARCHITECT_ORDER.json").is_file()
     assert (product / "docs" / "BUILD_BRIEF.md").is_file()
     assert (product / "docs" / "WORK_PLAN.md").is_file()

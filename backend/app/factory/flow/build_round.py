@@ -1,7 +1,7 @@
 """Step 7 as one round of the run: the moved CodeWhale Writer under the run record.
 
 ``run_step7_round`` runs the moved Writer (``codewhale_worker.run_worker_job``)
-behind the approved plan (``build_run.run_build`` holds the one gate,
+behind the approved plan (``build_run.execution_handoff`` holds the one gate,
 ``plan_review.require_approved``). The Writer writes the product files and, at
 the end of its pass, its close declaration (``close_declaration``: the start
 command, the environment items and the self-test command). Code reads that file
@@ -134,7 +134,7 @@ def run_step7_round(
     flow_run.require_next(record, 7, max_rounds=flow_run.MAX_ROUNDS)
     facts = retry_facts(record, retry)
     prompt = flow_run.check_blind(
-        build_run.run_build(root, facts=[*close_declaration.declaration_instructions(), *facts]),
+        build_run.execution_handoff(root, facts=[*close_declaration.declaration_instructions(), *facts]),
         qa,
         root,
     )

@@ -1,15 +1,16 @@
 """Step 7 actions: what the Writer's loop calls, built on the referee, the
-self-test, the receipt and the brief compiler. Every fact comes from the files
+self-test, the receipt and the single source. Every fact comes from the files
 at the product root; nothing here asks a model.
 
 - ``open_ledger``: the fail ledger of the product, its manifest read from
   ``docs/WORK_PLAN.json`` (never from the caller), loaded when saved before.
-- ``writer_prompt``: the Writer's next prompt, only for an approved plan
-  (``require_approved``, the one gate of every coding prompt). The brief is read from
-  ``docs/BUILD_BRIEF.md``, followed by the approved ``docs/WORK_PLAN.md``
-  (``approved_plan_section``); the requirement text of the level checks
-  (``level_check_lines``); one two-fails alert (the compiler's own text) per
-  agent that holds a closed work item; ``facts`` are passed through.
+- ``execution_handoff``: the step-7 execution handoff, only for an approved plan
+  (``require_approved``, the one gate of every coding prompt). The CodeWhale
+  Writer is stateless, so the handoff is self-contained: the same stage-4 prompt
+  the plan pass read (``docs/BUILD_BRIEF.md`` + ``docs/BLOCKS_COLLECTED.json`` +
+  the shared rules block) followed by the approved ``docs/WORK_PLAN.md``
+  (``approved_plan_section``), one two-fails alert per closed work item (keyed
+  on the item), and the ``facts`` (failure facts, declaration instructions).
 - ``close_build``: the Writer says the round is done. The self-test is run
   HERE (the caller cannot hand in a result), the receipt is made from the
   files and written. The plan must be approved (``require_approved``) or
@@ -21,15 +22,18 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from app.factory.flow.brief_compiler import compile_writer_prompt, two_fails_alert
+from app.factory.flow.architect_order import load_order
+from app.factory.flow.brief_compiler import two_fails_alert
 from app.factory.flow.build_facts import BRIEF_RELPATH, PLAN_JSON_RELPATH, plan_files
 from app.factory.flow.build_receipt import BuildReceipt, EnvironmentEntry, StartSpec, make_receipt, write_receipt
 from app.factory.flow.build_referee import LEDGER_RELPATH, FailLedger
 from app.factory.flow.build_selftest import run_selftest
+from app.factory.flow.collector import COLLECTION_RELPATH, load_collection
 from app.factory.flow.factory_stamp import writer_lines
 from app.factory.flow.level_checks import Fact, ProductIntake, facts_of, requirement_lines
 from app.factory.flow.plan_review import PLAN_RELPATH, PlanReview, require_approved
-from app.factory.flow.work_plan import parse_plan
+from app.factory.flow.prompt import WriterPrompt
+from app.factory.flow.work_plan import parse_plan, plan_messages
 
 APPROVED_PLAN_HEADER = "APPROVED WORK PLAN (build these files and routes):"
 APPROVED_PLAN_RULE = "Build the approved plan's files and routes; a change to a route is a change to the plan."
@@ -65,22 +69,33 @@ def open_ledger(root: Path | str) -> FailLedger:
     return FailLedger(manifest)
 
 
-def writer_prompt(root: Path | str, *, facts: list[str]) -> str:
+def execution_handoff(root: Path | str, *, facts: list[str]) -> str:
+    """Step 7's execution handoff: the same stage-4 Writer prompt (the single
+    source — docs/BUILD_BRIEF.md and docs/BLOCKS_COLLECTED.json — with the
+    shared rules block) followed by the approved WORK_PLAN.md block (hash-matched
+    to ``approved_plan_sha256``), one two-fails alert per closed work item, and
+    the facts. Self-contained because the CodeWhale Writer is stateless. Only
+    for an approved plan (``require_approved``)."""
     root = Path(root)
     review = require_approved(root)
-    brief = (root / BRIEF_RELPATH).read_text(encoding="utf-8").rstrip("\n")
-    brief = brief + "\n\n" + approved_plan_section(root, review) + "\n"
-    agents: list[str] = []
-    for item in open_ledger(root).takeovers():
-        if item["agent"] not in agents:
-            agents.append(item["agent"])
-    return compile_writer_prompt(
-        brief,
-        system_alerts=[two_fails_alert(a) for a in agents],
-        facts=facts,
-        level_checks=level_check_lines(root, review.level),
-        factory_files=writer_lines(root),
-    )
+    order = load_order(root)
+    collection = load_collection(root)
+    brief = (root / BRIEF_RELPATH).read_text(encoding="utf-8")
+    blocks = (root / COLLECTION_RELPATH).read_text(encoding="utf-8")
+    system, user = plan_messages(brief, blocks, order, collection, order.level, factory_files=writer_lines(root))
+    sections = [system["content"], user["content"], approved_plan_section(root, review)]
+    alerts = [two_fails_alert(item["agent"], item["work_item_id"]) for item in open_ledger(root).takeovers()]
+    if alerts:
+        sections.append("\n".join(alerts))
+    head = "\n\n".join(sections)
+    if facts:
+        body = head + "\n\n## Facts\n" + "\n".join(f"- {fact}" for fact in facts) + "\n"
+        held = head + "\n\n## Facts\n" + "\n".join("- \0" for _ in facts) + "\n"
+    else:
+        body = held = head + "\n"
+    prompt = WriterPrompt(body)
+    prompt.held = held
+    return prompt
 
 
 def close_build(
@@ -109,10 +124,3 @@ def close_build(
     )
     write_receipt(root, receipt)
     return receipt
-
-
-def run_build(root: Path | str, *, facts: list[str]) -> str:
-    """The entry of step 7: the Writer's first prompt. ``writer_prompt`` holds
-    the one gate (``plan_review.require_approved``): without an approved plan
-    nothing is returned and ``PlanNotApproved`` is raised."""
-    return writer_prompt(root, facts=facts)

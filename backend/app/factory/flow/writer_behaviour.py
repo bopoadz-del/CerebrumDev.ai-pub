@@ -7,7 +7,8 @@ has no tie to the old engine. The old engine's behaviour probe (the ``B`` half,
 which imports ``app.models`` / ``app.main`` and knows only the old product
 layout) does NOT come: in the new engine the Architect's plan decides the files,
 and ``flow/level_checks.py`` does that job (it is already in the Writer's
-prompt, ``build_run.writer_prompt``, ``level_checks=``).
+prompt: the stage-4 kernel and the shared rules block in
+``build_run.execution_handoff``).
 
 The selection rule (``select_targeted_tests``) and the stamped script's own
 copy of it (``_render_targeted_selection``) are rendered from the SAME source,
