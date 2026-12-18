@@ -238,6 +238,27 @@ def _claude_config() -> Dict[str, str]:
     }
 
 
+def _http_provider(cfg: Mapping[str, Any]) -> str:
+    """The flow-callable provider for a config the app resolved.
+
+    ``LLM_PROVIDER=cursor`` names the Factory coding family; the HTTP chat and
+    factory slots actually talk to the host the ``base_url`` names (DeepSeek in
+    production), never to ``api.cursor.com``. The flow engine dispatches on
+    ``claude`` vs chat-completions, so a literal ``cursor`` label would work
+    only by accident — normalize it to the vendor the base_url names so nothing
+    ever carries a ``cursor`` provider into a call.
+    """
+    provider = str(cfg.get("provider") or "").lower()
+    if provider == "cursor":
+        base = str(cfg.get("base_url") or "").lower()
+        if "anthropic" in base or "claude" in base:
+            return "claude"
+        if "openrouter" in base:
+            return "openrouter"
+        return "deepseek"
+    return provider
+
+
 def _role_config(role: str) -> Dict[str, str]:
     """The app's existing config mapped to one flow role.
 
@@ -252,7 +273,7 @@ def _role_config(role: str) -> Dict[str, str]:
     else:
         cfg = llm_config.get_factory_llm_config()
     return {
-        "provider": str(cfg.get("provider") or "").lower(),
+        "provider": _http_provider(cfg),
         "base_url": str(cfg.get("base_url") or ""),
         "model": str(cfg.get("model") or ""),
         "api_key": str(cfg.get("api_key") or ""),

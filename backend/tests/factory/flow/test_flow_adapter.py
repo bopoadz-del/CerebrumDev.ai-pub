@@ -445,6 +445,31 @@ def test_grader_reads_cerebrum_grader_slot(
     assert env["FLOW_GRADER_LLM_MODEL"] == model
     assert missing_flow_roles() == []
 
+
+@pytest.mark.parametrize("provider,expected", [("cursor", "deepseek"), ("deepseek", "deepseek")])
+def test_role_env_normalizes_cursor_provider(
+    monkeypatch: pytest.MonkeyPatch, provider: str, expected: str
+) -> None:
+    """LLM_PROVIDER=cursor is the coding-family name, not an HTTP chat provider:
+    the flow roles must resolve to the vendor the base_url names (deepseek),
+    never carry a literal "cursor" provider into a call."""
+    _clear_llm_env(monkeypatch)
+    monkeypatch.setenv("LLM_PROVIDER", provider)
+    monkeypatch.setenv("CEREBRUM_CHAT_LLM_API_KEY", "sk-chat")
+    monkeypatch.setenv("CEREBRUM_CHAT_LLM_BASE_URL", "https://api.deepseek.com/v1")
+    monkeypatch.setenv("CEREBRUM_CHAT_LLM_MODEL", "deepseek-flash")
+    monkeypatch.setenv("CEREBRUM_FACTORY_LLM_API_KEY", "sk-factory")
+    monkeypatch.setenv("CEREBRUM_FACTORY_LLM_BASE_URL", "https://api.deepseek.com/v1")
+    monkeypatch.setenv("CEREBRUM_FACTORY_LLM_MODEL", "deepseek-flash")
+    monkeypatch.setenv("CEREBRUM_GRADER_LLM_API_KEY", "sk-grader")
+    monkeypatch.setenv("CEREBRUM_GRADER_LLM_BASE_URL", "https://api.anthropic.com/v1")
+    monkeypatch.setenv("CEREBRUM_GRADER_LLM_MODEL", "claude-sonnet-5-5")
+    env = flow_role_env()
+    assert env["FLOW_ARCHITECT_LLM_PROVIDER"] == expected
+    assert env["FLOW_WRITER_LLM_PROVIDER"] == expected
+    assert env["FLOW_GRADER_LLM_PROVIDER"] == "claude"
+    assert missing_flow_roles() == []
+
 @pytest.mark.parametrize("noise_name", ["LLM_PROVIDER", "CEREBRUM_LLM_MODEL"])
 def test_missing_roles_named(monkeypatch: pytest.MonkeyPatch, noise_name: str) -> None:
     # No LLM keys at all: every flow role is missing, even with a stray
