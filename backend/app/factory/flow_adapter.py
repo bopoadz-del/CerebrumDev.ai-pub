@@ -238,33 +238,18 @@ def _claude_config() -> Dict[str, str]:
     }
 
 
-def _http_provider(cfg: Mapping[str, Any]) -> str:
-    """The flow-callable provider for a config the app resolved.
-
-    ``LLM_PROVIDER=cursor`` names the Factory coding family; the HTTP chat and
-    factory slots actually talk to the host the ``base_url`` names (DeepSeek in
-    production), never to ``api.cursor.com``. The flow engine dispatches on
-    ``claude`` vs chat-completions, so a literal ``cursor`` label would work
-    only by accident — normalize it to the vendor the base_url names so nothing
-    ever carries a ``cursor`` provider into a call.
-    """
-    provider = str(cfg.get("provider") or "").lower()
-    if provider == "cursor":
-        base = str(cfg.get("base_url") or "").lower()
-        if "anthropic" in base or "claude" in base:
-            return "claude"
-        if "openrouter" in base:
-            return "openrouter"
-        return "deepseek"
-    return provider
-
-
 def _role_config(role: str) -> Dict[str, str]:
     """The app's existing config mapped to one flow role.
 
     ``architect`` / ``writer`` read ``get_factory_llm_config`` (the Architect
     and coder slot). ``grader`` reads the Claude slot (Sonnet). ``chat`` (step
     1, not a flow role) reads ``get_llm_config`` (the Floor chat slot).
+
+    The provider is whatever the app resolved (``cursor`` names the coding
+    family; the real HTTP host rides in ``base_url``). The flow engine only
+    dispatches on ``claude`` vs chat-completions, and ``JsonCall`` never posts
+    to ``api.cursor.com`` (its ``_is_cursor_chat_host`` guard), so a ``cursor``
+    label is safe and needs no re-mapping here.
     """
     if role == "chat":
         cfg = llm_config.get_llm_config()
@@ -273,7 +258,7 @@ def _role_config(role: str) -> Dict[str, str]:
     else:
         cfg = llm_config.get_factory_llm_config()
     return {
-        "provider": _http_provider(cfg),
+        "provider": str(cfg.get("provider") or "").lower(),
         "base_url": str(cfg.get("base_url") or ""),
         "model": str(cfg.get("model") or ""),
         "api_key": str(cfg.get("api_key") or ""),
