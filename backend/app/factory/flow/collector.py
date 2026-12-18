@@ -27,8 +27,8 @@ import json
 import shutil
 import sys
 from dataclasses import dataclass, field
-from pathlib import Path
-from typing import Any, Dict, List
+from pathlib import Path, PurePosixPath
+from typing import Any, Dict, List, Optional
 
 from app.factory.flow.architect_order import ArchitectOrder, Usage
 from app.factory.flow.factory_stamp import stamp
@@ -92,10 +92,40 @@ def block_uses(order: ArchitectOrder) -> List[BlockUse]:
     ]
 
 
+def _declared_files(folder: Path) -> Optional[List[Path]]:
+    """The files ``block.json``'s ``digests`` map declares, or ``None`` when
+    the folder has no manifest or declares no digests (a pack, or a legacy
+    block): then every file is hashed, as before. Names that would leave the
+    folder are ignored."""
+    try:
+        data = json.loads((Path(folder) / "block.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    digests = data.get("digests") if isinstance(data, dict) else None
+    if not isinstance(digests, dict) or not digests:
+        return None
+    paths: List[Path] = []
+    for name in digests:
+        if not isinstance(name, str):
+            continue
+        rel = PurePosixPath(name.replace("\\", "/"))
+        if rel.is_absolute() or ".." in rel.parts:
+            continue
+        paths.append(Path(folder) / rel)
+    return paths
+
+
 def tree_sha256(folder: Path) -> str:
-    """One hash over every file's relative path and bytes, in path order."""
+    """One hash over the block's declared files' relative paths and bytes, in
+    path order. A block declares its files in ``block.json``'s ``digests``
+    map, so undeclared files (``__pycache__``, ``*.pyc``, ``.git``, extras)
+    cannot change the hash. A folder with no such declaration is hashed over
+    every file, as before."""
+    folder = Path(folder)
+    declared = _declared_files(folder)
+    paths = declared if declared is not None else [p for p in folder.rglob("*") if p.is_file()]
     digest = hashlib.sha256()
-    for path in sorted(p for p in Path(folder).rglob("*") if p.is_file()):
+    for path in sorted((p for p in paths if p.is_file()), key=lambda p: p.relative_to(folder).as_posix()):
         digest.update(path.relative_to(folder).as_posix().encode("utf-8") + b"\0")
         digest.update(path.read_bytes() + b"\0")
     return digest.hexdigest()
