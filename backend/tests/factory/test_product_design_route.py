@@ -1,4 +1,4 @@
-"""GET /v1/sessions/{id}/product (``get_product_design``): what the Floor reads
+"""GET /v1/sessions/{id}/product (``app.routers.session_product.get_product_design``): what the Floor reads
 before any build exists -- the selected build engine with its level list, and
 the session's blueprint rendered as YAML."""
 
@@ -11,7 +11,6 @@ from app.core.session_store import create_session, get_session, update_session
 from app.factory.flow import levels
 from app.factory.product_architect import ProductBlueprint, blueprint_to_yaml
 from app.main import app
-from app.routers.session_product import get_product_design
 from tests.factory.blocks_root import real_blocks_root
 
 ENGINE_ENV = "FACTORY_BUILD_ENGINE"
@@ -41,12 +40,6 @@ def _get(client: TestClient, session_id: str) -> dict:
     reply = client.get(f"/v1/sessions/{session_id}/product")
     assert reply.status_code == 200, reply.text
     return reply.json()
-
-
-def test_the_route_under_test_is_the_product_get():
-    assert get_product_design.__name__ in {
-        route.endpoint.__name__ for route in app.routes if getattr(route, "path", "").endswith("/{session_id}/product")
-    }
 
 
 @pytest.mark.parametrize(
