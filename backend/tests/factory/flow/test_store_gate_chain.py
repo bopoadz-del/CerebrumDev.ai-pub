@@ -3,6 +3,7 @@ and a qa_root outside it, then ``run_store_gate`` and the files it writes."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
 
@@ -40,9 +41,10 @@ def _store(tmp, ids):
     for bid in ids:
         folder = root / REGISTRY / bid
         folder.mkdir(parents=True)
-        data = {**STORE_KEYS, "id": bid, "digests": {MANIFEST: "0" * 64, "block.py": "0" * 64}}
-        (folder / MANIFEST).write_text(json.dumps(data), encoding="utf-8")
-        (folder / "block.py").write_text(f"VALUE = '{bid}'\n", encoding="utf-8")
+        body = f"VALUE = '{bid}'\n"
+        manifest = {**STORE_KEYS, "id": bid, "digests": {MANIFEST: "0" * 64, "block.py": hashlib.sha256(body.encode("utf-8")).hexdigest()}}
+        (folder / MANIFEST).write_text(json.dumps(manifest), encoding="utf-8")
+        (folder / "block.py").write_text(body, encoding="utf-8")
     return root
 
 

@@ -4,6 +4,7 @@ real Store folder with scripted Architect and Writer LLMs."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 
 import pytest
@@ -46,9 +47,11 @@ def store_root(tmp_path):
     root = tmp_path / "store"
     folder = root / REGISTRY / "neutral_alpha"
     folder.mkdir(parents=True)
-    (folder / MANIFEST).write_text(json.dumps({"id": "neutral_alpha", "description": "keeps records",
-                                               "inputs": [{"name": "record"}],
-                                               "digests": {MANIFEST: "0" * 64, "block.py": "0" * 64}}), encoding="utf-8")
+    (folder / MANIFEST).write_text(json.dumps({
+        "id": "neutral_alpha", "description": "keeps records",
+        "inputs": [{"name": "record"}],
+        "digests": {MANIFEST: "0" * 64, "block.py": hashlib.sha256(b"def run(x):\n    return x\n").hexdigest()},
+    }), encoding="utf-8")
     (folder / "block.py").write_text("def run(x):\n    return x\n", encoding="utf-8")
     return root
 

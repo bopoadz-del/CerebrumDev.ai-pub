@@ -12,9 +12,12 @@ nor as a pack goes on the "Build from Scratch" list; nothing halts. A block
 marked ``none`` is listed in the manifest and never pulled. A Store that
 holds one id as both a block and a pack is refused by the Store reader
 before anything is pulled, so the Collector never has to choose between the
-two. At this stage every Store block counts as accepted. For each pulled
-block or pack the collection also records, as facts, what its Python files
-import from outside its folder.
+two. At this stage every Store block counts as accepted, but a Store block
+whose ``block.json`` carries no non-empty ``digests`` map is refused before
+anything is hashed or copied, with the block id named: the Collector never
+falls back to copying a block the Store publishes no digests for. For each
+pulled block or pack the collection also records, as facts, what its Python
+files import from outside its folder.
 
 After the pulls the Factory's own files are stamped into the workspace
 (``factory_stamp.stamp``), at the order's level.
@@ -187,6 +190,20 @@ def _pull(
     return dest
 
 
+def _require_digests(store: Dict[str, Any]) -> None:
+    """Refuse a Store in which a block publishes no ``digests`` map or an empty
+    one, naming every offending block. Nothing is hashed or copied first."""
+    missing = sorted(
+        block_id
+        for block_id, (_, manifest) in store.items()
+        if not isinstance(manifest.get("digests"), dict) or not manifest["digests"]
+    )
+    if missing:
+        raise CollectError(
+            f"Store block(s) {', '.join(missing)} have missing or empty digests; refusing to collect"
+        )
+
+
 def collect(order: ArchitectOrder, store_root: Path, workspace: Path) -> Collection:
     """Pull every block or pack suggested ``whole`` or ``partial`` that the
     Store has; list the rest as Build from Scratch. Writes
@@ -194,6 +211,7 @@ def collect(order: ArchitectOrder, store_root: Path, workspace: Path) -> Collect
     store = read_blocks(Path(store_root))
     packs = read_packs(Path(store_root))
     refuse_shared_ids(store, packs)
+    _require_digests(store)
     collection = Collection(uses=block_uses(order))
     for use in collection.uses:
         if use.usage is Usage.none or use.block_id in collection.pulled or use.block_id in collection.packs:
