@@ -579,8 +579,6 @@ def controls(session: ChatSession) -> List[Control]:
     the typed Approve action consumes — not on the step-2 ArchitectOrder
     (``session.blueprint``) that only a refine ever sets.
     """
-    if frozen(session):
-        return []
     if session.chat_brief is not None and not session.blueprint_approved:
         return [Control.approve]
     return []

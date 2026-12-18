@@ -261,9 +261,7 @@ def _role_config(role: str) -> Dict[str, str]:
     to ``api.cursor.com`` (its ``_is_cursor_chat_host`` guard), so a ``cursor``
     label is safe and needs no re-mapping here.
     """
-    if role == "chat":
-        cfg = llm_config.get_factory_llm_config()
-    elif role == "grader":
+    if role == "grader":
         cfg = _claude_config()
     elif role == "writer":
         cfg = llm_config.get_llm_config()
