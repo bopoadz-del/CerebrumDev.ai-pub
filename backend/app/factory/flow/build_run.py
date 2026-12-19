@@ -28,7 +28,7 @@ from app.factory.flow.brief_compiler import two_fails_alert
 from app.factory.flow.build_facts import BRIEF_RELPATH, PLAN_JSON_RELPATH, plan_files
 from app.factory.flow.build_receipt import BuildReceipt, EnvironmentEntry, StartSpec, make_receipt, write_receipt
 from app.factory.flow.build_referee import LEDGER_RELPATH, FailLedger
-from app.factory.flow.build_selftest import run_selftest
+from app.factory.flow.build_selftest import install_requirements, run_selftest
 from app.factory.flow.collector import COLLECTION_RELPATH, load_collection
 from app.factory.flow.factory_stamp import writer_lines
 from app.factory.flow.level_checks import Fact, ProductIntake, facts_of, requirement_lines
@@ -117,7 +117,14 @@ def close_build(
     root = Path(root)
     require_approved(root)
     ledger = open_ledger(root)
-    result = run_selftest(root, selftest_argv, timeout_s)
+    # The product's requirements are installed for the Factory's own runs of it
+    # (this self-test, then the Tester's start). A failed install is the red
+    # result: the self-test is not run on a product that cannot be imported.
+    installed = install_requirements(root, timeout_s)
+    if installed is not None and installed.exit_code != 0:
+        result = installed
+    else:
+        result = run_selftest(root, selftest_argv, timeout_s)
     receipt = make_receipt(
         root,
         build_id=build_id,
