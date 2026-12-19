@@ -42,6 +42,12 @@ from app.factory.flow.qa_round import RoundOutcome
 
 RETRY_FACTS_PATH = Path(__file__).resolve().parent / "standards" / "retry_facts.json"
 QA_STEP = 8
+#: Passes the Writer has to close one step-7 round: a pass that is not closed
+#: as built is returned to him once, with the facts, before the round ends.
+CLOSE_PASSES = 2
+#: How much of the self-test's output the Writer is shown when it was red.
+NOT_BUILT_TAIL_CHARS = 2000
+NOT_CLOSED_LEAD = json.loads(RETRY_FACTS_PATH.read_text(encoding="utf-8"))["not_closed_lead"]
 
 #: ``(prompt, product_root) -> WorkerReceipt``. The moved CodeWhale Writer's
 #: pass; a parameter so a run can drive it with a double (the chain test).
@@ -120,35 +126,37 @@ def _ended_well(receipt: WorkerReceipt) -> bool:
     return receipt.status == "completed" and not receipt.error
 
 
-def run_step7_round(
-    product_root: Path | str,
-    qa_root: Path | str,
-    *,
-    writer_job: WriterJob,
-    retry: Optional[RoundOutcome],
+def not_built_facts(receipt: BuildReceipt) -> List[str]:
+    """Why the close left the build not built, read from its receipt: the
+    self-test as the Factory ran it, the planned files not on disk, the
+    environment items with no file declared. Facts only."""
+    lines: List[str] = []
+    test = receipt.selftest
+    if test.timed_out or test.exit_code != 0:
+        ended = "did not finish in time" if test.timed_out else f"ended with exit {test.exit_code}"
+        lines.append(
+            f"The Factory ran {json.dumps(test.argv)} from the product root and it {ended}. "
+            f"The end of its output:\n{test.output_tail[-NOT_BUILT_TAIL_CHARS:]}"
+        )
+    if receipt.manifest_missing:
+        lines.append("Files of the plan's manifest that are not on disk: " + ", ".join(receipt.manifest_missing))
+    if receipt.environment_missing:
+        lines.append(
+            "Environment items your close declaration names no file for: " + ", ".join(receipt.environment_missing)
+        )
+    return lines
+
+
+def _close_pass(
+    root: Path,
+    record: Dict[str, Any],
+    receipt_w: Any,
+    owned: Any,
+    kept: Any,
     timeout_s: float,
-) -> Tuple[Dict[str, Any], BuildReceipt]:
-    """Run one step-7 round: the Writer's pass, then the close from its
-    declaration; record it as the run's step 7 and return record and receipt."""
-    root, qa = Path(product_root), Path(qa_root)
-    record = flow_run.load_flow_run(root)
-    flow_run.require_next(record, 7, max_rounds=flow_run.MAX_ROUNDS)
-    facts = retry_facts(record, retry)
-    prompt = flow_run.check_blind(
-        build_run.execution_handoff(
-            root, facts=[*close_declaration.declaration_instructions(load_order(root).level), *facts]
-        ),
-        qa,
-        root,
-    )
-    # The Factory-owned files are pinned before the pass. Any write the pass --
-    # or, below, the declared self-test -- makes to one is taken back, and a
-    # pass that touched one is never closed as built. This is the guard the old
-    # JSON loop ran each turn (``factory_owned``), now run once around the whole
-    # CodeWhale pass: CodeWhale writes files, so code polices the Factory's own.
-    owned = factory_owned.owned_record(root)
-    kept = factory_owned.owned_copy(root, owned)
-    receipt_w = writer_job(prompt, root)
+) -> BuildReceipt:
+    """Close the build from the pass just made; a pass that cannot be closed is
+    a named fact (``WorkerPassNotBuilt``)."""
     refused = factory_owned.refuse_changes(root, owned, kept)
     if not _ended_well(receipt_w):
         raise WorkerPassNotBuilt(
@@ -182,6 +190,48 @@ def run_step7_round(
             "the self-test changed Factory-owned files, which were taken back; the "
             "build is not closed: " + "; ".join(refused)
         )
+    return receipt
+
+
+def run_step7_round(
+    product_root: Path | str,
+    qa_root: Path | str,
+    *,
+    writer_job: WriterJob,
+    retry: Optional[RoundOutcome],
+    timeout_s: float,
+) -> Tuple[Dict[str, Any], BuildReceipt]:
+    """Run one step-7 round: the Writer's pass, then the close from its
+    declaration; record it as the run's step 7 and return record and receipt."""
+    root, qa = Path(product_root), Path(qa_root)
+    record = flow_run.load_flow_run(root)
+    flow_run.require_next(record, 7, max_rounds=flow_run.MAX_ROUNDS)
+    facts = retry_facts(record, retry)
+    instructions = close_declaration.declaration_instructions(load_order(root).level)
+    # The Factory-owned files are pinned before the first pass. Any write a pass
+    # -- or the declared self-test -- makes to one is taken back, and a pass
+    # that touched one is never closed as built. This is the guard the old
+    # JSON loop ran each turn (``factory_owned``), now run around each whole
+    # CodeWhale pass: CodeWhale writes files, so code polices the Factory's own.
+    owned = factory_owned.owned_record(root)
+    kept = factory_owned.owned_copy(root, owned)
+    not_closed: List[str] = []
+    for attempt in range(1, CLOSE_PASSES + 1):
+        last = attempt == CLOSE_PASSES
+        prompt = flow_run.check_blind(
+            build_run.execution_handoff(root, facts=[*instructions, *facts, *not_closed]), qa, root
+        )
+        receipt_w = writer_job(prompt, root)
+        try:
+            receipt = _close_pass(root, record, receipt_w, owned, kept, timeout_s)
+        except WorkerPassNotBuilt as exc:
+            if last:
+                raise
+            not_closed = [NOT_CLOSED_LEAD, str(exc)]
+            continue
+        if receipt.status == "BUILT" or last:
+            break
+        not_closed = [NOT_CLOSED_LEAD, *not_built_facts(receipt)]
     return flow_run.record_step7(root), receipt
 
 
