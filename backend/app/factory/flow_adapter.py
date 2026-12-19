@@ -37,7 +37,7 @@ from typing import Any, Dict, Iterator, List, Mapping, Optional
 
 from app.core import llm_config
 from app.factory.flow import chat as flow_chat
-from app.factory.flow import build_receipt, flow_run, levels, roles, run_flow
+from app.factory.flow import build_receipt, build_selftest, flow_run, levels, roles, run_flow
 from app.factory.flow.step_events import StepEvents
 from app.factory.flow.chat_session import ChatSession, Role, record_turn, set_level
 from app.factory import flow_status_facts
@@ -586,7 +586,8 @@ def sweep_interrupted_runs(outputs_root: Path) -> List[Dict[str, Any]]:
     """On server start: every flow run record left ``running`` with no worker
     of this server and no error file is ended as ``interrupted`` and its stop
     written (the step it would have run next), so the page can offer Try
-    again. Nothing is picked up by itself. Returns ``{workspace, step}`` per
+    again, and what step 7 installed beside it is taken away. Nothing is
+    picked up by itself. Returns ``{workspace, step}`` per
     run ended. A record that cannot be read is logged (its error's class
     name) and left as it is; the runs after it are still swept."""
     ended: List[Dict[str, Any]] = []
@@ -606,6 +607,8 @@ def sweep_interrupted_runs(outputs_root: Path) -> List[Dict[str, Any]]:
         flow_run.end_run(workspace, "interrupted")
         flow_run.write_flow_stop(workspace, kind="interrupted", step=step, by=None, at=time.time())
         build_receipt.set_model_call(workspace, open=False)
+        # a dead server ran no finally: what step 7 installed is taken away here
+        build_selftest.remove_packages(workspace)
         StepEvents(workspace, workspace.parent.name, record["build_id"]).stopped(step, "interrupted")
         ended.append({"workspace": str(workspace), "step": step})
     return ended

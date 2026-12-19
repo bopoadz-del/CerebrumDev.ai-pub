@@ -88,7 +88,13 @@ def drive(
     to ``docs/FLOW_STOP.json``; nothing after it runs. Every step start, end,
     refusal and stop is one ledger line and one server log line
     (``step_events``). A step that raises any other error raises it unchanged
-    after its refusal line, and the record is left as it was."""
+    after its refusal line, and the record is left as it was.
+
+    What step 7 installs for the Factory's own runs of the product
+    (``build_selftest.install_requirements``) is not kept past this call,
+    however it ends. A step 8 that this call reaches without a step 7 of its
+    own (Try again picking a run up at step 8) installs it first; an install
+    that fails refuses that step 8 (``RequirementsNotInstalled``)."""
     root, qa, store = Path(product_root), Path(qa_root), Path(store_root)
     boot_s, http_s = _step8_limits(host_boot, boot_timeout_s, http_timeout_s)
     should_stop = partial(build_receipt.stop_requested, root)
@@ -114,7 +120,14 @@ def drive(
             tenant_store=tenant_store,
             product_id=product_id,
         ),
-        8: lambda: flow_run.run_step8(
+        8: lambda: _step8(),
+        9: lambda: flow_run.run_step9(root, qa, store),
+    }
+
+    def _step8() -> Any:
+        if 7 not in ran:
+            _install_for_step8(root, timeout_s)
+        return flow_run.run_step8(
             root,
             qa,
             llm=calls["grader"],
@@ -122,9 +135,7 @@ def drive(
             boot_timeout_s=boot_s,
             http_timeout_s=http_s,
             host_boot=host_boot,
-        ),
-        9: lambda: flow_run.run_step9(root, qa, store),
-    }
+        )
 
     def _planned(step: int) -> Any:
         runner.planned_step(
@@ -137,18 +148,39 @@ def drive(
         )
         return flow_run.record_planned_step(root, step)
 
-    # Bounded: a run never takes more steps than the record allows.
-    for _ in range(flow_run.MOST_STEPS + 1):
-        step = flow_run.next_step(record)
-        if step is None:
-            break
-        before = record
-        record = _run_one(root, step, steps[step], events)
-        if record["outcome"] in flow_run.STOPPED_OUTCOMES:
-            break
-        flow_run.require_progress(before, record, step)
-        events.ended(step, record["steps"][-1]["status"])
+    ran: set[int] = set()
+    try:
+        # Bounded: a run never takes more steps than the record allows.
+        for _ in range(flow_run.MOST_STEPS + 1):
+            step = flow_run.next_step(record)
+            if step is None:
+                break
+            before = record
+            ran.add(step)
+            record = _run_one(root, step, steps[step], events)
+            if record["outcome"] in flow_run.STOPPED_OUTCOMES:
+                break
+            flow_run.require_progress(before, record, step)
+            events.ended(step, record["steps"][-1]["status"])
+    finally:
+        build_selftest.remove_packages(root)
     return record
+
+
+class RequirementsNotInstalled(RuntimeError):
+    """The product's requirements did not install before a step 8 that had no
+    step 7 of its own: the Tester would start a product that cannot import."""
+
+
+def _install_for_step8(root: Path, timeout_s: float) -> None:
+    """Install the product's requirements for step 8's runs of it, as step 7's
+    close does; a failed install raises with the install's own facts."""
+    installed = build_selftest.install_requirements(root, timeout_s)
+    if installed is not None and installed.exit_code != 0:
+        raise RequirementsNotInstalled(
+            f"the product's requirements did not install before step 8 "
+            f"(exit {installed.exit_code}, timed out: {installed.timed_out}): {' '.join(installed.argv)}"
+        )
 
 
 def _run_one(root: Path, step: int, work: Callable[[], Any], events: StepEvents) -> Dict[str, Any]:

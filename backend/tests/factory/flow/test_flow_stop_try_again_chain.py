@@ -23,6 +23,7 @@ from pathlib import Path
 import pytest
 
 import app.factory.flow.build_receipt as build_receipt
+import app.factory.flow.build_selftest as build_selftest
 import app.factory.flow.flow_run as flow_run
 import app.factory.flow.run_flow as run_flow
 import app.factory.flow_adapter as flow_adapter
@@ -197,3 +198,40 @@ def test_the_restart_sweep_logs_a_record_it_cannot_read_and_still_sweeps_the_run
     assert (broken / flow_run.FLOW_RUN_RELPATH).read_text(encoding="utf-8") == broken_text
     lines = [r.getMessage() for r in caplog.records if "unreadable_record" in r.getMessage()]
     assert lines == [f"flow sweep unreadable_record session=s1 error={error}"]
+
+
+@pytest.mark.parametrize(
+    "steps",
+    [
+        [(2, "written"), (3, "written"), (4, "written"), (5, "approved"), (6, "written")],
+        [(2, "written"), (3, "written"), (4, "written"), (5, "approved"), (6, "written"), (7, "BUILT")],
+    ],
+)
+def test_the_restart_sweep_takes_away_what_step7_installed_for_each_run_it_ends(tmp_path, steps):
+    outputs = tmp_path / "outputs"
+    left = [_record(outputs / "sessions" / s / "flow_left", "running", steps) for s in ("s1", "s2")]
+    live = _record(outputs / "sessions" / "s3" / "flow_live", "running", steps)
+    for root in (*left, live):
+        build_selftest.packages_dir(root).mkdir()
+        (build_selftest.packages_dir(root) / "mod.py").write_text("X = 1\n", encoding="utf-8")
+
+    release = threading.Event()
+    holding = threading.Event()
+
+    def worker():
+        with flow_adapter.live_run(live):
+            holding.set()
+            release.wait(10)
+
+    thread = threading.Thread(target=worker)
+    thread.start()
+    holding.wait(10)
+    try:
+        swept = flow_adapter.sweep_interrupted_runs(outputs)
+    finally:
+        release.set()
+        thread.join(10)
+
+    assert [s["workspace"] for s in swept] == [str(root) for root in left]
+    assert [build_selftest.packages_dir(root).exists() for root in left] == [False, False]
+    assert build_selftest.packages_dir(live).is_dir()

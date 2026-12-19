@@ -26,6 +26,7 @@ import pytest
 import app.factory.flow.agent_confine as agent_confine
 import app.factory.flow.build_receipt as build_receipt
 import app.factory.flow.build_round as build_round
+import app.factory.flow.build_selftest as build_selftest
 import app.factory.flow.codewhale_worker as codewhale_worker
 import app.factory.flow.flow_run as flow_run
 import app.factory.flow.qa_brief as qa_brief
@@ -318,3 +319,106 @@ def test_a_retry_refuses_a_kept_round_receipt_that_is_not_the_one_the_run_record
     with pytest.raises(flow_run.StepOutOfTurn):
         _drive(product, qa, binding)
     assert len(calls) == 1
+
+
+def _plant_packages(product):
+    """What step 7's install leaves beside the product root."""
+    packages = build_selftest.packages_dir(product)
+    (packages / "pkg").mkdir(parents=True)
+    (packages / "pkg" / "__init__.py").write_text("X = 1\n", encoding="utf-8")
+    return packages
+
+
+def _quiet_drive(product, qa, tmp_path, post):
+    binding = TenantStoreBinding(tenant_key="key_pkgs", store_dir=tmp_path / "tenant", bound_at=0.0)
+    return run_flow.drive(
+        {}, product, qa, product.parent / "store", session_id="sess", timeout_s=60,
+        evidence_max_bytes=10_000_000, boot_timeout_s=5, http_timeout_s=5, env=role_env(),
+        post=post, tenant_store=binding,
+    )
+
+
+@pytest.mark.parametrize("next_step,ending", [(7, "stop"), (8, "stop"), (8, "raise")])
+def test_what_step7_installed_is_taken_away_however_the_driver_ends(tmp_path, monkeypatch, next_step, ending):
+    product, qa, _ = _at_step7(tmp_path)
+    if next_step == 8:
+        build_round.run_step7_round(product, qa, writer_job=_fake_codewhale({}, IDS), retry=None, timeout_s=60)
+    packages = _plant_packages(product)
+    if ending == "stop":
+        build_receipt.request_stop(product, by="owner")
+    else:
+        monkeypatch.setattr(build_selftest, "install_requirements", lambda root, timeout_s: None)
+
+        def step8_fails(*args, **kwargs):
+            raise RuntimeError("the Tester's host went away")
+
+        monkeypatch.setattr(flow_run, "run_step8", step8_fails)
+    monkeypatch.setattr(build_round, "run_worker_job", Never("the Writer"))
+
+    if ending == "raise":
+        with pytest.raises(RuntimeError):
+            _quiet_drive(product, qa, tmp_path, Never("a model call"))
+    else:
+        assert _quiet_drive(product, qa, tmp_path, Never("a model call"))["outcome"] == "owner_stopped"
+    assert not packages.exists()
+
+
+def _at_step8_after_a_stop(tmp_path):
+    product, qa, _ = _at_step7(tmp_path)
+    build_round.run_step7_round(product, qa, writer_job=_fake_codewhale({}, IDS), retry=None, timeout_s=60)
+    build_selftest.remove_packages(product)
+    assert flow_run.next_step(flow_run.load_flow_run(product)) == 8
+    return product, qa
+
+
+@pytest.mark.parametrize("timeout_s", [30, 75])
+def test_try_again_at_step8_installs_the_requirements_before_the_tester_starts(tmp_path, monkeypatch, timeout_s):
+    product, qa = _at_step8_after_a_stop(tmp_path)
+    installs: list = []
+
+    def install(root, timeout):
+        installs.append((Path(root), timeout))
+        _plant_packages(Path(root))
+        return build_selftest.SelfTestResult(argv=["pip"], exit_code=0, timed_out=False, output_tail="", seconds=0.1)
+
+    seen: list = []
+
+    def step8(root, *args, **kwargs):
+        seen.append(build_selftest.packages_dir(root).is_dir())
+        raise build_receipt.OwnerStopped("stopped while the Tester ran")
+
+    monkeypatch.setattr(build_selftest, "install_requirements", install)
+    monkeypatch.setattr(flow_run, "run_step8", step8)
+    binding = TenantStoreBinding(tenant_key="key_resume8", store_dir=tmp_path / "tenant", bound_at=0.0)
+    record = run_flow.drive(
+        {}, product, qa, product.parent / "store", session_id="sess", timeout_s=timeout_s,
+        evidence_max_bytes=10_000_000, boot_timeout_s=5, http_timeout_s=5, env=role_env(),
+        post=Never("a model call"), tenant_store=binding,
+    )
+
+    assert installs == [(product, timeout_s)]
+    assert seen == [True]
+    assert record["outcome"] == "owner_stopped"
+    assert not build_selftest.packages_dir(product).exists()
+
+
+@pytest.mark.parametrize("exit_code,timed_out", [(1, False), (None, True)])
+def test_a_failed_install_before_a_resumed_step8_refuses_that_step_and_leaves_the_run_for_try_again(
+    tmp_path, monkeypatch, exit_code, timed_out
+):
+    product, qa = _at_step8_after_a_stop(tmp_path)
+    before = flow_run.load_flow_run(product)
+    failed = build_selftest.SelfTestResult(
+        argv=["python", "-I", "-m", "pip", "install"], exit_code=exit_code, timed_out=timed_out, output_tail="", seconds=0.1
+    )
+    monkeypatch.setattr(build_selftest, "install_requirements", lambda root, timeout_s: failed)
+    monkeypatch.setattr(flow_run, "run_step8", Never("the Tester"))
+
+    with pytest.raises(run_flow.RequirementsNotInstalled) as raised:
+        _quiet_drive(product, qa, tmp_path, Never("a model call"))
+
+    assert f"exit {exit_code}" in str(raised.value) and f"timed out: {timed_out}" in str(raised.value)
+    record = flow_run.load_flow_run(product)
+    assert (record["outcome"], record["steps"]) == ("running", before["steps"])
+    last = Ledger(product).read()[-1]
+    assert (last["event"], last["step"]) == ("STEP_REFUSED", 8)
