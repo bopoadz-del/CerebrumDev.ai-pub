@@ -451,10 +451,13 @@ def plan_messages(
     level_id: str,
     *,
     factory_files: Sequence[str] = (),
+    rules: str = RULES_BLOCK,
 ) -> Messages:
     """The one Writer prompt: the shared rules block, the Factory's stamped files,
     the level kernel and the readiness items (system), then the single source
-    verbatim — ``docs/BUILD_BRIEF.md`` and ``docs/BLOCKS_COLLECTED.json`` (user)."""
+    verbatim — ``docs/BUILD_BRIEF.md`` and ``docs/BLOCKS_COLLECTED.json`` (user).
+    ``rules`` is the whole block for the plan pass (the default) and the build
+    envelope (``rules.BUILD_RULES_BLOCK``) for step 7's handoff."""
     if not isinstance(brief, str) or not brief.strip():
         raise PromptSourceError("the build brief is empty; the Writer cannot plan")
     if not isinstance(blocks_collected, str) or not blocks_collected.strip():
@@ -462,7 +465,7 @@ def plan_messages(
     faults = _source_faults(brief, blocks_collected, order, collection)
     if faults:
         raise PromptSourceError(numbered(faults))
-    parts = [RULES_BLOCK, "", BLIND_SENTENCE]
+    parts = [rules, "", BLIND_SENTENCE]
     stamped = [text for text in factory_files if text.strip()]
     if stamped:
         parts += ["", FACTORY_FILES_HEADER, *(f"- {text}" for text in stamped)]

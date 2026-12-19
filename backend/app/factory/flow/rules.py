@@ -130,6 +130,23 @@ round 2 either approves it or blocks the build. No code is written until the \
 plan is approved. Plan every piece to do its real job: no placeholder, no \
 stub, no "later", and no rule keyed on one name, one product or one project."""
 
+BUILD_PASS_RULES = """HOW THIS BUILD PASS RUNS. The work plan at the end of this brief is \
+approved. You write the production code now, in the current working \
+directory: every file in the plan's file manifest and every route in its \
+route map, each doing its real job, with the request and reply field names \
+the plan gives. A file, route or field the plan does not have is a change to \
+the plan: do not add, rename or drop one. A pulled block stays as the Store \
+gave it, in its own folder: never add, edit or delete a file inside it; your \
+adapter lives outside that folder. Write your own tests for what you built \
+and run them. The text of your reply builds nothing: only the files you \
+write on disk count. The pass ends when you have written the close \
+declaration the Facts name."""
+
+#: Step 7's envelope: the build rules of the same block, with no plan-pass text
+#: (the plan JSON shape and "write only the plan" belong to step 4 alone; a
+#: coder handed them returns a plan and writes no code).
+BUILD_RULES_BLOCK = "\n\n".join([WRITER_TEACHING, BUILD_PASS_RULES, PASS_RULES, PROCESS_RULES, HELPER_BRIEFING])
+
 RULES_BLOCK = "\n\n".join(
     [
         PLAN_RULES,
