@@ -1,0 +1,173 @@
+"""Chain: the owner's Stop while step 7's Writer runs, through the run's one
+driver (``run_flow.drive``), the real step-7 round and the real CodeWhale
+worker (``codewhale_worker.run_worker_job``) running a real program in its own
+process group, then Try again.
+
+Steps 2-6 are the real ones the one-chain test lays down (order, brief, plan,
+plan review, sealed QA brief). At step 7 the worker starts a real program that
+starts more programs and sleeps; the owner presses Stop. The worker's wait
+reads the Stop, the whole process group is ended, the round writes no
+receipt, and the run ends ``owner_stopped`` in step 7 with steps 2-6 kept.
+Try again runs step 7 again under the same build id: a fresh receipt, round 1.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+import app.factory.flow.agent_confine as agent_confine
+import app.factory.flow.build_receipt as build_receipt
+import app.factory.flow.build_round as build_round
+import app.factory.flow.codewhale_worker as codewhale_worker
+import app.factory.flow.flow_run as flow_run
+import app.factory.flow.qa_brief as qa_brief
+from app.factory.flow.qa_round import BOOT_FAILURE_BEHAVIOUR
+import app.factory.flow.run_flow as run_flow
+import app.factory.flow_adapter as flow_adapter
+from app.factory.build.tenant_bind import TenantStoreBinding
+from app.factory.flow.ledger import Ledger
+from tests.factory.flow.plan_review_fixtures import Reviser, Scripted, plan_text, verdict, write_inputs
+from tests.factory.flow.role_post import RolePost, role_env
+from tests.factory.flow.test_flow_run_step6 import _reply
+from tests.factory.flow.test_steps_1_to_9_one_chain import _fake_codewhale, _real_source
+
+IDS = ("cap_a", "cap_b")
+CLI = "/nonexistent/codewhale"
+# The program the worker starts: it starts ``n`` more programs in its own
+# group, names every pid it started, and sleeps.
+PROGRAM = """
+import json, subprocess, sys, time
+kids = [subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"]) for _ in range(int(sys.argv[2]))]
+open(sys.argv[1], "w").write(json.dumps([__import__("os").getpid(), *[k.pid for k in kids]]))
+time.sleep(60)
+"""
+
+
+def _gone(pid: int) -> bool:
+    """The process no longer runs (it is gone, or a zombie nobody reaped)."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().split(")")[-1].split()[0] == "Z"
+    except OSError:
+        return True
+
+
+def _at_step7(tmp_path):
+    product, qa = tmp_path / "product", tmp_path / "qa"
+    product.mkdir()
+    write_inputs(product, "prototype", ids=IDS)
+    _real_source(product, IDS)
+    flow_run.start_run(product)
+    flow_run.record_planned(product)
+    flow_run.run_step5(product, reviewer=Scripted([verdict("feedback"), verdict("pass")]), writer_revise=Reviser(product, [plan_text(IDS)]))
+    record = flow_run.run_step6(product, qa, llm=Scripted([_reply(product)]))
+    return product, qa, record
+
+
+def _grader(qa):
+    """The Grader's fake model: every sealed grading item is not met."""
+
+    def reply(messages):
+        items = qa_brief.load_grading_list(qa)
+        return {"verdicts": [{"item_id": i.id, "verdict": "not_met", "evidence": "", "why": "absent"} for i in items]}
+
+    return reply
+
+
+def _drive(product, qa, binding):
+    return run_flow.drive(
+        {},
+        product,
+        qa,
+        product.parent / "store",
+        session_id="sess",
+        timeout_s=60,
+        evidence_max_bytes=10_000_000,
+        boot_timeout_s=5,
+        http_timeout_s=5,
+        env=role_env(),
+        post=RolePost(grader=_grader(qa)),
+        tenant_store=binding,
+    )
+
+
+@pytest.mark.parametrize("kids,by", [(1, "acct-one"), (2, "acct-two")])
+def test_a_stop_while_the_writer_runs_ends_its_process_group_and_try_again_runs_step7_again(
+    tmp_path, monkeypatch, kids, by
+):
+    product, qa, before = _at_step7(tmp_path)
+    pids_file = tmp_path / "pids.json"
+    real_popen = subprocess.Popen
+
+    def program(argv, **kwargs):
+        if argv[0] != CLI:  # any other program the worker starts runs as it is
+            return real_popen(argv, **kwargs)
+        return real_popen([sys.executable, "-c", PROGRAM, str(pids_file), str(kids)], **kwargs)
+
+    monkeypatch.setattr(subprocess, "Popen", program)
+    monkeypatch.setattr(codewhale_worker, "worker_cli_path", lambda: CLI)
+    monkeypatch.setattr(agent_confine, "confinement_popen_kwargs", lambda *a, **k: {})
+    binding = TenantStoreBinding(tenant_key="key_stop", store_dir=tmp_path / "tenant", bound_at=0.0)
+
+    def press_stop():
+        deadline = time.monotonic() + 30
+        while not pids_file.is_file() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        time.sleep(0.2)
+        build_receipt.request_stop(product, by=by, at=2000.0)
+
+    stopper = threading.Thread(target=press_stop)
+    stopper.start()
+    record = _drive(product, qa, binding)
+    stopper.join(30)
+
+    pids = json.loads(pids_file.read_text(encoding="utf-8"))
+    assert len(pids) == kids + 1
+    deadline = time.monotonic() + 5
+    while not all(_gone(p) for p in pids) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert all(_gone(p) for p in pids)
+    assert record["outcome"] == "owner_stopped"
+    assert record["steps"] == before["steps"]
+    assert not (product / build_receipt.RECEIPT_RELPATH).exists()
+    stop = json.loads((product / flow_run.FLOW_STOP_RELPATH).read_text(encoding="utf-8"))
+    assert (stop["step"], stop["by"], stop["build_id"]) == (7, by, before["build_id"])
+    assert Ledger(product).read()[-1]["event"] == "STEP_STOPPED"
+    assert build_receipt.model_call_open(product) is False
+
+    # Try again: step 7 runs again under the same build, round 1, a fresh receipt.
+    # Its product does not start, so step 8 asks for a retry; the driver gives
+    # step 7 that round's failed behaviour, decided again from the receipts the
+    # round kept on disk. The owner stops after the retry's pass.
+    monkeypatch.setattr(subprocess, "Popen", real_popen)
+    assert flow_adapter.try_again_flow(product)["step"] == 7
+    prompts: list = []
+    seen: dict = {}
+    built = _fake_codewhale(seen, IDS)
+
+    def writer(prompt, root, **kwargs):
+        prompts.append(prompt)
+        receipt = built(prompt, root, **kwargs)
+        if len(prompts) == 2:
+            build_receipt.request_stop(root, by=by)
+        return receipt
+
+    monkeypatch.setattr(build_round, "run_worker_job", writer)
+    resumed = _drive(product, qa, binding)
+    assert resumed["build_id"] == before["build_id"]
+    assert [(e["step"], e["status"]) for e in resumed["steps"][5:]] == [(7, "BUILT"), (8, "RETRY"), (7, "BUILT")]
+    assert BOOT_FAILURE_BEHAVIOUR not in prompts[0] and BOOT_FAILURE_BEHAVIOUR in prompts[1]
+    receipt = build_receipt.load_receipt(product)
+    assert (receipt.build_id, receipt.round) == (before["build_id"], 2)
+    assert json.loads((product / flow_run.FLOW_STOP_RELPATH).read_text(encoding="utf-8"))["step"] == 8
