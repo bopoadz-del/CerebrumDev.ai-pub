@@ -153,7 +153,9 @@ def repoint_setting(product_root: Path, ground: Path, value: str, holder: Option
       starts would be made by the product in round 1 and found again in round
       2: it becomes the same path under ``holder``'s ``outside`` folder (made
       as deep as the original's deepest existing folder), which goes with the
-      round. An outside path that exists is left as it is.
+      round. An outside path that exists is left as it is, and so is one
+      with no existing folder below the filesystem root (a URL prefix such
+      as a route is no place the product stores data).
     - A relative path already resolves against the working folder, which is
       ``ground``; any other value is left as it is."""
     moved = value
@@ -164,8 +166,12 @@ def repoint_setting(product_root: Path, ground: Path, value: str, holder: Option
     path = Path(value)
     if not path.is_absolute() or path.exists():
         return value
-    relocated = Path(holder) / "outside" / path.relative_to(path.anchor)
     existing = next(parent for parent in path.parents if parent.exists())
+    if existing == Path(path.anchor):
+        # Nothing of it exists below the filesystem root: no path the product
+        # could make there (a URL prefix, a route), so it is no stored data.
+        return value
+    relocated = Path(holder) / "outside" / path.relative_to(path.anchor)
     (Path(holder) / "outside" / existing.relative_to(existing.anchor)).mkdir(parents=True, exist_ok=True)
     return str(relocated) + (os.sep if value.endswith(("/", os.sep)) else "")
 

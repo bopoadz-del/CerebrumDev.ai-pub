@@ -470,3 +470,20 @@ def test_only_a_value_that_is_a_path_inside_the_product_root_is_moved_into_the_r
     monkeypatch.chdir(root)  # a relative value is the started product's to resolve, never the Factory's
     fill = {"root": str(root), "ground": str(ground), "other": str(other)}
     assert probe_run.repoint_setting(root, ground, value.format(**fill)) == expect.format(**fill)
+
+
+@pytest.mark.parametrize("value", ["/qa_prefix_no_such_folder", "/qa_static_no_such_folder/"])
+def test_an_absolute_value_with_no_folder_below_the_filesystem_root_is_not_a_store_and_stays(tmp_path, value):
+    """A URL prefix or a route is an absolute value too. Nothing of it exists
+    below the filesystem root, so the round leaves it as written; a path under
+    an existing outside folder still goes with the round."""
+    root, ground, holder = tmp_path / "product", tmp_path / "holder" / "product", tmp_path / "holder"
+    for folder in (root, ground):
+        folder.mkdir(parents=True)
+    assert probe_run.repoint_setting(root, ground, value, holder) == value
+    assert not (holder / "outside").exists()
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    stored = str(outside / value.strip("/"))
+    moved = probe_run.repoint_setting(root, ground, stored, holder)
+    assert moved != stored and Path(moved).is_relative_to(holder / "outside")
