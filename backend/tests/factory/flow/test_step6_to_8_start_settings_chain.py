@@ -14,6 +14,7 @@ import textwrap
 import pytest
 
 import app.factory.flow.flow_run as flow_run
+import app.factory.flow.probe_run as probe_run
 import app.factory.flow.qa_brief as qa_brief
 import app.factory.flow.tester as tester
 from app.factory.flow.build_receipt import RECEIPT_RELPATH, BuildReceipt
@@ -319,3 +320,19 @@ def test_a_tester_round_leaves_the_product_folder_as_it_found_it(tmp_path, level
     record_file = str(flow_run.FLOW_RUN_RELPATH)  # the step's own record, written by step 8 itself
     assert before.pop(record_file) != after.pop(record_file)
     assert after == before
+
+
+@pytest.mark.parametrize("value,expect", [
+    ("{root}/var/store", "{ground}/var/store"),
+    ("{root}/var/store/", "{ground}/var/store/"),
+    ("{root}", "{ground}"),
+    ("{other}/elsewhere", "{other}/elsewhere"),
+    ("data", "data"),
+    ("probe-secret-1", "probe-secret-1"),
+])
+def test_only_a_value_that_is_a_path_inside_the_product_root_is_moved_into_the_round_copy(tmp_path, monkeypatch, value, expect):
+    root, ground, other = tmp_path / "product", tmp_path / "copy" / "product", tmp_path / "other"
+    root.mkdir()
+    monkeypatch.chdir(root)  # a relative value is the started product's to resolve, never the Factory's
+    fill = {"root": str(root), "ground": str(ground), "other": str(other)}
+    assert probe_run.repoint_setting(root, ground, value.format(**fill)) == expect.format(**fill)
