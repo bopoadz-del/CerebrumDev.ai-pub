@@ -241,10 +241,16 @@ def test_the_coders_own_folders_are_not_evidence_and_do_not_count_to_the_limit(t
         grader.collect_evidence(tmp_path, max_bytes=100, skip_dirs=())
 
 
-def test_the_evidence_skip_list_covers_the_writer_workers_own_lists():
+@pytest.mark.parametrize("worker_list, kept_as_product", [("_NOT_AUTHORED_DIRS", {"vendor"}), ("_TOOL_DIRS", set())])
+def test_the_evidence_skip_list_is_the_writer_workers_own_lists(worker_list, kept_as_product):
     from app.factory.flow import codewhale_worker as worker
 
-    # Exactly the worker's own lists (less vendor) plus the CLI's state folder
-    # (``.codewhale``, written beside ``.codewhale-home`` in the product root).
+    own = getattr(worker, worker_list)
+    # Every name of the worker's list is skipped, except what is product
+    # (a pulled block or pack under vendor/ is evidence).
+    assert own - kept_as_product <= grader.WORKSPACE_DIRS
+    assert not (kept_as_product & grader.WORKSPACE_DIRS)
+    # And nothing else is: the set is exactly the worker's two lists less
+    # vendor, plus the CLI's state folder beside its home.
     assert grader.WORKSPACE_DIRS == (worker._NOT_AUTHORED_DIRS - {"vendor"}) | worker._TOOL_DIRS | {".codewhale"}
-    assert "vendor" not in grader.WORKSPACE_DIRS and "docs" not in grader.WORKSPACE_DIRS
+    assert "docs" not in grader.WORKSPACE_DIRS
