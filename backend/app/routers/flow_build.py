@@ -115,8 +115,6 @@ def get_flow_status(
         "qa_round": status["qa_round"],
         "gate": status["gate"],
         "receipts": status["receipts"],
-        "stopped": status["stopped"],
-        "control": status["control"],
         # The old /product/package reads the old ledger; a flow-aware download
         # route is the next slice (see the module docstring).
         "artifact_link": None,

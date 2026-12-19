@@ -672,6 +672,12 @@ export const product = {
       `/v1/sessions/${sid}/product/flow/start`,
       { chat_brief: chatBrief },
     ),
+  /** Pick a stopped or interrupted flow build up at the step it stopped on. */
+  flowTryAgain: (sid: string) =>
+    req<{ ok: boolean; status: string; build_id: string; step: number; status_url: string }>(
+      'POST',
+      `/v1/sessions/${sid}/product/flow/try-again`,
+    ),
   coderControl: (sid: string, action: 'pause' | 'stop' | 'resume') =>
     req<{ ok: boolean; control: { action: string } }>(
       'POST',

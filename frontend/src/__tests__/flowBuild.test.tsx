@@ -20,6 +20,7 @@ const flowStatusMock = vi.fn()
 const flowStartMock = vi.fn()
 const chatStreamMock = vi.fn()
 const coderControlMock = vi.fn()
+const flowTryAgainMock = vi.fn()
 
 vi.mock('../api/factory', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../api/factory')>()
@@ -31,6 +32,7 @@ vi.mock('../api/factory', async (importOriginal) => {
       flowStatus: (...args: unknown[]) => flowStatusMock(...args),
       flowStart: (...args: unknown[]) => flowStartMock(...args),
       coderControl: (...args: unknown[]) => coderControlMock(...args),
+      flowTryAgain: (...args: unknown[]) => flowTryAgainMock(...args),
     },
   }
 })
@@ -42,6 +44,7 @@ beforeEach(() => {
   flowStartMock.mockReset()
   chatStreamMock.mockReset()
   coderControlMock.mockReset()
+  flowTryAgainMock.mockReset()
   flowStartMock.mockResolvedValue({ ok: true, status: 'queued', build_id: 'b2' })
 })
 
@@ -159,6 +162,49 @@ describe('FlowBuildPanel: the action bar', () => {
     fireEvent.click(screen.getByTestId('floor-coder-stop'))
     expect(screen.getByText(STOP_CONFIRM.question)).toBeInTheDocument()
     expect(onRun).not.toHaveBeenCalled()
+  })
+
+  it.each([running(4), running(7)])('Stop, once the server lists it, asks first and posts the owner stop', async (base) => {
+    const card = await mount({ ...base, actions: ['check_again', 'stop'] })
+    coderControlMock.mockResolvedValue({ ok: true, control: { action: 'stop' } })
+    const calls = flowStatusMock.mock.calls.length
+    fireEvent.click(within(card).getByTestId('floor-coder-stop'))
+    expect(screen.getByText(STOP_CONFIRM.question)).toBeInTheDocument()
+    expect(coderControlMock).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByTestId('floor-confirm-go'))
+    await waitFor(() => expect(coderControlMock).toHaveBeenCalledWith('sess_flow', 'stop'))
+    expect(await screen.findByText(W.action_results.stop)).toBeInTheDocument()
+    await waitFor(() => expect(flowStatusMock.mock.calls.length).toBeGreaterThan(calls))
+    expect(chatStreamMock).not.toHaveBeenCalled()
+  })
+
+  it.each([flowError(3, 'CollectError'), flowError(7, 'StepOutOfTurn')])(
+    'Try again, once the server lists it, posts flow/try-again and reads the status again',
+    async (base) => {
+      const card = await mount({ ...base, actions: ['check_again', 'try_again', 'start_over'] })
+      flowTryAgainMock.mockResolvedValue({ ok: true, status: 'queued', build_id: 'b1', step: 3, status_url: '' })
+      const calls = flowStatusMock.mock.calls.length
+      fireEvent.click(within(card).getByTestId('floor-try-again'))
+      await waitFor(() => expect(flowTryAgainMock).toHaveBeenCalledWith('sess_flow'))
+      expect(await screen.findByText(W.action_results.try_again)).toBeInTheDocument()
+      await waitFor(() => expect(flowStatusMock.mock.calls.length).toBeGreaterThan(calls))
+      expect(flowStartMock).not.toHaveBeenCalled()
+      expect(chatStreamMock).not.toHaveBeenCalled()
+    },
+  )
+
+  it.each([
+    [running(5), 'stop'],
+    [flowError(3, 'CollectError'), 'try_again'],
+  ] as const)('a refused press shows the failure and sends nothing else', async (base, id) => {
+    const card = await mount({ ...base, actions: ['check_again', id] })
+    coderControlMock.mockRejectedValue(new Error('409'))
+    flowTryAgainMock.mockRejectedValue(new Error('409'))
+    fireEvent.click(within(card).getByTestId(id === 'stop' ? 'floor-coder-stop' : 'floor-try-again'))
+    if (id === 'stop') fireEvent.click(screen.getByTestId('floor-confirm-go'))
+    await waitFor(() => expect(id === 'stop' ? coderControlMock : flowTryAgainMock).toHaveBeenCalled())
+    expect(screen.queryByText(W.action_results[id])).not.toBeInTheDocument()
+    expect(flowStartMock).not.toHaveBeenCalled()
   })
 
   it.each([planBlocked('off_track'), flowError(3, 'CollectError')])('Check again reads the status once more', async (status) => {

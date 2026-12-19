@@ -65,7 +65,6 @@ class FlowRunLive(RuntimeError):
 #: ``docs/flow_stops/<n>.json``, one per Try again, never deleted.
 FLOW_STOPS_DIR = Path("docs") / "flow_stops"
 FLOW_ERROR_RELPATH = Path("docs") / "FLOW_ERROR.json"
-CONTROL_RELPATH = Path("docs") / "coder_control.json"
 
 
 def flow_engine_selected() -> bool:
@@ -426,9 +425,6 @@ def flow_build_status(workspace: Path, qa_root: Optional[Path] = None) -> Dict[s
     if qa_round is not None:
         qa_round["status"] = qa_status
 
-    stop = _read_json(workspace / flow_run.FLOW_STOP_RELPATH)
-    control = _read_json(workspace / CONTROL_RELPATH)
-
     gate = None
     gate_json = _read_json(workspace / "docs" / "STORE_GATE.json")
     if isinstance(gate_json, dict):
@@ -445,11 +441,6 @@ def flow_build_status(workspace: Path, qa_root: Optional[Path] = None) -> Dict[s
         "qa_round": qa_round,
         "gate": gate,
         "receipts": receipts,
-        # The owner's Stop or an interrupted server: the step it stopped in,
-        # who stopped it and when (``docs/FLOW_STOP.json``), else None.
-        "stopped": stop if isinstance(stop, dict) else None,
-        # The last control pressed (``docs/coder_control.json``): stop or run.
-        "control": control.get("action") if isinstance(control, dict) else None,
     }
     # The build screen's facts (running step, times, stop record, findings,
     # order, actions), read off the same engine files; ``level`` falls back to

@@ -55,6 +55,12 @@
       "as": "check_failed",
       "check": "The Store gate did not pass: {checks}."
     },
+    "owner_stopped": {
+      "as": "user_stopped"
+    },
+    "interrupted": {
+      "as": "service_interrupted"
+    },
     "run_error": {
       "as": "run_error",
       "plain": "{step} stopped before it finished. This is on our side, not in your brief."
@@ -82,12 +88,12 @@
     "stop": {
       "label": "Stop build",
       "sub": "Asks the build to stop. Work so far is kept.",
-      "disabled_reason": "Not available yet: this build engine cannot be stopped from here."
+      "disabled_reason": "Not available now: the build is not running."
     },
     "try_again": {
       "label": "Try again",
       "sub": "Picks up at the step that stopped. Finished steps are kept.",
-      "disabled_reason": "Not available yet: this build engine cannot resume a stopped build. Start from scratch builds it again."
+      "disabled_reason": "Not available for this stop: a check ended the build. Start from scratch builds it again."
     },
     "download_copy": {
       "label": "Download copy",
@@ -127,6 +133,8 @@
   "action_results": {
     "start_over": "Started again from scratch.",
     "check_again": "Checked again.",
+    "stop": "Stop asked. The build stops at its next step or model call.",
+    "try_again": "Picked up again at the step that stopped.",
     "copy_report": "Copied.",
     "copy_failed": "Could not copy. Open Technical detail and select the text instead.",
     "failed": "Could not reach the Factory. Try again."
