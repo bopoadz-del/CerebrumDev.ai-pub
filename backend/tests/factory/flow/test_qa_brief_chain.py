@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 import app.factory.flow.qa_brief as qa_brief
-from app.factory.flow import architect_order, levels, plan_review
+from app.factory.flow import architect_order, levels, plan_review, roles
 
 PLAN = "# WORK_PLAN\n## File manifest\n- `a.py`: x. Capability: cap_1\n"
 
@@ -136,6 +136,65 @@ def test_allowance_spent_refuses_and_writes_nothing(tmp_path, level, n_caps, n_l
     with pytest.raises(qa_brief.QaRefused) as err:
         qa_brief.write_qa_brief(product, qa, llm, build_id=build_id, reply_returns=1)
     assert err.value.attempts == 2 and len(llm.seen) == 2
+    assert not (qa / "QA_BRIEF.json").exists()
+
+
+def _seat(contents):
+    """The Architect seat's real call (roles.role_call) over a transport that
+    answers with these reply texts in order; returns the call and the bodies sent."""
+    sent = []
+
+    class _Resp:
+        def __init__(self, text):
+            self.text = text
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"choices": [{"message": {"content": self.text}, "finish_reason": "stop"}]}
+
+    def post(url, *, json=None, headers=None, timeout=None):
+        sent.append(json)
+        return _Resp(contents[len(sent) - 1])
+
+    settings = {"PROVIDER": "deepseek", "BASE_URL": "https://h.invalid/v1", "MODEL": "m", "API_KEY": "k"}
+    env = {roles.setting_key("architect", name): value for name, value in settings.items()}
+    return roles.role_call("architect", env=env, post=post), sent
+
+
+UNREADABLE = ['{"testing": [,]}', "no object here", '{"testing": [']
+
+
+@pytest.mark.parametrize("level,n_caps,n_lines,build_id", CASES)
+@pytest.mark.parametrize("bad", UNREADABLE)
+def test_a_reply_the_seat_cannot_read_goes_back_to_the_model_and_the_brief_is_written(
+    tmp_path, level, n_caps, n_lines, build_id, bad
+):
+    """Seat run, production, 19 Dec: the model's reply did not decode as JSON. The
+    seat's own call raises on that, outside the return loop, and step 6 ended
+    with no return to the model."""
+    product, qa, order, _ = _make(tmp_path, level, n_caps, n_lines, build_id)
+    good = _full_reply(order, level)
+    llm, sent = _seat([bad, json.dumps(good)])
+    qa_brief.write_qa_brief(product, qa, llm, build_id=build_id, reply_returns=2)
+    assert len(sent) == 2
+    returned = sent[1]["messages"]
+    assert returned[:-1] == sent[0]["messages"]
+    assert returned[-1]["role"] == "user" and returned[-1]["content"].startswith("Your reply could not be read: ")
+    assert [t.id for t in qa_brief.load_testing_list(qa)] == [t["id"] for t in good["testing"]]
+    assert [g.criterion for g in qa_brief.load_grading_list(qa)] == [g["criterion"] for g in good["grading"]]
+
+
+@pytest.mark.parametrize("level,n_caps,n_lines,build_id", CASES)
+@pytest.mark.parametrize("returns", [0, 2])
+def test_unreadable_replies_spend_the_returns_and_nothing_is_written(tmp_path, level, n_caps, n_lines, build_id, returns):
+    product, qa, _order, _ = _make(tmp_path, level, n_caps, n_lines, build_id)
+    llm, sent = _seat([UNREADABLE[0]] * 5)
+    with pytest.raises(qa_brief.QaRefused) as err:
+        qa_brief.write_qa_brief(product, qa, llm, build_id=build_id, reply_returns=returns)
+    assert err.value.attempts == returns + 1 == len(sent)
+    assert "does not decode" in str(err.value)
     assert not (qa / "QA_BRIEF.json").exists()
 
 
