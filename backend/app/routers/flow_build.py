@@ -46,6 +46,7 @@ from app.factory.flow_adapter import (
     run_new_engine,
     valid_level,
 )
+from app.factory.flow_status_facts import FACT_KEYS
 from app.factory.paths import factory_outputs_root
 
 router = APIRouter()
@@ -106,7 +107,6 @@ def get_flow_status(
         "current_step": status["current_step"],
         "blocked_reason": status["blocked_reason"],
         "restart_suggestion": status["restart_suggestion"],
-        "build_reasons": status["build_reasons"],
         "qa_round": status["qa_round"],
         "gate": status["gate"],
         "receipts": status["receipts"],
@@ -114,6 +114,9 @@ def get_flow_status(
         # route is the next slice (see the module docstring).
         "artifact_link": None,
     }
+    # The run's steps and the build screen's facts (flow_status_facts.FACT_KEYS).
+    for key in ("steps", *FACT_KEYS):
+        payload[key] = status[key]
     error = _flow_error(Path(output_dir))
     if error is not None:
         payload["error"] = error

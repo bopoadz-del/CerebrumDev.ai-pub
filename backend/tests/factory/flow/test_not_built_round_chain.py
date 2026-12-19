@@ -168,6 +168,9 @@ def test_two_rounds_that_do_not_close_end_the_run_not_built_with_no_step_8(
     assert receipt.round == 2
     assert status["outcome"] == "not_built" and status["build_reasons"] == br.not_built_facts(receipt)
     assert any(said in line for line in status["build_reasons"])
+    # The build screen's stop: step 7 stopped, the same facts on it.
+    assert (status["stop"]["kind"], status["stop"]["step"]) == ("not_built", "7")
+    assert status["stop"]["build_reasons"] == status["build_reasons"]
     assert status["restart_suggestion"] == br.not_built_restart()
 
 

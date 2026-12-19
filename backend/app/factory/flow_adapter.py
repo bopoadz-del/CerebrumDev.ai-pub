@@ -34,8 +34,9 @@ from typing import Any, Dict, List, Mapping, Optional
 
 from app.core import llm_config
 from app.factory.flow import chat as flow_chat
-from app.factory.flow import build_receipt, build_round, flow_run, levels, roles, run_flow, runner
+from app.factory.flow import build_round, flow_run, levels, roles, run_flow, runner
 from app.factory.flow.chat_session import ChatSession, Role, record_turn, set_level
+from app.factory import flow_status_facts
 
 FLOW = "flow"
 
@@ -382,27 +383,27 @@ def flow_build_status(workspace: Path, qa_root: Optional[Path] = None) -> Dict[s
     blocked_reason = review.get("blocked_reason") if isinstance(review, dict) else None
     restart_suggestion = review.get("restart_suggestion") if isinstance(review, dict) else None
 
-    # A run whose last round did not close (not_built): the facts of that
-    # round, made by code from its build receipt (the one the record names),
-    # and the restart offer.
-    build_reasons: List[str] = []
-    if record["outcome"] == "not_built":
-        build_reasons = build_round.not_built_facts(build_receipt.load_receipt(workspace))
+    # A run whose last round did not close (not_built): the restart offer. The
+    # facts of that round (``build_reasons``) are read with the screen's facts
+    # (flow_status_facts.not_built_reasons), from the build receipt.
+    if record["outcome"] == flow_status_facts.NOT_BUILT_OUTCOME:
         restart_suggestion = build_round.not_built_restart()
 
     # QA receipts live in qa_root, outside the Writer's product root.
     qa_round: Optional[Dict[str, Any]] = None
+    # Receipt names relative to their own root (product root / QA root): the
+    # payload goes to the browser, so no server path is sent.
     receipts: Dict[str, str] = {
-        "build": str(workspace / "docs" / "BUILD_RECEIPT.json"),
-        "store_gate": str(workspace / "docs" / "STORE_GATE.json"),
+        "build": "docs/BUILD_RECEIPT.json",
+        "store_gate": "docs/STORE_GATE.json",
     }
     if qa_root is not None:
         qa_root = Path(qa_root)
         tester = _read_json(qa_root / "TESTER_RECEIPT.json")
         grader = _read_json(qa_root / "GRADER_RECEIPT.json")
-        receipts["boot"] = str(qa_root / "BOOT_RECEIPT.json")
-        receipts["tester"] = str(qa_root / "TESTER_RECEIPT.json")
-        receipts["grader"] = str(qa_root / "GRADER_RECEIPT.json")
+        receipts["boot"] = "BOOT_RECEIPT.json"
+        receipts["tester"] = "TESTER_RECEIPT.json"
+        receipts["grader"] = "GRADER_RECEIPT.json"
         if isinstance(tester, dict) or isinstance(grader, dict):
             qa_round = {
                 "round": qa_round_number(steps),
@@ -431,7 +432,7 @@ def flow_build_status(workspace: Path, qa_root: Optional[Path] = None) -> Dict[s
     if isinstance(gate_json, dict):
         gate = {"status": gate_json.get("status"), "checks": gate_json.get("checks", [])}
 
-    return {
+    status = {
         "build_id": record["build_id"],
         "outcome": record["outcome"],
         "level": level,
@@ -439,11 +440,19 @@ def flow_build_status(workspace: Path, qa_root: Optional[Path] = None) -> Dict[s
         "steps": steps,
         "blocked_reason": blocked_reason,
         "restart_suggestion": restart_suggestion,
-        "build_reasons": build_reasons,
         "qa_round": qa_round,
         "gate": gate,
         "receipts": receipts,
     }
+    # The build screen's facts (running step, times, stop record, findings,
+    # order, actions), read off the same engine files; ``level`` falls back to
+    # the order's and the chat brief's before step 5 writes the plan review.
+    status.update(
+        flow_status_facts.status_facts(
+            workspace, qa_root, record, level=level, step_timeout_s=flow_config_defaults()["timeout_s"]
+        )
+    )
+    return status
 
 
 # ---- orchestration (steps 2-9) -------------------------------------------
