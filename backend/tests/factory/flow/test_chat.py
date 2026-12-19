@@ -356,6 +356,55 @@ def test_an_accepted_decision_is_not_sent_back(reply):
     assert len(model.seen) == 1
 
 
+@pytest.mark.parametrize(
+    "level_id,first_action",
+    [(LEVELS[1], "draft_platform"), (LEVELS[2], "draft_platform"), (LEVELS[0], "ask_user"), (LEVELS[1], "reply")],
+)
+def test_a_level_the_user_names_is_stored_before_the_checks_and_the_turn_is_decided_at_that_level(
+    configured, level_id, first_action
+):
+    """The real chat model names the level and, in the same answer, drafts.
+    The draft check used to run with no level saved and refuse it as "no
+    build level is saved": the level was lost and the user was asked again."""
+    session = _session()
+    first_question = levels.questions_for(level_id)[0]["text"]
+    model = _Model(
+        _said(first_action, message="Saved.", level=level_id, features=[0]),
+        _said("ask_user", message=first_question),
+    )
+    reply = chat.chat_turn(session, f"The level is {level_id}.", model)
+    assert session.level == level_id
+    assert (reply.kind, reply.ok, reply.message) == (chat.ReplyKind.ask, True, first_question)
+    assert len(model.seen) == 2
+    before, after = model.seen[0][0]["content"], model.seen[1][0]["content"]
+    assert first_question not in before and first_question in after
+    assert len(model.seen[1]) == 2 and "REFUSED" not in model.seen[1][1]["content"]
+    assert session.chat_brief is None
+
+
+@pytest.mark.parametrize(
+    "saved,answer_level,calls",
+    [(None, "", 1), (LEVELS[1], LEVELS[1], 1), (LEVELS[0], "", 1), (None, LEVELS[2], 2)],
+)
+def test_the_turn_is_asked_again_only_when_the_answer_first_saves_a_level(saved, answer_level, calls):
+    session = _session(saved, "hello")
+    model = _Model(_said("reply", message="one", level=answer_level), _said("reply", message="two"))
+    decision = chat.decide(session, "hello", model)
+    assert len(model.seen) == calls
+    assert decision.message == ("two" if calls == 2 else "one")
+    assert session.level == (answer_level or saved)
+
+
+@pytest.mark.parametrize("bad", ["platinum", "PILOT "])
+def test_a_level_the_data_does_not_hold_is_not_stored(bad):
+    session = _session(None, "hello")
+    model = _Model(_said("reply", message="ok", level=bad), _said("ask_user", message=levels.level_question()))
+    decision = chat.decide(session, "hello", model)
+    assert session.level is None
+    assert decision.action is chat.Action.ask_user
+    assert "is not a build level" in model.seen[1][3]["content"]
+
+
 # ---- applying the decision ------------------------------------------------------
 
 
