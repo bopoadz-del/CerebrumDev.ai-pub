@@ -137,23 +137,34 @@ def drive(
         )
         return flow_run.record_planned_step(root, step)
 
-    while True:
+    # Bounded: a run never takes more steps than the record allows.
+    for _ in range(flow_run.MOST_STEPS + 1):
         step = flow_run.next_step(record)
         if step is None:
-            return record
-        try:
-            build_receipt.check_stop(root)
-            events.started(step)
-            steps[step]()
-        except (CallStopped, build_receipt.OwnerStopped):
-            return stop_run(root, step, events)
-        except Exception as exc:
-            events.refused(step, exc)
-            raise
-        before, record = record, flow_run.load_flow_run(root)
-        if record["steps"] == before["steps"]:
-            raise flow_run.StepOutOfTurn(f"step {step} ran and recorded nothing: the run does not go on")
+            break
+        before = record
+        record = _run_one(root, step, steps[step], events)
+        if record["outcome"] in flow_run.STOPPED_OUTCOMES:
+            break
+        flow_run.require_progress(before, record, step)
         events.ended(step, record["steps"][-1]["status"])
+    return record
+
+
+def _run_one(root: Path, step: int, work: Callable[[], Any], events: StepEvents) -> Dict[str, Any]:
+    """Run one step after the Stop is read and its start is written, and give
+    back the record as it stands: the stopped record on the owner's Stop; a
+    step that raises anything else is written as refused and raises."""
+    try:
+        build_receipt.check_stop(root)
+        events.started(step)
+        work()
+    except (CallStopped, build_receipt.OwnerStopped):
+        return stop_run(root, step, events)
+    except Exception as exc:
+        events.refused(step, exc)
+        raise
+    return flow_run.load_flow_run(root)
 
 
 def stop_run(product_root: Path, step: int, events: StepEvents) -> Dict[str, Any]:

@@ -56,6 +56,9 @@ FILE_KEYS = frozenset({"file", "sha256"})
 REPLY_RETURNS = 2  # orders section 11 item 11: the run passes 2 to every step
 MAX_ROUNDS = 2  # the step 8 rule (orders sections 11 and 12): HOLD after at most 2 rounds
 RETRY = (8, 7)  # the spec's retry: after step 8, step 7 runs again
+# The most entries a run can hold: steps 2 to 9 once, plus 7 and 8 again for
+# every round after the first.
+MOST_STEPS = LAST_STEP - FIRST_STEP + 1 + 2 * (MAX_ROUNDS - 1)
 ROUNDS_DIR = "rounds"  # qa_root/rounds/<n>/: each step-8 round's receipts, kept
 ROUND_RECEIPTS = (qa_receipts.BOOT_FILE, qa_receipts.TESTER_FILE, qa_receipts.GRADER_FILE)
 # Steps 2 to 4 and the one file each writes in the product root (runner.run through step 4).
@@ -241,6 +244,13 @@ def next_step(record: Dict[str, Any]) -> Optional[int]:
     if last["step"] == RETRY[0]:
         return {"RETRY": RETRY[1], "PASS": LAST_STEP}.get(last["status"])
     return last["step"] + 1
+
+
+def require_progress(before: Dict[str, Any], after: Dict[str, Any], step: int) -> None:
+    """Refuse a step that ran and wrote no entry: the run would take the same
+    step again for ever."""
+    if after["steps"] == before["steps"]:
+        raise StepOutOfTurn(f"step {step} ran and recorded nothing: the run does not go on")
 
 
 def end_run(product_root: Path, outcome: str) -> Dict[str, Any]:
