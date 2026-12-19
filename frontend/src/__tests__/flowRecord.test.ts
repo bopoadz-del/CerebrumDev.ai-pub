@@ -9,7 +9,7 @@ import { flowActions, flowEnded, flowRunning, flowStopRecord, flowToBuild } from
 import { FLOW_STEP_ORDER, FLOW_WORDS, andList, fill } from '../flowStepNames'
 import { withClientStall, CLIENT_STALL_AFTER_S } from '../buildProgress'
 import { STOP_CONFIRM, type ActionId } from '../buildActions'
-import { flowError, heldQa, NOT_STARTED, notReady, planBlocked, running, storeGreen } from './flowFixtures'
+import { flowError, heldQa, notBuilt, NOT_STARTED, notReady, planBlocked, running, storeGreen } from './flowFixtures'
 
 const W = FLOW_WORDS
 const PAGE: ReadonlySet<ActionId> = new Set<ActionId>(['start_over', 'check_again', 'copy_report'])
@@ -90,6 +90,36 @@ describe('flowToBuild: ended', () => {
       expect(b.stop?.steps_done).toBe(7)
     },
   )
+
+  it.each([
+    [
+      ['Your test_command ["pytest"] ran once in the Factory\'s clean process and exited 4 after 1.2 seconds.'],
+      'Start the build again: the Writer gets 2 new rounds.',
+      [[7, 'NOT_BUILT']] as [number, string][],
+    ],
+    [
+      ['These files of the approved plan\'s file manifest are not on disk: app/main.py.', 'close declaration not accepted: no file'],
+      'Restart with the same brief.',
+      [[7, 'BUILT'], [8, 'RETRY'], [7, 'NOT_BUILT']] as [number, string][],
+    ],
+  ])('not_built stops at step 7 with the table sentence and the server restart offer (%j)', (reasons, restart, ran) => {
+    const status = notBuilt(reasons, restart, ran)
+    const b = flowToBuild(status)!
+    expect(b.state).toBe('failed')
+    expect(flowEnded(status)).toBe(true)
+    expect(flowRunning(status)).toBe(false)
+    expect(b.stop?.kind).toBe(W.stops.not_built.as)
+    expect(b.stop?.step).toBe('7')
+    expect(b.stop?.step_index).toBe(7)
+    expect(b.completed).toEqual(['1', '2', '3', '4', '5', '6'])
+    expect(b.stop?.check_plain).toBe(`${W.stops.not_built.check} ${fill(W.stops.not_built.advice, { advice: restart })}`)
+    expect(b.stop?.technical?.reason_chain).toEqual(['not_built'])
+  })
+
+  it.each([null, '  '])('not_built with no restart offer (%j) keeps only the table sentence', (restart) => {
+    const status = { ...notBuilt(['x'], '', [[7, 'NOT_BUILT']]), restart_suggestion: restart }
+    expect(flowToBuild(status)?.stop?.check_plain).toBe(W.stops.not_built.check)
+  })
 
   it.each([[['environment']], [['qa_receipts', 'block_certificate']]])('not_ready names each failed check (%j)', (failed) => {
     const b = flowToBuild(notReady(failed))!

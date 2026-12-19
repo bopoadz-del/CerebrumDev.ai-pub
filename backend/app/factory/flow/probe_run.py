@@ -12,8 +12,8 @@ written, and reports facts. A probe that cannot run is never a pass.
 An item is NQA's ``qa_brief.TestingItem`` (step 6 owns the form and its
 checks: an id, a typed probe, at least one expectation that fits the probe):
 
-* ``item.probe``: an ``HttpProbe`` (method, path, body) or a ``CommandProbe``
-  (argv, timeout_s);
+* ``item.probe``: an ``HttpProbe`` (method, path, a body or an upload, carry) or a
+  ``CommandProbe`` (argv, timeout_s);
 * ``item.expect``: ``status``, ``body_contains``, ``json_path_equals``
   (``path`` of keys or indexes, ``value``) and ``exit_code``; an expectation
   that is ``None`` is not stated and is skipped.
@@ -34,7 +34,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Protocol
 
 from app.factory.flow.build_selftest import minimal_env
-from app.factory.flow.qa_brief import CommandProbe, HttpProbe, JsonPathEquals, TestingItem
+from app.factory.flow.qa_brief import CommandProbe, HttpProbe, JsonPathEquals, TestingItem, Upload
 from app.factory.flow.qa_receipts import PLAIN_PROCESS, BootReceipt, write_boot_receipt
 
 
@@ -310,6 +310,23 @@ def _reply_headers(message: Any) -> Dict[str, List[str]]:
     return {name.lower(): list(message.get_all(name)) for name in message.keys()}
 
 
+def multipart(upload: Upload) -> tuple[str, bytes]:
+    """The request's Content-Type and body for ``upload``: one multipart/form-data part
+    (RFC 7578) with its Content-Disposition (name and filename) and Content-Type, lines
+    ended with CRLF. The boundary is the sha256 of the content, which the content
+    cannot hold, and the same upload is sent the same way on every replay."""
+    content = upload.content.encode("utf-8")
+    boundary = hashlib.sha256(content).hexdigest()
+    head = (
+        f"--{boundary}\r\n"
+        f'Content-Disposition: form-data; name="{upload.field_name}"; filename="{upload.file_name}"\r\n'
+        f"Content-Type: {upload.content_type}\r\n"
+        "\r\n"
+    )
+    tail = f"\r\n--{boundary}--\r\n"
+    return f"multipart/form-data; boundary={boundary}", head.encode("utf-8") + content + tail.encode("ascii")
+
+
 class Reachable(Protocol):
     """What an http probe needs of a booted product: where it answers and how long to wait."""
 
@@ -328,7 +345,11 @@ def http_probe(
         return Observation(False, error=f"the probe's carry could not be resolved: {exc}")
     body = probe.body
     data: Optional[bytes] = None
-    if body is not None:
+    if probe.upload is not None:
+        content_type, data = multipart(probe.upload)
+        headers["Content-Type"] = content_type
+        headers["Content-Length"] = str(len(data))
+    elif body is not None:
         if isinstance(body, str):
             data = body.encode("utf-8")
         else:

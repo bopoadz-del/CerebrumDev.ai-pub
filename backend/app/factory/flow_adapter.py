@@ -20,7 +20,8 @@ Rulings it encodes (owner, 2026-12-18):
   (``MissingFlowRole``). The writer's seat is the one coupling to watch: it
   follows ``CEREBRUM_CHAT_LLM_MODEL``, so the deploy keeps that slot on flash.
 * ``flow_build_status`` returns the engine's real vocabulary verbatim
-  (``running | plan_blocked | held_qa | not_ready | store_green``); nothing is
+  (``flow_run.OUTCOMES``: ``running | plan_blocked | held_qa | not_built |
+  not_ready | store_green``); nothing is
   renamed or mapped into the old ``generation`` shape.
 """
 
@@ -37,8 +38,7 @@ from typing import Any, Dict, Iterator, List, Mapping, Optional
 
 from app.core import llm_config
 from app.factory.flow import chat as flow_chat
-from app.factory.flow import build_receipt, build_selftest, flow_run, levels, roles, run_flow
-from app.factory.flow.step_events import StepEvents
+from app.factory.flow import build_round, flow_run, levels, roles, run_flow, runner
 from app.factory.flow.chat_session import ChatSession, Role, record_turn, set_level
 from app.factory import flow_status_facts
 
@@ -388,6 +388,11 @@ def flow_build_status(workspace: Path, qa_root: Optional[Path] = None) -> Dict[s
     level = review.get("level") if isinstance(review, dict) else None
     blocked_reason = review.get("blocked_reason") if isinstance(review, dict) else None
     restart_suggestion = review.get("restart_suggestion") if isinstance(review, dict) else None
+    # A run whose step-7 round spent its passes without closing (not_built):
+    # the restart offer. That round's facts (``build_reasons``) come with the
+    # screen's facts (flow_status_facts.not_built_reasons), from the receipt.
+    if record["outcome"] == flow_status_facts.NOT_BUILT_OUTCOME:
+        restart_suggestion = build_round.not_built_restart()
 
     # QA receipts live in qa_root, outside the Writer's product root.
     qa_round: Optional[Dict[str, Any]] = None

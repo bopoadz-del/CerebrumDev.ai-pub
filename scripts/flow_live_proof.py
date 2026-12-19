@@ -27,7 +27,7 @@ import urllib.error
 import urllib.request
 
 DEFAULT_BASE = "https://api.cerebrum-dev.com"
-TERMINAL = {"store_green", "not_ready", "plan_blocked", "held_qa"}
+TERMINAL = {"store_green", "not_ready", "plan_blocked", "held_qa", "not_built"}
 
 
 def _req(base, method, path, body=None, token=None, raw=False, extra=None, retries=3):

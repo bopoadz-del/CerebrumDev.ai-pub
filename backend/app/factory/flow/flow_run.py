@@ -37,6 +37,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from app.factory.flow import architect_order, build_facts, build_receipt, build_run, grader, plan_review, qa_brief
 from app.factory.flow import brief_compiler, qa_receipts, qa_round, store_gate, work_plan
+from app.factory.flow.build_receipt import NOT_BUILT
 from app.factory.flow.product_host import HostBoot
 from app.factory.flow.prompt import WriterPrompt
 
@@ -46,11 +47,7 @@ FLOW_STOP_RELPATH = Path("docs") / "FLOW_STOP.json"
 SCHEMA = "flow_run.v1"
 FIRST_STEP = 2
 LAST_STEP = 9
-#: How a run ends when no step decided it: the owner pressed Stop
-#: (``owner_stopped``), or the server went away while the run was running
-#: (``interrupted``). Only these two are picked up again by Try again.
-STOPPED_OUTCOMES = ("owner_stopped", "interrupted")
-OUTCOMES = ("running", "plan_blocked", "held_qa", "not_ready", "store_green", *STOPPED_OUTCOMES)
+OUTCOMES = ("running", "plan_blocked", "held_qa", "not_built", "not_ready", "store_green")
 ENTRY_KEYS = frozenset({"step", "status", "files"})
 FILE_KEYS = frozenset({"file", "sha256"})
 REPLY_RETURNS = 2  # orders section 11 item 11: the run passes 2 to every step
@@ -378,7 +375,9 @@ def record_step7(product_root: Path) -> Dict[str, Any]:
     receipt it wrote (``docs/BUILD_RECEIPT.json``): its status, the file and
     the file's sha256. The receipt must be this run's build and this round
     (one more than the step-8 rounds recorded). A step 7 after step 8 is the
-    retry, taken only when that step 8 asked for it (RETRY)."""
+    retry, taken only when that step 8 asked for it (RETRY). A round that
+    ended ``NOT_BUILT`` has spent its passes (``build_round.CLOSE_PASSES``)
+    and is never tested, so it ends the run ``not_built``."""
     record = load_flow_run(product_root)
     require_next(record, 7, max_rounds=MAX_ROUNDS)
     if record["steps"] and record["steps"][-1]["step"] == 8 and _last_status(record, 8) != "RETRY":
@@ -392,7 +391,8 @@ def record_step7(product_root: Path) -> Dict[str, Any]:
         "status": receipt.status,
         "files": _named(Path(product_root), build_receipt.RECEIPT_RELPATH),
     }
-    updated = flow_run_record(record["build_id"], "running", record["steps"] + [entry])
+    ended = "not_built" if receipt.status == NOT_BUILT else "running"
+    updated = flow_run_record(record["build_id"], ended, record["steps"] + [entry])
     write_flow_run(product_root, updated)
     return updated
 

@@ -6,7 +6,7 @@ real engine files: ``flow_run.start_run`` / ``write_flow_run``, a real
 Every value test is parametrized with two or more distinct inputs (CI-M-b).
 Functions named here: ``in_progress_step``, ``retry_rounds``, ``step_started_at``,
 ``last_event_time``, ``activity_lines``, ``qa_findings``, ``plan_review_facts``,
-``stop_record``, ``server_actions``, ``status_facts``, ``iso``, ``_epoch``,
+``stop_record``, ``not_built_reasons``, ``server_actions``, ``status_facts``, ``iso``, ``_epoch``,
 ``_mtime``, ``_read_json``, ``_load``, ``_ledger_events``, and
 ``qa_round.hold_reasons``.
 """
@@ -25,8 +25,9 @@ from fastapi import Response
 
 import app.factory.flow_status_facts as facts
 import app.routers.flow_build as flow_build_router
-from app.factory.flow import architect_order, flow_run, levels, plan_review, qa_receipts, qa_round, runner, store_gate
-from app.factory.flow.build_receipt import RECEIPT_RELPATH, BuildReceipt
+from app.factory.flow import architect_order, build_round, flow_run, levels, plan_review, qa_receipts, qa_round, runner
+from app.factory.flow import store_gate
+from app.factory.flow.build_receipt import NOT_BUILT, RECEIPT_RELPATH, BuildReceipt
 from app.factory.flow.build_selftest import SelfTestResult
 from app.factory.flow.ledger import Ledger, StepEvent
 from app.factory.flow_adapter import flow_build_status, qa_root_for
@@ -129,6 +130,37 @@ def _build_receipt(ws: Path, status: str, files: list) -> None:
         selftest=SelfTestResult(argv=["x"], exit_code=0, timed_out=False, output_tail="", seconds=0.1),
         start={"argv": ["python", "app.py"], "port": 8000, "health": "/health"} if status == "BUILT" else None)
     (ws / RECEIPT_RELPATH).write_text(json.dumps(receipt.model_dump(by_alias=True)), encoding="utf-8")
+
+
+def _not_built_receipt(ws: Path, round_: int, **over) -> BuildReceipt:
+    """A round that spent its passes without closing, as step 7 writes it."""
+    fields = dict(
+        build_id=BUILD_ID, round=round_, status=NOT_BUILT, level=LEVEL, work_plan_sha256="a" * 64,
+        build_brief_sha256="c" * 64, files_written=["app.py"], manifest_missing=[], start=None,
+        selftest=SelfTestResult(argv=["pytest"], exit_code=0, timed_out=False, output_tail="", seconds=0.1),
+    )
+    receipt = BuildReceipt(**{**fields, **over})
+    (ws / RECEIPT_RELPATH).write_text(json.dumps(receipt.model_dump(by_alias=True)), encoding="utf-8")
+    return receipt
+
+
+#: Runs that ended not_built: the steps after step 6, the receipt's facts, what
+#: the facts must say, and the step-8 retries before the last round.
+NOT_BUILT_RUNS = [
+    (
+        [(7, NOT_BUILT)],
+        {"selftest": SelfTestResult(argv=["pytest", "-q"], exit_code=4, timed_out=False,
+                                    output_tail="collected 0 items\n", seconds=1.5)},
+        ["ended with exit 4", "collected 0 items"],
+        0,
+    ),
+    (
+        [(7, "BUILT"), (8, "RETRY"), (7, NOT_BUILT)],
+        {"manifest_missing": ["app/main.py", "app/db.py"]},
+        ["app/main.py, app/db.py"],
+        1,
+    ),
+]
 
 
 # ---- small readers -----------------------------------------------------------
@@ -397,15 +429,51 @@ def test_store_green_has_no_stop_and_every_step_done(tmp_path: Path, outcome: st
     assert status["actions"] == (["check_again", "start_over"] if outcome == "store_green" else ["check_again", "stop"])
 
 
+@pytest.mark.parametrize("ran,over,said,retries", NOT_BUILT_RUNS, ids=["red_selftest", "files_missing"])
+def test_not_built_stops_at_step7_with_the_round_facts(tmp_path: Path, ran, over, said, retries) -> None:
+    """A round spent its passes without closing: the stop is ``not_built`` at
+    step 7, the stop and the status carry the facts ``build_round.not_built_facts``
+    makes from the round's receipt, and the restart offer is the server's."""
+    ws = _workspace(tmp_path)
+    _record(ws, "not_built", PLANNED + [(5, "approved"), (6, "written")] + ran)
+    receipt = _not_built_receipt(ws, retries + 1, **over)
+    status = flow_build_status(ws, qa_root_for(ws))
+    stop = status["stop"]
+    reasons = build_round.not_built_facts(receipt)
+    assert (stop["kind"], stop["step"], stop["step_index"], stop["steps_done"]) == ("not_built", "7", 7, 6)
+    assert stop["fix_rounds"] == retries
+    assert reasons and stop["build_reasons"] == reasons == status["build_reasons"]
+    assert all(any(s in line for line in reasons) for s in said)
+    assert stop["technical"]["reason_chain"] == ["not_built"]
+    assert status["restart_suggestion"] == build_round.not_built_restart()
+    assert str(build_round.CLOSE_PASSES) in status["restart_suggestion"]
+    assert status["running_step"] is None and status["steps_done"] == 6
+    assert status["unreadable"] == []
+
+
+@pytest.mark.parametrize("outcome,expected", [("held_qa", False), ("running", False), ("not_built", True)])
+def test_not_built_reasons_only_for_a_not_built_run(tmp_path: Path, outcome, expected) -> None:
+    ws = _workspace(tmp_path)
+    record = _record(ws, outcome, PLANNED + [(5, "approved"), (6, "written"), (7, NOT_BUILT)])
+    receipt = _not_built_receipt(ws, 1, manifest_missing=["x/y.py"])
+    got = facts.not_built_reasons(record, receipt)
+    assert got == (build_round.not_built_facts(receipt) if expected else [])
+    assert bool(got) == expected
+    assert facts.not_built_reasons(record, None) == []
+    assert flow_build_status(ws, qa_root_for(ws))["build_reasons"] == got
+
+
 @pytest.mark.parametrize(
     "outcome,error,expected",
-    [("running", None, None), ("store_green", None, None), ("running", {"error": "E"}, "run_error"), ("held_qa", {"error": "E"}, "held_qa")],
+    [("running", None, None), ("store_green", None, None), ("running", {"error": "E"}, "run_error"),
+     ("held_qa", {"error": "E"}, "held_qa"), ("not_built", None, "not_built")],
 )
 def test_stop_record_kinds_are_the_closed_set(outcome, error, expected) -> None:
     record = {"outcome": outcome, "steps": [_entry(2, "written")]}
-    stop = facts.stop_record(record, 3, error, None, None)
+    stop = facts.stop_record(record, 3, error, None, None, ["a fact"])
     assert (stop or {}).get("kind") == expected
     assert expected is None or expected in facts.STOP_KINDS
+    assert (stop or {}).get("build_reasons", []) == (["a fact"] if expected == "not_built" else [])
 
 
 @pytest.mark.parametrize(

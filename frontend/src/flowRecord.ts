@@ -42,6 +42,11 @@ function checkPlain(status: FlowStatus, words: FlowWords): string | null {
     return [lead, extra].filter(Boolean).join(' ') || null
   }
   if (stop.kind === 'held_qa') return words.stops.held_qa.check
+  if (stop.kind === 'not_built') {
+    const advice = (status.restart_suggestion ?? '').trim()
+    const extra = advice ? fill(words.stops.not_built.advice, { advice }) : ''
+    return [words.stops.not_built.check, extra].filter(Boolean).join(' ')
+  }
   if (stop.kind === 'not_ready') {
     const labels = words.gate_checks as Record<string, string>
     const named = (stop.failed_checks ?? []).map((c) => labels[c]).filter((l): l is string => Boolean(l))

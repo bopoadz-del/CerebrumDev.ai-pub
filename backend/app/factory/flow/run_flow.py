@@ -17,6 +17,8 @@ runs, so an unset role is refused by name and no step ran.
 The driver decides nothing of its own. It follows the typed outcome each step
 writes, as the spec's workflow says:
 - a step-5 plan that is not approved ends the run;
+- a step 7 whose round ended ``NOT_BUILT`` (its passes spent) ends the run
+  ``not_built`` in the record, and step 8 does not run;
 - a step-8 RETRY sends the round's outcome back to step 7;
 - PASS goes on to step 9;
 - HOLD ends the run.
@@ -253,7 +255,7 @@ def run_flow(
     retry = None
     try:
         while True:
-            build_round.run_step7_from_roles(
+            record, _ = build_round.run_step7_from_roles(
                 root,
                 qa,
                 retry=retry,
@@ -261,6 +263,8 @@ def run_flow(
                 tenant_store=tenant_store,
                 product_id=product_id,
             )
+            if record["outcome"] != "running":
+                return record
             record, outcome = flow_run.run_step8(
                 root,
                 qa,

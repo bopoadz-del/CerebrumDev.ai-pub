@@ -14,7 +14,7 @@ import { FLOW_NAMES, flowActions, flowToBuild } from '../flowRecord'
 import { FLOW_REVIEW_STEP, FLOW_WIRE_IDS, FLOW_WORDS, fill } from '../flowStepNames'
 import { STOP_CONFIRM, type ActionId } from '../buildActions'
 import type { FlowStatus } from '../api/factory'
-import { flowError, heldQa, notReady, planBlocked, running, storeGreen } from './flowFixtures'
+import { flowError, heldQa, notBuilt, notReady, planBlocked, running, storeGreen } from './flowFixtures'
 
 const flowStatusMock = vi.fn()
 const flowStartMock = vi.fn()
@@ -108,6 +108,8 @@ describe('FlowBuildPanel: the card face per state', () => {
     [heldQa(['totals are wrong']), W.stops.held_qa.check],
     [notReady(['environment']), W.gate_checks.environment],
     [flowError(7, 'StepOutOfTurn'), fill(W.stops.run_error.plain, { step: W.steps['7'].label })],
+    [notBuilt(['exited 4'], 'Start again.', [[7, 'NOT_BUILT']]), W.stops.not_built.check],
+    [notBuilt(['no file'], 'Restart with the same brief.', [[7, 'BUILT'], [8, 'RETRY'], [7, 'NOT_BUILT']]), 'Restart with the same brief.'],
   ])('stopped: the stop sentence from the table, no code on the face', async (status, words) => {
     const card = await mount(status)
     expect(within(card).getByTestId('floor-build-state')).toHaveTextContent(`Stopped at step ${status.stop!.step} of 9`)
@@ -137,6 +139,19 @@ describe('FlowBuildPanel: the card face per state', () => {
     const card = await mount(status)
     const detail = within(card).getByTestId('floor-tech-detail')
     for (const t of texts) expect(detail).toHaveTextContent(t)
+  })
+
+  it.each([
+    [['Your test_command ["pytest"] exited 4.', 'The end of its output: collected 0 items'], [[7, 'NOT_BUILT']]],
+    [['These files are not on disk: app/main.py.'], [[7, 'BUILT'], [8, 'RETRY'], [7, 'NOT_BUILT']]],
+  ] as [string[], [number, string][]][])('not_built: step 7 stopped, its round facts in Technical detail (%j)', async (reasons, ran) => {
+    const card = await mount(notBuilt(reasons, 'Start again.', ran))
+    expect(within(card).getByTestId('floor-build-state')).toHaveTextContent('Stopped at step 7 of 9')
+    const detail = within(card).getByTestId('floor-tech-detail')
+    expect(detail).toHaveTextContent(W.detail.build_reasons)
+    const items = within(detail).getByTestId('flow-build-reasons').querySelectorAll('li')
+    expect(Array.from(items).map((li) => li.textContent)).toEqual(reasons)
+    for (const r of reasons) expect(faceText(card)).not.toContain(r)
   })
 })
 

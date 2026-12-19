@@ -464,6 +464,8 @@ export interface FlowStop {
   fix_rounds: number
   blocked_reason?: string | null
   failed_checks?: string[]
+  /** The facts of the last round of a run that ended not_built (that kind only). */
+  build_reasons?: string[]
   error_class?: string | null
   technical?: { code?: string; reason_chain?: string[]; message?: string }
 }
@@ -526,6 +528,8 @@ export interface FlowStatus {
   deadline?: BuildDeadline | null
   stop?: FlowStop | null
   hold_reasons?: string[]
+  /** The facts of the last round of a run that ended not_built; empty otherwise. */
+  build_reasons?: string[]
   qa_findings?: {
     tester: { status: string; reason: string }
     grader: { status: string; reason: string }

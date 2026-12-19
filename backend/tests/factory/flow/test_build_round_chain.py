@@ -304,21 +304,22 @@ def test_the_lead_line_comes_from_the_json_hints(tmp_path, round_):
 
 
 @pytest.mark.parametrize(
-    "steps,retry,selftest,status",
+    "steps,retry,selftest,status,outcome",
     [
-        (FIRST, None, GREEN, "BUILT"),
-        (AFTER_RETRY, _outcome("RETRY", 1, [ORDER_ONLY]), RED, "NOT_BUILT"),
+        (FIRST, None, GREEN, "BUILT", "running"),
+        # a round whose passes are spent and still red ends the run not_built
+        (AFTER_RETRY, _outcome("RETRY", 1, [ORDER_ONLY]), RED, "NOT_BUILT", "not_built"),
     ],
 )
 def test_the_round_is_recorded_as_the_runs_step_7_from_the_receipt_it_wrote(
-    tmp_path, steps, retry, selftest, status
+    tmp_path, steps, retry, selftest, status, outcome
 ):
     product, qa = _product(tmp_path, "prototype", steps)
     writer = _writer(["svc/a.py"], test_command=selftest)
     record, receipt = _round(product, qa, writer, retry)
     assert receipt.status == status
     assert record == flow_run.load_flow_run(product)
-    assert len(record["steps"]) == len(steps) + 1 and record["outcome"] == "running"
+    assert len(record["steps"]) == len(steps) + 1 and record["outcome"] == outcome
     assert record["steps"][-1] == {
         "step": 7,
         "status": status,
