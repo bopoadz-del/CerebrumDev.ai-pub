@@ -206,3 +206,29 @@ def test_step4_prompt_refuses_a_blocks_collected_missing_the_pack(tmp_path, bloc
     with pytest.raises(PromptSourceError) as err:
         plan_messages(brief, json.dumps(data), order, collection, order.level)
     assert "packs do not match the collection" in str(err.value)
+
+
+@pytest.mark.parametrize("block_id, pack_id", PAIRS)
+def test_step4_prompt_refuses_a_brief_without_the_packs_line(tmp_path, block_id, pack_id):
+    order, collection, _ws, blocks_collected = _collected(tmp_path, block_id, pack_id)
+    brief = compile_brief(order, collection)
+    line = pack_line(pack_id, collection.packs[pack_id])
+    assert line in brief
+    with pytest.raises(PromptSourceError) as err:
+        plan_messages(brief.replace(line, ""), blocks_collected, order, collection, order.level)
+    assert f"lacks the Store blocks pulled line for the pack {pack_id}" in str(err.value)
+
+
+@pytest.mark.parametrize("block_id, pack_id", PAIRS)
+def test_step4_prompt_refuses_a_blocks_collected_with_no_packs_or_a_packs_list(tmp_path, block_id, pack_id):
+    order, collection, _ws, blocks_collected = _collected(tmp_path, block_id, pack_id)
+    brief = compile_brief(order, collection)
+    data = json.loads(blocks_collected)
+    without = {k: v for k, v in data.items() if k != "packs"}
+    with pytest.raises(PromptSourceError) as err:
+        plan_messages(brief, json.dumps(without), order, collection, order.level)
+    assert 'has no "packs" object' in str(err.value)
+    as_list = dict(data, packs=sorted(data["packs"]))
+    with pytest.raises(PromptSourceError) as err:
+        plan_messages(brief, json.dumps(as_list), order, collection, order.level)
+    assert '"packs" is not an object' in str(err.value)

@@ -34,6 +34,7 @@ from app.factory.flow.collector import (
     PACKS_VENDOR_RELPATH,
     VENDOR_RELPATH,
     copied_files,
+    copy_rule_drops,
     tree_sha256,
 )
 from app.factory.flow.qa_brief import BOOT_RECEIPT_PROOF, cover_key, environment_key, load_qa_brief
@@ -157,10 +158,13 @@ def _compare_fetched(block_id: str, vendored: Path, source: Path) -> Dict[str, A
     # The Store side is what the Collector copies -- a block's declared files,
     # or, for a folder with no digests, the pack copy's kept files (collector
     # ``copied_files``) -- never every file of the Store folder, which carries
-    # undeclared caches the Collector left behind. The fetched side stays every
-    # file in the vendored copy, so a declared file the Writer changed or
-    # deleted, or a file it added inside the block, still fails the certificate.
-    have = _files(vendored)
+    # undeclared caches the Collector left behind. The fetched side is every
+    # file in the vendored copy less the ones the same copy rule drops (the
+    # interpreter writes a bytecode cache beside a module the build imported),
+    # so a declared file the Writer changed or deleted, or any other file it
+    # added inside the block, still fails the certificate.
+    have = {name: path for name, path in _files(vendored).items()
+            if not copy_rule_drops(PurePosixPath(name).parts)}
     want = {path.relative_to(source).as_posix(): path for path in copied_files(source)}
     differs = [f"{name}: changed" for name in sorted(have.keys() & want.keys())
                if have[name].read_bytes() != want[name].read_bytes()]

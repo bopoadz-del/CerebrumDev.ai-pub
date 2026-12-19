@@ -21,7 +21,7 @@ import pytest
 import app.factory.flow.collector as collector
 from app.factory.flow.architect_order import ArchitectOrder, OrderBlock, OrderCapability
 from app.factory.flow.store import MANIFEST, PACK_MANIFEST, PACKS, REGISTRY
-from app.factory.flow.store_gate import FAILED, PASSED, certify_blocks, check_block_certificate
+from app.factory.flow.store_gate import FAILED, PASSED, StoreGateError, certify_blocks, check_block_certificate
 from app.factory.flow.work_plan import CapabilityPlan, PlannedFile, WorkPlan, write_plan
 
 BUILD = "b" * 32
@@ -97,3 +97,58 @@ def test_a_missing_vendored_pack_folder_fails_the_certificate(tmp_path, block_id
     assert pack_entry["identical"] is False
     assert any("folder missing" in d for d in pack_entry["differs"])
     assert check_block_certificate(certificate).state == FAILED
+
+
+def _entry(certificate, block_id):
+    return next(e for e in certificate["fetched"] if e["block_id"] == block_id)
+
+
+@pytest.mark.parametrize("block_id, pack_id", PAIRS)
+def test_a_bytecode_cache_the_build_left_in_a_pack_or_block_passes(tmp_path, block_id, pack_id):
+    # Step 7 imports a module of the vendored copy; the interpreter writes a
+    # cache beside it. The copy rule drops caches on the Store side, so the
+    # fetched side drops them too: an untouched pack and block still certify.
+    store, ws = _collected_product(tmp_path, block_id, pack_id, PACK_FILES)
+    for folder in (ws / collector.PACKS_VENDOR_RELPATH / pack_id, ws / collector.VENDOR_RELPATH / block_id):
+        cache = folder / "__pycache__"
+        cache.mkdir()
+        (cache / f"{folder.name}.cpython-311.pyc").write_bytes(b"\x00cache")
+    certificate = certify_blocks(ws, store, BUILD)
+    assert _entry(certificate, pack_id)["differs"] == []
+    assert _entry(certificate, block_id)["differs"] == []
+    assert check_block_certificate(certificate).state == PASSED
+
+
+@pytest.mark.parametrize("block_id, pack_id", PAIRS)
+def test_a_file_added_inside_a_pack_still_fails_beside_a_cache(tmp_path, block_id, pack_id):
+    store, ws = _collected_product(tmp_path, block_id, pack_id, PACK_FILES)
+    folder = ws / collector.PACKS_VENDOR_RELPATH / pack_id
+    (folder / "__pycache__").mkdir()
+    (folder / "__pycache__" / "run.cpython-311.pyc").write_bytes(b"\x00cache")
+    (folder / f"added_{pack_id}.py").write_text("X = 1\n", encoding="utf-8")
+    certificate = certify_blocks(ws, store, BUILD)
+    assert _entry(certificate, pack_id)["differs"] == [f"added_{pack_id}.py: extra"]
+    assert check_block_certificate(certificate).state == FAILED
+
+
+@pytest.mark.parametrize("block_id, pack_id", PAIRS)
+def test_a_pulled_pack_the_store_no_longer_holds_is_refused_by_name(tmp_path, block_id, pack_id):
+    import shutil
+
+    store, ws = _collected_product(tmp_path, block_id, pack_id, PACK_FILES)
+    shutil.rmtree(store / PACKS / pack_id)
+    with pytest.raises(StoreGateError) as err:
+        certify_blocks(ws, store, BUILD)
+    assert f"pack {pack_id} was pulled but the Store has no such pack" in str(err.value)
+
+
+@pytest.mark.parametrize("block_id, pack_id", PAIRS)
+def test_a_packs_entry_that_is_not_an_object_is_refused(tmp_path, block_id, pack_id):
+    store, ws = _collected_product(tmp_path, block_id, pack_id, PACK_FILES)
+    path = ws / collector.COLLECTION_RELPATH
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["packs"] = [pack_id]
+    path.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(StoreGateError) as err:
+        certify_blocks(ws, store, BUILD)
+    assert "packs that is not an object" in str(err.value)
