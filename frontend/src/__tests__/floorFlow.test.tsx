@@ -8,6 +8,9 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Floor } from '../App'
+import { Platforms } from '../accountViews'
+import { stopWords } from '../stopSentence'
+import { FLOW_NAMES } from '../flowRecord'
 import { FlowBuildPanel } from '../flowBuildPanel'
 import { FLOW_WORDS } from '../flowStepNames'
 import type { FlowStatus } from '../api/factory'
@@ -170,5 +173,41 @@ describe('FlowBuildPanel polling', () => {
     render(<FlowBuildPanel sessionId="sess_p" startedHere={startedHere} />)
     await ticks(3)
     expect(flowStatusMock).toHaveBeenCalledTimes(calls)
+  })
+})
+
+describe('Your Platforms with a flow build', () => {
+  it.each([
+    [storeGreen(null), FLOW_WORDS.platforms.ready, FLOW_WORDS.actions.download_platform.disabled_reason],
+    [planBlocked('round2_fail'), FLOW_WORDS.platforms.stopped, null],
+  ])('reads the flow status through the same record', async (status, word, reason) => {
+    getMock.mockResolvedValue({ ...flowDesign(true), generation: { ...flowDesign(true).generation, build: status } })
+    flowStatusMock.mockResolvedValue(status)
+    render(<Platforms sessionId="sess_pf" />)
+    expect(await screen.findByTestId('platforms-flow-state')).toHaveTextContent(word)
+    expect(screen.getByTestId('platforms-product-title')).toHaveTextContent('Bakery Orders')
+    expect(screen.getByTestId('platforms-flow-level')).toHaveTextContent('Prototype')
+    if (reason) expect(screen.getByTestId('platforms-flow-download-reason')).toHaveTextContent(reason)
+    else expect(screen.queryByTestId('platforms-flow-download')).toBeNull()
+    expect(watchBuildMock).not.toHaveBeenCalled()
+  })
+
+  it.each(['runner', 'none'])('a %s session keeps the runner panel and reads no flow status', async (engine) => {
+    getMock.mockResolvedValue(engine === 'runner' ? { generation: { engine: 'runner', output_dir: '/r' } } : {})
+    render(<Platforms sessionId="sess_pr" />)
+    await waitFor(() => expect(getMock).toHaveBeenCalled())
+    expect(screen.queryByTestId('platforms-flow-panel')).toBeNull()
+    expect(flowStatusMock).not.toHaveBeenCalled()
+  })
+})
+
+describe('stopWords with the flow names', () => {
+  it.each([
+    ['7', FLOW_WORDS.steps['7'].running],
+    ['3', FLOW_WORDS.steps['3'].running],
+  ])('a time-out at flow step %s names the step from the flow table', (step, running) => {
+    const words = stopWords({ kind: 'time_ran_out', step, step_index: Number(step), steps_total: 9 }, { names: FLOW_NAMES })
+    expect(words.sentence.startsWith(`${running} ran out of time`)).toBe(true)
+    expect(words.where).toBe(`step ${step} of 9`)
   })
 })
