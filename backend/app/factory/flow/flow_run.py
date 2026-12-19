@@ -47,7 +47,11 @@ FLOW_STOP_RELPATH = Path("docs") / "FLOW_STOP.json"
 SCHEMA = "flow_run.v1"
 FIRST_STEP = 2
 LAST_STEP = 9
-OUTCOMES = ("running", "plan_blocked", "held_qa", "not_built", "not_ready", "store_green")
+#: How a run ends when no step decided it: the owner pressed Stop
+#: (``owner_stopped``), or the server went away while the run was running
+#: (``interrupted``). Only these two are picked up again by Try again.
+STOPPED_OUTCOMES = ("owner_stopped", "interrupted")
+OUTCOMES = ("running", "plan_blocked", "held_qa", "not_built", "not_ready", "store_green", *STOPPED_OUTCOMES)
 ENTRY_KEYS = frozenset({"step", "status", "files"})
 FILE_KEYS = frozenset({"file", "sha256"})
 REPLY_RETURNS = 2  # orders section 11 item 11: the run passes 2 to every step

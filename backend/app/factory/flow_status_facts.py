@@ -282,10 +282,11 @@ def stop_record(
 
     ``kind`` is one of ``STOP_KINDS``: the run record's ended outcome, or
     ``run_error`` when a step raised and the record stayed ``running``. The
-    step is the last recorded step for an ended outcome and the step in
-    progress for an error. ``build_reasons`` (``not_built_reasons``) are the
-    facts of the last round of a ``not_built`` run; the stop carries them for
-    that kind only. Codes go under ``technical`` only."""
+    step is the last recorded step for a step's own verdict and the step in
+    progress for an error, the owner's Stop or an interrupted server.
+    ``build_reasons`` (``not_built_reasons``) are the facts of the last round
+    of a ``not_built`` run; the stop carries them for that kind only. Codes go
+    under ``technical`` only."""
     outcome = record["outcome"]
     if outcome in flow_run.STOPPED_OUTCOMES:
         # The owner's Stop or an interrupted server ends a run inside a step
