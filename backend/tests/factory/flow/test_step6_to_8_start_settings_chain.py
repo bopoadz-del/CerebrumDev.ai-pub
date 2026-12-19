@@ -6,9 +6,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import socket
 import sys
+import tempfile
 import textwrap
+from pathlib import Path
 from urllib.parse import quote
 
 import bcrypt
@@ -16,13 +19,17 @@ import bcrypt
 import pytest
 
 import app.factory.flow.flow_run as flow_run
+import app.factory.flow.build_selftest as build_selftest
+import app.factory.flow.grader as grader
+import app.factory.flow.probe_run as probe_run
 import app.factory.flow.qa_brief as qa_brief
 import app.factory.flow.tester as tester
 from app.factory.flow.build_receipt import RECEIPT_RELPATH, BuildReceipt
-from app.factory.flow.build_selftest import PASSTHROUGH, SET_BY_START, SelfTestResult
+from app.factory.flow.build_selftest import PASSTHROUGH, SET_BY_START, SelfTestResult, minimal_env, packages_dir
 from app.factory.flow.qa_receipts import load_boot_receipt
 from tests.factory.flow.test_flow_run_step8_9 import _run
 from tests.factory.flow.test_qa_brief_chain import Scripted, _full_reply, _make
+from tests.factory.flow.test_step7_requirements_install_chain import _wheel
 from tests.factory.flow.test_step8_tester_chain import ProcessHost, _host_boot
 
 BUILD_ID = "b" * 32
@@ -237,6 +244,305 @@ def test_a_brief_with_no_settings_keeps_the_fingerprint_of_its_two_lists(tmp_pat
     assert qa_brief.fingerprint(reply.testing, reply.grading, []) == by_hand
     named = [qa_brief.StartSetting(name=name, value=value) for name, value in settings.items()]
     assert qa_brief.fingerprint(reply.testing, reply.grading, named) != by_hand
+
+
+# A product that keeps what it is sent: POST /register stores the user under
+# the folder its start setting names and answers 409 to a user it holds already.
+STORE_SERVER = textwrap.dedent(
+    """
+    import json, os, sys
+    from pathlib import Path
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    RAW = os.environ["APP_DATA_DIR"]
+    for lead in ("sqlite://", "dir="):
+        RAW = RAW[len(lead):] if RAW.startswith(lead) else RAW
+    STORE = Path(RAW)
+    def held(user):
+        if STORE.suffix == ".json":
+            return STORE.exists() and user in json.loads(STORE.read_text())
+        return (STORE / (user + ".json")).exists()
+    def keep(sent):
+        if STORE.suffix == ".json":
+            STORE.parent.mkdir(parents=True, exist_ok=True)
+            users = json.loads(STORE.read_text()) if STORE.exists() else []
+            return STORE.write_text(json.dumps(users + [sent["user"]]))
+        STORE.mkdir(parents=True, exist_ok=True)
+        (STORE / (sent["user"] + ".json")).write_text(json.dumps(sent))
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a): pass
+        def _answer(self, code, body):
+            self.send_response(code)
+            self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+        def do_GET(self):
+            self._answer(200, b"{}")
+        def do_POST(self):
+            sent = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if held(sent["user"]):
+                return self._answer(409, b"An account already exists")
+            keep(sent)
+            self._answer(200, b"registered")
+    HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
+    """
+)
+STORE_WHERE = [
+    ("prototype", lambda product: "data/accounts"),
+    ("pilot", lambda product: str(product / "var" / "store") + "/"),
+]
+
+
+def _store_product(tmp_path, level, where):
+    product, qa, order = _built(tmp_path, level, ["APP_DATA_DIR"])
+    (product / "server.py").write_text(STORE_SERVER, encoding="utf-8")
+    reply = _full_reply(order, level)
+    reply["testing"].append({
+        "id": "reg", "covers": reply["testing"][0]["covers"],
+        "probe": {"kind": "http", "method": "POST", "path": "/register", "body": {"user": "qa.person"}},
+        "expect": {"status": 200, "body_contains": "registered"},
+    })
+    reply["settings"] = [{"name": "APP_DATA_DIR", "value": where(product)}]
+    qa_brief.write_qa_brief(product, qa, Scripted([json.dumps(reply)]), build_id=BUILD_ID, reply_returns=0)
+    return product, qa, reply
+
+
+def _files(product):
+    return {
+        str(path.relative_to(product)): hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in sorted(product.rglob("*"))
+        if path.is_file()
+    }
+
+
+def _scratch(tmp_path, monkeypatch):
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(scratch))
+    return scratch
+
+
+def _rounds(product, qa, rounds=(1, 2)):
+    built = BuildReceipt.model_validate_json((product / RECEIPT_RELPATH).read_text(encoding="utf-8"))
+    brief = qa_brief.load_qa_brief(qa)
+    for round_ in rounds:
+        receipt = tester.run_testing_list(
+            built.model_copy(update={"round": round_}), round_, product, qa, qa_brief.load_testing_list(qa),
+            fingerprint=brief.fingerprint, boot_timeout_s=20, http_timeout_s=5,
+            settings=qa_brief.load_start_settings(qa),
+        )
+        assert receipt.status == "PASS", (round_, receipt.reason, [r.observation for r in receipt.results if r.unmet])
+
+
+@pytest.mark.parametrize("level,where", STORE_WHERE)
+def test_a_second_tester_round_starts_on_clean_ground_and_passes_as_the_first(tmp_path, monkeypatch, level, where):
+    product, qa, _ = _store_product(tmp_path, level, where)
+    scratch = _scratch(tmp_path, monkeypatch)
+    _rounds(product, qa)
+    assert not list(product.rglob("qa.person.json"))
+    assert list(scratch.iterdir()) == []  # each round's copy is gone when the round ends
+
+
+@pytest.mark.parametrize("level,where", [
+    ("prototype", lambda product: str(product.parent / "outside" / "accounts")),
+    ("pilot", lambda product: str(product.parent / "outside" / "accounts.json")),
+])
+def test_a_setting_outside_the_product_that_the_product_makes_goes_with_the_round(tmp_path, monkeypatch, level, where):
+    product, qa, _ = _store_product(tmp_path, level, where)
+    scratch = _scratch(tmp_path, monkeypatch)
+    _rounds(product, qa)
+    assert not (product.parent / "outside").exists()  # nothing at the original outside path
+    assert list(scratch.iterdir()) == []
+
+
+@pytest.mark.parametrize("level,where", [
+    ("prototype", lambda product: "sqlite://" + str(product / "var" / "db")),
+    ("pilot", lambda product: "dir=" + str(product / "var" / "db")),
+])
+def test_the_product_root_inside_a_longer_setting_is_moved_into_the_round_copy(tmp_path, monkeypatch, level, where):
+    product, qa, _ = _store_product(tmp_path, level, where)
+    scratch = _scratch(tmp_path, monkeypatch)
+    _rounds(product, qa)
+    assert not list(product.rglob("qa.person.json"))
+    assert list(scratch.iterdir()) == []
+
+
+def _link_data(product, kind):
+    (product / "realdata").mkdir()
+    (product / "data").symlink_to(product / "realdata" if kind == "absolute" else "realdata", target_is_directory=True)
+
+
+@pytest.mark.parametrize("level,kind", [("prototype", "absolute"), ("pilot", "relative")])
+def test_a_link_into_the_product_root_does_not_write_through_from_the_round_copy(tmp_path, monkeypatch, level, kind):
+    product, qa, _ = _store_product(tmp_path, level, lambda product: "data/accounts")
+    _link_data(product, kind)
+    scratch = _scratch(tmp_path, monkeypatch)
+    _rounds(product, qa)
+    assert list((product / "realdata").iterdir()) == []
+    assert list(scratch.iterdir()) == []
+
+
+@pytest.mark.parametrize("kind", ["absolute", "relative"])
+def test_the_round_copy_keeps_a_link_and_points_it_into_the_copy(tmp_path, monkeypatch, kind):
+    product = tmp_path / "product"
+    product.mkdir()
+    _link_data(product, kind)
+    _scratch(tmp_path, monkeypatch)
+    with probe_run.round_ground(product, {}) as (ground, _):
+        assert (ground / "data").is_symlink()
+        assert (ground / "data").resolve() == (ground / "realdata").resolve()
+
+
+def _socket(folder):
+    folder.mkdir(parents=True, exist_ok=True)
+    held = socket.socket(socket.AF_UNIX)
+    held.bind("agent.sock")  # relative: a unix socket path has a short length limit
+    return held
+
+
+@pytest.mark.parametrize("relpath", [".codewhale-home/agent.sock", "assets/pipe"])
+def test_a_round_boots_past_a_socket_or_a_pipe_and_copies_neither(tmp_path, monkeypatch, relpath):
+    product, qa, _ = _store_product(tmp_path, "prototype", lambda product: "data/accounts")
+    target = product / relpath
+    target.parent.mkdir(parents=True, exist_ok=True)
+    monkeypatch.chdir(target.parent)
+    held = _socket(target.parent) if relpath.endswith(".sock") else None
+    if held is None:
+        os.mkfifo(target.name)
+    try:
+        scratch = _scratch(tmp_path, monkeypatch)
+        with probe_run.round_ground(product, {}) as (ground, _):
+            assert not os.path.lexists(ground / relpath)
+            assert not (ground / probe_run.WORKER_CLI_HOME_DIR).exists()
+        _rounds(product, qa, rounds=(1,))
+        assert list(scratch.iterdir()) == []
+    finally:
+        if held is not None:
+            held.close()
+    assert probe_run.ROUND_SKIP_DIRS == grader.WORKSPACE_DIRS - {"node_modules", ".venv", "venv"}
+
+
+@pytest.mark.parametrize("where,error", [("run_probe", RuntimeError), ("start_product", OSError)])
+def test_the_round_copy_is_removed_when_the_round_raises(tmp_path, monkeypatch, where, error):
+    product, qa, _ = _store_product(tmp_path, "prototype", lambda product: "data/accounts")
+    scratch = _scratch(tmp_path, monkeypatch)
+
+    def broken(*_args, **_kwargs):
+        raise error("broken on purpose")
+
+    monkeypatch.setattr(tester, where, broken)
+    with pytest.raises(error):
+        _rounds(product, qa, rounds=(1,))
+    assert list(scratch.iterdir()) == []
+
+
+@pytest.mark.parametrize("installed", [True, False])
+def test_the_round_copy_imports_the_packages_installed_beside_the_product_root(tmp_path, monkeypatch, installed):
+    product = tmp_path / "product"
+    product.mkdir()
+    if installed:
+        packages_dir(product).mkdir()
+        (packages_dir(product) / "kept.py").write_text("X = 1\n", encoding="utf-8")
+    _scratch(tmp_path, monkeypatch)
+    with probe_run.round_ground(product, {}) as (ground, _):
+        paths = [Path(part).resolve() for part in minimal_env(ground)["PYTHONPATH"].split(os.pathsep)]
+        assert paths == ([ground.resolve(), packages_dir(ground).resolve()] if installed else [ground.resolve()])
+        copied = packages_dir(ground) / "kept.py"
+        assert (copied.is_file() and not copied.is_symlink() and not packages_dir(ground).is_symlink()) is installed
+        assert not installed or copied.resolve() != (packages_dir(product) / "kept.py").resolve()
+    assert (packages_dir(product) / "kept.py").is_file() is installed
+
+
+@pytest.mark.parametrize("level,name", [("prototype", "roundpkg_alpha"), ("pilot", "roundpkg_beta")])
+def test_a_round_boots_a_product_whose_requirements_the_factory_installed(tmp_path, monkeypatch, level, name):
+    """#455 installs the product's requirements beside the root; a round runs
+    the product from its copy, so the copy must carry them: the product imports
+    a package made in the test (no network) and boots in both rounds, the
+    installed folder is left as it was, and the round's holder is gone."""
+    product, qa, _ = _store_product(tmp_path, level, lambda product: "data/accounts")
+    _wheel(tmp_path / "wheels", name, "1.0")
+    (product / build_selftest.REQUIREMENTS_NAME).write_text(
+        f"--no-index\n--find-links {(tmp_path / 'wheels').as_posix()}\n{name}==1.0\n", encoding="utf-8")
+    server = product / "server.py"
+    server.write_text(f"import {name}\nassert {name}.ANSWER == 42\n" + server.read_text(encoding="utf-8"), encoding="utf-8")
+    installed = build_selftest.install_requirements(product, 120)
+    assert installed is not None and installed.exit_code == 0, installed
+    before = _files(packages_dir(product))
+    scratch = _scratch(tmp_path, monkeypatch)
+    _rounds(product, qa)
+    assert _files(packages_dir(product)) == before
+    assert list(scratch.iterdir()) == []
+
+
+@pytest.mark.parametrize("level,where", STORE_WHERE)
+def test_a_tester_round_leaves_the_product_folder_as_it_found_it(tmp_path, level, where):
+    product, qa, reply = _store_product(tmp_path, level, where)
+    _run(product, [(5, "approved"), (6, "written"), (7, "BUILT")])
+    before = _files(product)
+    record, round_ = flow_run.run_step8(
+        product, qa, llm=_grader(reply), evidence_max_bytes=200_000, boot_timeout_s=20, http_timeout_s=5
+    )
+    assert (round_.status, record["steps"][-1]["status"]) == ("PASS", "PASS")
+    after = _files(product)
+    record_file = str(flow_run.FLOW_RUN_RELPATH)  # the step's own record, written by step 8 itself
+    assert before.pop(record_file) != after.pop(record_file)
+    assert after == before
+
+
+@pytest.mark.parametrize("value,expect", [
+    ("{root}/var/store", "{ground}/var/store"),
+    ("{root}/var/store/", "{ground}/var/store/"),
+    ("{root}", "{ground}"),
+    ("{other}/elsewhere", "{other}/elsewhere"),
+    ("sqlite://{root}/var/db", "sqlite://{ground}/var/db"),
+    ("dir={root}/var/db", "dir={ground}/var/db"),
+    ("{root}2/x", "{root}2/x"),
+    ("data", "data"),
+    ("probe-secret-1", "probe-secret-1"),
+])
+def test_only_a_value_that_is_a_path_inside_the_product_root_is_moved_into_the_round_copy(tmp_path, monkeypatch, value, expect):
+    root, ground, other = tmp_path / "product", tmp_path / "copy" / "product", tmp_path / "other"
+    root.mkdir()
+    monkeypatch.chdir(root)  # a relative value is the started product's to resolve, never the Factory's
+    fill = {"root": str(root), "ground": str(ground), "other": str(other)}
+    assert probe_run.repoint_setting(root, ground, value.format(**fill)) == expect.format(**fill)
+
+
+@pytest.mark.parametrize("value", ["/qa_prefix_no_such_folder", "/qa_static_no_such_folder/"])
+def test_an_absolute_value_with_no_folder_below_the_filesystem_root_is_not_a_store_and_stays(tmp_path, value):
+    """A URL prefix or a route is an absolute value too. Nothing of it exists
+    below the filesystem root, so the round leaves it as written; a path under
+    an existing outside folder still goes with the round."""
+    root, ground, holder = tmp_path / "product", tmp_path / "holder" / "product", tmp_path / "holder"
+    for folder in (root, ground):
+        folder.mkdir(parents=True)
+    assert probe_run.repoint_setting(root, ground, value, holder) == value
+    assert not (holder / "outside").exists()
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    stored = str(outside / value.strip("/"))
+    moved = probe_run.repoint_setting(root, ground, stored, holder)
+    assert moved != stored and Path(moved).is_relative_to(holder / "outside")
+
+
+@pytest.mark.parametrize("level,prefix", [("prototype", "/api"), ("pilot", "/v1")])
+def test_a_round_starts_the_product_with_a_url_prefix_setting_as_the_brief_wrote_it(tmp_path, monkeypatch, level, prefix):
+    """A setting that is a URL prefix is an absolute value and no stored path:
+    the product is started with it as written, so the probes written on that
+    prefix reach it, in both rounds."""
+    product, qa, order = _built(tmp_path, level, ["APP_DATA_DIR", "API_PREFIX"])
+    gate = "        if not self.path.startswith(os.environ['API_PREFIX'] + '/'):\n            return self._answer(404, b'no')\n"
+    anchor = "    def do_POST(self):\n"
+    assert STORE_SERVER.count(anchor) == 1
+    (product / "server.py").write_text(STORE_SERVER.replace(anchor, anchor + gate), encoding="utf-8")
+    reply = _full_reply(order, level)
+    reply["testing"].append({
+        "id": "reg", "covers": reply["testing"][0]["covers"],
+        "probe": {"kind": "http", "method": "POST", "path": prefix + "/register", "body": {"user": "qa.person"}},
+        "expect": {"status": 200, "body_contains": "registered"},
+    })
+    reply["settings"] = [{"name": "APP_DATA_DIR", "value": "data/accounts"}, {"name": "API_PREFIX", "value": prefix}]
+    qa_brief.write_qa_brief(product, qa, Scripted([json.dumps(reply)]), build_id=BUILD_ID, reply_returns=0)
+    scratch = _scratch(tmp_path, monkeypatch)
+    _rounds(product, qa)
+    assert list(scratch.iterdir()) == []
 
 
 # /signin/<password> answers 200 when the password matches the bcrypt hash the
