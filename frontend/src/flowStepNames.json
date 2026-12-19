@@ -163,8 +163,8 @@
     "building": "Building…",
     "stopped": "Stopped",
     "ready": "Ready",
-    "level": "Level: {level}",
-    "gate": "Store gate: {state}",
+    "level_label": "Level",
+    "gate_label": "Store gate",
     "gate_states": {
       "STORE_GREEN": "passed",
       "NOT_READY": "not passed"

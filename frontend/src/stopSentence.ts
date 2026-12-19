@@ -1,5 +1,5 @@
 import type { StopRecord } from './api/factory'
-import { stepRunning } from './stepNames'
+import { stepRunning, type StepName } from './stepNames'
 
 /**
  * Words when it breaks (spec section 4.5).
@@ -79,12 +79,15 @@ function checkOwnSentence(stop: StopRecord): string | null {
  * ``quietS`` is how long the build has sent no update (for "no progress"); it
  * comes from the status's own last-event age, not from the stop record.
  */
-export function stopWords(stop: StopRecord, opts: { quietS?: number | null } = {}): StopWords {
+export function stopWords(
+  stop: StopRecord,
+  opts: { quietS?: number | null; names?: Readonly<Record<string, StepName>> } = {},
+): StopWords {
   const at = typeof stop.step_index === 'number' && stop.step_index > 0 ? stop.step_index : null
   const total = typeof stop.steps_total === 'number' && stop.steps_total > 0 ? stop.steps_total : null
   const where = at && total ? `step ${at} of ${total}` : null
   const knownStep = Boolean(stop.step) || at != null
-  const running = knownStep ? stepRunning(stop.step, at) : null
+  const running = knownStep ? stepRunning(stop.step, at, opts.names) : null
   // The step it stopped at is not done: the kept steps end before it, so the
   // sentence never says step 3 is kept while it reads "Stopped at step 3".
   const done = Math.max(0, stop.steps_done ?? 0)
