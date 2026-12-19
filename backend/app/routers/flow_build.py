@@ -126,14 +126,25 @@ def _run_flow_build(
     session_id: str,
     state: Any,
 ) -> None:
-    """The background build: steps 2-4 then 5-9. A failure is recorded to disk."""
+    """The background build: steps 2-4 then 5-9. A failure is recorded to disk.
+
+    The build is isolated on its owner's tenant store: the session's recorded
+    owner (the account every build-start door has already checked with
+    ``_require_build_tenant``) is bound here and handed down to step 7's Writer
+    worker, as the old engine's ``build_jobs`` does. A session with no owner
+    binds nothing and the worker refuses by name (``no_authenticated_tenant``)."""
     try:
+        from app.factory.build.tenant_bind import bind_tenant_store
+
+        owner = getattr(state, "user_id", None)
         run_new_engine(
             chat_brief,
             workspace=workspace,
             store_root=store_root,
             qa_root=qa_root_for(workspace),
             run_started=True,
+            tenant_store=bind_tenant_store(owner, owner=owner),
+            product_id=session_id,
             **flow_config_defaults(),
         )
     except Exception as exc:  # noqa: BLE001 — a build failure is a product fact, not a crash
