@@ -20,6 +20,8 @@ from pydantic import BaseModel, ConfigDict
 
 TAIL_CHARS = 4000
 PASSTHROUGH = ("PATH", "SYSTEMROOT", "COMSPEC", "PATHEXT", "TEMP", "TMP", "TMPDIR")
+#: What ``minimal_env`` sets itself, beside what it passes through.
+SET_BY_START = ("HOME", "USERPROFILE")
 
 
 class SelfTestResult(BaseModel):

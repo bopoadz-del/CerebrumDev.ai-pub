@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from pathlib import Path
 from typing import Annotated, Any, Callable, Literal, Union
 
@@ -22,6 +23,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 
 from app.factory.flow import architect_order, levels, plan_review
 from app.factory.flow.brief_compiler import BLIND_SENTENCE
+from app.factory.flow.build_selftest import PASSTHROUGH, SET_BY_START
 from app.factory.flow.llm import NoJsonObject, extract_json
 
 QA_BRIEF_SCHEMA = "qa_brief.v1"
@@ -198,11 +200,43 @@ class GradingItem(_Strict):
     evidence: str = Field(min_length=1)
 
 
+_SETTING_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+#: Variables of the Tester's own start (``build_selftest.minimal_env``): what a
+#: process needs to run at all. A start setting may not take one of their names.
+STARTS_OWN_VARIABLES = frozenset(name.upper() for name in (*PASSTHROUGH, *SET_BY_START))
+
+
+class StartSetting(_Strict):
+    """One deploy setting the product is started with for the probes: a name
+    the approved plan gives and the value the Architect's probes stand on."""
+
+    name: str = Field(min_length=1)
+    value: str
+
+    @model_validator(mode="after")
+    def _a_variable_name_that_is_not_the_starts_own(self) -> "StartSetting":
+        if not _SETTING_NAME.fullmatch(self.name):
+            raise ValueError(f"setting name {self.name!r} is not an environment variable name")
+        if self.name.upper() in STARTS_OWN_VARIABLES:
+            raise ValueError(f"setting {self.name!r} is a variable of the Tester's own start; it cannot be set")
+        return self
+
+
 class QaReply(_Strict):
     """``qa_reply.v1``: what the LLM writes. The header is added by code."""
 
     testing: list[TestingItem] = Field(min_length=1)
     grading: list[GradingItem] = Field(min_length=1)
+    settings: list[StartSetting] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _each_setting_once(self) -> "QaReply":
+        seen: set[str] = set()
+        for setting in self.settings:
+            if setting.name in seen:
+                raise ValueError(f"setting {setting.name!r} is given twice")
+            seen.add(setting.name)
+        return self
 
     @model_validator(mode="after")
     def _unique_ids(self) -> "QaReply":
@@ -309,12 +343,18 @@ def uncovered(reply: QaReply, targets: list[Target]) -> list[Target]:
     return [t for t in targets if t.key not in named]
 
 
-def fingerprint(testing: list[TestingItem], grading: list[GradingItem]) -> str:
-    """sha256 of the canonical JSON of both lists with the ids left out."""
-    body = {
+def fingerprint(
+    testing: list[TestingItem], grading: list[GradingItem], settings: list[StartSetting] | tuple = ()
+) -> str:
+    """sha256 of the canonical JSON of both lists with the ids left out, and of
+    the start settings when the brief has any (a brief with none keeps the
+    fingerprint of its two lists)."""
+    body: dict[str, Any] = {
         "testing": [item.model_dump(mode="json", exclude={"id"}) for item in testing],
         "grading": [item.model_dump(mode="json", exclude={"id"}) for item in grading],
     }
+    if settings:
+        body["settings"] = [setting.model_dump(mode="json") for setting in settings]
     canonical = json.dumps(body, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
@@ -350,7 +390,13 @@ _TEACHING = """You are the Architect. The plan is approved. Write the QA brief: 
 - A block-unchanged check (a fetched block against the Store's copy) is the Store gate's, not a Grading item.
 - Beyond the mandatory coverage, add supplemental probes, chosen with the seed below so that they differ build to
   build. The seed is a fact; you choose.
-- Reply with one JSON object {"testing": [...], "grading": [...]} and nothing else. Each item has a unique "id"."""
+- The product is started for your probes with the deploy settings you list in "settings", each
+  {"name", "value"}, and with no other. Where the WORK_PLAN says the product reads a setting from the deploy
+  environment and a probe of yours stands on it (what a sign-in checks a person against, what it signs with,
+  where the product keeps its store), give that setting under the name the plan gives it, with the value your
+  probes use. Leave out a setting no probe stands on; when none does, the list is empty.
+- Reply with one JSON object {"settings": [...], "testing": [...], "grading": [...]} and nothing else. Each
+  item has a unique "id"."""
 
 
 def qa_messages(
@@ -383,8 +429,9 @@ def qa_messages(
     return [{"role": "system", "content": system}, {"role": "user", "content": user}]
 
 
-def check_qa_reply(raw: Any, targets: list[Target]) -> QaReply:
-    """Facts only: the shape, each cover pointing at a real target, no target left uncovered.
+def check_qa_reply(raw: Any, targets: list[Target], plan_text: str | None = None) -> QaReply:
+    """Facts only: the shape, each cover pointing at a real target, no target left uncovered,
+    and (given the approved plan's text) each start setting named as the plan names it.
 
     Every fault the checks find is named in one refusal, numbered; a reply that is
     not in the shape is refused on its own, as nothing else can be read."""
@@ -402,6 +449,12 @@ def check_qa_reply(raw: Any, targets: list[Target]) -> QaReply:
         for cover in item.covers
         if cover_key(cover) not in real
     ]
+    if plan_text is not None:
+        wrong += [
+            f"setting {setting.name}: the WORK_PLAN names no such setting"
+            for setting in reply.settings
+            if not re.search(rf"(?<![A-Za-z0-9_]){re.escape(setting.name)}(?![A-Za-z0-9_])", plan_text)
+        ]
     faults = list(wrong)
     gaps = uncovered(reply, targets)
     if gaps:
@@ -465,7 +518,7 @@ def write_qa_brief(
             ]
             continue
         try:
-            reply = check_qa_reply(raw, targets)
+            reply = check_qa_reply(raw, targets, plan_text)
             break
         except QaError as exc:
             reason = str(exc)
@@ -482,9 +535,10 @@ def write_qa_brief(
         level=order.level,
         seed=seed,
         approved_plan_sha256=review.approved_plan_sha256,
-        fingerprint=fingerprint(reply.testing, reply.grading),
+        fingerprint=fingerprint(reply.testing, reply.grading, reply.settings),
         testing=reply.testing,
         grading=reply.grading,
+        settings=reply.settings,
     )
     qa.mkdir(parents=True, exist_ok=True)
     path = qa / QA_BRIEF_NAME
@@ -501,7 +555,7 @@ def load_qa_brief(qa_root: str | Path) -> QaBrief:
         brief = QaBrief.model_validate_json(path.read_text(encoding="utf-8"))
     except ValidationError as exc:
         raise QaError(f"{path.name} does not match {QA_BRIEF_SCHEMA}: {exc}") from exc
-    if brief.fingerprint != fingerprint(brief.testing, brief.grading):
+    if brief.fingerprint != fingerprint(brief.testing, brief.grading, brief.settings):
         raise QaError(f"{path.name}: the fingerprint does not match the lists")
     return brief
 
@@ -512,6 +566,11 @@ def load_testing_list(qa_root: str | Path) -> list[TestingItem]:
 
 def load_grading_list(qa_root: str | Path) -> list[GradingItem]:
     return load_qa_brief(qa_root).grading
+
+
+def load_start_settings(qa_root: str | Path) -> dict[str, str]:
+    """The deploy settings the sealed brief starts the product with, name to value."""
+    return {setting.name: setting.value for setting in load_qa_brief(qa_root).settings}
 
 
 def blind_leaks(writer_prompt: str, qa_root: str | Path, order_text: str = "") -> list[str]:
@@ -534,5 +593,7 @@ def blind_leaks(writer_prompt: str, qa_root: str | Path, order_text: str = "") -
     for graded in brief.grading:
         pieces.append((f"{graded.id}: criterion", graded.criterion))
         pieces.append((f"{graded.id}: evidence", graded.evidence))
+    for setting in brief.settings:
+        pieces.append((f"setting {setting.name}: value", setting.value))
     leaks += [f"{where} appears in the Writer prompt" for where, text in pieces if text and text in writer_prompt and text not in order_text]
     return leaks
