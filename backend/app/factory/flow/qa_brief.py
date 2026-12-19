@@ -19,7 +19,15 @@ import re
 from pathlib import Path
 from typing import Annotated, Any, Callable, Literal, Union
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializerFunctionWrapHandler,
+    ValidationError,
+    model_serializer,
+    model_validator,
+)
 
 from app.factory.flow import architect_order, levels, plan_review
 from app.factory.flow.brief_compiler import BLIND_SENTENCE
@@ -151,12 +159,40 @@ class Carry(_Strict):
         return self
 
 
+class Upload(_Strict):
+    """One file an http probe sends as a multipart/form-data request: the form field
+    it goes in, the file name and content type the part states, and its text. The
+    names and the type go into the part's headers, so they hold no quote and no line
+    break."""
+
+    field_name: str = Field(pattern=r'^[^"\r\n]+$')
+    file_name: str = Field(pattern=r'^[^"\r\n]+$')
+    content_type: str = Field(pattern=r"^[^\r\n]+$")
+    content: str
+
+
 class HttpProbe(_Strict):
     kind: Literal["http"]
     method: Literal["GET", "POST", "PUT", "PATCH", "DELETE"]
     path: str = Field(pattern=r"^/")
     body: Any = None
+    upload: Upload | None = None
     carry: list[Carry] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _body_or_upload(self) -> "HttpProbe":
+        if self.body is not None and self.upload is not None:
+            raise ValueError("an http probe sends a body or an upload, not both")
+        return self
+
+    @model_serializer(mode="wrap")
+    def _no_upload_no_key(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        """A probe without an upload dumps as it did before uploads existed, so a brief
+        sealed then keeps its fingerprint."""
+        dumped = handler(self)
+        if self.upload is None:
+            dumped.pop("upload", None)
+        return dumped
 
 
 class CommandProbe(_Strict):
@@ -591,8 +627,10 @@ def blind_leaks(writer_prompt: str, qa_root: str | Path, order_text: str = "") -
     brief = load_qa_brief(qa_root)
     pieces: list[tuple[str, str]] = []
     for item in brief.testing:
-        if item.probe.kind == "http":
+        if isinstance(item.probe, HttpProbe):
             pieces.append((f"{item.id}: path", item.probe.path))
+            if item.probe.upload is not None:
+                pieces.append((f"{item.id}: upload content", item.probe.upload.content))
         else:
             pieces.append((f"{item.id}: argv", " ".join(item.probe.argv)))
         if item.expect.body_contains:
