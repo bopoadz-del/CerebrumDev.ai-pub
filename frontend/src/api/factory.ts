@@ -438,7 +438,70 @@ export interface GoldenSuggestion {
   label: string
 }
 
-/** Flow-engine status (the new engine's real vocabulary, ruling 1). */
+/** The flow chat's brief (step 1), as the chat drafts it and the build stores it. */
+export interface FlowChatBrief {
+  level?: string
+  answers?: { question_id?: string; text?: string }[]
+  features?: { turn_index?: number; text?: string }[]
+  out_of_scope?: { turn_index?: number; text?: string }[]
+  text?: string
+}
+
+/** One step entry of the flow run record (docs/FLOW_RUN.json). */
+export interface FlowStepEntry {
+  step: number
+  status: string
+  files?: { file: string; sha256: string }[]
+}
+
+/** How a flow run ended (backend flow_status_facts.stop_record). */
+export interface FlowStop {
+  kind: string
+  step: string
+  step_index: number
+  steps_total: number
+  steps_done: number
+  fix_rounds: number
+  blocked_reason?: string | null
+  failed_checks?: string[]
+  error_class?: string | null
+  technical?: { code?: string; reason_chain?: string[]; message?: string }
+}
+
+/** One failure a step-8 receipt names. */
+export interface FlowQaRow {
+  seat: 'tester' | 'grader' | string
+  item_id: string
+  text: string
+  evidence: string
+}
+
+/** The Architect's order (docs/ARCHITECT_ORDER.json). */
+export interface FlowOrder {
+  level: string
+  product_name: string
+  summary?: string
+  capabilities: {
+    id: string
+    description: string
+    requirements?: string[]
+    origin: 'user' | 'architect' | string
+    blocks?: { block_id: string; usage: 'whole' | 'partial' | 'none' | string; suggestion?: string }[]
+  }[]
+  unassigned_requirements?: string[]
+  out_of_scope?: string[]
+}
+
+/** One Store gate check. */
+export interface FlowGateCheck {
+  check: string
+  state: string
+  reasons?: string[]
+  advisory?: string[]
+}
+
+/** Flow-engine status (the new engine's real vocabulary, ruling 1, plus the
+ *  build screen's facts read off the engine's files: flow_status_facts). */
 export interface FlowStatus {
   ok: boolean
   project_id?: string | null
@@ -446,14 +509,52 @@ export interface FlowStatus {
   outcome: string
   level?: string | null
   current_step?: number | null
-  steps?: unknown[]
+  steps?: FlowStepEntry[]
   blocked_reason?: string | null
   restart_suggestion?: string | null
-  qa_round?: Record<string, unknown> | null
-  gate?: Record<string, unknown> | null
+  qa_round?: { round?: number; tester?: string | null; grader?: string | null; status?: string | null } | null
+  gate?: { status?: string | null; checks?: FlowGateCheck[] } | null
   receipts?: Record<string, string>
   error?: { error?: string; message?: string } | null
   artifact_link?: string | null
+  running_step?: number | null
+  steps_done?: number
+  steps_total?: number
+  started_at?: string | null
+  step_started_at?: string | null
+  last_event_at?: string | null
+  deadline?: BuildDeadline | null
+  stop?: FlowStop | null
+  hold_reasons?: string[]
+  qa_findings?: {
+    tester: { status: string; reason: string }
+    grader: { status: string; reason: string }
+    rows: FlowQaRow[]
+  } | null
+  qa_budget?: number
+  plan_review?: {
+    decision: string
+    blocked_reason?: string | null
+    rounds: number
+    budget: number
+    feedback_rounds: number
+    findings: { round: number; check: string; section: string; says: string }[]
+  } | null
+  build_receipt?: {
+    status: string
+    round: number
+    files_written: number
+    manifest_missing: string[]
+    environment_missing: string[]
+  } | null
+  boot?: { booted: boolean; host: string; health: string; output_tail: string } | null
+  activity_log?: BuildActivityLine[]
+  order?: FlowOrder | null
+  chat_brief?: FlowChatBrief | null
+  product_name?: string | null
+  /** The actions the server accepts now (check_again, start_over, ...). */
+  actions?: string[]
+  unreadable?: string[]
 }
 
 export interface ProductDesign {
@@ -484,6 +585,10 @@ export interface ProductDesign {
     engine?: string
     triggered_by?: string
     build?: BuildStatus
+    /** Flow builds: the level and the chat brief the build started from. */
+    level?: string | null
+    build_id?: string
+    chat_brief?: FlowChatBrief | null
   } | null
   last_error?: string | null
 }
@@ -902,6 +1007,8 @@ export type BuildStatus = {
    *  working agent from a wedged one. */
   activity_log?: BuildActivityLine[]
   last_event_at?: string | null
+  /** When the run started (ISO time), when the record carries it (the flow build). */
+  started_at?: string | null
   last_event_age_s?: number
   next_phase?: BuildPhaseRef | null
   stale?: boolean

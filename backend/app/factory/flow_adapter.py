@@ -35,6 +35,7 @@ from app.core import llm_config
 from app.factory.flow import chat as flow_chat
 from app.factory.flow import flow_run, levels, roles, run_flow, runner
 from app.factory.flow.chat_session import ChatSession, Role, record_turn, set_level
+from app.factory import flow_status_facts
 
 FLOW = "flow"
 
@@ -373,17 +374,19 @@ def flow_build_status(workspace: Path, qa_root: Optional[Path] = None) -> Dict[s
 
     # QA receipts live in qa_root, outside the Writer's product root.
     qa_round: Optional[Dict[str, Any]] = None
+    # Receipt names relative to their own root (product root / QA root): the
+    # payload goes to the browser, so no server path is sent.
     receipts: Dict[str, str] = {
-        "build": str(workspace / "docs" / "BUILD_RECEIPT.json"),
-        "store_gate": str(workspace / "docs" / "STORE_GATE.json"),
+        "build": "docs/BUILD_RECEIPT.json",
+        "store_gate": "docs/STORE_GATE.json",
     }
     if qa_root is not None:
         qa_root = Path(qa_root)
         tester = _read_json(qa_root / "TESTER_RECEIPT.json")
         grader = _read_json(qa_root / "GRADER_RECEIPT.json")
-        receipts["boot"] = str(qa_root / "BOOT_RECEIPT.json")
-        receipts["tester"] = str(qa_root / "TESTER_RECEIPT.json")
-        receipts["grader"] = str(qa_root / "GRADER_RECEIPT.json")
+        receipts["boot"] = "BOOT_RECEIPT.json"
+        receipts["tester"] = "TESTER_RECEIPT.json"
+        receipts["grader"] = "GRADER_RECEIPT.json"
         if isinstance(tester, dict) or isinstance(grader, dict):
             eights = [s for s in steps if s.get("step") == 8]
             qa_round = {
@@ -413,7 +416,7 @@ def flow_build_status(workspace: Path, qa_root: Optional[Path] = None) -> Dict[s
     if isinstance(gate_json, dict):
         gate = {"status": gate_json.get("status"), "checks": gate_json.get("checks", [])}
 
-    return {
+    status = {
         "build_id": record["build_id"],
         "outcome": record["outcome"],
         "level": level,
@@ -425,6 +428,15 @@ def flow_build_status(workspace: Path, qa_root: Optional[Path] = None) -> Dict[s
         "gate": gate,
         "receipts": receipts,
     }
+    # The build screen's facts (running step, times, stop record, findings,
+    # order, actions), read off the same engine files; ``level`` falls back to
+    # the order's and the chat brief's before step 5 writes the plan review.
+    status.update(
+        flow_status_facts.status_facts(
+            workspace, qa_root, record, level=level, step_timeout_s=flow_config_defaults()["timeout_s"]
+        )
+    )
+    return status
 
 
 # ---- orchestration (steps 2-9) -------------------------------------------

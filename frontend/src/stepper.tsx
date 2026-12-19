@@ -1,6 +1,6 @@
 import type { BuildStatus } from './api/factory'
 import { reviewState, stopTone, type ReviewState } from './buildProgress'
-import { REVIEW_NAME, STEP_ORDER, stepLabel } from './stepNames'
+import { REVIEW_NAME, STEP_ORDER, stepLabel, type StepName } from './stepNames'
 
 /**
  * The stepper: the run's steps as numbered dots on one row (spec 4.6).
@@ -47,7 +47,7 @@ function phaseList(build: BuildStatus | null): string[] {
 }
 
 /** Each step's state, from the run's own record. At most one step is current or stopped. */
-export function stepViews(build: BuildStatus | null): StepView[] {
+export function stepViews(build: BuildStatus | null, names?: Readonly<Record<string, StepName>>): StepView[] {
   const phases = phaseList(build)
   const done = new Set(build?.completed ?? [])
   const stopped = build?.state === 'failed' || build?.state === 'stalled'
@@ -70,7 +70,7 @@ export function stepViews(build: BuildStatus | null): StepView[] {
       // A step that sent work back while the run moves on is a fix round, not a stop.
       state = 'fixing'
     }
-    return { id, position: i + 1, label: stepLabel(id, i + 1), state }
+    return { id, position: i + 1, label: stepLabel(id, i + 1, names), state }
   })
 }
 
@@ -79,20 +79,32 @@ function reviewLine(review: ReviewState): string {
   return `${REVIEW_NAME} sent work back ${review.rounds === 1 ? 'once' : `${review.rounds} times`}`
 }
 
-/** The step the review belongs to: the writer's step, found by the table, not by position. */
-function reviewStep(steps: StepView[]): StepView | undefined {
+/** The step the review belongs to: the writer's step, found by the table, not by
+ *  position; or the step the caller names (the flow build's review is its own step). */
+function reviewStep(steps: StepView[], reviewStepId?: string): StepView | undefined {
+  if (reviewStepId) return steps.find((s) => s.id === reviewStepId)
   return steps.find((s) => s.label === stepLabel('WRITER'))
 }
 
-export function Stepper({ build }: { build: BuildStatus | null }) {
-  const steps = stepViews(build)
+export function Stepper({
+  build,
+  names,
+  reviewStepId,
+}: {
+  build: BuildStatus | null
+  /** The step-name table; the default is the five-step table (stepNames.json). */
+  names?: Readonly<Record<string, StepName>>
+  /** The step the review count sits on; the default finds the writer's step. */
+  reviewStepId?: string
+}) {
+  const steps = stepViews(build, names)
   const review = reviewState(build)
   // Red only for a check that refused the work; a timeout or a Stop is halted.
   // With the server's stop record, its kind decides, as it does on the card:
   // only a check that did not pass, or a build that went quiet, is red.
   const kind = build?.stop?.kind
   const tone = kind ? (kind === 'check_failed' || kind === 'no_progress' ? 'failed' : 'halted') : stopTone(build?.failure)
-  const reviewAt = review ? reviewStep(steps) : undefined
+  const reviewAt = review ? reviewStep(steps, reviewStepId) : undefined
   const focus = steps.find((s) => s.state === 'current' || s.state === 'stopped' || s.state === 'fixing')
   const doneCount = steps.filter((s) => s.state === 'done').length
   const caption = focus

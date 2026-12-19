@@ -10,6 +10,7 @@ import {
   type RunningMemo,
 } from './buildProgress'
 import { keptSentence, minutesWords, stopWords } from './stopSentence'
+import type { StepName } from './stepNames'
 
 export { keptSentence }
 
@@ -42,6 +43,28 @@ export interface BuildFace {
   /** "1 fix round used (of 1)" on a stopped build that used any. */
   fixRoundsUsed: string | null
 }
+
+/**
+ * The face's own sentences for a build that is starting, building or in a fix
+ * round. The default is the runner's wording; the flow build passes its own
+ * (flowStepNames.json ``faces``).
+ */
+export interface FaceWords {
+  starting: string
+  building: string
+  fixRound: string
+  /** Appended to ``fixRound`` on the last retry the budget allows. */
+  lastRetry: string
+}
+
+export const RUNNER_FACE_WORDS: FaceWords = {
+  starting: 'The feature list is approved. The Factory is starting the build.',
+  building: 'The Factory is building your platform.',
+  fixRound: 'A quality check sent work back. The Factory is fixing it now.',
+  lastRetry: ' This is the last retry.',
+}
+
+type Names = Readonly<Record<string, StepName>>
 
 /** Decision classes that send work back for another attempt inside a step. */
 const FIX_ROUND_CLASSES = new Set(['REWORK', 'REGENERATE_TEST', 'REPROMPT'])
@@ -105,9 +128,9 @@ const STOP_TONE: Record<string, BuildTone> = {
 }
 
 /** The face of a build the server described with its stop record. */
-function recordFace(build: BuildStatus): BuildFace {
+function recordFace(build: BuildStatus, names?: Names): BuildFace {
   const stop = build.stop ?? { kind: 'not_found' }
-  const words = stopWords(stop, { quietS: build.last_event_age_s ?? null })
+  const words = stopWords(stop, { quietS: build.last_event_age_s ?? null, names })
   return {
     tone: STOP_TONE[stop.kind] ?? 'danger',
     word: words.word,
@@ -126,14 +149,18 @@ function fixRoundsUsedLine(build: BuildStatus): string | null {
   return typeof budget === 'number' && budget > 0 ? `${used} (of ${budget})` : used
 }
 
-export function buildFace(build: BuildStatus | null): BuildFace {
+export function buildFace(
+  build: BuildStatus | null,
+  words: FaceWords = RUNNER_FACE_WORDS,
+  names?: Names,
+): BuildFace {
   const total = build ? stepTotal(build) : null
   if (!build || build.state === 'not_started' || build.state === 'waiting' || build.state === 'unknown') {
     return {
       tone: 'info',
       word: 'Building',
       where: null,
-      sentence: 'The feature list is approved. The Factory is starting the build.',
+      sentence: words.starting,
       fixRoundNow: null,
       fixRoundsUsed: null,
     }
@@ -142,7 +169,7 @@ export function buildFace(build: BuildStatus | null): BuildFace {
     return { tone: 'success', word: 'Ready', where: null, sentence: '', fixRoundNow: null, fixRoundsUsed: null }
   }
   if (build.state === 'not_found' || ((build.state === 'failed' || build.state === 'stalled') && build.stop)) {
-    return recordFace(build)
+    return recordFace(build, names)
   }
   if (build.state === 'failed' || build.state === 'stalled') {
     const at = stoppedAt(build)
@@ -185,15 +212,13 @@ export function buildFace(build: BuildStatus | null): BuildFace {
     const rounds = fixRounds(build)
     const last = rounds[rounds.length - 1]
     const lastRetry = last && last.gate_budget > 0 && last.round_gate >= last.gate_budget
-    fixRoundNow =
-      'A quality check sent work back. The Factory is fixing it now.' +
-      (lastRetry ? ' This is the last retry.' : '')
+    fixRoundNow = words.fixRound + (lastRetry ? words.lastRetry : '')
   }
   return {
     tone: fixRoundNow ? 'warning' : 'info',
     word: 'Building',
     where,
-    sentence: 'The Factory is building your platform.',
+    sentence: words.building,
     fixRoundNow,
     fixRoundsUsed: null,
   }
@@ -208,9 +233,9 @@ export function rawMessage(build: BuildStatus | null): string | null {
 
 export function errorReport(
   build: BuildStatus | null,
-  ctx: { sessionId: string; productTitle?: string | null },
+  ctx: { sessionId: string; productTitle?: string | null; words?: FaceWords; names?: Names },
 ): string {
-  const face = buildFace(build)
+  const face = buildFace(build, ctx.words, ctx.names)
   const lines = [
     `Session: ${ctx.sessionId}`,
     ctx.productTitle ? `Product: ${ctx.productTitle}` : null,
@@ -313,10 +338,15 @@ export function TechnicalDetail({
   productTitle,
   extra,
   note,
+  words,
+  names,
 }: {
   build: BuildStatus | null
   sessionId: string
   productTitle?: string | null
+  /** The face's sentences and step names for the copied report (default: the runner's). */
+  words?: FaceWords
+  names?: Names
   /** A short plain note shown on the closed row (the fix rounds used). */
   note?: string | null
   /** Machine chips the Floor moves off the face (gate ids, the level's stop gate). */
@@ -427,7 +457,9 @@ export function TechnicalDetail({
       </div>
       {/* Outside the capped, scrolling body: the copy action is reachable
           however long the record is. */}
-      {(failure || raw || reference) && <CopyErrorReport text={errorReport(build, { sessionId, productTitle })} />}
+      {(failure || raw || reference) && (
+        <CopyErrorReport text={errorReport(build, { sessionId, productTitle, words, names })} />
+      )}
     </details>
   )
 }
@@ -464,6 +496,8 @@ export function BuildCard({
   detail,
   footer,
   cardRef,
+  words,
+  names,
 }: {
   build: BuildStatus | null
   sessionId: string
@@ -478,8 +512,12 @@ export function BuildCard({
   detail?: ReactNode
   footer?: ReactNode
   cardRef?: Ref<HTMLDivElement>
+  /** The face's sentences (default: the runner's). */
+  words?: FaceWords
+  /** The step-name table (default: the five-step table). */
+  names?: Names
 }) {
-  const face = buildFace(build)
+  const face = buildFace(build, words, names)
   const passLine = writerPassLine(build)
   return (
     <div
@@ -528,6 +566,8 @@ export function BuildCard({
         productTitle={productTitle}
         extra={detail}
         note={face.fixRoundsUsed}
+        words={words}
+        names={names}
       />
       {footer}
     </div>
@@ -539,13 +579,13 @@ export function BuildCard({
  * backwards, and three timers (started, last update, expected end from the
  * server's own deadline). The agent's narration stays in Technical detail.
  */
-export function RunningLine({ build, nowMs }: { build: BuildStatus; nowMs: number }) {
+export function RunningLine({ build, nowMs, names }: { build: BuildStatus; nowMs: number; names?: Names }) {
   // Folded once per status read: a new read moves the marks, a clock tick
   // only moves the "ago" words.
   const memo = useRef<RunningMemo>(EMPTY_RUNNING_MEMO)
   memo.current = foldRunning(memo.current, build, nowMs)
   const marks = memo.current
-  const line = runningLine(build)
+  const line = runningLine(build, names)
   const timers = runningTimers(build, marks, nowMs)
   const percent = marks.bar == null ? null : Math.round(marks.bar * 100)
   return (

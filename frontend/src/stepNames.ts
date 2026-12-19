@@ -80,17 +80,27 @@ const VERDICT_WORDS: Readonly<Record<string, string>> = {
 
 /**
  * The label of a step. An id the table does not know reads as its position
- * ("Step 4") or "This step" -- never as the raw id.
+ * ("Step 4") or "This step" -- never as the raw id. ``names`` is the table
+ * to read: the flow build passes its own (flowStepNames.json); the default is
+ * the five-step table above.
  */
-export function stepLabel(id: string | null | undefined, position?: number | null): string {
-  const known = id ? STEP_NAMES[id] : undefined
+export function stepLabel(
+  id: string | null | undefined,
+  position?: number | null,
+  names: Readonly<Record<string, StepName>> = STEP_NAMES,
+): string {
+  const known = id ? names[id] : undefined
   if (known) return known.label
   return position ? `Step ${position}` : 'This step'
 }
 
 /** The running form of a step, with the same fallback as ``stepLabel``. */
-export function stepRunning(id: string | null | undefined, position?: number | null): string {
-  const known = id ? STEP_NAMES[id] : undefined
+export function stepRunning(
+  id: string | null | undefined,
+  position?: number | null,
+  names: Readonly<Record<string, StepName>> = STEP_NAMES,
+): string {
+  const known = id ? names[id] : undefined
   if (known) return known.running
   return position ? `Step ${position}` : 'This step'
 }

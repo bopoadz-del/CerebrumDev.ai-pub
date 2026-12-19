@@ -91,8 +91,8 @@ function longValue(key: keyof IntakeFields, value: string): string {
 
 const ORDER: (keyof IntakeFields)[] = ['vertical', 'country', 'currency', 'build_level']
 
-function oneLine(fields: IntakeFields): string {
-  return ORDER.filter((k) => fields[k])
+function oneLine(fields: IntakeFields, order: (keyof IntakeFields)[] = ORDER): string {
+  return order.filter((k) => fields[k])
     .map((k) => shortValue(k, String(fields[k])))
     .join(' · ')
 }
@@ -128,6 +128,8 @@ export function BriefCard({
   onTyped,
   onEdit,
   disabled,
+  required = REQUIRED,
+  fields = ORDER,
 }: {
   intake: IntakeState
   status: BriefStatus
@@ -139,19 +141,24 @@ export function BriefCard({
   /** The user's first message: what they asked for. */
   firstAsk?: string | null
   onShowConversation?: () => void
-  /** Sends a typed Floor action (confirm_intake). */
-  onTyped: (typed: TypedFloorAction) => void
-  /** Opens the edit-brief sheet. */
-  onEdit: () => void
+  /** Sends a typed Floor action (confirm_intake). Without it no suggestion strip is drawn. */
+  onTyped?: (typed: TypedFloorAction) => void
+  /** Opens the edit-brief sheet. Without it no "Edit brief" button is drawn. */
+  onEdit?: () => void
   disabled?: boolean
+  /** The answers a build cannot start without (default: country, currency, build level). */
+  required?: (keyof IntakeFields)[]
+  /** The answers the card lists (default: all four). A build engine that asks
+   *  fewer passes its own; the others are not listed as "Not set". */
+  fields?: (keyof IntakeFields)[]
 }) {
   const [expanded, setExpanded] = useState(false)
   const detailsId = useId()
   const declared = intake.declared ?? {}
   const proposal = suggestion(intake)
   const editable = status === 'draft' || status === 'suggested by chat'
-  const missing = REQUIRED.filter((k) => !declared[k])
-  const values = oneLine(declared)
+  const missing = required.filter((k) => !declared[k])
+  const values = oneLine(declared, fields)
   const count = features ? featureCount(features.length, featuresApproved) : null
 
   return (
@@ -180,7 +187,7 @@ export function BriefCard({
           </span>
         )}
       </p>
-      {proposal && editable && (
+      {proposal && editable && onTyped && (
         <div className="brief-suggestion" data-testid="intake-proposal">
           <p className="brief-suggestion-text">
             <span className="brief-suggestion-label">Suggested by chat: </span>
@@ -212,7 +219,7 @@ export function BriefCard({
             {expanded ? '▴' : '▾'}
           </span>
         </button>
-        {editable && (
+        {editable && onEdit && (
           <button
             type="button"
             className="quiet"
@@ -246,7 +253,7 @@ export function BriefCard({
               <dd>{productName}</dd>
             </div>
           )}
-          {ORDER.map((k) => (
+          {fields.map((k) => (
             <div className="brief-detail" key={k}>
               <dt>{readableName(FIELD_NAMES[k])}</dt>
               <dd data-testid={`brief-${k}`}>

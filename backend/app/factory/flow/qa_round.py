@@ -93,6 +93,19 @@ def _failed_behaviour(
     return list(dict.fromkeys(lines))
 
 
+def hold_reasons(tester: TesterReceipt, grader: GraderReceipt) -> List[str]:
+    """The specific failures a HOLD gives the user, from the round's two
+    receipts: each seat's reason, every unmet probe expectation, every item
+    the Grader judged not met (with its why) and every level breach; in that
+    order, each once, empty ones dropped. ``run_qa_round`` and the status
+    page both read a HOLD's reasons through this one rule."""
+    reasons = [tester.reason, grader.reason]
+    reasons += [u for r in tester.results for u in r.unmet]
+    reasons += [f"{v.item_id}: {v.why}" for v in grader.verdicts if v.verdict != "met"]
+    reasons += grader.level_breaches
+    return [r for r in dict.fromkeys(reasons) if r]
+
+
 def run_qa_round(
     build: BuiltProduct,
     round_: int,
@@ -146,11 +159,5 @@ def run_qa_round(
         tester, grader, testing_items, grading_items, load_boot_receipt(qa_root).booted, targets
     )
     if round_ >= max_rounds:
-        reasons = [tester.reason, grader.reason]
-        reasons += [u for r in tester.results for u in r.unmet]
-        reasons += [f"{v.item_id}: {v.why}" for v in grader.verdicts if v.verdict != "met"]
-        reasons += grader.level_breaches
-        return RoundOutcome(
-            "HOLD", round_, tester, grader, feedback, [r for r in dict.fromkeys(reasons) if r]
-        )
+        return RoundOutcome("HOLD", round_, tester, grader, feedback, hold_reasons(tester, grader))
     return RoundOutcome("RETRY", round_, tester, grader, feedback)
