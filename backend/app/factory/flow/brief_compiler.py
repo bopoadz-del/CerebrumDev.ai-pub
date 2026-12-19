@@ -19,7 +19,7 @@ from typing import Any, Dict, List
 from app.factory.flow import levels
 from app.factory.flow.architect_order import ArchitectOrder, Origin, OrderCapability, Usage
 from app.factory.flow.collector import Collection
-from app.factory.flow.store import index_line
+from app.factory.flow.store import index_line, pack_index_line
 
 BRIEF_RELPATH = Path("docs") / "BUILD_BRIEF.md"
 NONE_LINE = "- (none)"
@@ -100,6 +100,22 @@ def pulled_line(block_id: str, entry: Dict[str, Any]) -> str:
     return " | ".join(parts + [f"files: {entry['path']}"])
 
 
+def pack_line(pack_id: str, entry: Dict[str, Any]) -> str:
+    """A pulled pack as the brief shows it: its Store index line (marked a
+    pack), what its files import from outside its folder (the Collector's
+    facts) and where its files are. A pack takes a block decision like a
+    pulled block: use it whole, use part of it, or leave it out; its source is
+    never edited and its files are not listed in the plan."""
+    parts = [pack_index_line(pack_id, entry["manifest"])]
+    outside = entry.get("imports_outside") or []
+    if outside:
+        parts.append(f"imports from outside its folder (not pulled): {', '.join(outside)}")
+    unread = entry.get("unread") or []
+    if unread:
+        parts.append(f"files not read for imports: {', '.join(unread)}")
+    return " | ".join(parts + [f"files: {entry['path']}"])
+
+
 def _capability(cap: OrderCapability) -> List[str]:
     whose = "the user's" if cap.origin is Origin.user else "the Architect's (the user may remove it)"
     lines = [f"### {cap.id}: {cap.description}", f"Origin: {whose}."]
@@ -144,7 +160,10 @@ def compile_brief(order: ArchitectOrder, collection: Collection) -> str:
     rules = [f"{n}. {rule}" for n, rule in enumerate(levels.golden_rules(), 1)]
     capabilities = [line for cap in order.capabilities for line in _capability(cap)]
     unassigned = [quoted(text) for text in order.unassigned_requirements] or [NONE_LINE]
-    pulled = [pulled_line(bid, entry) for bid, entry in sorted(collection.pulled.items())] or [NONE_LINE]
+    pulled = (
+        [pulled_line(bid, entry) for bid, entry in sorted(collection.pulled.items())]
+        + [pack_line(pid, entry) for pid, entry in sorted(collection.packs.items())]
+    ) or [NONE_LINE]
     scope = [quoted(text) for text in order.out_of_scope] or [NONE_LINE]
     scratch = scratch_lines(order, collection) or [NONE_LINE]
     manifest = collection.manifest_lines() or ["(no block was suggested)"]
