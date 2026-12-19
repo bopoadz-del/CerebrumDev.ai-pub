@@ -555,7 +555,9 @@ class Passes:
         return self.doubles[len(self.prompts) - 1](prompt, root)
 
 
-RED_WITH_OUTPUT = [sys.executable, "-c", "print('boom: the widget is not wired'); raise SystemExit(5)"]
+SELFTEST_SAID = "boom: the widget is not wired"
+RED_WITH_OUTPUT = [sys.executable, "-c", f"print(bytes.fromhex('{SELFTEST_SAID.encode().hex()}').decode()); raise SystemExit(5)"]
+RETRY_LEAD = json.loads(br.RETRY_FACTS_PATH.read_text(encoding="utf-8"))["lead"].format(round=1)
 NOT_CLOSED_FIRST = [
     # the declaration carries a field the form does not have (a real run's fault)
     (dict(declaration={"start": START, "environment": [], "test_command": GREEN, "readiness": "ok"}),
@@ -563,7 +565,7 @@ NOT_CLOSED_FIRST = [
     # no declaration at all
     (dict(declaration=None), ["no close declaration"]),
     # the declared self-test is red in the Factory's clean process
-    (dict(test_command=RED_WITH_OUTPUT), [json.dumps(RED_WITH_OUTPUT), "ended with exit 5", "boom: the widget is not wired"]),
+    (dict(test_command=RED_WITH_OUTPUT), [json.dumps(RED_WITH_OUTPUT), "ended with exit 5", SELFTEST_SAID]),
     # the pass itself did not end well
     (dict(status="error", termination_reason="cli_crash", error="the CLI crashed"), ["did not end well"]),
 ]
@@ -585,10 +587,11 @@ def test_a_pass_that_does_not_close_goes_back_once_with_the_facts_and_the_next_p
     assert br.NOT_CLOSED_LEAD in writer.prompts[1]
     for fact in told:
         assert fact in writer.prompts[1] and fact not in writer.prompts[0]
-    # both prompts pass the Blind Rule and keep the round's own QA facts
+    assert SELFTEST_SAID not in json.dumps(RED_WITH_OUTPUT)
+    # both prompts pass the Blind Rule; on a retry round both carry the round's step-8 facts
     for prompt in writer.prompts:
         assert BLIND_SENTENCE in prompt and CRITERION not in prompt
-        assert (ORDER_ONLY in prompt.split(BLIND_SENTENCE)[-1]) or retry is None
+        assert (RETRY_LEAD in prompt) == (retry is not None)
 
 
 @pytest.mark.parametrize("first,told", NOT_CLOSED_FIRST[:2])
@@ -617,3 +620,43 @@ def test_planned_files_not_on_disk_are_named_to_the_next_pass(tmp_path, missing)
     record2, receipt2 = _round(product2, qa2, stuck, None)
     assert receipt2.status == "NOT_BUILT" and record2["steps"][-1]["status"] == "NOT_BUILT"
     assert len(stuck.prompts) == 2
+
+
+@pytest.mark.parametrize("steps,retry", [(FIRST, None), (AFTER_RETRY, _outcome("RETRY", 1, [ORDER_ONLY]))])
+def test_a_first_pass_that_closes_built_ends_the_round_with_one_pass(tmp_path, steps, retry):
+    product, qa = _product(tmp_path, "prototype", steps)
+    writer = Passes(_writer(["svc/a.py"]), _writer(["svc/a.py"]))
+    record, receipt = _round(product, qa, writer, retry)
+    assert receipt.status == "BUILT" and record["steps"][-1]["status"] == "BUILT"
+    assert len(writer.prompts) == 1 and br.NOT_CLOSED_LEAD not in writer.prompts[0]
+
+
+@pytest.mark.parametrize("steps,retry", [(FIRST, None), (AFTER_RETRY, _outcome("RETRY", 1, [ORDER_ONLY]))])
+def test_a_self_test_that_does_not_finish_in_time_is_named_to_the_next_pass(tmp_path, steps, retry):
+    product, qa = _product(tmp_path, "prototype", steps)
+    slow = [sys.executable, "-c", "import time; time.sleep(120)"]
+    writer = Passes(_writer(["svc/a.py"], test_command=slow), _writer(["svc/a.py"]))
+    record, receipt = _round(product, qa, writer, retry, timeout_s=8)
+    assert receipt.status == "BUILT" and len(writer.prompts) == 2
+    assert "did not finish in time" in writer.prompts[1] and json.dumps(slow) in writer.prompts[1]
+    assert "did not finish in time" not in writer.prompts[0]
+
+
+@pytest.mark.parametrize("level", ["pilot", "production"])
+def test_environment_items_with_no_file_declared_are_named_to_the_next_pass(tmp_path, level):
+    from app.factory.flow import build_receipt
+
+    ids = [item["id"] for item in build_receipt.declared_environment_items(level)]
+    assert ids
+    paths = ["svc/a.py", *[f"ops/{item}.txt" for item in ids]]
+    product, qa = _product(tmp_path, level, FIRST, paths=paths)
+    declared = {
+        "start": START,
+        "environment": [{"id": item, "paths": [f"ops/{item}.txt"]} for item in ids],
+        "test_command": GREEN,
+    }
+    writer = Passes(_writer(paths), _writer(paths, declaration=declared))
+    record, receipt = _round(product, qa, writer, None)
+    assert receipt.status == "BUILT" and len(writer.prompts) == 2
+    named = "Environment items your close declaration names no file for: " + ", ".join(ids)
+    assert named in writer.prompts[1] and named not in writer.prompts[0]
