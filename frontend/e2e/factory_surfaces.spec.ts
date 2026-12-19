@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
+import { readFileSync } from 'node:fs'
 
 import { postedAction, typedAction } from './floorActionClient'
 import { SID as FLOOR_SID, mockFloorStates } from './fixtures/floorStates'
@@ -2490,3 +2491,163 @@ test.describe('grader findings on the card face at 360x780', () => {
     })
   }
 })
+
+// ---- the flow engine's build, drawn with the same build screen -------------
+
+const FLOW_WORDS = JSON.parse(
+  readFileSync(new URL('../src/flowStepNames.json', import.meta.url), 'utf-8'),
+) as {
+  steps: Record<string, { label: string; running: string }>
+  faces: { building: string; ready: string }
+  stops: { plan_blocked: { check: Record<string, string> } }
+  actions: Record<string, { label: string; disabled_reason: string }>
+}
+
+const FLOW_BASE = {
+  ok: true,
+  build_id: 'b'.repeat(32),
+  level: 'prototype',
+  steps_total: 9,
+  qa_budget: 2,
+  product_name: 'Bakery Orders',
+  chat_brief: { level: 'prototype', features: [{ text: 'take bakery orders' }] },
+  artifact_link: null,
+  unreadable: [],
+}
+
+function flowEntries(steps: [number, string][]) {
+  return steps.map(([step, status]) => ({ step, status, files: [{ file: 'f', sha256: 'a'.repeat(64) }] }))
+}
+
+const PLANNED: [number, string][] = [
+  [2, 'written'],
+  [3, 'written'],
+  [4, 'written'],
+]
+
+const FLOW_RUNNING_5 = {
+  ...FLOW_BASE,
+  outcome: 'running',
+  steps: flowEntries(PLANNED),
+  running_step: 5,
+  steps_done: 4,
+  started_at: new Date().toISOString(),
+  last_event_at: new Date().toISOString(),
+  stop: null,
+  actions: ['check_again'],
+}
+
+const FLOW_PLAN_BLOCKED = {
+  ...FLOW_BASE,
+  outcome: 'plan_blocked',
+  steps: flowEntries([...PLANNED, [5, 'plan_blocked']]),
+  running_step: null,
+  steps_done: 4,
+  blocked_reason: 'off_track',
+  restart_suggestion: 'Start with the order page.',
+  actions: ['check_again', 'start_over'],
+  stop: {
+    kind: 'plan_blocked',
+    step: '5',
+    step_index: 5,
+    steps_total: 9,
+    steps_done: 4,
+    fix_rounds: 0,
+    blocked_reason: 'off_track',
+    failed_checks: [],
+    error_class: null,
+    technical: { code: 'plan_blocked', reason_chain: ['plan_blocked', 'off_track'], message: '' },
+  },
+}
+
+const FLOW_STORE_GREEN = {
+  ...FLOW_BASE,
+  outcome: 'store_green',
+  steps: flowEntries([...PLANNED, [5, 'approved'], [6, 'written'], [7, 'BUILT'], [8, 'PASS'], [9, 'STORE_GREEN']]),
+  running_step: null,
+  steps_done: 9,
+  gate: { status: 'STORE_GREEN', checks: [] },
+  stop: null,
+  actions: ['check_again', 'start_over'],
+}
+
+const FLOW_RUNS = [
+  { title: 'running then blocked at the plan review', end: FLOW_PLAN_BLOCKED, heading: /Stopped at step 5 of 9/ },
+  { title: 'running then store green', end: FLOW_STORE_GREEN, heading: /Ready/ },
+]
+
+for (const run of FLOW_RUNS) {
+  test(`a flow build draws the old build screen: ${run.title}`, async ({ page }) => {
+    await mockVerifiedFactory(page)
+    await page.unroute('**/v1/sessions/sess_e2e_floor/product')
+    await page.route('**/v1/sessions/sess_e2e_floor/product', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          build_engine: 'flow',
+          generation: {
+            engine: 'flow',
+            output_dir: '/flow',
+            build_id: FLOW_BASE.build_id,
+            level: 'prototype',
+            chat_brief: FLOW_BASE.chat_brief,
+          },
+        }),
+      })
+    })
+    let reads = 0
+    await page.route('**/v1/sessions/sess_e2e_floor/product/flow-status', async (route) => {
+      reads += 1
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(reads === 1 ? FLOW_RUNNING_5 : run.end),
+      })
+    })
+    // A flow build never reads the old engine's status or sends its typed chat actions.
+    let oldReads = 0
+    await page.route('**/v1/sessions/sess_e2e_floor/product/build-status', async (route) => {
+      oldReads += 1
+      await route.fulfill({ status: 404, body: '{}' })
+    })
+    let chatPosts = 0
+    await page.route('**/v1/sessions/sess_e2e_floor/chat', async (route) => {
+      chatPosts += 1
+      await route.fulfill({ status: 200, contentType: 'text/event-stream', body: sse('done', '') })
+    })
+
+    await page.goto('/')
+    await expect(page.getByTestId('flow-build-panel')).toBeVisible({ timeout: 20_000 })
+    await expect(page.getByTestId('floor-build-state')).toContainText('Building at step 5 of 9')
+    await expect(page.getByTestId('floor-build-sentence')).toHaveText(FLOW_WORDS.faces.building)
+    await expect(page.getByTestId('floor-running-line')).toContainText(FLOW_WORDS.steps['5'].running)
+    await expect(page.getByTestId('floor-stepper-name')).toHaveText(Object.values(FLOW_WORDS.steps).map((s) => s.label))
+    await expect(page.getByTestId('floor-coder-stop')).toBeDisabled()
+    await expect(page.getByTestId('floor-coder-takeover')).toContainText(FLOW_WORDS.actions.stop.disabled_reason)
+    await expect(page.getByPlaceholder(/coding agent has taken over/i)).toBeDisabled()
+
+    await expect(page.getByTestId('floor-build-state')).toContainText(run.heading, { timeout: 15_000 })
+    if (run.end === FLOW_PLAN_BLOCKED) {
+      await expect(page.getByTestId('floor-build-sentence')).toContainText(FLOW_WORDS.stops.plan_blocked.check.off_track)
+      await expect(page.getByTestId('floor-build-sentence')).toContainText('Start with the order page.')
+      await expect(page.getByTestId('floor-try-again')).toBeDisabled()
+    } else {
+      await expect(page.getByTestId('floor-build-sentence')).toHaveText(FLOW_WORDS.faces.ready)
+      await expect(page.getByTestId('floor-product-title')).toHaveText('Bakery Orders')
+      await expect(page.getByTestId('floor-download-platform')).toBeDisabled()
+    }
+    const face = await page.getByTestId('floor-coder-takeover').evaluate((el) => {
+      const clone = el.cloneNode(true) as HTMLElement
+      clone.querySelectorAll('[data-testid="floor-tech-detail"]').forEach((n) => n.remove())
+      return clone.textContent ?? ''
+    })
+    expect(face).not.toMatch(/plan_blocked|off_track|store_green|STORE_GREEN|None|undefined/)
+    await expect(page.getByPlaceholder(/coding agent has taken over/i)).toHaveCount(0)
+    const settled = reads
+    await page.waitForTimeout(4_000)
+    expect(reads).toBe(settled)
+    expect(oldReads).toBe(0)
+    expect(chatPosts).toBe(0)
+  })
+}
