@@ -513,3 +513,26 @@ def test_an_absolute_value_with_no_folder_below_the_filesystem_root_is_not_a_sto
     stored = str(outside / value.strip("/"))
     moved = probe_run.repoint_setting(root, ground, stored, holder)
     assert moved != stored and Path(moved).is_relative_to(holder / "outside")
+
+
+@pytest.mark.parametrize("level,prefix", [("prototype", "/api"), ("pilot", "/v1")])
+def test_a_round_starts_the_product_with_a_url_prefix_setting_as_the_brief_wrote_it(tmp_path, monkeypatch, level, prefix):
+    """A setting that is a URL prefix is an absolute value and no stored path:
+    the product is started with it as written, so the probes written on that
+    prefix reach it, in both rounds."""
+    product, qa, order = _built(tmp_path, level, ["APP_DATA_DIR", "API_PREFIX"])
+    gate = "        if not self.path.startswith(os.environ['API_PREFIX'] + '/'):\n            return self._answer(404, b'no')\n"
+    anchor = "    def do_POST(self):\n"
+    assert STORE_SERVER.count(anchor) == 1
+    (product / "server.py").write_text(STORE_SERVER.replace(anchor, anchor + gate), encoding="utf-8")
+    reply = _full_reply(order, level)
+    reply["testing"].append({
+        "id": "reg", "covers": reply["testing"][0]["covers"],
+        "probe": {"kind": "http", "method": "POST", "path": prefix + "/register", "body": {"user": "qa.person"}},
+        "expect": {"status": 200, "body_contains": "registered"},
+    })
+    reply["settings"] = [{"name": "APP_DATA_DIR", "value": "data/accounts"}, {"name": "API_PREFIX", "value": prefix}]
+    qa_brief.write_qa_brief(product, qa, Scripted([json.dumps(reply)]), build_id=BUILD_ID, reply_returns=0)
+    scratch = _scratch(tmp_path, monkeypatch)
+    _rounds(product, qa)
+    assert list(scratch.iterdir()) == []
