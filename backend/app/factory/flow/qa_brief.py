@@ -452,7 +452,18 @@ def write_qa_brief(
     reason = ""
     reply: QaReply | None = None
     for _ in range(attempts):
-        raw = llm(list(messages))
+        try:
+            raw = llm(list(messages))
+        except NoJsonObject as exc:
+            # The seat's own call reads the reply as JSON and raises when it
+            # cannot; that reply is returned to the model like any other
+            # refused reply, and counts as one of the returns.
+            reason = str(exc)
+            messages = [
+                *messages,
+                {"role": "user", "content": f"Your reply could not be read: {reason}\nReply again with the whole JSON object."},
+            ]
+            continue
         try:
             reply = check_qa_reply(raw, targets)
             break
