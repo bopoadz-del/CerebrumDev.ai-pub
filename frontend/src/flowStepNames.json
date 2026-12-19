@@ -1,0 +1,173 @@
+{
+  "steps": {
+    "1": {
+      "label": "Chat",
+      "running": "Chat (agreeing your brief)"
+    },
+    "2": {
+      "label": "Architect",
+      "running": "Architect (drafting the capabilities)"
+    },
+    "3": {
+      "label": "Collector",
+      "running": "Collector (gathering the building blocks)"
+    },
+    "4": {
+      "label": "Work plan",
+      "running": "Writer (planning the work)"
+    },
+    "5": {
+      "label": "Plan review",
+      "running": "Architect (reviewing the work plan)"
+    },
+    "6": {
+      "label": "QA brief",
+      "running": "QA brief (writing the tests)"
+    },
+    "7": {
+      "label": "Build",
+      "running": "Writer (writing the code)"
+    },
+    "8": {
+      "label": "Tester and Grader",
+      "running": "Tester and Grader (checking the build)"
+    },
+    "9": {
+      "label": "Store gate",
+      "running": "Store gate (final checks)"
+    }
+  },
+  "review_step": "8",
+  "stops": {
+    "plan_blocked": {
+      "as": "check_failed",
+      "check": {
+        "round2_fail": "The Architect's review did not pass the revised work plan.",
+        "off_track": "The Architect's review found the work plan off track from your brief."
+      },
+      "advice": "The Architect's advice: {advice}"
+    },
+    "held_qa": {
+      "as": "check_failed",
+      "check": "The Tester and Grader held the build after its last round. What they found is listed below."
+    },
+    "not_ready": {
+      "as": "check_failed",
+      "check": "The Store gate did not pass: {checks}."
+    },
+    "run_error": {
+      "as": "run_error",
+      "plain": "{step} stopped before it finished. This is on our side, not in your brief."
+    }
+  },
+  "list_and": "and",
+  "gate_checks": {
+    "qa_receipts": "the test results",
+    "block_certificate": "the building-block certificate",
+    "store_recommendations": "the Store recommendations",
+    "environment": "the environment check"
+  },
+  "faces": {
+    "starting": "The brief is approved. The Factory is starting the build.",
+    "building": "The Factory is building your platform.",
+    "fix_round": "The Tester and Grader sent work back. The Writer is fixing it now.",
+    "last_retry": " This is the last retry.",
+    "grader_headline": {
+      "sent_back": "What the Tester and Grader sent back:",
+      "stopped": "What the Tester and Grader found:"
+    },
+    "ready": "Your platform passed every step, including the Store gate."
+  },
+  "actions": {
+    "stop": {
+      "label": "Stop build",
+      "sub": "Asks the build to stop. Work so far is kept.",
+      "disabled_reason": "Not available yet: this build engine cannot be stopped from here."
+    },
+    "try_again": {
+      "label": "Try again",
+      "sub": "Picks up at the step that stopped. Finished steps are kept.",
+      "disabled_reason": "Not available yet: this build engine cannot resume a stopped build. Start from scratch builds it again."
+    },
+    "download_copy": {
+      "label": "Download copy",
+      "sub": "The unfinished code as a zip, marked not passed.",
+      "disabled_reason": "Not available yet: a copy of an unfinished build cannot be downloaded from this build engine."
+    },
+    "download_platform": {
+      "label": "Download platform (.zip)",
+      "sub": "The finished platform as a zip.",
+      "disabled_reason": "Not available yet: the download for this build is not ready."
+    },
+    "change_answers": {
+      "label": "Change answers",
+      "sub": "Change the brief, then build again.",
+      "disabled_reason": "Not available yet: the brief of this build cannot be reopened. Start a new chat to change it."
+    },
+    "start_over": {
+      "label": "Start from scratch",
+      "sub": "Builds the approved brief again in a fresh workspace.",
+      "disabled_reason": "Not available while the build is running."
+    },
+    "copy_report": {
+      "label": "Copy error report",
+      "sub": "Copies the details to send to support.",
+      "disabled_reason": ""
+    },
+    "check_again": {
+      "label": "Check again",
+      "sub": "Asks the server for this build once more.",
+      "disabled_reason": "Wait for the current request to finish."
+    }
+  },
+  "action_busy": {
+    "paused": "Access is paused.",
+    "wait": "Wait for the current request to finish."
+  },
+  "action_results": {
+    "start_over": "Started again from scratch.",
+    "check_again": "Checked again.",
+    "copy_report": "Copied.",
+    "copy_failed": "Could not copy. Open Technical detail and select the text instead.",
+    "failed": "Could not reach the Factory. Try again."
+  },
+  "detail": {
+    "plan_findings": "Plan review findings",
+    "hold_reasons": "Hold reasons",
+    "gate": "Store gate checks",
+    "build_receipt": "Build receipt",
+    "boot": "Boot",
+    "unreadable": "Files that could not be read"
+  },
+  "blueprint": {
+    "brief_title": "Your brief",
+    "order_title": "The Architect's order",
+    "level": "Build level",
+    "features": "Features ({n})",
+    "capabilities": "Capabilities ({n})",
+    "answers": "Your answers",
+    "not_included": "Not included",
+    "unassigned": "Not yet placed in a capability",
+    "approve": "Approve & build",
+    "origin": {
+      "user": "you asked",
+      "architect": "added by the Architect"
+    },
+    "usage": {
+      "whole": "uses a building block",
+      "partial": "adapts a building block",
+      "none": "new code"
+    }
+  },
+  "platforms": {
+    "building": "Building…",
+    "stopped": "Stopped",
+    "ready": "Ready",
+    "level_label": "Level",
+    "gate_label": "Store gate",
+    "gate_states": {
+      "STORE_GREEN": "passed",
+      "NOT_READY": "not passed"
+    }
+  }
+}

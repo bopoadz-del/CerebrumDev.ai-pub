@@ -11,6 +11,7 @@ import {
   type AccountInfo,
   type BillingStatus,
   type BuildStatus,
+  type FlowStatus,
   type ProductDesign,
 } from './api/factory'
 import { SupportContact } from './supportContact'
@@ -36,6 +37,7 @@ import { FactoryCodeCliStatus, useFactoryCodeCliHonesty } from './factoryReadine
 import { LevelGradePill, LevelGradeStrip } from './levelGradeView'
 import { LoadingSkeleton } from './LoadingSkeleton'
 import { platformCardTitle } from './productDisplay'
+import { FlowPlatformCard } from './flowPlatform'
 import { secretFieldProps } from './secretFields'
 
 export { humanizeProductId, platformCardTitle } from './productDisplay'
@@ -77,6 +79,8 @@ export function Platforms({
             setBuild(null)
             return
           }
+          // A flow build is read by its own panel from /product/flow-status.
+          if (next.generation.engine === 'flow') return
           if (next.generation.build) {
             setBuild((prev) => preferHonestBuild(next.generation!.build as BuildStatus, prev))
           }
@@ -100,7 +104,7 @@ export function Platforms({
   // Keep watching across succeed → building (pilot reopen). Depend on a
   // primitive so Refresh (new generation object identity) does not tear down
   // the in-flight poll.
-  const watchingBuild = Boolean(design?.generation)
+  const watchingBuild = Boolean(design?.generation) && design?.generation?.engine !== 'flow'
   useEffect(() => {
     if (!watchingBuild) return
     const ac = new AbortController()
@@ -259,6 +263,12 @@ export function Platforms({
             </p>
           )}
         </div>
+      ) : gen.engine === 'flow' ? (
+        <FlowPlatformCard
+          sessionId={sessionId}
+          seed={gen.build as unknown as FlowStatus | undefined}
+          fallbackTitle={platformCardTitle(bp?.product_name, gen.product_id)}
+        />
       ) : (
         <div className="panel">
           <h3 data-testid="platforms-product-title">

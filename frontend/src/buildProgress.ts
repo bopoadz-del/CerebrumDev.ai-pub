@@ -4,7 +4,7 @@ import type {
   BuildStatus,
   FactoryCodeCliProbe,
 } from './api/factory'
-import { REVIEW_GATE, REVIEW_NAME, isCountedUnit, stepLabel, stepRunning, unitName } from './stepNames'
+import { REVIEW_GATE, REVIEW_NAME, isCountedUnit, stepLabel, stepRunning, unitName, type StepName } from './stepNames'
 import {
   FACTORY_CODE_CLI_CREDENTIALS_MISSING,
   FACTORY_CODE_CLI_FAILED,
@@ -1187,11 +1187,11 @@ function runningStep(build: BuildStatus): { at: number | null; total: number | n
  * One line for a running build: "Step 3 of 5 — Workers (writing the code) — 2 of 4
  * features". Step names come from the one name table; the unit too.
  */
-export function runningLine(build: BuildStatus): string {
+export function runningLine(build: BuildStatus, names?: Readonly<Record<string, StepName>>): string {
   const { at, total } = runningStep(build)
   const parts: string[] = []
   if (at && total) parts.push(`Step ${Math.min(at, total)} of ${total}`)
-  if (build.current_phase?.id) parts.push(stepRunning(build.current_phase.id, at))
+  if (build.current_phase?.id) parts.push(stepRunning(build.current_phase.id, at, names))
   const progress = build.phase_progress
   // Only a count of named things is said; a stage marker with a done/total
   // of its own ("dispatch" 0 of 1 while a model call runs) is not a count.
@@ -1255,6 +1255,10 @@ export function foldRunning(memo: RunningMemo, build: BuildStatus, receivedMs: n
       ? receivedMs + deadline.deadline_in_s * 1000
       : memo.endMs
   let startedMs = memo.startedMs
+  // A run that sends its own start time (the flow build's ``started_at``) is
+  // timed from it; the runner's record sends none and is timed as before.
+  const ownStart = build.started_at ? Date.parse(build.started_at) : NaN
+  if (startedMs == null && !Number.isNaN(ownStart)) startedMs = ownStart
   if (
     startedMs == null &&
     deadline &&

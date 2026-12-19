@@ -1,0 +1,189 @@
+/**
+ * The flow build drawn with the build screen's own components: the step line
+ * with the flow's nine names, the card face per state, Technical detail, and
+ * the action bar (disabled with its reason until a route exists; Stop asks
+ * first; Start over and Check again are live; no old typed chat action is
+ * ever sent). Every name and sentence is read from flowStepNames.json.
+ */
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { Stepper } from '../stepper'
+import { ActionBar } from '../actionBar'
+import { FlowBuildPanel } from '../flowBuildPanel'
+import { FLOW_NAMES, flowActions, flowToBuild } from '../flowRecord'
+import { FLOW_REVIEW_STEP, FLOW_WIRE_IDS, FLOW_WORDS, fill } from '../flowStepNames'
+import { STOP_CONFIRM, type ActionId } from '../buildActions'
+import type { FlowStatus } from '../api/factory'
+import { flowError, heldQa, notReady, planBlocked, running, storeGreen } from './flowFixtures'
+
+const flowStatusMock = vi.fn()
+const flowStartMock = vi.fn()
+const chatStreamMock = vi.fn()
+const coderControlMock = vi.fn()
+
+vi.mock('../api/factory', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../api/factory')>()
+  return {
+    ...actual,
+    chatStream: (...args: unknown[]) => chatStreamMock(...args),
+    product: {
+      ...actual.product,
+      flowStatus: (...args: unknown[]) => flowStatusMock(...args),
+      flowStart: (...args: unknown[]) => flowStartMock(...args),
+      coderControl: (...args: unknown[]) => coderControlMock(...args),
+    },
+  }
+})
+
+const W = FLOW_WORDS
+
+beforeEach(() => {
+  flowStatusMock.mockReset()
+  flowStartMock.mockReset()
+  chatStreamMock.mockReset()
+  coderControlMock.mockReset()
+  flowStartMock.mockResolvedValue({ ok: true, status: 'queued', build_id: 'b2' })
+})
+
+async function mount(status: FlowStatus) {
+  flowStatusMock.mockResolvedValue(status)
+  render(<FlowBuildPanel sessionId="sess_flow" wide />)
+  return await screen.findByTestId('floor-coder-takeover')
+}
+
+/** The card's text outside Technical detail: what the user reads on the face. */
+function faceText(card: HTMLElement): string {
+  const clone = card.cloneNode(true) as HTMLElement
+  clone.querySelectorAll('[data-testid="floor-tech-detail"]').forEach((n) => n.remove())
+  return clone.textContent ?? ''
+}
+
+describe('Stepper with the flow names', () => {
+  it.each([running(2), running(7, { retry: true }), planBlocked('off_track'), flowError(3, 'CollectError')])(
+    'nine dots labelled from the table, one step in focus',
+    (status) => {
+      render(<Stepper build={flowToBuild(status)} names={FLOW_NAMES} reviewStepId={FLOW_REVIEW_STEP} />)
+      const names = screen.getAllByTestId('floor-stepper-name').map((n) => n.textContent)
+      expect(names).toEqual(Object.values(W.steps).map((s) => s.label))
+      const focus = screen
+        .getAllByRole('listitem')
+        .filter((li) => ['current', 'stopped', 'fixing'].includes(li.getAttribute('data-state') ?? ''))
+      expect(focus).toHaveLength(1)
+    },
+  )
+
+  it.each([
+    [running(7, { retry: true }), 'floor-phase-grader-rework'],
+    [heldQa(['x']), 'floor-phase-grader-failed'],
+  ])('the review count sits on the Tester and Grader step', (status, testId) => {
+    render(<Stepper build={flowToBuild(status)} names={FLOW_NAMES} reviewStepId={FLOW_REVIEW_STEP} />)
+    const badge = screen.getByTestId(testId)
+    expect(badge.closest('li')?.getAttribute('data-step')).toBe(FLOW_REVIEW_STEP)
+  })
+})
+
+describe('FlowBuildPanel: the card face per state', () => {
+  it.each([
+    [running(2), W.faces.building, `Step 2 of 9 — ${W.steps['2'].running}`],
+    [running(5), W.faces.building, `Step 5 of 9 — ${W.steps['5'].running}`],
+  ])('running: the building sentence and the running line', async (status, sentence, line) => {
+    const card = await mount(status)
+    expect(within(card).getByTestId('floor-build-sentence')).toHaveTextContent(sentence)
+    expect(within(card).getByTestId('floor-running-line')).toHaveTextContent(line)
+    expect(within(card).getByTestId('floor-running-timers')).toHaveTextContent(/Started/)
+  })
+
+  it('a fix round: the flow fix-round line and the last-retry words', async () => {
+    const card = await mount(running(7, { retry: true }))
+    expect(within(card).getByTestId('floor-rework-line')).toHaveTextContent(W.faces.fix_round + W.faces.last_retry)
+    expect(within(card).getByTestId('floor-grader-findings')).toHaveTextContent('orders cannot be cancelled')
+  })
+
+  it.each([
+    [planBlocked('round2_fail'), W.stops.plan_blocked.check.round2_fail],
+    [planBlocked('off_track', 'Start with the order page.'), 'Start with the order page.'],
+    [heldQa(['totals are wrong']), W.stops.held_qa.check],
+    [notReady(['environment']), W.gate_checks.environment],
+    [flowError(7, 'StepOutOfTurn'), fill(W.stops.run_error.plain, { step: W.steps['7'].label })],
+  ])('stopped: the stop sentence from the table, no code on the face', async (status, words) => {
+    const card = await mount(status)
+    expect(within(card).getByTestId('floor-build-state')).toHaveTextContent(`Stopped at step ${status.stop!.step} of 9`)
+    expect(within(card).getByTestId('floor-build-sentence')).toHaveTextContent(words)
+    const face = faceText(card)
+    for (const code of FLOW_WIRE_IDS) expect(face).not.toMatch(new RegExp(`\\b${code}\\b`))
+    expect(face).not.toMatch(/None|undefined|null/)
+  })
+
+  it.each([
+    [storeGreen(null), W.actions.download_platform.disabled_reason],
+    [storeGreen('https://example.com/p.zip'), W.actions.download_platform.sub],
+  ])('store green: Ready with the level and the product name', async (status, line) => {
+    const card = await mount(status)
+    expect(within(card).getByTestId('floor-build-state')).toHaveTextContent('Ready')
+    expect(within(card).getByTestId('floor-ready-level')).toHaveTextContent('Prototype')
+    expect(within(card).getByTestId('floor-product-title')).toHaveTextContent('Bakery Orders')
+    expect(within(card).getByTestId('floor-build-sentence')).toHaveTextContent(W.faces.ready)
+    expect(card).toHaveTextContent(line)
+  })
+
+  it.each([
+    [planBlocked('off_track'), ['plan_blocked · off_track', 'the order page is missing']],
+    [notReady(['qa_receipts', 'environment']), ['not_ready · qa_receipts · environment', 'qa_receipts: failed']],
+    [heldQa(['no receipt printed']), ['held_qa', 'g0: no receipt printed']],
+  ])('Technical detail holds the codes and the rows', async (status, texts) => {
+    const card = await mount(status)
+    const detail = within(card).getByTestId('floor-tech-detail')
+    for (const t of texts) expect(detail).toHaveTextContent(t)
+  })
+})
+
+describe('FlowBuildPanel: the action bar', () => {
+  it.each([
+    [running(4), 'floor-coder-stop', W.actions.stop.disabled_reason],
+    [planBlocked('round2_fail'), 'floor-try-again', W.actions.try_again.disabled_reason],
+    [heldQa(['x']), 'floor-take-copy', W.actions.download_copy.disabled_reason],
+  ])('an action whose route does not exist is disabled with its reason', async (status, testId, reason) => {
+    const card = await mount(status)
+    const button = within(card).getByTestId(testId)
+    expect(button).toBeDisabled()
+    expect(card).toHaveTextContent(reason)
+  })
+
+  it.each([
+    [['check_again', 'stop'], new Set<ActionId>(['stop'])],
+    [['stop'], new Set<ActionId>(['stop', 'check_again'])],
+  ] as const)('Stop asks first once its route is listed', (actions, presses) => {
+    const onRun = vi.fn()
+    const plan = flowActions({ status: { ...running(7), actions: [...actions] }, presses })
+    render(<ActionBar plan={plan} placement="card" onRun={onRun} />)
+    fireEvent.click(screen.getByTestId('floor-coder-stop'))
+    expect(screen.getByText(STOP_CONFIRM.question)).toBeInTheDocument()
+    expect(onRun).not.toHaveBeenCalled()
+  })
+
+  it.each([planBlocked('off_track'), flowError(3, 'CollectError')])('Check again reads the status once more', async (status) => {
+    const card = await mount(status)
+    const calls = flowStatusMock.mock.calls.length
+    fireEvent.click(within(card).getByRole('button', { name: /More/ }))
+    fireEvent.click(screen.getByTestId('floor-check-again'))
+    await waitFor(() => expect(flowStatusMock.mock.calls.length).toBeGreaterThan(calls))
+    expect(await screen.findByText(W.action_results.check_again)).toBeInTheDocument()
+  })
+
+  it.each([heldQa(['x']), notReady(['environment'])])('Start over posts the stored chat brief to flow/start', async (status) => {
+    const card = await mount(status)
+    fireEvent.click(within(card).getByRole('button', { name: /More/ }))
+    fireEvent.click(screen.getByTestId('floor-start-over'))
+    fireEvent.click(screen.getByRole('button', { name: 'Start from scratch' }))
+    await waitFor(() => expect(flowStartMock).toHaveBeenCalledWith('sess_flow', status.chat_brief))
+    expect(await screen.findByText(W.action_results.start_over)).toBeInTheDocument()
+  })
+
+  it.each([planBlocked('round2_fail'), storeGreen(null)])('no flow press sends an old typed chat action', async (status) => {
+    const card = await mount(status)
+    for (const button of within(card).getAllByRole('button')) fireEvent.click(button)
+    await waitFor(() => expect(flowStatusMock).toHaveBeenCalled())
+    expect(chatStreamMock).not.toHaveBeenCalled()
+    expect(coderControlMock).not.toHaveBeenCalled()
+  })
+})

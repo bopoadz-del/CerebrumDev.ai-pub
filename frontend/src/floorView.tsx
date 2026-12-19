@@ -43,7 +43,10 @@ import { actionOutcome, doneText, holdCardTop, humanError, type ActionOutcome, t
 import { BriefCard, briefStatus } from './briefCard'
 import { BriefSheet, type BriefAnswers } from './briefSheet'
 import { FloorUpload } from './FloorUpload'
-import { FlowBuildPanel } from './flowBuildPanel'
+import { FlowBuildPanel, RETRY_MS } from './flowBuildPanel'
+import { FlowBriefCard } from './flowBlueprint'
+import { flowRunning } from './flowRecord'
+import { FLOW_WORDS } from './flowStepNames'
 import { displayProductName, humanizeProductId, latestBlueprintIn } from './productDisplay'
 import { distanceFromBottom, scrollBehavior, settledKey, shouldFollow } from './floorScroll'
 
@@ -453,6 +456,11 @@ function hydrateFromDesign(
     })
     return { msgs, coderActive: true }
   }
+  // A flow build keeps the chat brief it started from (generation.chat_brief):
+  // the brief card survives a reload. The build card itself is the flow panel's.
+  if (gen?.engine === 'flow' && gen.chat_brief) {
+    msgs.push({ role: 'factory', text: '', flowBrief: gen.chat_brief })
+  }
   return { msgs, coderActive: false }
 }
 
@@ -514,6 +522,13 @@ export function Floor({
   const flowMode = productDesign?.build_engine === 'flow'
   // The flow chat's typed controls (approve) — the chat sets the level itself.
   const [flowControls, setFlowControls] = useState<string[]>([])
+  // The flow build as the build screen reads it (from the flow panel's reads):
+  // it locks the composer while the run runs and settles the card once it ends.
+  const [flowState, setFlowState] = useState<BuildStatus['state'] | null>(null)
+  // This page pressed Approve: a first not_started read is the server catching up.
+  const [flowStartedHere, setFlowStartedHere] = useState(false)
+  // Where the flow build's action bar goes on phones (above the composer).
+  const [flowBarSlot, setFlowBarSlot] = useState<HTMLDivElement | null>(null)
   const [watchEpoch, setWatchEpoch] = useState(0)
   const [downloading, setDownloading] = useState(false)
   const [newSessionBusy, setNewSessionBusy] = useState(false)
@@ -696,7 +711,7 @@ export function Floor({
   )
   // When the build first reaches stopped or finished, bring the TOP of the
   // build card into view once. A later poll in the same state does nothing.
-  const settled = coderActive ? settledKey(liveCoderBuild?.state) : null
+  const settled = coderActive ? settledKey(liveCoderBuild?.state) : flowActive ? settledKey(flowState) : null
   useEffect(() => {
     if (settled === settledRef.current) return
     settledRef.current = settled
@@ -962,6 +977,35 @@ export function Floor({
     },
     [accessPaused, busy, sendCore],
   )
+
+  // The flow chat's Approve starts the build on the server; the saved design
+  // then carries generation.engine 'flow', so it is read again at once and the
+  // flow build card mounts without a reload.
+  // A failed read (the server restarting) is made again after RETRY_MS until
+  // the design arrives: the build has started and its card mounts from it.
+  const rereadTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  useEffect(() => () => clearTimeout(rereadTimer.current), [sessionId])
+  const rereadDesign = useCallback(async () => {
+    const read = async (): Promise<void> => {
+      try {
+        const design = await product.get(sessionId)
+        if (design) setProductDesign(design)
+      } catch {
+        rereadTimer.current = setTimeout(() => void read(), RETRY_MS)
+      }
+    }
+    clearTimeout(rereadTimer.current)
+    await read()
+  }, [sessionId])
+  const approveFlow = useCallback(async () => {
+    setFlowStartedHere(true)
+    const reply = await sendTyped({ action: 'approve' })
+    if (!reply || reply.failed || reply.info?.ok === false) {
+      setFlowStartedHere(false)
+      return
+    }
+    await rereadDesign()
+  }, [rereadDesign, sendTyped])
 
   // H1 (F-4): the user resolves the golden OFFERED on the current draft. Both
   // call the dedicated routes and re-render the blueprint card with the
@@ -1250,6 +1294,9 @@ export function Floor({
     liveCoderBuild?.state !== 'stalled' &&
     liveCoderBuild?.state !== 'not_found'
   const coderSucceeded = liveCoderBuild?.state === 'succeeded'
+  // The composer is locked while a flow run runs, as it is for a runner build.
+  const flowBuilding = flowActive && flowState === 'building'
+  const composerLocked = coderBuilding || flowBuilding
   const coderTerminal =
     liveCoderBuild?.state === 'failed' || liveCoderBuild?.state === 'stalled' || liveCoderBuild?.state === 'not_found'
   const designBp = productDesign?.blueprint as
@@ -1300,8 +1347,28 @@ export function Floor({
     />
   ) : null
 
+  // The flow build's pinned brief: the level and the features of the chat
+  // brief it started from (no edit sheet: the flow chat is the intake).
+  const flowSaved = productDesign?.generation?.engine === 'flow' ? productDesign.generation.chat_brief : null
+  const flowBriefCard =
+    flowMode && flowSaved ? (
+      <BriefCard
+        intake={{ declared: { build_level: flowSaved.level ?? null }, proposal: null }}
+        status={briefStatus({ intake: { declared: {}, proposal: null }, approved: true, buildState: flowState })}
+        features={(flowSaved.features ?? []).map((f) => (f.text ?? '').trim()).filter(Boolean)}
+        featuresApproved
+        productName={productTitle}
+        firstAsk={firstAsk}
+        onShowConversation={() => streamRef.current?.scrollTo?.({ top: 0 })}
+        required={['build_level']}
+        fields={['build_level']}
+        disabled={busy || accessPaused}
+      />
+    ) : null
+
   return (
     <div className="floor">
+      {flowBriefCard}
       {!flowMode && (
         <BriefCard
           intake={intake}
@@ -1409,33 +1476,7 @@ export function Floor({
                       onDeclineGolden={() => void resolveGolden('decline')}
                     />
                   )}
-                  {m.flowBrief && (
-                    <div className="blueprint-card" data-testid="flow-brief-card">
-                      <div className="bp-header">
-                        <strong>Your brief</strong>
-                        <span className="bp-vertical">{m.flowBrief.level ?? '—'}</span>
-                      </div>
-                      {(m.flowBrief.features ?? []).length > 0 && (
-                        <ul className="bp-caps">
-                          {(m.flowBrief.features ?? []).map((f, j) => (
-                            <li key={'f' + j}>{f.text}</li>
-                          ))}
-                        </ul>
-                      )}
-                      {(m.flowBrief.answers ?? []).length > 0 && (
-                        <ul className="bp-caps">
-                          {(m.flowBrief.answers ?? []).map((a, j) => (
-                            <li key={'a' + j}>{a.text}</li>
-                          ))}
-                        </ul>
-                      )}
-                      {(m.flowBrief.out_of_scope ?? []).length > 0 && (
-                        <p className="bp-summary dim">
-                          Not included: {(m.flowBrief.out_of_scope ?? []).map((o) => o.text).join('; ')}
-                        </p>
-                      )}
-                    </div>
-                  )}
+                  {m.flowBrief && <FlowBriefCard brief={m.flowBrief} />}
                   {m.card === 'generation' && (
                     <div className="card-actions">
                       {m.engine === 'runner' && (
@@ -1460,7 +1501,23 @@ export function Floor({
               </div>
             )
           })}
-        {flowActive && <FlowBuildPanel sessionId={sessionId} />}
+        {flowActive && (
+          <FlowBuildPanel
+            sessionId={sessionId}
+            productTitle={productTitle}
+            cardRef={takeoverRef}
+            wide={wide}
+            barSlot={flowBarSlot}
+            accessPaused={accessPaused}
+            busy={busy}
+            startedHere={flowStartedHere}
+            onStatus={(s, b) => setFlowState(flowRunning(s) ? 'building' : b?.state ?? null)}
+            onRestarted={() => {
+              setFlowStartedHere(true)
+              void rereadDesign()
+            }}
+          />
+        )}
         {coderActive && (
           <BuildCard
             cardRef={takeoverRef}
@@ -1518,6 +1575,7 @@ export function Floor({
       </div>
       <div className="floor-footer">
         {!wide && actionBar}
+        <div ref={setFlowBarSlot} data-testid="floor-flow-bar-slot" />
         {flowControls.length > 0 && (
           <div className="floor-flow-controls" data-testid="floor-flow-controls">
             {flowControls.includes('approve') && (
@@ -1526,9 +1584,9 @@ export function Floor({
                 className="primary"
                 data-testid="floor-flow-approve"
                 disabled={busy || accessPaused}
-                onClick={() => void sendTyped({ action: 'approve' })}
+                onClick={() => void approveFlow()}
               >
-                Approve &amp; build
+                {FLOW_WORDS.blueprint.approve}
               </button>
             )}
           </div>
@@ -1542,7 +1600,7 @@ export function Floor({
         >
           <FloorUpload
             sessionId={sessionId}
-            disabled={busy || coderBuilding || accessPaused}
+            disabled={busy || composerLocked || accessPaused}
           />
           <input
             value={input}
@@ -1550,13 +1608,13 @@ export function Floor({
             placeholder={
               accessPaused
                 ? 'Factory access is paused'
-                : coderBuilding
+                : composerLocked
                   ? 'The coding agent has taken over this floor…'
                   : 'Try: "Build me a secure multi-user platform for my team…"'
             }
-            disabled={busy || coderBuilding || accessPaused}
+            disabled={busy || composerLocked || accessPaused}
           />
-          <button type="submit" disabled={busy || coderBuilding || accessPaused || !input.trim()}>
+          <button type="submit" disabled={busy || composerLocked || accessPaused || !input.trim()}>
             Send
           </button>
         </form>
