@@ -8,6 +8,7 @@ import hashlib
 import json
 import socket
 import sys
+import tempfile
 import textwrap
 
 import pytest
@@ -230,3 +231,91 @@ def test_a_brief_with_no_settings_keeps_the_fingerprint_of_its_two_lists(tmp_pat
     assert qa_brief.fingerprint(reply.testing, reply.grading, []) == by_hand
     named = [qa_brief.StartSetting(name=name, value=value) for name, value in settings.items()]
     assert qa_brief.fingerprint(reply.testing, reply.grading, named) != by_hand
+
+
+# A product that keeps what it is sent: POST /register stores the user under
+# the folder its start setting names and answers 409 to a user it holds already.
+STORE_SERVER = textwrap.dedent(
+    """
+    import json, os, sys
+    from pathlib import Path
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    STORE = Path(os.environ["APP_DATA_DIR"])
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a): pass
+        def _answer(self, code, body):
+            self.send_response(code)
+            self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+        def do_GET(self):
+            self._answer(200, b"{}")
+        def do_POST(self):
+            sent = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            kept = STORE / (sent["user"] + ".json")
+            if kept.exists():
+                return self._answer(409, b"An account already exists")
+            STORE.mkdir(parents=True, exist_ok=True)
+            kept.write_text(json.dumps(sent))
+            self._answer(200, b"registered")
+    HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
+    """
+)
+STORE_WHERE = [
+    ("prototype", lambda product: "data/accounts"),
+    ("pilot", lambda product: str(product / "var" / "store") + "/"),
+]
+
+
+def _store_product(tmp_path, level, where):
+    product, qa, order = _built(tmp_path, level, ["APP_DATA_DIR"])
+    (product / "server.py").write_text(STORE_SERVER, encoding="utf-8")
+    reply = _full_reply(order, level)
+    reply["testing"].append({
+        "id": "reg", "covers": reply["testing"][0]["covers"],
+        "probe": {"kind": "http", "method": "POST", "path": "/register", "body": {"user": "qa.person"}},
+        "expect": {"status": 200, "body_contains": "registered"},
+    })
+    reply["settings"] = [{"name": "APP_DATA_DIR", "value": where(product)}]
+    qa_brief.write_qa_brief(product, qa, Scripted([json.dumps(reply)]), build_id=BUILD_ID, reply_returns=0)
+    return product, qa, reply
+
+
+def _files(product):
+    return {
+        str(path.relative_to(product)): hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in sorted(product.rglob("*"))
+        if path.is_file()
+    }
+
+
+@pytest.mark.parametrize("level,where", STORE_WHERE)
+def test_a_second_tester_round_starts_on_clean_ground_and_passes_as_the_first(tmp_path, monkeypatch, level, where):
+    product, qa, _ = _store_product(tmp_path, level, where)
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(scratch))
+    built = BuildReceipt.model_validate_json((product / RECEIPT_RELPATH).read_text(encoding="utf-8"))
+    brief = qa_brief.load_qa_brief(qa)
+    for round_ in (1, 2):
+        receipt = tester.run_testing_list(
+            built.model_copy(update={"round": round_}), round_, product, qa, qa_brief.load_testing_list(qa),
+            fingerprint=brief.fingerprint, boot_timeout_s=20, http_timeout_s=5,
+            settings=qa_brief.load_start_settings(qa),
+        )
+        assert receipt.status == "PASS", (round_, receipt.reason, [r.observation for r in receipt.results if r.unmet])
+    assert not list(product.rglob("qa.person.json"))
+    assert list(scratch.iterdir()) == []  # each round's copy is gone when the round ends
+
+
+@pytest.mark.parametrize("level,where", STORE_WHERE)
+def test_a_tester_round_leaves_the_product_folder_as_it_found_it(tmp_path, level, where):
+    product, qa, reply = _store_product(tmp_path, level, where)
+    _run(product, [(5, "approved"), (6, "written"), (7, "BUILT")])
+    before = _files(product)
+    record, round_ = flow_run.run_step8(
+        product, qa, llm=_grader(reply), evidence_max_bytes=200_000, boot_timeout_s=20, http_timeout_s=5
+    )
+    assert (round_.status, record["steps"][-1]["status"]) == ("PASS", "PASS")
+    after = _files(product)
+    record_file = str(flow_run.FLOW_RUN_RELPATH)  # the step's own record, written by step 8 itself
+    assert before.pop(record_file) != after.pop(record_file)
+    assert after == before

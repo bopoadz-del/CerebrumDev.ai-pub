@@ -24,14 +24,17 @@ from __future__ import annotations
 import hashlib
 import http.cookies
 import json
+import os
+import shutil
 import subprocess
 import tempfile
 import time
 import urllib.error
 import urllib.request
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional, Protocol
+from typing import Any, Dict, Iterator, List, Mapping, Optional, Protocol, Tuple
 
 from app.factory.flow.build_selftest import minimal_env
 from app.factory.flow.qa_brief import CommandProbe, HttpProbe, JsonPathEquals, TestingItem
@@ -116,6 +119,46 @@ def failed_boot(
         ),
     )
     return ProductDidNotStart(reason)
+
+
+def repoint_setting(product_root: Path, ground: Path, value: str) -> str:
+    """``value`` as the product run from ``ground`` must see it: an absolute
+    path inside ``product_root`` becomes the same place inside ``ground``; any
+    other value (a relative path already resolves against the working folder,
+    which is ``ground``; a path outside the root; a value that is no path) is
+    left as it is. Only where the path lands is read, never the setting's name
+    or wording."""
+    path = Path(value)
+    if not path.is_absolute():
+        return value
+    try:
+        inside = path.resolve().relative_to(Path(product_root).resolve())
+    except ValueError:
+        return value
+    moved = str(Path(ground) / inside)
+    return moved + os.sep if value.endswith(("/", os.sep)) and not moved.endswith(os.sep) else moved
+
+
+@contextmanager
+def round_ground(
+    product_root: Path, settings: Optional[Mapping[str, str]]
+) -> Iterator[Tuple[Path, Dict[str, str]]]:
+    """A fresh copy of the product root, outside it, for one Tester round, and
+    the start settings re-pointed into that copy (``repoint_setting``).
+
+    The product runs and the command probes run in the copy, so what the
+    product writes while the Tester runs it (stored data, uploads, a database)
+    never reaches the next round, the Grader's evidence or the package; the
+    copy is removed when the round ends, however it ends, and the product root
+    is left as it was found."""
+    root = Path(product_root).resolve()
+    holder = Path(tempfile.mkdtemp(prefix="tester_round_"))
+    try:
+        ground = holder / root.name
+        shutil.copytree(root, ground, symlinks=True)
+        yield ground, {name: repoint_setting(root, ground, value) for name, value in (settings or {}).items()}
+    finally:
+        shutil.rmtree(holder)
 
 
 def start_env(root: Path, settings: Optional[Mapping[str, str]]) -> Dict[str, str]:

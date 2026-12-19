@@ -30,6 +30,7 @@ from app.factory.flow.probe_run import (
     ProductDidNotStart,
     RunningProduct,
     check_expectations,
+    round_ground,
     run_probe,
     start_product,
     stop_product,
@@ -110,7 +111,38 @@ def run_testing_list(
     if host_boot is not None:
         _same_limits(host_boot, boot_timeout_s, http_timeout_s)
     start_map = {"argv": list(start.argv), "port": start.port, "health": start.health}
+    if host_boot is not None:
+        return _boot_and_probe(
+            build, product_root, qa_root, ids, items, start_map,
+            fingerprint=fingerprint, boot_timeout_s=boot_timeout_s, http_timeout_s=http_timeout_s,
+            host_boot=host_boot, settings=settings,
+        )
+    # A plain process runs from a fresh copy of the product root, so a round
+    # starts on clean ground and leaves the root as it found it.
+    with round_ground(product_root, settings) as (ground, carried):
+        return _boot_and_probe(
+            build, ground, qa_root, ids, items, start_map,
+            fingerprint=fingerprint, boot_timeout_s=boot_timeout_s, http_timeout_s=http_timeout_s,
+            host_boot=None, settings=carried,
+        )
 
+
+def _boot_and_probe(
+    build: BuiltProduct,
+    product_root: Path,
+    qa_root: Path,
+    ids: List[str],
+    items: Sequence[TestingItem],
+    start_map: Dict[str, object],
+    *,
+    fingerprint: str,
+    boot_timeout_s: float,
+    http_timeout_s: float,
+    host_boot: Optional[HostBoot],
+    settings: Optional[Mapping[str, str]],
+) -> TesterReceipt:
+    """Boot what ``product_root`` holds (on ``host_boot`` when given), make every
+    probe, stop it, write and return the receipt."""
     running: Union[RunningProduct, HostedProduct]
     try:
         if host_boot is None:
