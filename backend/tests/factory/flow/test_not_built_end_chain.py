@@ -146,7 +146,8 @@ def test_a_round_that_spends_its_passes_ends_the_run_not_built_with_no_step_8(
     # The build screen's stop: step 7 stopped, the same facts on it.
     assert (status["stop"]["kind"], status["stop"]["step"]) == ("not_built", "7")
     assert status["stop"]["build_reasons"] == status["build_reasons"]
-    assert status["restart_suggestion"] == br.not_built_restart()
+    offer = json.loads(br.RETRY_FACTS_PATH.read_text(encoding="utf-8"))["not_built_restart"]
+    assert status["restart_suggestion"] == offer.format(passes=br.CLOSE_PASSES)
 
 
 @pytest.mark.parametrize("case", CASES, ids=[c["cap"] for c in CASES])
@@ -158,6 +159,14 @@ def test_a_red_pass_then_a_green_pass_keeps_the_run_going_to_the_store(tmp_path,
     assert run.record["outcome"] == "store_green"
     assert [entry["status"] for entry in run.eights] == [BUILT]
     assert flow_build_status(run.product, run.qa)["build_reasons"] == []
+
+
+@pytest.mark.parametrize("text", ["Again, with {passes} passes.", "{passes} passes: start over"])
+def test_the_restart_offer_comes_from_the_json_texts_with_the_passes(tmp_path, text):
+    path = tmp_path / "retry_facts.json"
+    path.write_text(json.dumps({"not_built_restart": text}), encoding="utf-8")
+    assert br.not_built_restart(path) == text.format(passes=br.CLOSE_PASSES)
+    assert str(br.CLOSE_PASSES) in br.not_built_restart(path)
 
 
 def _entries(*pairs):
