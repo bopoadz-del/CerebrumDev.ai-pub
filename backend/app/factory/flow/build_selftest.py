@@ -20,8 +20,11 @@ from pydantic import BaseModel, ConfigDict
 
 TAIL_CHARS = 4000
 PASSTHROUGH = ("PATH", "SYSTEMROOT", "COMSPEC", "PATHEXT", "TEMP", "TMP", "TMPDIR")
-#: What ``minimal_env`` sets itself, beside what it passes through.
-SET_BY_START = ("HOME", "USERPROFILE")
+#: What ``minimal_env`` sets itself, beside what it passes through: each to the
+#: product root. ``PYTHONPATH`` puts the root on the import path, as the
+#: product's own image does and as the Writer's shell has it, so a command that
+#: imports the product's packages finds them from the root.
+SET_BY_START = ("HOME", "USERPROFILE", "PYTHONPATH")
 
 
 def clean_process_fact() -> str:
@@ -29,8 +32,10 @@ def clean_process_fact() -> str:
     return (
         "The Factory runs that command itself, once, from the product root, as a plain process with no shell "
         f"and a clean environment: only {', '.join(PASSTHROUGH)} are passed through from its own, and "
-        f"{' and '.join(SET_BY_START)} are set to the product root. Nothing of your own shell reaches it "
-        "(no activated environment, no variable you exported, no other working directory)."
+        f"{', '.join(SET_BY_START)} are each set to the product root. Nothing of your own shell reaches it "
+        "(no activated environment, no variable you exported, no other working directory), and nothing is "
+        "installed for it: what the command imports is the product's own files and what that interpreter "
+        "already has."
     )
 
 
@@ -46,8 +51,8 @@ class SelfTestResult(BaseModel):
 
 def minimal_env(root: Path) -> dict[str, str]:
     env = {k: os.environ[k] for k in PASSTHROUGH if k in os.environ}
-    env["HOME"] = str(root)
-    env["USERPROFILE"] = str(root)
+    for name in SET_BY_START:
+        env[name] = str(root)
     return env
 
 
