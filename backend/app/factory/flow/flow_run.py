@@ -483,7 +483,7 @@ def retry_outcome(product_root: Path, qa_root: Path) -> Optional[qa_round.RoundO
     tester, grader_receipt = qa_receipts.load_receipts(kept)
     _same_build(record, tester.build_id, f"round {round_}'s receipts")
     order = architect_order.load_order(root)
-    outcome = qa_round.decide_round(
+    return qa_round.decide_round(
         round_,
         tester,
         grader_receipt,
@@ -493,9 +493,6 @@ def retry_outcome(product_root: Path, qa_root: Path) -> Optional[qa_round.RoundO
         targets={t.key: t.text for t in qa_brief.coverage_targets(order, order.level)},
         max_rounds=MAX_ROUNDS,
     )
-    if outcome.status != "RETRY":
-        raise StepOutOfTurn(f"round {round_}'s kept receipts decide {outcome.status}, the run recorded RETRY")
-    return outcome
 
 
 def keep_round(qa_root: Path, round_: int) -> Path:

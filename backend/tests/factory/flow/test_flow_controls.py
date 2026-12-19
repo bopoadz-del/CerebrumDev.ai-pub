@@ -387,3 +387,122 @@ def test_the_driver_refuses_a_step_that_ran_and_recorded_nothing(tmp_path, monke
                        evidence_max_bytes=1, boot_timeout_s=1, http_timeout_s=1,
                        env=role_env())
     assert [e["step"] for e in flow_run.load_flow_run(tmp_path)["steps"]] == [s if isinstance(s, int) else s[0] for s in ran]
+
+
+def _recorder(step, status, outcome="running"):
+    def record(root, *a, **k):
+        current = flow_run.load_flow_run(root)
+        updated = flow_run.flow_run_record(current["build_id"], outcome, current["steps"] + [_entry(step, status)])
+        flow_run.write_flow_run(root, updated)
+        return updated
+
+    return record
+
+
+@pytest.mark.parametrize(
+    "ran,patch,expected",
+    [
+        ([2, 3, 4], {"run_step5": _recorder(5, "blocked", "plan_blocked")}, ("plan_blocked", 5)),
+        ([2, 3, 4, (5, "approved"), 6, (7, "BUILT"), (8, "PASS")],
+         {"run_step9": _recorder(9, "STORE_GREEN", "store_green")}, ("store_green", 9)),
+    ],
+)
+def test_the_driver_ends_when_no_step_comes_next(tmp_path, monkeypatch, ran, patch, expected):
+    _run(tmp_path, "running", ran)
+    for name, fn in patch.items():
+        monkeypatch.setattr(flow_run, name, fn)
+    record = run_flow.drive({}, tmp_path, tmp_path / "qa", tmp_path / "store", session_id="s", timeout_s=1,
+                            evidence_max_bytes=1, boot_timeout_s=1, http_timeout_s=1, env=role_env())
+    assert (record["outcome"], record["steps"][-1]["step"]) == expected
+    assert Ledger(tmp_path).read()[-1]["event"] == "STEP_DONE"
+
+
+@pytest.mark.parametrize("hold", ["main", "thread"])
+def test_a_finished_live_run_leaves_the_register(tmp_path, hold):
+    with flow_adapter.live_run(tmp_path):
+        assert flow_adapter.run_is_live(tmp_path) is True
+    assert flow_adapter.run_is_live(tmp_path) is False
+    if hold == "thread":
+        thread = threading.Thread(target=lambda: flow_adapter.live_run(tmp_path).__enter__())
+        thread.start()
+        thread.join(10)
+        assert flow_adapter.run_is_live(tmp_path) is False
+
+
+@pytest.mark.parametrize("sweep_fails", [False, True])
+def test_the_server_start_sweeps_runs_left_running(tmp_path, monkeypatch, sweep_fails):
+    import asyncio
+
+    import app.factory.paths as paths
+    import app.main as main
+    from app.cerebrum_product_kernel.ingestion import engine_install
+    from app.factory.build import orphan_recovery
+    from app.factory.flow import agent_process
+
+    monkeypatch.setattr(engine_install, "install_default_engine", lambda: None)
+    monkeypatch.setattr(main.backup_scheduler, "start", lambda: None)
+    monkeypatch.setattr(agent_process, "guard_exit_signals", lambda: None)
+    monkeypatch.setattr(orphan_recovery, "recover_orphaned_model_calls", lambda: None)
+    monkeypatch.setattr(orphan_recovery, "recover_stranded_n3_handoffs", lambda: None)
+    monkeypatch.setattr(paths, "factory_outputs_root", lambda: tmp_path)
+    left = tmp_path / "sessions" / "s1" / "flow_left"
+    _run(left, "running", [2, 3])
+    if sweep_fails:
+        def broken(root):
+            raise OSError("disk gone")
+
+        monkeypatch.setattr(flow_adapter, "sweep_interrupted_runs", broken)
+
+    async def boot():
+        async with main._lifespan(main.app):
+            pass
+
+    asyncio.run(boot())
+    assert flow_run.load_flow_run(left)["outcome"] == ("running" if sweep_fails else "interrupted")
+
+
+@pytest.mark.parametrize("action,engine_on,starts,code", [
+    ("continue", True, False, 403), ("approve", True, False, 403), ("continue", False, True, 403),
+    ("not-an-action", True, False, 422),
+])
+def test_the_chat_door_guards_try_again_like_approve(monkeypatch, action, engine_on, starts, code):
+    import asyncio
+
+    import app.routers.chat as chat_router
+
+    monkeypatch.setattr(chat_router, "require_llm_rate", lambda *a: None)
+    monkeypatch.setattr(chat_router, "flow_engine_selected", lambda: engine_on)
+    monkeypatch.setattr(chat_router, "_chat_starts_generation", lambda st, a: starts)
+
+    def refuse(state, principal):
+        raise HTTPException(status_code=403, detail="no_tenant")
+
+    monkeypatch.setattr(session_product, "_require_build_tenant", refuse)
+    state = SimpleNamespace(session_id="s1", user_id="acct1", product_design=SimpleNamespace())
+    body = SimpleNamespace(action=action, message="", value=None)
+    with pytest.raises(HTTPException) as info:
+        asyncio.run(chat_router.chat(body, state=state, principal=_principal()))
+    assert info.value.status_code == code
+
+
+@pytest.mark.parametrize("engine_on,store,code", [(False, True, 409), (True, False, 503)])
+def test_the_try_again_door_is_closed_without_the_flow_engine_or_the_store(tmp_path, monkeypatch, engine_on, store, code):
+    root = tmp_path / "flow_x"
+    _run(root, "owner_stopped", [2])
+    monkeypatch.setattr(flow_build_router, "_require_session", lambda sid, p: _session(root, "flow"))
+    monkeypatch.setattr(session_product, "_require_build_tenant", lambda st, p: None)
+    monkeypatch.setattr(flow_build_router, "flow_engine_selected", lambda: engine_on)
+    monkeypatch.setattr(flow_build_router, "resolve_blocks_root", lambda: (tmp_path / "store") if store else None)
+    with pytest.raises(HTTPException) as info:
+        flow_build_router.try_again_flow_build("s1", BackgroundTasks(), principal=_principal())
+    assert info.value.status_code == code
+    assert flow_run.load_flow_run(root)["outcome"] == "owner_stopped"
+
+
+@pytest.mark.parametrize("generation,code", [(None, 409), ({"engine": "flow", "output_dir": "/nonexistent/flow_x"}, 404)])
+def test_coder_control_needs_a_build_on_disk(monkeypatch, generation, code):
+    state = SimpleNamespace(product_design=SimpleNamespace(generation=generation))
+    monkeypatch.setattr(session_product, "_require_session", lambda sid, p: state)
+    with pytest.raises(HTTPException) as info:
+        session_product.set_coder_control("s1", SimpleNamespace(action="stop"), principal=_principal())
+    assert info.value.status_code == code

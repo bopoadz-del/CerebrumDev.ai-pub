@@ -207,19 +207,7 @@ def run_flow(
     (``tenant_bind.bind_tenant_store``) and ``product_id`` names the product in
     the worker's own record; both go to step 7's Writer worker unchanged. The
     worker refuses to run with no handle (``no_authenticated_tenant``)."""
-    if host_boot is not None and not isinstance(host_boot, HostBoot):
-        raise ValueError(
-            f"host_boot must be a HostBoot, got a {type(host_boot).__name__}: no step ran"
-        )
-    given = (boot_timeout_s, http_timeout_s)
-    if host_boot is None:
-        for name, value in zip(("boot_timeout_s", "http_timeout_s"), given):
-            _positive_number(name, value)
-    else:
-        if given != (None, None):
-            raise ValueError("the host's limits set the step-8 timeouts, so give none: no step ran")
-        boot_timeout_s = host_boot.limits.boot_timeout_s
-        http_timeout_s = host_boot.limits.http_timeout_s
+    boot_timeout_s, http_timeout_s = _step8_limits(host_boot, boot_timeout_s, http_timeout_s)
     calls = {role: roles.role_call(role, env=env, post=post) for role in roles.ROLES}
     root, qa = Path(product_root), Path(qa_root)
     record = flow_run.run_step5(
