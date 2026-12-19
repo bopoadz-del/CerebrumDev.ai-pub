@@ -4,18 +4,25 @@ are read back from disk. No model, no mock of the product."""
 
 from __future__ import annotations
 
+import email
+import email.policy
 import json
 import socket
 import sys
 import textwrap
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 import app.factory.flow.probe_run as probe_run
+import app.factory.flow.qa_brief as qa_brief
 import app.factory.flow.qa_receipts as qa_receipts
+from app.factory.flow.brief_compiler import BLIND_SENTENCE
 from app.factory.flow.probe_run import Observation
-from app.factory.flow.qa_brief import CommandProbe, HttpProbe, JsonPathEquals, TestingItem
+from app.factory.flow.qa_brief import CommandProbe, GradingItem, HttpProbe, JsonPathEquals, TestingItem
 from pydantic import ValidationError
 
 
@@ -603,3 +610,168 @@ def test_start_product_and_command_probe_get_only_the_minimal_env(
     assert cmd.body.strip() == str(seen)
     if value is not None:
         assert value not in http.body + cmd.body
+
+
+# ---- the http probe's upload: a multipart/form-data request the Tester sends ----
+
+
+def _strict_multipart(raw: bytes, boundary: str) -> bool:
+    """What a strict form parser asks of a multipart body (the standard library's
+    MIME parser forgives it): every delimiter line and every part-header line ends
+    with CRLF, and each part's headers end with an empty CRLF line."""
+    mark = b"--" + boundary.encode()
+    pieces = raw.split(mark)
+    if pieces[0] != b"" or not pieces[-1].startswith(b"--") or len(pieces) < 3:
+        return False
+    for piece in pieces[1:-1]:
+        headers, gap, _content = piece.partition(b"\r\n\r\n")
+        if not (piece.startswith(b"\r\n") and gap and piece.endswith(b"\r\n")):
+            return False
+        if b"\n" in headers.replace(b"\r\n", b""):
+            return False
+    return True
+
+
+class _UploadReader(BaseHTTPRequestHandler):
+    """A product route that reads a multipart upload as a strict form parser does
+    (``_strict_multipart``) and answers with what arrived; ``/signin`` answers with a
+    token and a cookie."""
+
+    def log_message(self, *args):
+        pass
+
+    def _answer(self, code, doc, cookie=None):
+        raw = json.dumps(doc).encode()
+        self.send_response(code)
+        if cookie:
+            self.send_header("Set-Cookie", f"session={cookie}; Path=/; HttpOnly")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def do_POST(self):
+        raw = self.rfile.read(int(self.headers["Content-Length"]))
+        if self.path.startswith("/signin"):
+            word = self.path.split("=", 1)[1]
+            return self._answer(200, {"token": f"t-{word}"}, cookie=f"c-{word}")
+        head = f"Content-Type: {self.headers['Content-Type']}\r\n\r\n".encode()
+        message = email.message_from_bytes(head + raw, policy=email.policy.HTTP)
+        if not message.is_multipart() or message.defects or not _strict_multipart(raw, message.get_boundary()):
+            return self._answer(400, {"error": "Invalid multipart data"})
+        parts = [
+            {
+                "name": part.get_param("name", header="content-disposition"),
+                "filename": part.get_filename(),
+                "type": part.get_content_type(),
+                "charset": part.get_content_charset(),
+                "content": part.get_payload(decode=True).decode("utf-8"),
+            }
+            for part in message.iter_parts()
+        ]
+        seen = {"Cookie": self.headers.get("Cookie"), "Authorization": self.headers.get("Authorization")}
+        self._answer(201, {"parts": parts, "seen": seen})
+
+
+@pytest.fixture
+def upload_product():
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _UploadReader)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield SimpleNamespace(base_url=f"http://127.0.0.1:{server.server_address[1]}", http_timeout_s=5.0)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+UPLOADS = [
+    ({"field_name": "file", "file_name": "notes.txt", "content_type": "text/plain", "content": "line one\nline two"},
+     "text/plain", None),
+    ({"field_name": "document", "file_name": "rates.csv", "content_type": "text/csv; charset=utf-8",
+      "content": "item,rate\r\n--not-the-boundary\r\nbéton,120\r\n"},
+     "text/csv", "utf-8"),
+]
+
+
+def _upload_probe(upload, carry=()):
+    return HttpProbe.model_validate(
+        {"kind": "http", "method": "POST", "path": "/uploads", "upload": upload, "carry": list(carry)}
+    )
+
+
+def _arrived(upload, kind, charset):
+    return [{"name": upload["field_name"], "filename": upload["file_name"], "type": kind, "charset": charset,
+             "content": upload["content"]}]
+
+
+@pytest.mark.parametrize("upload, kind, charset", UPLOADS)
+def test_an_upload_arrives_as_a_well_formed_multipart_request(upload_product, upload, kind, charset):
+    obs = probe_run.http_probe(_upload_probe(upload), upload_product)
+    assert (obs.ran, obs.status) == (True, 201), obs.body
+    assert json.loads(obs.body)["parts"] == _arrived(upload, kind, charset)
+
+
+@pytest.mark.parametrize(
+    "carry, seen",
+    [
+        ({"from_probe": "signin", "reply_header": "Set-Cookie", "into": "cookie", "name": "session"},
+         {"Cookie": "session=c-{word}", "Authorization": None}),
+        ({"from_probe": "signin", "reply_json_path": ["token"], "into": "header", "name": "Authorization",
+          "prefix": "Bearer "},
+         {"Cookie": None, "Authorization": "Bearer t-{word}"}),
+    ],
+)
+@pytest.mark.parametrize("upload, kind, charset", UPLOADS)
+def test_an_upload_carries_a_value_from_an_earlier_reply(upload_product, carry, seen, upload, kind, charset):
+    word = upload["field_name"]
+    signin = probe_run.http_probe(
+        HttpProbe.model_validate({"kind": "http", "method": "POST", "path": f"/signin?user={word}", "body": "{}"}),
+        upload_product,
+    )
+    obs = probe_run.http_probe(_upload_probe(upload, [carry]), upload_product, {"signin": signin})
+    reply = json.loads(obs.body)
+    assert obs.status == 201 and reply["parts"] == _arrived(upload, kind, charset)
+    assert reply["seen"] == {name: value and value.format(word=word) for name, value in seen.items()}
+
+
+@pytest.mark.parametrize("body", [{"name": "x"}, "raw text"])
+def test_a_body_and_an_upload_together_are_refused_by_the_form(body):
+    flat = {"kind": "http", "method": "POST", "path": "/uploads", "body": body, "upload": UPLOADS[0][0]}
+    with pytest.raises(ValidationError, match="an http probe sends a body or an upload, not both"):
+        as_item({**flat, "expect": {"status": 201}})
+
+
+@pytest.mark.parametrize("upload", [UPLOADS[0][0], UPLOADS[1][0]])
+def test_the_upload_text_is_sealed_qa_text(tmp_path, upload):
+    def sealed(content, folder):
+        item = as_item({"kind": "http", "method": "POST", "path": "/uploads", "upload": {**upload, "content": content},
+                        "expect": {"status": 201}}, "u1")
+        grading = [GradingItem(id="g1", covers=[{"unassigned": 0}], criterion="c-crit", evidence="e-evid")]
+        sealed_print = qa_brief.fingerprint([item], grading)
+        qa = tmp_path / folder
+        qa.mkdir()
+        brief = qa_brief.QaBrief(schema=qa_brief.QA_BRIEF_SCHEMA, build_id="b1", level="prototype", seed="s",
+                                 approved_plan_sha256="p", fingerprint=sealed_print, testing=[item], grading=grading)
+        (qa / qa_brief.QA_BRIEF_NAME).write_text(brief.model_dump_json(by_alias=True), encoding="utf-8")
+        return qa, sealed_print
+
+    qa, first = sealed(upload["content"], "qa")
+    _, second = sealed(upload["content"] + " edited", "qa_edited")
+    assert first != second
+    prompt = f"{BLIND_SENTENCE}\nBuild it.\n"
+    assert qa_brief.blind_leaks(prompt, qa) == []
+    assert qa_brief.blind_leaks(prompt + upload["content"], qa) == ["u1: upload content appears in the Writer prompt"]
+    assert qa_brief.blind_leaks(prompt + upload["content"], qa, order_text=upload["content"]) == []
+
+
+@pytest.mark.parametrize(
+    "probe",
+    [{"kind": "http", "method": "GET", "path": "/items"}, {"kind": "http", "method": "POST", "path": "/items", "body": {"n": 1}}],
+)
+def test_a_probe_without_an_upload_dumps_as_before_uploads(probe):
+    """A brief sealed before uploads existed keeps its fingerprint: a probe with no upload
+    dumps the keys it had then, and one with an upload adds it."""
+    before = {"kind", "method", "path", "body", "carry"}
+    assert set(HttpProbe.model_validate(probe).model_dump(mode="json")) == before
+    with_upload = {**probe, "body": None, "upload": UPLOADS[0][0]}
+    assert HttpProbe.model_validate(with_upload).model_dump(mode="json")["upload"] == UPLOADS[0][0]
