@@ -54,4 +54,19 @@ describe('FlowBuildCard', () => {
     expect(screen.getByTestId('flow-outcome')).toHaveTextContent(/held/i)
     expect(screen.getByTestId('flow-error')).toHaveTextContent('something failed')
   })
+
+  it.each([
+    [['Your test_command ["pytest"] ran once in the Factory\'s clean process and exited 4 after 1.2 seconds.'], 'Start again'],
+    [['These files of the approved plan\'s file manifest are not on disk: app/main.py.', 'close declaration not accepted: no close declaration'], 'Restart'],
+  ])('renders not_built with the facts of its last round and the restart offer', (reasons, restart) => {
+    render(
+      <FlowBuildCard
+        status={{ ok: true, outcome: 'not_built', build_id: 'b9', build_reasons: reasons, restart_suggestion: restart }}
+      />,
+    )
+    expect(screen.getByTestId('flow-outcome')).toHaveTextContent(/did not close/i)
+    const items = screen.getByTestId('flow-build-reasons').querySelectorAll('li')
+    expect(Array.from(items).map((li) => li.textContent)).toEqual(reasons)
+    expect(screen.getByTestId('flow-restart')).toHaveTextContent(restart)
+  })
 })

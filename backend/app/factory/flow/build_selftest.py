@@ -20,6 +20,8 @@ from pydantic import BaseModel, ConfigDict
 
 TAIL_CHARS = 4000
 PASSTHROUGH = ("PATH", "SYSTEMROOT", "COMSPEC", "PATHEXT", "TEMP", "TMP", "TMPDIR")
+#: The variables set to the product root itself in the self-test's process.
+ROOT_VARS = ("HOME", "USERPROFILE")
 
 
 class SelfTestResult(BaseModel):
@@ -34,9 +36,21 @@ class SelfTestResult(BaseModel):
 
 def minimal_env(root: Path) -> dict[str, str]:
     env = {k: os.environ[k] for k in PASSTHROUGH if k in os.environ}
-    env["HOME"] = str(root)
-    env["USERPROFILE"] = str(root)
+    env.update({k: str(root) for k in ROOT_VARS})
     return env
+
+
+def how_it_runs() -> str:
+    """How ``run_selftest`` runs the Writer's declared command, worded for the
+    Writer from this module's own constants, so the Writer declares a command
+    that works there. The command itself is never rewritten."""
+    return (
+        "The Factory runs your test_command once, after your pass, as the argv list you declare with no shell, "
+        "with the product root as the working directory, in a new process whose environment holds only "
+        f"{', '.join(PASSTHROUGH)} (each only where the Factory's own process has it) and "
+        f"{', '.join(ROOT_VARS)} set to the product root. No other variable is set and nothing from your own "
+        "shell or session reaches that process: declare a command that passes there."
+    )
 
 
 def run_selftest(root: Path, argv: list[str], timeout_s: float) -> SelfTestResult:

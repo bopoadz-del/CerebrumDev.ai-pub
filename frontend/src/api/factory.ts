@@ -449,6 +449,7 @@ export interface FlowStatus {
   steps?: unknown[]
   blocked_reason?: string | null
   restart_suggestion?: string | null
+  build_reasons?: string[]
   qa_round?: Record<string, unknown> | null
   gate?: Record<string, unknown> | null
   receipts?: Record<string, string>

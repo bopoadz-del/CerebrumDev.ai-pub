@@ -11,6 +11,7 @@ import json
 
 import pytest
 
+from app.factory.flow.build_selftest import how_it_runs
 from app.factory.flow.close_declaration import (
     CLOSE_DECLARATION_RELPATH,
     CloseDeclaration,
@@ -117,7 +118,8 @@ def test_declaration_fact_wraps_the_reason_for_the_writer(reason):
 def test_declaration_instructions_name_where_and_what(key, level_id):
     lines = declaration_instructions(level_id)
     joined = "\n".join(lines)
-    assert len(lines) == 3
+    assert len(lines) == 4
+    assert how_it_runs() in lines
     assert CLOSE_DECLARATION_RELPATH.as_posix() in joined
     assert key in joined
     assert "not closed" in joined

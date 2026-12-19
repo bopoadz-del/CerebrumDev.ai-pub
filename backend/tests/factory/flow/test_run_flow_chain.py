@@ -10,6 +10,7 @@ import pytest
 
 import app.factory.flow.run_flow as run_flow
 from app.factory.flow import build_round, flow_run, product_host, roles, runner
+from app.factory.flow.build_receipt import BUILT, NOT_BUILT
 
 
 def _roles_env(tag="a", drop=()):
@@ -37,10 +38,14 @@ def _docker_host(memory, limits=(30, 20, 5, 5)):
     )
 
 
-def _wire(monkeypatch, *, plan="approved", rounds=("PASS",)):
-    """Replace each step with a recorder. ``rounds`` are the step-8 statuses, in turn."""
+def _wire(monkeypatch, *, plan="approved", rounds=("PASS",), builds=()):
+    """Replace each step with a recorder. ``rounds`` are the step-8 statuses, in
+    turn; ``builds`` the step-7 receipt statuses, in turn (BUILT once they run
+    out). A step 7 that did not close on the last round ends the run
+    ``not_built``, as ``flow_run.record_step7`` records it."""
     calls = []
     statuses = list(rounds)
+    receipts = list(builds)
 
     def step5(root, *, reviewer, writer_revise):
         calls.append((5, reviewer, writer_revise))
@@ -52,7 +57,10 @@ def _wire(monkeypatch, *, plan="approved", rounds=("PASS",)):
 
     def step7(root, qa, *, retry, timeout_s, tenant_store, product_id):
         calls.append((7, retry, timeout_s, tenant_store, product_id))
-        return {"outcome": "running"}, None
+        status = receipts.pop(0) if receipts else BUILT
+        round_ = len([c for c in calls if c[0] == 7])
+        spent = status == NOT_BUILT and round_ >= flow_run.MAX_ROUNDS
+        return {"outcome": "not_built" if spent else "running"}, SimpleNamespace(status=status, round=round_)
 
     def step8(root, qa, *, llm, evidence_max_bytes, boot_timeout_s, http_timeout_s, host_boot):
         status = statuses.pop(0)
@@ -152,6 +160,29 @@ def test_the_run_follows_each_rounds_typed_outcome(tmp_path, monkeypatch, rounds
     record = _run(tmp_path, _docker_host("1g"))
     assert [c[0] for c in calls] == steps
     assert record["outcome"] == outcome
+
+
+@pytest.mark.parametrize(
+    "builds, rounds, steps, outcome",
+    [
+        ((NOT_BUILT, BUILT), ("PASS",), [5, 6, 7, 7, 8, 9], "store_green"),
+        ((NOT_BUILT, BUILT), ("HOLD",), [5, 6, 7, 7, 8], "held_qa"),
+        ((NOT_BUILT, NOT_BUILT), (), [5, 6, 7, 7], "not_built"),
+        ((BUILT, NOT_BUILT), ("RETRY",), [5, 6, 7, 8, 7], "not_built"),
+    ],
+)
+def test_a_step7_that_did_not_close_goes_back_to_step7_and_never_to_step8(
+    tmp_path, monkeypatch, builds, rounds, steps, outcome
+):
+    """A not-built round is a round: its receipt is the next step 7's retry, no
+    step 8 runs on it, and a last round that did not close ends the run."""
+    calls = _wire(monkeypatch, rounds=rounds, builds=builds)
+    record = _run(tmp_path, _docker_host("1g"))
+    assert [c[0] for c in calls] == steps
+    assert record["outcome"] == outcome
+    sevens = [c for c in calls if c[0] == 7]
+    if builds[0] == NOT_BUILT:
+        assert sevens[1][1].status == NOT_BUILT and sevens[1][1].round == 1
 
 
 @pytest.mark.parametrize("rounds", [("RETRY", "PASS"), ("RETRY", "HOLD")])

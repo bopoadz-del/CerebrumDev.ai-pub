@@ -303,21 +303,23 @@ def test_the_lead_line_comes_from_the_json_hints(tmp_path, round_):
 
 
 @pytest.mark.parametrize(
-    "steps,retry,selftest,status",
+    "steps,retry,selftest,status,outcome",
     [
-        (FIRST, None, GREEN, "BUILT"),
-        (AFTER_RETRY, _outcome("RETRY", 1, [ORDER_ONLY]), RED, "NOT_BUILT"),
+        (FIRST, None, GREEN, "BUILT", "running"),
+        (FIRST, None, RED, "NOT_BUILT", "running"),
+        # The last round (2 of 2) did not close: no round is left, the run ends.
+        (AFTER_RETRY, _outcome("RETRY", 1, [ORDER_ONLY]), RED, "NOT_BUILT", "not_built"),
     ],
 )
 def test_the_round_is_recorded_as_the_runs_step_7_from_the_receipt_it_wrote(
-    tmp_path, steps, retry, selftest, status
+    tmp_path, steps, retry, selftest, status, outcome
 ):
     product, qa = _product(tmp_path, "prototype", steps)
     writer = _writer(["svc/a.py"], test_command=selftest)
     record, receipt = _round(product, qa, writer, retry)
     assert receipt.status == status
     assert record == flow_run.load_flow_run(product)
-    assert len(record["steps"]) == len(steps) + 1 and record["outcome"] == "running"
+    assert len(record["steps"]) == len(steps) + 1 and record["outcome"] == outcome
     assert record["steps"][-1] == {
         "step": 7,
         "status": status,
@@ -334,12 +336,9 @@ def test_the_round_is_recorded_as_the_runs_step_7_from_the_receipt_it_wrote(
                           error="the CLI crashed"),
             "did not end well",
         ),
-        # A pass that ended well but wrote no close declaration.
-        (FakeCodeWhale({"svc/a.py": "x\n"}, declaration=None), "no close declaration"),
-        # A pass whose close declaration does not meet the form.
         (
-            FakeCodeWhale({"svc/a.py": "x\n"}, declaration={"start": START, "environment": []}),
-            "does not meet the form",
+            FakeCodeWhale({"svc/a.py": "x\n"}, status="timeout", termination_reason="time_limit"),
+            "reason=time_limit",
         ),
     ],
 )
@@ -495,15 +494,20 @@ def test_step7_from_roles_does_not_close_a_pass_that_did_not_end_well(tmp_path, 
         ({"start": START, "environment": [], "test_command": []}, "does not meet the form"),
     ],
 )
-def test_step7_from_roles_returns_a_missing_or_bad_declaration_as_a_named_fact(
+def test_step7_from_roles_records_a_missing_or_bad_declaration_as_a_round_that_did_not_close(
     tmp_path, monkeypatch, declaration, match
 ):
+    """The refusal is a named fact on a NOT_BUILT receipt, recorded as the run's
+    step 7; no self-test runs, because none was declared."""
     product, qa = _product(tmp_path, "prototype", FIRST)
     worker, _seen = _fake_worker_writing(["svc/a.py"], declaration=declaration)
     monkeypatch.setattr(br, "run_worker_job", worker)
-    with pytest.raises(br.WorkerPassNotBuilt, match=match):
-        br.run_step7_from_roles(product, qa, retry=None, timeout_s=30)
-    assert not (product / RECEIPT_RELPATH).exists()
+    record, receipt = br.run_step7_from_roles(product, qa, retry=None, timeout_s=30)
+    assert receipt.status == "NOT_BUILT" and receipt.selftest is None and receipt.start is None
+    assert receipt.declaration_refused.startswith("close declaration not accepted: ")
+    assert match in receipt.declaration_refused
+    assert record["steps"][-1]["status"] == "NOT_BUILT" and record["outcome"] == "running"
+    assert (product / RECEIPT_RELPATH).is_file()
 
 
 # --- the Factory-owned guard, re-homed from the retired loop into the adapter ---

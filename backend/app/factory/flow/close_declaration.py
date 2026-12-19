@@ -24,6 +24,7 @@ from pathlib import Path
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from app.factory.flow.build_receipt import EnvironmentEntry, StartSpec, declared_environment_items
+from app.factory.flow.build_selftest import how_it_runs
 
 #: Where the Writer writes its close declaration, relative to the product root.
 CLOSE_DECLARATION_RELPATH = Path("docs") / "CLOSE_DECLARATION.json"
@@ -137,6 +138,7 @@ def declaration_instructions(level_id: str) -> list[str]:
         '"environment" [{"id": "<item>", "paths": ["<repo-relative file>", ...]}, ...], '
         'and "test_command" [<argv of the self-test to run once>].',
         environment_instruction(level_id),
+        how_it_runs(),
         "The build is closed from that file; a missing or malformed declaration "
         "is returned to you as a fact and the build is not closed.",
     ]

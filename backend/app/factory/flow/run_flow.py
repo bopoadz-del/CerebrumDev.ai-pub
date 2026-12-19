@@ -17,6 +17,9 @@ runs, so an unset role is refused by name and no step ran.
 The driver decides nothing of its own. It follows the typed outcome each step
 writes, as the spec's workflow says:
 - a step-5 plan that is not approved ends the run;
+- a step 7 that did not close (receipt ``NOT_BUILT``) sends its receipt back
+  to step 7 and step 8 does not run; when it was the last round, the record
+  has ended the run ``not_built`` and the run stops there;
 - a step-8 RETRY sends the round's outcome back to step 7;
 - PASS goes on to step 9;
 - HOLD ends the run.
@@ -36,6 +39,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 from app.factory.flow import build_round, flow_run, roles, runner
+from app.factory.flow.build_receipt import BUILT
 from app.factory.flow.llm import Post
 from app.factory.flow.product_host import HostBoot, _positive_number
 
@@ -86,7 +90,7 @@ def run_flow(
     flow_run.run_step6(root, qa, llm=calls["architect"])
     retry = None
     while True:
-        build_round.run_step7_from_roles(
+        record, receipt = build_round.run_step7_from_roles(
             root,
             qa,
             retry=retry,
@@ -94,6 +98,11 @@ def run_flow(
             tenant_store=tenant_store,
             product_id=product_id,
         )
+        if record["outcome"] != "running":
+            return record
+        if receipt.status != BUILT:
+            retry = receipt
+            continue
         record, outcome = flow_run.run_step8(
             root,
             qa,

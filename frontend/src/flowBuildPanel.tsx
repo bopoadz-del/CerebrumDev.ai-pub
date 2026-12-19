@@ -11,7 +11,7 @@ import { product } from './api/factory'
 import type { FlowStatus } from './api/factory'
 import { FlowBuildCard } from './flowBuildCard'
 
-const TERMINAL = new Set(['store_green', 'not_ready', 'plan_blocked', 'held_qa'])
+const TERMINAL = new Set(['store_green', 'not_ready', 'plan_blocked', 'held_qa', 'not_built'])
 
 export function FlowBuildPanel({ sessionId }: { sessionId: string }) {
   const [status, setStatus] = useState<FlowStatus | null>(null)

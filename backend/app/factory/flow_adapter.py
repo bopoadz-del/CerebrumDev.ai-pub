@@ -20,7 +20,8 @@ Rulings it encodes (owner, 2026-12-18):
   (``MissingFlowRole``). The writer's seat is the one coupling to watch: it
   follows ``CEREBRUM_CHAT_LLM_MODEL``, so the deploy keeps that slot on flash.
 * ``flow_build_status`` returns the engine's real vocabulary verbatim
-  (``running | plan_blocked | held_qa | not_ready | store_green``); nothing is
+  (``flow_run.OUTCOMES``: ``running | plan_blocked | held_qa | not_built |
+  not_ready | store_green``); nothing is
   renamed or mapped into the old ``generation`` shape.
 """
 
@@ -33,7 +34,7 @@ from typing import Any, Dict, List, Mapping, Optional
 
 from app.core import llm_config
 from app.factory.flow import chat as flow_chat
-from app.factory.flow import flow_run, levels, roles, run_flow, runner
+from app.factory.flow import build_receipt, build_round, flow_run, levels, roles, run_flow, runner
 from app.factory.flow.chat_session import ChatSession, Role, record_turn, set_level
 
 FLOW = "flow"
@@ -352,6 +353,16 @@ def _read_json(path: Path) -> Optional[Any]:
         return None
 
 
+def qa_round_number(steps: List[Dict[str, Any]]) -> int:
+    """The round the last step 8 tested: the rounds (step-7 entries) recorded
+    up to it. A round that did not close has a step 7 and no step 8, so this
+    is not the count of step-8 entries."""
+    eights = [i for i, entry in enumerate(steps) if entry.get("step") == flow_run.RETRY[0]]
+    if not eights:
+        return 0
+    return sum(entry.get("step") == flow_run.BUILD_STEP for entry in steps[: eights[-1]])
+
+
 def flow_build_status(workspace: Path, qa_root: Optional[Path] = None) -> Dict[str, Any]:
     """The new status endpoint's payload: the engine's real vocabulary only.
 
@@ -371,6 +382,14 @@ def flow_build_status(workspace: Path, qa_root: Optional[Path] = None) -> Dict[s
     blocked_reason = review.get("blocked_reason") if isinstance(review, dict) else None
     restart_suggestion = review.get("restart_suggestion") if isinstance(review, dict) else None
 
+    # A run whose last round did not close (not_built): the facts of that
+    # round, made by code from its build receipt (the one the record names),
+    # and the restart offer.
+    build_reasons: List[str] = []
+    if record["outcome"] == "not_built":
+        build_reasons = build_round.not_built_facts(build_receipt.load_receipt(workspace))
+        restart_suggestion = build_round.not_built_restart()
+
     # QA receipts live in qa_root, outside the Writer's product root.
     qa_round: Optional[Dict[str, Any]] = None
     receipts: Dict[str, str] = {
@@ -385,9 +404,8 @@ def flow_build_status(workspace: Path, qa_root: Optional[Path] = None) -> Dict[s
         receipts["tester"] = str(qa_root / "TESTER_RECEIPT.json")
         receipts["grader"] = str(qa_root / "GRADER_RECEIPT.json")
         if isinstance(tester, dict) or isinstance(grader, dict):
-            eights = [s for s in steps if s.get("step") == 8]
             qa_round = {
-                "round": len(eights),
+                "round": qa_round_number(steps),
                 "tester": tester.get("status") if isinstance(tester, dict) else None,
                 "grader": grader.get("status") if isinstance(grader, dict) else None,
             }
@@ -421,6 +439,7 @@ def flow_build_status(workspace: Path, qa_root: Optional[Path] = None) -> Dict[s
         "steps": steps,
         "blocked_reason": blocked_reason,
         "restart_suggestion": restart_suggestion,
+        "build_reasons": build_reasons,
         "qa_round": qa_round,
         "gate": gate,
         "receipts": receipts,
