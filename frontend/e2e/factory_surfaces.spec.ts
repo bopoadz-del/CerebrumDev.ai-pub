@@ -2596,13 +2596,16 @@ for (const run of FLOW_RUNS) {
         }),
       })
     })
+    // The server answers "running" until the test has seen the running card,
+    // then the end state (a count of reads would race React's dev double effect).
     let reads = 0
+    let ended = false
     await page.route('**/v1/sessions/sess_e2e_floor/product/flow-status', async (route) => {
       reads += 1
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
-        body: JSON.stringify(reads === 1 ? FLOW_RUNNING_5 : run.end),
+        body: JSON.stringify(ended ? run.end : FLOW_RUNNING_5),
       })
     })
     // A flow build never reads the old engine's status or sends its typed chat actions.
@@ -2627,6 +2630,7 @@ for (const run of FLOW_RUNS) {
     await expect(page.getByTestId('floor-coder-takeover')).toContainText(FLOW_WORDS.actions.stop.disabled_reason)
     await expect(page.getByPlaceholder(/coding agent has taken over/i)).toBeDisabled()
 
+    ended = true
     await expect(page.getByTestId('floor-build-state')).toContainText(run.heading, { timeout: 15_000 })
     if (run.end === FLOW_PLAN_BLOCKED) {
       await expect(page.getByTestId('floor-build-sentence')).toContainText(FLOW_WORDS.stops.plan_blocked.check.off_track)
