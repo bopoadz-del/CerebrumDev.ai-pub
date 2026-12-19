@@ -744,3 +744,16 @@ def test_the_upload_text_is_sealed_qa_text(tmp_path, upload):
     assert qa_brief.blind_leaks(prompt, qa) == []
     assert qa_brief.blind_leaks(prompt + upload["content"], qa) == ["u1: upload content appears in the Writer prompt"]
     assert qa_brief.blind_leaks(prompt + upload["content"], qa, order_text=upload["content"]) == []
+
+
+@pytest.mark.parametrize(
+    "probe",
+    [{"kind": "http", "method": "GET", "path": "/items"}, {"kind": "http", "method": "POST", "path": "/items", "body": {"n": 1}}],
+)
+def test_a_probe_without_an_upload_dumps_as_before_uploads(probe):
+    """A brief sealed before uploads existed keeps its fingerprint: a probe with no upload
+    dumps the keys it had then, and one with an upload adds it."""
+    before = {"kind", "method", "path", "body", "carry"}
+    assert set(HttpProbe.model_validate(probe).model_dump(mode="json")) == before
+    with_upload = {**probe, "body": None, "upload": UPLOADS[0][0]}
+    assert HttpProbe.model_validate(with_upload).model_dump(mode="json")["upload"] == UPLOADS[0][0]
