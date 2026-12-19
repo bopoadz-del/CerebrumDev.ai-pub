@@ -28,12 +28,16 @@ from __future__ import annotations
 
 import json
 import os
+import threading
+import time
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional
+from typing import Any, Dict, Iterator, List, Mapping, Optional
 
 from app.core import llm_config
 from app.factory.flow import chat as flow_chat
-from app.factory.flow import flow_run, levels, roles, run_flow, runner
+from app.factory.flow import build_receipt, flow_run, levels, roles, run_flow
+from app.factory.flow.step_events import StepEvents
 from app.factory.flow.chat_session import ChatSession, Role, record_turn, set_level
 
 FLOW = "flow"
@@ -50,6 +54,17 @@ class MissingFlowRole(RuntimeError):
 
 class FlowBuildInFlight(RuntimeError):
     """A flow build for this session is still running; a second start is refused."""
+
+
+class FlowRunLive(RuntimeError):
+    """Try again asked while this server still runs the build's worker."""
+
+
+#: Where a picked-up run keeps the stop and error files it answered:
+#: ``docs/flow_stops/<n>.json``, one per Try again, never deleted.
+FLOW_STOPS_DIR = Path("docs") / "flow_stops"
+FLOW_ERROR_RELPATH = Path("docs") / "FLOW_ERROR.json"
+CONTROL_RELPATH = Path("docs") / "coder_control.json"
 
 
 def flow_engine_selected() -> bool:
@@ -408,6 +423,9 @@ def flow_build_status(workspace: Path, qa_root: Optional[Path] = None) -> Dict[s
     if qa_round is not None:
         qa_round["status"] = qa_status
 
+    stop = _read_json(workspace / flow_run.FLOW_STOP_RELPATH)
+    control = _read_json(workspace / CONTROL_RELPATH)
+
     gate = None
     gate_json = _read_json(workspace / "docs" / "STORE_GATE.json")
     if isinstance(gate_json, dict):
@@ -424,6 +442,11 @@ def flow_build_status(workspace: Path, qa_root: Optional[Path] = None) -> Dict[s
         "qa_round": qa_round,
         "gate": gate,
         "receipts": receipts,
+        # The owner's Stop or an interrupted server: the step it stopped in,
+        # who stopped it and when (``docs/FLOW_STOP.json``), else None.
+        "stopped": stop if isinstance(stop, dict) else None,
+        # The last control pressed (``docs/coder_control.json``): stop or run.
+        "control": control.get("action") if isinstance(control, dict) else None,
     }
 
 
@@ -444,8 +467,10 @@ def run_new_engine(
     run_started: bool = False,
     tenant_store: Any = None,
     product_id: str = "",
+    session_id: str = "",
 ) -> Dict[str, Any]:
-    """Run steps 2-4 (``runner.run``) then steps 5-9 (``run_flow.run_flow``).
+    """Run the build's steps 2-9 through one driver (``run_flow.drive``),
+    from the step its run record takes next.
 
     Fails loudly before any step runs when a required role has no model
     (``MissingFlowRole``). Returns the last ``flow_run.v1`` record written.
@@ -456,8 +481,8 @@ def run_new_engine(
     once the run is underway.
 
     ``tenant_store`` (the build owner's bound store handle) and ``product_id``
-    go to step 7's Writer worker through ``run_flow.run_flow``; the worker
-    refuses to run without the handle.
+    go to step 7's Writer worker; the worker refuses to run without the
+    handle. ``session_id`` names the run in the server log.
     """
     merged = flow_role_env(env)
     missing = missing_flow_roles(merged)
@@ -466,24 +491,15 @@ def run_new_engine(
             f"the flow build cannot start: no model configured for role(s) {', '.join(missing)}"
         )
     workspace = Path(workspace)
-    store_root = Path(store_root)
     if not run_started:
         flow_run.start_run(workspace)
-    # Steps 2-4: the Architect order, the compiled brief and the Writer's plan.
-    runner.run(
+    # One driver for steps 2-9, for a fresh run and a run picked up again.
+    return run_flow.drive(
         chat_brief,
-        workspace=workspace,
-        store_root=store_root,
-        through=4,
-        env=merged,
-    )
-    # Record steps 2-4 onto the run spine before step 5.
-    flow_run.record_planned(workspace)
-    # Steps 5-9: plan review, QA brief, build, Tester/Grader, Store gate.
-    return run_flow.run_flow(
         workspace,
         Path(qa_root),
-        store_root,
+        Path(store_root),
+        session_id=session_id,
         timeout_s=timeout_s,
         evidence_max_bytes=evidence_max_bytes,
         boot_timeout_s=boot_timeout_s,
@@ -492,6 +508,96 @@ def run_new_engine(
         tenant_store=tenant_store,
         product_id=product_id,
     )
+
+
+# ---- the live runs of this server, Try again and the restart sweep --------
+
+_LIVE_LOCK = threading.Lock()
+_LIVE_RUNS: Dict[str, threading.Thread] = {}
+
+
+def _key(workspace: Path) -> str:
+    return str(Path(workspace).resolve())
+
+
+@contextmanager
+def live_run(workspace: Path) -> Iterator[None]:
+    """Mark the calling thread as the worker of the run in ``workspace`` for
+    as long as the block runs."""
+    key = _key(workspace)
+    with _LIVE_LOCK:
+        _LIVE_RUNS[key] = threading.current_thread()
+    try:
+        yield
+    finally:
+        with _LIVE_LOCK:
+            if _LIVE_RUNS.get(key) is threading.current_thread():
+                del _LIVE_RUNS[key]
+
+
+def run_is_live(workspace: Path) -> bool:
+    """True while a thread of this server runs the build in ``workspace``."""
+    with _LIVE_LOCK:
+        thread = _LIVE_RUNS.get(_key(workspace))
+    return thread is not None and thread.is_alive()
+
+
+def _keep_stop_files(workspace: Path) -> None:
+    """Move the error and stop files a Try again answers into
+    ``docs/flow_stops/<n>.json`` (one per Try again), so the run reads as
+    running again and nothing it said is lost."""
+    kept: Dict[str, Any] = {}
+    for name, rel in (("error", FLOW_ERROR_RELPATH), ("stop", flow_run.FLOW_STOP_RELPATH)):
+        path = workspace / rel
+        if path.is_file():
+            kept[name] = _read_json(path)
+            path.unlink()
+    if kept:
+        folder = workspace / FLOW_STOPS_DIR
+        folder.mkdir(parents=True, exist_ok=True)
+        number = len(list(folder.glob("*.json"))) + 1
+        (folder / f"{number}.json").write_text(json.dumps(kept, indent=2, sort_keys=True), encoding="utf-8")
+
+
+def try_again_flow(workspace: Path) -> Dict[str, Any]:
+    """Pick a stopped, interrupted or failed build up again at the step it
+    stopped on: the run record is set running again with its steps and build
+    id kept (``flow_run.reopen``), the Stop is cleared and the stop and error
+    files are kept aside. Returns ``{build_id, step}``; the caller runs the
+    build (``run_new_engine`` with ``run_started=True``). Refused while this
+    server still runs the build (``FlowRunLive``) or when the run did not stop
+    (``flow_run.RunNotStopped``)."""
+    ws = Path(workspace)
+    if run_is_live(ws):
+        raise FlowRunLive("the build is still running on this server: stop it first")
+    record = flow_run.reopen(ws, failed=(ws / FLOW_ERROR_RELPATH).is_file())
+    build_receipt.clear_stop(ws)
+    _keep_stop_files(ws)
+    return {"build_id": record["build_id"], "step": flow_run.next_step(record)}
+
+
+def sweep_interrupted_runs(outputs_root: Path) -> List[Dict[str, Any]]:
+    """On server start: every flow run record left ``running`` with no worker
+    of this server and no error file is ended as ``interrupted`` and its stop
+    written (the step it would have run next), so the page can offer Try
+    again. Nothing is picked up by itself. Returns ``{workspace, step}`` per
+    run ended."""
+    ended: List[Dict[str, Any]] = []
+    root = Path(outputs_root)
+    for path in sorted(root.glob(f"sessions/*/*/{flow_run.FLOW_RUN_RELPATH.as_posix()}")):
+        workspace = path.parent.parent
+        if run_is_live(workspace) or (workspace / FLOW_ERROR_RELPATH).is_file():
+            continue
+        record = flow_run.load_flow_run(workspace)
+        step = flow_run.next_step(record)
+        if step is None:
+            continue
+        flow_run.end_run(workspace, "interrupted")
+        flow_run.write_flow_stop(workspace, kind="interrupted", step=step, by=None, at=time.time())
+        build_receipt.set_model_call(workspace, open=False)
+        StepEvents(workspace, workspace.parent.name, record["build_id"]).stopped(step, "interrupted")
+        ended.append({"workspace": str(workspace), "step": step})
+    return ended
 
 
 #: The old engine's per-product ledger. A workspace holding one was started by

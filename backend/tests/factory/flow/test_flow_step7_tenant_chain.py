@@ -28,27 +28,39 @@ def _state(owner):
     return SimpleNamespace(session_id="s", product_design=pd, chat_history=[], user_id=owner)
 
 
+def _append(root, step, status, outcome="running"):
+    """A recorder step: its entry goes on the real run record, so the run's one
+    driver (``run_flow.drive``) takes the next step from the record."""
+    record = flow_run.load_flow_run(root)
+    entry = {"step": step, "status": status, "files": [{"file": f"STEP{step}", "sha256": "0" * 64}]}
+    updated = flow_run.flow_run_record(record["build_id"], outcome, record["steps"] + [entry])
+    flow_run.write_flow_run(root, updated)
+    return updated
+
+
 @pytest.fixture
 def wired(tmp_path, monkeypatch):
-    """Role settings and storage for the run; steps 2-6, 8, 9 as recorders; the
-    step-7 round calls the Writer job it was given, once."""
+    """Role settings and storage for the run; a run record with steps 2-6 done
+    (recorders); the step-7 round calls the Writer job it was given, once;
+    steps 8 and 9 recorders."""
     monkeypatch.setenv("STORAGE_PATH", str(tmp_path / "storage"))
     for role in roles.ROLES:
         for name, value in (("PROVIDER", "deepseek"), ("BASE_URL", "https://h.invalid/v1"), ("MODEL", "m"), ("API_KEY", "k")):
             monkeypatch.setenv(roles.setting_key(role, name), value)
     monkeypatch.setattr(flow_build_router, "update_session", lambda sid, st: None)
-    monkeypatch.setattr(runner, "run", lambda *a, **k: None)
+    product = tmp_path / "product"
+    flow_run.start_run(product)
+    for step, status in ((2, "written"), (3, "written"), (4, "written"), (5, "approved"), (6, "written")):
+        _append(product, step, status)
     monkeypatch.setattr(runner, "writer_reviser", lambda root, call: None)
-    monkeypatch.setattr(flow_run, "record_planned", lambda root: None)
-    monkeypatch.setattr(flow_run, "run_step5", lambda root, **k: {"outcome": "running"})
-    monkeypatch.setattr(flow_run, "run_step6", lambda root, qa, **k: {"outcome": "running"})
     monkeypatch.setattr(
-        flow_run, "run_step8", lambda root, qa, **k: ({"outcome": "running"}, SimpleNamespace(status="PASS"))
+        flow_run, "run_step8", lambda root, qa, **k: (_append(root, 8, "PASS"), SimpleNamespace(status="PASS"))
     )
-    monkeypatch.setattr(flow_run, "run_step9", lambda root, qa, store: ({"outcome": "store_green"}, None))
+    monkeypatch.setattr(flow_run, "run_step9", lambda root, qa, store: (_append(root, 9, "STORE_GREEN", "store_green"), None))
 
     def round_(product_root, qa_root, *, writer_job, retry, timeout_s):
-        return {"outcome": "running"}, writer_job("the handoff", product_root)
+        receipt = writer_job("the handoff", product_root)
+        return _append(product_root, 7, "BUILT"), receipt
 
     monkeypatch.setattr(build_round, "run_step7_round", round_)
     return tmp_path

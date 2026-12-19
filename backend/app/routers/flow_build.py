@@ -2,6 +2,7 @@
 
 GET  /v1/sessions/{id}/product/flow-status
 POST /v1/sessions/{id}/product/flow/start
+POST /v1/sessions/{id}/product/flow/try-again
 
 The new flow engine's run is read straight off its files — ``docs/FLOW_RUN.json``
 in the product root, the plan review, the QA receipts (in the QA root, outside
@@ -36,14 +37,18 @@ from app.core.billing import require_entitled
 from app.core.session_guard import owned_session_or_404
 from app.core.session_store import update_session
 from app.factory.blocks_source import resolve_blocks_root
+from app.factory.flow import flow_run as flow_run_mod
 from app.factory.flow_adapter import (
     FlowBuildInFlight,
+    FlowRunLive,
     flow_build_status,
     flow_config_defaults,
     flow_engine_selected,
     flow_build_in_flight,
+    live_run,
     qa_root_for,
     run_new_engine,
+    try_again_flow,
     valid_level,
 )
 from app.factory.paths import factory_outputs_root
@@ -109,6 +114,8 @@ def get_flow_status(
         "qa_round": status["qa_round"],
         "gate": status["gate"],
         "receipts": status["receipts"],
+        "stopped": status["stopped"],
+        "control": status["control"],
         # The old /product/package reads the old ledger; a flow-aware download
         # route is the next slice (see the module docstring).
         "artifact_link": None,
@@ -137,16 +144,20 @@ def _run_flow_build(
         from app.factory.build.tenant_bind import bind_tenant_store
 
         owner = getattr(state, "user_id", None)
-        run_new_engine(
-            chat_brief,
-            workspace=workspace,
-            store_root=store_root,
-            qa_root=qa_root_for(workspace),
-            run_started=True,
-            tenant_store=bind_tenant_store(owner, owner=owner),
-            product_id=session_id,
-            **flow_config_defaults(),
-        )
+        # This thread is the run's worker while it runs: Try again and the
+        # restart sweep read that, so a live run is never picked up twice.
+        with live_run(workspace):
+            run_new_engine(
+                chat_brief,
+                workspace=workspace,
+                store_root=store_root,
+                qa_root=qa_root_for(workspace),
+                run_started=True,
+                tenant_store=bind_tenant_store(owner, owner=owner),
+                product_id=session_id,
+                session_id=session_id,
+                **flow_config_defaults(),
+            )
     except Exception as exc:  # noqa: BLE001 — a build failure is a product fact, not a crash
         (workspace / "docs").mkdir(parents=True, exist_ok=True)
         (workspace / "docs" / "FLOW_ERROR.json").write_text(
@@ -263,5 +274,82 @@ def start_flow_build(
         "status": "queued",
         "build_id": build_id,
         "level": level,
+        "status_url": f"/v1/sessions/{session_id}/product/flow-status",
+    }
+
+
+def try_again_core(session_id: str, state: Any, *, by: str) -> Dict[str, Any]:
+    """Shared Try again for the HTTP door and the chat Continue door.
+
+    Picks the session's flow build up at the step it stopped on
+    (``flow_adapter.try_again_flow``) and marks the old control file ``run``
+    as the old engine's Resume does. Returns ``{chat_brief, workspace,
+    build_id, step}``; the caller runs ``_run_flow_build`` in the background.
+    ``FileNotFoundError`` when the session has no flow build."""
+    from app.factory.build.coder_session_status import write_control
+
+    pd = getattr(state, "product_design", None)
+    gen = getattr(pd, "generation", None) if pd is not None else None
+    if not isinstance(gen, dict) or gen.get("engine") != "flow" or not gen.get("output_dir"):
+        raise FileNotFoundError("this session has no flow build to pick up")
+    workspace = Path(str(gen["output_dir"]))
+    brief_path = workspace / "docs" / "CHAT_BRIEF.json"
+    if not brief_path.is_file():
+        raise FileNotFoundError("the flow build has no chat brief on disk")
+    chat_brief = json.loads(brief_path.read_text(encoding="utf-8"))
+    picked = try_again_flow(workspace)
+    write_control(workspace, "run", by=by)
+    if pd is not None:
+        pd.last_error = None
+        update_session(session_id, state)
+    return {"chat_brief": chat_brief, "workspace": workspace, **picked}
+
+
+@router.post("/{session_id}/product/flow/try-again", status_code=202)
+def try_again_flow_build(
+    session_id: str,
+    background_tasks: BackgroundTasks,
+    principal: Principal = Depends(require_entitled),
+) -> Dict[str, Any]:
+    """Try again: pick a stopped, interrupted or failed flow build up at the
+    step it stopped on, finished steps kept, under the same guards as
+    ``/flow/start``. 409 ``FLOW_RUN_LIVE`` while the build still runs here,
+    409 ``RUN_NOT_STOPPED`` when the run ended on a step's own verdict."""
+    state = _require_session(session_id, principal)
+    from .session_product import _require_build_tenant
+
+    _require_build_tenant(state, principal)
+    if not flow_engine_selected():
+        raise HTTPException(
+            status_code=409,
+            detail="FACTORY_BUILD_ENGINE is not flow — the flow door is closed",
+        )
+    store_root = resolve_blocks_root()
+    if store_root is None:
+        raise HTTPException(
+            status_code=503,
+            detail="the Store root is unavailable; the flow build cannot start",
+        )
+    try:
+        picked = try_again_core(session_id, state, by=principal.account_id or principal.kind)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except FlowRunLive as exc:
+        raise HTTPException(status_code=409, detail={"code": "FLOW_RUN_LIVE", "message": str(exc)}) from exc
+    except flow_run_mod.RunNotStopped as exc:
+        raise HTTPException(status_code=409, detail={"code": "RUN_NOT_STOPPED", "message": str(exc)}) from exc
+    background_tasks.add_task(
+        _run_flow_build,
+        picked["chat_brief"],
+        picked["workspace"],
+        store_root,
+        session_id,
+        state,
+    )
+    return {
+        "ok": True,
+        "status": "queued",
+        "build_id": picked["build_id"],
+        "step": picked["step"],
         "status_url": f"/v1/sessions/{session_id}/product/flow-status",
     }

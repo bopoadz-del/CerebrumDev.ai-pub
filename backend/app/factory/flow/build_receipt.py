@@ -267,6 +267,7 @@ class StopRecord(BaseModel):
 
     requested: bool = Field(strict=True)
     by: str | None = None
+    at: float | None = None
 
 
 class ModelCallRecord(BaseModel):
@@ -301,12 +302,27 @@ def _read_record(root: Path, name: str, shape: type[BaseModel]) -> BaseModel | N
         raise ReceiptInvalid(f"the run record at {path} could not be read: {exc}") from exc
 
 
-def request_stop(root: Path, *, by: str | None = None) -> None:
-    _write_record(root, _STOP, StopRecord(requested=True, by=by))
+def request_stop(root: Path, *, by: str | None = None, at: float | None = None) -> None:
+    """The owner's Stop: written beside the product root, where the Writer
+    cannot reach it. ``at`` is when it was pressed (epoch seconds)."""
+    _write_record(root, _STOP, StopRecord(requested=True, by=by, at=at))
 
 
 def clear_stop(root: Path) -> None:
     _write_record(root, _STOP, StopRecord(requested=False))
+
+
+def stop_record(root: Path) -> StopRecord | None:
+    """The stop record as written, or None when none was written."""
+    record = _read_record(root, _STOP, StopRecord)
+    return record if isinstance(record, StopRecord) else None
+
+
+def stop_requested(root: Path) -> bool:
+    """True once the owner asked the run to stop: the ``should_stop`` every
+    flow model call is given. An unreadable record raises ``ReceiptInvalid``."""
+    record = stop_record(root)
+    return record is not None and record.requested
 
 
 def check_stop(root: Path) -> None:

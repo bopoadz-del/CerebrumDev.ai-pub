@@ -148,8 +148,12 @@ def run_step7_round(
     # CodeWhale pass: CodeWhale writes files, so code polices the Factory's own.
     owned = factory_owned.owned_record(root)
     kept = factory_owned.owned_copy(root, owned)
-    receipt_w = writer_job(prompt, root)
-    refused = factory_owned.refuse_changes(root, owned, kept)
+    # A pass the owner stops still has its writes to the Factory's own files
+    # taken back, so a run picked up again starts from the Factory's copies.
+    try:
+        receipt_w = writer_job(prompt, root)
+    finally:
+        refused = factory_owned.refuse_changes(root, owned, kept)
     if not _ended_well(receipt_w):
         raise WorkerPassNotBuilt(
             f"the CodeWhale pass did not end well (status={receipt_w.status!r}, "

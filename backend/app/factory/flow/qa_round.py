@@ -138,10 +138,37 @@ def run_qa_round(
         http_timeout_s=http_timeout_s,
         host_boot=host_boot,
     )
+    return decide_round(
+        round_,
+        tester,
+        grader,
+        testing_items,
+        grading_items,
+        booted=load_boot_receipt(qa_root).booted,
+        targets=targets,
+        max_rounds=max_rounds,
+    )
+
+
+def decide_round(
+    round_: int,
+    tester: TesterReceipt,
+    grader: GraderReceipt,
+    testing_items: Sequence[TestingItem],
+    grading_items: Sequence[GradingItem],
+    *,
+    booted: bool,
+    targets: Mapping[str, str],
+    max_rounds: int,
+) -> RoundOutcome:
+    """The round's outcome from its two receipts, decided by the code alone:
+    PASS when both passed, HOLD once ``max_rounds`` rounds ran, RETRY with the
+    failed behaviour otherwise. The same receipts always give the same outcome,
+    so a round kept on disk can be decided again after a restart."""
     if tester.status == "PASS" and grader.status == "PASS":
         return RoundOutcome("PASS", round_, tester, grader)
     feedback = _failed_behaviour(
-        tester, grader, testing_items, grading_items, load_boot_receipt(qa_root).booted, targets
+        tester, grader, testing_items, grading_items, booted, targets
     )
     if round_ >= max_rounds:
         reasons = [tester.reason, grader.reason]

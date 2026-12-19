@@ -32,12 +32,145 @@ gives no timeout. Each round's ``BOOT_RECEIPT.json`` names where it booted.
 
 from __future__ import annotations
 
+from functools import partial
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, Optional, Tuple
 
-from app.factory.flow import build_round, flow_run, roles, runner
-from app.factory.flow.llm import Post
+from app.factory.flow import build_receipt, build_round, flow_run, roles, runner
+from app.factory.flow.llm import CallStopped, Post
 from app.factory.flow.product_host import HostBoot, _positive_number
+from app.factory.flow.step_events import StepEvents
+
+
+def _step8_limits(
+    host_boot: Optional[HostBoot], boot_timeout_s: Optional[float], http_timeout_s: Optional[float]
+) -> Tuple[float, float]:
+    """Step 8's boot and probe timeouts: the caller's with no host, the
+    host's own limits with one. Checked before any step runs."""
+    if host_boot is not None and not isinstance(host_boot, HostBoot):
+        raise ValueError(
+            f"host_boot must be a HostBoot, got a {type(host_boot).__name__}: no step ran"
+        )
+    if host_boot is None:
+        for name, value in (("boot_timeout_s", boot_timeout_s), ("http_timeout_s", http_timeout_s)):
+            _positive_number(name, value)
+        return float(boot_timeout_s), float(http_timeout_s)  # type: ignore[arg-type]
+    if (boot_timeout_s, http_timeout_s) != (None, None):
+        raise ValueError("the host's limits set the step-8 timeouts, so give none: no step ran")
+    return host_boot.limits.boot_timeout_s, host_boot.limits.http_timeout_s
+
+
+def drive(
+    chat_brief: Dict[str, Any],
+    product_root: Path | str,
+    qa_root: Path | str,
+    store_root: Path | str,
+    *,
+    session_id: str,
+    timeout_s: float,
+    evidence_max_bytes: int,
+    host_boot: Optional[HostBoot] = None,
+    boot_timeout_s: Optional[float] = None,
+    http_timeout_s: Optional[float] = None,
+    env: Optional[Dict[str, str]] = None,
+    post: Optional[Post] = None,
+    tenant_store: Any = None,
+    product_id: str = "",
+) -> Dict[str, Any]:
+    """Run a started run from the step its record takes next
+    (``flow_run.next_step``) until no step comes next, and return the last
+    record written. A fresh run starts at step 2; a run picked up again by
+    Try again starts at the step it stopped on, with every recorded step kept.
+
+    Every model call is given the owner's Stop (``build_receipt.stop_requested``
+    on this product root), and the Stop is read again before each step. A
+    stop ends the run as ``owner_stopped`` with the step it stopped in written
+    to ``docs/FLOW_STOP.json``; nothing after it runs. Every step start, end,
+    refusal and stop is one ledger line and one server log line
+    (``step_events``). A step that raises any other error raises it unchanged
+    after its refusal line, and the record is left as it was."""
+    root, qa, store = Path(product_root), Path(qa_root), Path(store_root)
+    boot_s, http_s = _step8_limits(host_boot, boot_timeout_s, http_timeout_s)
+    should_stop = partial(build_receipt.stop_requested, root)
+    calls = {
+        role: roles.role_call(role, env=env, post=post, should_stop=should_stop)
+        for role in roles.ROLES
+    }
+    record = flow_run.load_flow_run(root)
+    events = StepEvents(root, session_id, record["build_id"])
+    steps: Dict[int, Callable[[], Any]] = {
+        2: lambda: _planned(2),
+        3: lambda: _planned(3),
+        4: lambda: _planned(4),
+        5: lambda: flow_run.run_step5(
+            root, reviewer=calls["architect"], writer_revise=runner.writer_reviser(root, calls["writer"])
+        ),
+        6: lambda: flow_run.run_step6(root, qa, llm=calls["architect"]),
+        7: lambda: build_round.run_step7_from_roles(
+            root,
+            qa,
+            retry=flow_run.retry_outcome(root, qa),
+            timeout_s=timeout_s,
+            tenant_store=tenant_store,
+            product_id=product_id,
+        ),
+        8: lambda: flow_run.run_step8(
+            root,
+            qa,
+            llm=calls["grader"],
+            evidence_max_bytes=evidence_max_bytes,
+            boot_timeout_s=boot_s,
+            http_timeout_s=http_s,
+            host_boot=host_boot,
+        ),
+        9: lambda: flow_run.run_step9(root, qa, store),
+    }
+
+    def _planned(step: int) -> Any:
+        runner.planned_step(
+            step,
+            chat_brief,
+            workspace=root,
+            store_root=store,
+            architect_llm=calls["architect"],
+            writer_llm=calls["writer"],
+        )
+        return flow_run.record_planned_step(root, step)
+
+    while True:
+        step = flow_run.next_step(record)
+        if step is None:
+            return record
+        try:
+            build_receipt.check_stop(root)
+            events.started(step)
+            steps[step]()
+        except (CallStopped, build_receipt.OwnerStopped):
+            return stop_run(root, step, events)
+        except Exception as exc:
+            events.refused(step, exc)
+            raise
+        record = flow_run.load_flow_run(root)
+        events.ended(step, record["steps"][-1]["status"])
+
+
+def stop_run(product_root: Path, step: int, events: StepEvents) -> Dict[str, Any]:
+    """End the run as ``owner_stopped`` in ``step``: the step's entry is not
+    written, the open model call is closed, the stop is written to
+    ``docs/FLOW_STOP.json`` and is one ledger and log line."""
+    root = Path(product_root)
+    build_receipt.set_model_call(root, open=False)
+    record = flow_run.end_run(root, "owner_stopped")
+    stop = build_receipt.stop_record(root)
+    flow_run.write_flow_stop(
+        root,
+        kind="owner_stopped",
+        step=step,
+        by=stop.by if stop is not None else None,
+        at=stop.at if stop is not None else None,
+    )
+    events.stopped(step, "owner_stopped")
+    return record
 
 
 def run_flow(
