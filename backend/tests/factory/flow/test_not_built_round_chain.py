@@ -34,8 +34,10 @@ from types import SimpleNamespace
 import pytest
 
 import app.factory.flow.build_round as br
+import app.factory.flow.build_selftest as build_selftest
+import app.factory.flow.flow_run as flow_run
 import app.factory.flow.run_flow as run_flow
-from app.factory.flow import build_receipt, build_selftest, flow_run, plan_review, qa_brief, qa_receipts
+from app.factory.flow import build_receipt, plan_review, qa_brief, qa_receipts
 from app.factory.flow.brief_compiler import BLIND_SENTENCE
 from app.factory.flow.build_receipt import BUILT, NOT_BUILT, RECEIPT_RELPATH, BuildReceipt
 from app.factory.flow.build_selftest import SelfTestResult
