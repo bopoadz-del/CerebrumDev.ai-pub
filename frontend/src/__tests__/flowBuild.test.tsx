@@ -105,7 +105,7 @@ describe('FlowBuildPanel: the card face per state', () => {
     [heldQa(['totals are wrong']), W.stops.held_qa.check],
     [notReady(['environment']), W.gate_checks.environment],
     [flowError(7, 'StepOutOfTurn'), fill(W.stops.run_error.plain, { step: W.steps['7'].label })],
-    [notBuilt(['exited 4'], 'Start again.', [[7, 'NOT_BUILT'], [7, 'NOT_BUILT']]), W.stops.not_built.check],
+    [notBuilt(['exited 4'], 'Start again.', [[7, 'NOT_BUILT']]), W.stops.not_built.check],
     [notBuilt(['no file'], 'Restart with the same brief.', [[7, 'BUILT'], [8, 'RETRY'], [7, 'NOT_BUILT']]), 'Restart with the same brief.'],
   ])('stopped: the stop sentence from the table, no code on the face', async (status, words) => {
     const card = await mount(status)
@@ -139,7 +139,7 @@ describe('FlowBuildPanel: the card face per state', () => {
   })
 
   it.each([
-    [['Your test_command ["pytest"] exited 4.', 'The end of its output: collected 0 items'], [[7, 'NOT_BUILT'], [7, 'NOT_BUILT']]],
+    [['Your test_command ["pytest"] exited 4.', 'The end of its output: collected 0 items'], [[7, 'NOT_BUILT']]],
     [['These files are not on disk: app/main.py.'], [[7, 'BUILT'], [8, 'RETRY'], [7, 'NOT_BUILT']]],
   ] as [string[], [number, string][]][])('not_built: step 7 stopped, its round facts in Technical detail (%j)', async (reasons, ran) => {
     const card = await mount(notBuilt(reasons, 'Start again.', ran))

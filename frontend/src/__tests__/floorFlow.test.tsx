@@ -189,7 +189,7 @@ describe('FlowBuildPanel polling', () => {
   it.each([
     [[running(5), planBlocked('round2_fail'), running(5)], 2],
     [[running(5), running(6), flowError(6, 'GraderRefused'), running(6)], 3],
-    [[running(7), notBuilt(['exited 4'], 'Start again.', [[7, 'NOT_BUILT'], [7, 'NOT_BUILT']]), running(7)], 2],
+    [[running(7), notBuilt(['exited 4'], 'Start again.', [[7, 'NOT_BUILT']]), running(7)], 2],
     [[notBuilt(['no file'], 'Restart.', [[7, 'BUILT'], [8, 'RETRY'], [7, 'NOT_BUILT']]), running(7)], 1],
   ])('ends when the server sends a stop', async (sequence: FlowStatus[], calls: number) => {
     vi.useFakeTimers()

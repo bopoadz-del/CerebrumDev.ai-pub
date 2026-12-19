@@ -1,0 +1,232 @@
+"""Step 6 to step 8 on the product's start settings, as one chain: the
+Architect's reply names the deploy settings its probes stand on, step 6 checks
+each against the approved plan and seals them in the brief, and step 8 starts
+the product and its command probes with them and with nothing else."""
+from __future__ import annotations
+
+import hashlib
+import json
+import socket
+import sys
+import textwrap
+
+import pytest
+
+import app.factory.flow.flow_run as flow_run
+import app.factory.flow.qa_brief as qa_brief
+import app.factory.flow.tester as tester
+from app.factory.flow.build_receipt import RECEIPT_RELPATH, BuildReceipt
+from app.factory.flow.build_selftest import PASSTHROUGH, SET_BY_START, SelfTestResult
+from app.factory.flow.qa_receipts import load_boot_receipt
+from tests.factory.flow.test_flow_run_step8_9 import _run
+from tests.factory.flow.test_qa_brief_chain import Scripted, _full_reply, _make
+from tests.factory.flow.test_step8_tester_chain import ProcessHost, _host_boot
+
+BUILD_ID = "b" * 32
+STRAY = "STRAY_OF_THE_FACTORY"
+# /health always answers. /held/<NAME> answers 200 with the value the process
+# was started with, 503 when it was started without it. Every other path is 200.
+SERVER = textwrap.dedent(
+    """
+    import os, sys
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a): pass
+        def do_GET(self):
+            code, body = 200, b"{}"
+            if self.path.startswith("/held/"):
+                value = os.environ.get(self.path[len("/held/"):])
+                code, body = (503, b"not set") if value is None else (200, value.encode())
+            self.send_response(code)
+            self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+    HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
+    """
+)
+
+
+def _port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def _plan(names):
+    lines = "".join(f"- `{name}`: read from the deploy environment.\n" for name in names)
+    return f"# WORK_PLAN\n## File manifest\n- `server.py`: x. Capability: cap_1\n## Settings\n{lines}"
+
+
+def _reply(order, level, settings):
+    """A reply covering every target, plus for each setting one http probe and
+    one command probe that pass only where the product holds that value."""
+    reply = _full_reply(order, level)
+    cover = reply["testing"][0]["covers"]
+    for n, (name, value) in enumerate(settings.items()):
+        code = f"import os, sys; sys.exit(0 if os.environ.get({name!r}) == {value!r} and {STRAY!r} not in os.environ else 4)"
+        reply["testing"] += [
+            {"id": f"s{n}", "covers": cover, "probe": {"kind": "http", "method": "GET", "path": f"/held/{name}"},
+             "expect": {"status": 200, "body_contains": value}},
+            {"id": f"c{n}", "covers": cover, "probe": {"kind": "command", "argv": [sys.executable, "-c", code], "timeout_s": 20},
+             "expect": {"exit_code": 0}},
+        ]
+    return reply
+
+
+def _built(tmp_path, level, plan_names):
+    product, qa, order, _ = _make(tmp_path, level, 2, 3, BUILD_ID, plan=_plan(plan_names))
+    (product / "server.py").write_text(SERVER, encoding="utf-8")
+    port = _port()
+    receipt = BuildReceipt(
+        build_id=BUILD_ID, round=1, status="BUILT", level=level,
+        work_plan_sha256="a" * 64, build_brief_sha256="c" * 64, files_written=["server.py"], manifest_missing=[],
+        selftest=SelfTestResult(argv=["x"], exit_code=0, timed_out=False, output_tail="", seconds=0.1),
+        start={"argv": [sys.executable, "server.py", str(port)], "port": port, "health": "/health"},
+    )
+    (product / RECEIPT_RELPATH).write_text(json.dumps(receipt.model_dump(by_alias=True)), encoding="utf-8")
+    return product, qa, order
+
+
+def _grader(reply):
+    def llm(messages):
+        return {"verdicts": [{"item_id": g["id"], "verdict": "met", "evidence": "serve_forever", "why": "w"}
+                             for g in reply["grading"]]}
+    return llm
+
+
+def _step8(product, qa, reply):
+    _run(product, [(5, "approved"), (6, "written"), (7, "BUILT")])
+    return flow_run.run_step8(product, qa, llm=_grader(reply), evidence_max_bytes=200_000, boot_timeout_s=20, http_timeout_s=5)
+
+
+CHAIN = [
+    ("prototype", {"APP_SIGNIN_SECRET": "probe-secret-1"}),
+    ("pilot", {"APP_SIGNIN_USER": "qa.person", "APP_STORE_DIR": "data/qa store"}),
+]
+
+
+@pytest.mark.parametrize("level,settings", CHAIN)
+def test_settings_the_architect_names_reach_the_product_step_8_starts(tmp_path, monkeypatch, level, settings):
+    monkeypatch.setenv(STRAY, "1")
+    product, qa, order = _built(tmp_path, level, list(settings))
+    reply = _reply(order, level, settings)
+    reply["settings"] = [{"name": name, "value": value} for name, value in settings.items()]
+    llm = Scripted([json.dumps(reply)])
+    qa_brief.write_qa_brief(product, qa, llm, build_id=BUILD_ID, reply_returns=0)
+    asked = llm.seen[0][0]["content"] + llm.seen[0][1]["content"]
+    assert '"settings"' in asked and qa_brief.STATED_VALUES_RULE in asked
+    assert qa_brief.load_start_settings(qa) == settings
+    record, round_ = _step8(product, qa, reply)
+    assert (round_.status, record["steps"][-1]["status"]) == ("PASS", "PASS")
+    assert load_boot_receipt(qa).booted is True
+    # the values stay behind the wall: none is in the run record or the Writer's side
+    on_disk = (product / flow_run.FLOW_RUN_RELPATH).read_text(encoding="utf-8")
+    assert not [value for value in settings.values() if value in on_disk]
+    blind = f"# brief\n{qa_brief.BLIND_SENTENCE}\n"
+    first = next(iter(settings))
+    assert f"setting {first}: value appears in the Writer prompt" in qa_brief.blind_leaks(blind + settings[first], qa)
+    assert qa_brief.blind_leaks(blind + first, qa) == []
+
+
+@pytest.mark.parametrize("level,settings", CHAIN)
+def test_a_brief_without_the_settings_starts_the_product_without_them(tmp_path, level, settings):
+    """The control: same product, same probes, no settings in the reply. The
+    product starts with the Tester's own variables only and each probe that
+    stands on a setting fails; the round goes back, it does not pass."""
+    product, qa, order = _built(tmp_path, level, list(settings))
+    reply = _reply(order, level, settings)
+    qa_brief.write_qa_brief(product, qa, Scripted([json.dumps(reply)]), build_id=BUILD_ID, reply_returns=0)
+    assert qa_brief.load_start_settings(qa) == {}
+    brief = qa_brief.load_qa_brief(qa)
+    assert brief.fingerprint == qa_brief.fingerprint(brief.testing, brief.grading)
+    _, round_ = _step8(product, qa, reply)
+    assert round_.status == "RETRY"
+    failed = {r.item_id for r in round_.tester.results if r.unmet}
+    assert failed == {f"{kind}{n}" for n in range(len(settings)) for kind in "sc"}
+
+
+@pytest.mark.parametrize("level,settings", CHAIN)
+def test_a_setting_the_plan_does_not_name_goes_back_and_is_never_sealed(tmp_path, level, settings):
+    product, qa, order = _built(tmp_path, level, list(settings))
+    good = _reply(order, level, settings)
+    good["settings"] = [{"name": name, "value": value} for name, value in settings.items()]
+    guessed = json.loads(json.dumps(good))
+    guessed["settings"][0]["name"] = "GUESSED_" + guessed["settings"][0]["name"]
+    llm = Scripted([json.dumps(guessed), json.dumps(good)])
+    qa_brief.write_qa_brief(product, qa, llm, build_id=BUILD_ID, reply_returns=1)
+    assert f"setting {guessed['settings'][0]['name']}: the WORK_PLAN names no such setting" in llm.seen[1][-1]["content"]
+    assert qa_brief.load_start_settings(qa) == settings
+    with pytest.raises(qa_brief.QaError):
+        qa_brief.write_qa_brief(product, tmp_path / "qa2", Scripted([json.dumps(guessed)]), build_id=BUILD_ID, reply_returns=0)
+    assert not (tmp_path / "qa2" / qa_brief.QA_BRIEF_NAME).exists()
+
+
+REFUSED = [
+    ([{"name": PASSTHROUGH[0], "value": "/x"}], "variable of the Tester's own start"),
+    ([{"name": SET_BY_START[0].lower(), "value": "/x"}], "variable of the Tester's own start"),
+    ([{"name": "TWO WORDS", "value": "v"}], "not an environment variable name"),
+    ([{"name": "9LIVES", "value": "v"}], "not an environment variable name"),
+    ([{"name": "APP_ONE", "value": "a"}, {"name": "APP_ONE", "value": "b"}], "given twice"),
+    ([{"name": "APP_ONE"}], "value"),
+]
+
+
+@pytest.mark.parametrize("settings,reason", REFUSED)
+def test_a_setting_that_is_no_setting_is_refused_with_its_reason(tmp_path, settings, reason):
+    product, qa, order = _built(tmp_path, "prototype", ["APP_ONE"])
+    reply = _full_reply(order, "prototype")
+    reply["settings"] = settings
+    with pytest.raises(qa_brief.QaError, match=reason):
+        qa_brief.check_qa_reply(reply, qa_brief.coverage_targets(order, "prototype"), _plan(["APP_ONE"]))
+
+
+@pytest.mark.parametrize("change", [
+    lambda doc: doc["settings"][0].update(value="another value"),
+    lambda doc: doc["settings"][0].update(name="APP_OTHER"),
+    lambda doc: doc.update(settings=[]),
+])
+def test_the_seal_covers_the_settings(tmp_path, change):
+    settings = {"APP_SIGNIN_SECRET": "probe-secret-1"}
+    product, qa, order = _built(tmp_path, "prototype", list(settings))
+    reply = _reply(order, "prototype", settings)
+    reply["settings"] = [{"name": name, "value": value} for name, value in settings.items()]
+    path = qa_brief.write_qa_brief(product, qa, Scripted([json.dumps(reply)]), build_id=BUILD_ID, reply_returns=0)
+    assert qa_brief.load_start_settings(qa) == settings
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    change(doc)
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    with pytest.raises(qa_brief.QaError, match="the fingerprint does not match the lists"):
+        qa_brief.load_qa_brief(qa)
+
+
+@pytest.mark.parametrize("level,settings", CHAIN)
+def test_a_host_boot_is_refused_when_the_brief_names_settings(tmp_path, level, settings):
+    """A host takes no variable today: a product that needs the settings is
+    not run without them, and nothing is written as if it had been tested."""
+    product, qa, order = _built(tmp_path, level, list(settings))
+    reply = _reply(order, level, settings)
+    reply["settings"] = [{"name": name, "value": value} for name, value in settings.items()]
+    qa_brief.write_qa_brief(product, qa, Scripted([json.dumps(reply)]), build_id=BUILD_ID, reply_returns=0)
+    _run(product, [(5, "approved"), (6, "written"), (7, "BUILT")])
+    before = (product / flow_run.FLOW_RUN_RELPATH).read_bytes()
+    with pytest.raises(tester.HostStartSettingsNotCarried):
+        flow_run.run_step8(product, qa, llm=_grader(reply), evidence_max_bytes=200_000, boot_timeout_s=20,
+                           http_timeout_s=5, host_boot=_host_boot(ProcessHost([sys.executable, "server.py"])))
+    assert (product / flow_run.FLOW_RUN_RELPATH).read_bytes() == before
+    assert not (qa / "TESTER_RECEIPT.json").exists()
+
+
+@pytest.mark.parametrize("level,settings", CHAIN)
+def test_a_brief_with_no_settings_keeps_the_fingerprint_of_its_two_lists(tmp_path, level, settings):
+    """Briefs sealed before settings existed still load: with none, the
+    fingerprint is the sha256 of the two lists alone, worked out here by hand;
+    with settings it is another."""
+    product, _, order = _built(tmp_path, level, list(settings))
+    reply = qa_brief.check_qa_reply(_reply(order, level, settings), qa_brief.coverage_targets(order, level))
+    body = {
+        "testing": [item.model_dump(mode="json", exclude={"id"}) for item in reply.testing],
+        "grading": [item.model_dump(mode="json", exclude={"id"}) for item in reply.grading],
+    }
+    by_hand = hashlib.sha256(json.dumps(body, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+    assert qa_brief.fingerprint(reply.testing, reply.grading) == by_hand
+    assert qa_brief.fingerprint(reply.testing, reply.grading, []) == by_hand
+    named = [qa_brief.StartSetting(name=name, value=value) for name, value in settings.items()]
+    assert qa_brief.fingerprint(reply.testing, reply.grading, named) != by_hand

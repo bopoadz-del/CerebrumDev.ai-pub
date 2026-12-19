@@ -21,7 +21,6 @@ import pytest
 
 import app.routers.flow_build as flow_build_router
 from app.factory.flow import build_round, flow_run, roles, runner
-from app.factory.flow.build_receipt import BUILT
 
 
 def _state(owner):
@@ -49,8 +48,7 @@ def wired(tmp_path, monkeypatch):
     monkeypatch.setattr(flow_run, "run_step9", lambda root, qa, store: ({"outcome": "store_green"}, None))
 
     def round_(product_root, qa_root, *, writer_job, retry, timeout_s):
-        writer_job("the handoff", product_root)
-        return {"outcome": "running"}, SimpleNamespace(status=BUILT)
+        return {"outcome": "running"}, writer_job("the handoff", product_root)
 
     monkeypatch.setattr(build_round, "run_step7_round", round_)
     return tmp_path

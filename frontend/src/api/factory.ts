@@ -550,10 +550,6 @@ export interface FlowStatus {
     files_written: number
     manifest_missing: string[]
     environment_missing: string[]
-    /** None when the Writer's close declaration was refused: no command ran. */
-    selftest?: Record<string, unknown> | null
-    /** Why the close declaration was not accepted; null when it was. */
-    declaration_refused?: string | null
   } | null
   boot?: { booted: boolean; host: string; health: string; output_tail: string } | null
   activity_log?: BuildActivityLine[]

@@ -17,9 +17,8 @@ runs, so an unset role is refused by name and no step ran.
 The driver decides nothing of its own. It follows the typed outcome each step
 writes, as the spec's workflow says:
 - a step-5 plan that is not approved ends the run;
-- a step 7 that did not close (receipt ``NOT_BUILT``) sends its receipt back
-  to step 7 and step 8 does not run; when it was the last round, the record
-  has ended the run ``not_built`` and the run stops there;
+- a step 7 whose round ended ``NOT_BUILT`` (its passes spent) ends the run
+  ``not_built`` in the record, and step 8 does not run;
 - a step-8 RETRY sends the round's outcome back to step 7;
 - PASS goes on to step 9;
 - HOLD ends the run.
@@ -38,8 +37,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Dict, Optional
 
-from app.factory.flow import build_round, flow_run, roles, runner
-from app.factory.flow.build_receipt import BUILT
+from app.factory.flow import build_round, build_selftest, flow_run, roles, runner
 from app.factory.flow.llm import Post
 from app.factory.flow.product_host import HostBoot, _positive_number
 
@@ -89,32 +87,33 @@ def run_flow(
         return record
     flow_run.run_step6(root, qa, llm=calls["architect"])
     retry = None
-    while True:
-        record, receipt = build_round.run_step7_from_roles(
-            root,
-            qa,
-            retry=retry,
-            timeout_s=timeout_s,
-            tenant_store=tenant_store,
-            product_id=product_id,
-        )
-        if record["outcome"] != "running":
-            return record
-        if receipt.status != BUILT:
-            retry = receipt
-            continue
-        record, outcome = flow_run.run_step8(
-            root,
-            qa,
-            llm=calls["grader"],
-            evidence_max_bytes=evidence_max_bytes,
-            boot_timeout_s=boot_timeout_s,
-            http_timeout_s=http_timeout_s,
-            host_boot=host_boot,
-        )
-        if outcome.status != "RETRY":
-            break
-        retry = outcome
+    try:
+        while True:
+            record, _ = build_round.run_step7_from_roles(
+                root,
+                qa,
+                retry=retry,
+                timeout_s=timeout_s,
+                tenant_store=tenant_store,
+                product_id=product_id,
+            )
+            if record["outcome"] != "running":
+                return record
+            record, outcome = flow_run.run_step8(
+                root,
+                qa,
+                llm=calls["grader"],
+                evidence_max_bytes=evidence_max_bytes,
+                boot_timeout_s=boot_timeout_s,
+                http_timeout_s=http_timeout_s,
+                host_boot=host_boot,
+            )
+            if outcome.status != "RETRY":
+                break
+            retry = outcome
+    finally:
+        # what step 7 installed for the Factory's own runs of the product is not kept past them
+        build_selftest.remove_packages(root)
     if outcome.status == "PASS":
         record, _ = flow_run.run_step9(root, qa, Path(store_root))
     return record

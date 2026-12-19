@@ -354,16 +354,6 @@ def _read_json(path: Path) -> Optional[Any]:
         return None
 
 
-def qa_round_number(steps: List[Dict[str, Any]]) -> int:
-    """The round the last step 8 tested: the rounds (step-7 entries) recorded
-    up to it. A round that did not close has a step 7 and no step 8, so this
-    is not the count of step-8 entries."""
-    eights = [i for i, entry in enumerate(steps) if entry.get("step") == flow_run.RETRY[0]]
-    if not eights:
-        return 0
-    return sum(entry.get("step") == flow_run.BUILD_STEP for entry in steps[: eights[-1]])
-
-
 def flow_build_status(workspace: Path, qa_root: Optional[Path] = None) -> Dict[str, Any]:
     """The new status endpoint's payload: the engine's real vocabulary only.
 
@@ -382,10 +372,9 @@ def flow_build_status(workspace: Path, qa_root: Optional[Path] = None) -> Dict[s
     level = review.get("level") if isinstance(review, dict) else None
     blocked_reason = review.get("blocked_reason") if isinstance(review, dict) else None
     restart_suggestion = review.get("restart_suggestion") if isinstance(review, dict) else None
-
-    # A run whose last round did not close (not_built): the restart offer. The
-    # facts of that round (``build_reasons``) are read with the screen's facts
-    # (flow_status_facts.not_built_reasons), from the build receipt.
+    # A run whose step-7 round spent its passes without closing (not_built):
+    # the restart offer. That round's facts (``build_reasons``) come with the
+    # screen's facts (flow_status_facts.not_built_reasons), from the receipt.
     if record["outcome"] == flow_status_facts.NOT_BUILT_OUTCOME:
         restart_suggestion = build_round.not_built_restart()
 
@@ -405,8 +394,9 @@ def flow_build_status(workspace: Path, qa_root: Optional[Path] = None) -> Dict[s
         receipts["tester"] = "TESTER_RECEIPT.json"
         receipts["grader"] = "GRADER_RECEIPT.json"
         if isinstance(tester, dict) or isinstance(grader, dict):
+            eights = [s for s in steps if s.get("step") == 8]
             qa_round = {
-                "round": qa_round_number(steps),
+                "round": len(eights),
                 "tester": tester.get("status") if isinstance(tester, dict) else None,
                 "grader": grader.get("status") if isinstance(grader, dict) else None,
             }

@@ -5,14 +5,10 @@ per build, the outcome, and one entry per step that ran, in order. A step may
 appear only after the step before it has appeared (the sequential gates of the
 spec): each entry is the step right after the one before it (2 first, then
 3 to 9), so a step never runs twice and never runs again once a later step
-has run. Two steps go back, both to step 7: the retry the spec names (after
-step 8, step 7 runs again, then step 8 again on the SAME lists), and a step 7
-again after a step 7 whose build did not close (``NOT_BUILT``: a red or
-timed-out self-test, manifest files missing, environment gaps, a refused close
-declaration), which never goes on to step 8. A round is one step 7. Rounds
-are capped: once ``max_rounds`` step-7 rounds have run, step 7 does not come
-back (the step 8 rule: HOLD after at most that many rounds; a last round that
-did not close ends the run ``not_built``). The run passes ``MAX_ROUNDS``.
+has run. The one exception is the retry the spec names: after step 8, step 7
+runs again, then step 8 again on the SAME lists. The retry is capped: once
+``max_rounds`` step-8 rounds have run, step 7 does not come back (the step 8
+rule: HOLD after at most that many rounds). The run passes ``MAX_ROUNDS``.
 
 The record lives in the product root, which the Writer can read, so an entry
 holds only the step, its status, and the files that carry the step's result,
@@ -41,7 +37,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from app.factory.flow import architect_order, build_facts, build_receipt, build_run, grader, plan_review, qa_brief
 from app.factory.flow import brief_compiler, qa_receipts, qa_round, store_gate, work_plan
-from app.factory.flow.build_receipt import BUILT, NOT_BUILT
+from app.factory.flow.build_receipt import NOT_BUILT
 from app.factory.flow.product_host import HostBoot
 from app.factory.flow.prompt import WriterPrompt
 
@@ -55,8 +51,6 @@ FILE_KEYS = frozenset({"file", "sha256"})
 REPLY_RETURNS = 2  # orders section 11 item 11: the run passes 2 to every step
 MAX_ROUNDS = 2  # the step 8 rule (orders sections 11 and 12): HOLD after at most 2 rounds
 RETRY = (8, 7)  # the spec's retry: after step 8, step 7 runs again
-BUILD_STEP = RETRY[1]  # step 7: one entry per round
-REBUILD = (BUILD_STEP, BUILD_STEP)  # a step 7 again, after a step 7 that did not close
 ROUNDS_DIR = "rounds"  # qa_root/rounds/<n>/: each step-8 round's receipts, kept
 ROUND_RECEIPTS = (qa_receipts.BOOT_FILE, qa_receipts.TESTER_FILE, qa_receipts.GRADER_FILE)
 # Steps 2 to 4 and the one file each writes in the product root (runner.run through step 4).
@@ -102,11 +96,9 @@ def mint_build_id() -> str:
 
 def check_steps(steps: List[Dict[str, Any]], *, max_rounds: int) -> None:
     """Refuse an entry with a foreign key, or a step that is not the one right
-    after the step before it (the first is step 2). The steps back are the
-    retry 8 -> 7 and a 7 -> 7 after a step 7 recorded ``NOT_BUILT``; any step 7
-    is refused once ``max_rounds`` step-7 rounds ran."""
+    after the step before it (the first is step 2). The only step back is the
+    retry 8 -> 7, and it is refused once ``max_rounds`` step-8 rounds ran."""
     previous = FIRST_STEP - 1
-    previous_status = ""
     rounds = 0
     for entry in steps:
         if set(entry) != ENTRY_KEYS:
@@ -120,16 +112,12 @@ def check_steps(steps: List[Dict[str, Any]], *, max_rounds: int) -> None:
         step = entry["step"]
         if not isinstance(step, int) or not FIRST_STEP <= step <= LAST_STEP:
             raise FlowRunInvalid(f"step {step!r} is not one of {FIRST_STEP} to {LAST_STEP}")
-        rebuild = (previous, step) == REBUILD and previous_status == NOT_BUILT
-        if step != previous + 1 and (previous, step) != RETRY and not rebuild:
-            raise FlowRunInvalid(
-                f"step {step} cannot follow step {previous}: steps run in order, the only steps back are "
-                f"8 -> 7 and 7 -> 7 after a step 7 {NOT_BUILT}"
-            )
-        if step == BUILD_STEP and rounds >= max_rounds:
-            raise FlowRunInvalid(f"step 7 cannot run again after {rounds} rounds: a run has at most {max_rounds}")
-        rounds += step == BUILD_STEP
-        previous, previous_status = step, entry["status"]
+        if step != previous + 1 and (previous, step) != RETRY:
+            raise FlowRunInvalid(f"step {step} cannot follow step {previous}: steps run in order, the only step back is 8 -> 7")
+        if (previous, step) == RETRY and rounds >= max_rounds:
+            raise FlowRunInvalid(f"step 7 cannot run again after {rounds} step-8 rounds: the run holds after {max_rounds}")
+        rounds += step == RETRY[0]
+        previous = step
 
 
 def require_running(record: Dict[str, Any], step: int) -> None:
@@ -274,8 +262,8 @@ def _last_status(record: Dict[str, Any], step: int) -> str:
 
 
 def _rounds(record: Dict[str, Any]) -> int:
-    """How many rounds the record holds: one per step 7."""
-    return sum(entry["step"] == BUILD_STEP for entry in record["steps"])
+    """How many step-8 rounds the record holds."""
+    return sum(entry["step"] == 8 for entry in record["steps"])
 
 
 def _same_build(record: Dict[str, Any], build_id: str, what: str) -> None:
@@ -284,13 +272,13 @@ def _same_build(record: Dict[str, Any], build_id: str, what: str) -> None:
 
 
 def record_step7(product_root: Path) -> Dict[str, Any]:
-    """Record the step-7 round that step 7 closed, from the receipt it wrote
-    (``docs/BUILD_RECEIPT.json``): its status, the file and the file's sha256.
-    The receipt must be this run's build and this round (one more than the
-    rounds recorded). A step 7 after step 8 is the retry, taken only when that
-    step 8 asked for it (RETRY); a step 7 after step 7 follows a round that
-    did not close. A last round (``MAX_ROUNDS``) that did not close ends the
-    run ``not_built``: no round is left to build it."""
+    """Record the step-7 round that ``build_run.close_build`` closed, from the
+    receipt it wrote (``docs/BUILD_RECEIPT.json``): its status, the file and
+    the file's sha256. The receipt must be this run's build and this round
+    (one more than the step-8 rounds recorded). A step 7 after step 8 is the
+    retry, taken only when that step 8 asked for it (RETRY). A round that
+    ended ``NOT_BUILT`` has spent its passes (``build_round.CLOSE_PASSES``)
+    and is never tested, so it ends the run ``not_built``."""
     record = load_flow_run(product_root)
     require_next(record, 7, max_rounds=MAX_ROUNDS)
     if record["steps"] and record["steps"][-1]["step"] == 8 and _last_status(record, 8) != "RETRY":
@@ -304,8 +292,8 @@ def record_step7(product_root: Path) -> Dict[str, Any]:
         "status": receipt.status,
         "files": _named(Path(product_root), build_receipt.RECEIPT_RELPATH),
     }
-    spent = receipt.status == NOT_BUILT and receipt.round >= MAX_ROUNDS
-    updated = flow_run_record(record["build_id"], "not_built" if spent else "running", record["steps"] + [entry])
+    ended = "not_built" if receipt.status == NOT_BUILT else "running"
+    updated = flow_run_record(record["build_id"], ended, record["steps"] + [entry])
     write_flow_run(product_root, updated)
     return updated
 
@@ -330,10 +318,9 @@ def run_step8(
     shows in the record. Names and hashes carry no list text. The round's
     ``feedback`` (failed behaviour, in the user's own texts) is what the next
     step-7 turn may get as facts; its ``reasons`` are for the user and never
-    go into the product root. A step 7 that did not end BUILT is refused here,
-    before the Tester or the Grader is called: that round goes back to step 7
-    instead. When the round writes nothing (the evidence is too large, the
-    Grader refused), its error goes up and the record is left as it was.
+    go into the product root. When the round writes nothing (the build is not
+    BUILT, the evidence is too large, the Grader refused), its error goes up
+    and the record is left as it was.
 
     ``host_boot`` (``product_host.HostBoot``) is where the Tester boots the
     product; with none it starts as a plain process. The round's
@@ -341,8 +328,6 @@ def run_step8(
     root, qa = Path(product_root), Path(qa_root)
     record = load_flow_run(root)
     require_next(record, 8, max_rounds=MAX_ROUNDS)
-    if _last_status(record, BUILD_STEP) != BUILT:
-        raise StepOutOfTurn(f"step 7 ended {_last_status(record, BUILD_STEP)}: step 8 runs only on a {BUILT} build")
     brief = qa_brief.load_qa_brief(qa_brief.sealed_root(root, qa))
     _same_build(record, brief.build_id, "the QA brief")
     receipt = build_receipt.load_receipt(root)
@@ -350,7 +335,7 @@ def run_step8(
     order = architect_order.load_order(root)
     outcome = qa_round.run_qa_round(
         receipt,
-        _rounds(record),
+        _rounds(record) + 1,
         root,
         qa,
         qa_brief.load_testing_list(qa),
@@ -365,8 +350,9 @@ def run_step8(
         boot_timeout_s=boot_timeout_s,
         http_timeout_s=http_timeout_s,
         host_boot=host_boot,
+        settings=qa_brief.load_start_settings(qa),
     )
-    keep_round(qa, _rounds(record))
+    keep_round(qa, _rounds(record) + 1)
     entry = {
         "step": 8,
         "status": outcome.status,
@@ -451,8 +437,8 @@ def check_blind(prompt: str, qa_root: Path, product_root: Path) -> str:
 def execution_handoff(product_root: Path, qa_root: Path, *, facts: List[str]) -> str:
     """Step 7's execution handoff: ``build_run.execution_handoff`` (the same
     stage-4 prompt + the approved plan block, behind the one approval gate),
-    passed through ``check_blind``. Step 7 comes next only after step 6, after
-    step 8 for the retry, or after a step 7 that did not close; a retry's
-    facts reach the Writer only through ``facts``."""
+    passed through ``check_blind``. Step 7 comes next only after step 6, or
+    after step 8 for the retry; a retry's QA feedback reaches the Writer only
+    through ``facts``."""
     require_next(load_flow_run(product_root), 7, max_rounds=MAX_ROUNDS)
     return check_blind(build_run.execution_handoff(product_root, facts=facts), qa_root, product_root)

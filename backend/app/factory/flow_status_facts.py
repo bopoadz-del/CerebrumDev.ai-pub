@@ -65,8 +65,7 @@ STEPS_TOTAL = flow_run.LAST_STEP
 BUILD_STEP = flow_run.RETRY[1]  # step 7, the step the QA retry returns to
 QA_STEP = flow_run.RETRY[0]  # step 8, the Tester and Grader round
 RETRY_STATUS = "RETRY"  # qa_round.RoundOutcome.status when step 8 sends the build back
-NOT_BUILT = build_receipt.NOT_BUILT  # a step 7 whose build did not close: step 7 runs again
-NOT_BUILT_OUTCOME = "not_built"  # flow_run.OUTCOMES: the last round did not close
+NOT_BUILT_OUTCOME = "not_built"  # flow_run.OUTCOMES: a step-7 round spent its passes without closing
 PLAN_FEEDBACK = "feedback"  # plan_review round-1 decision that sends the plan back to the Writer
 
 #: How the run ended: the run record's own ended outcomes, plus ``run_error``
@@ -127,33 +126,21 @@ def in_progress_step(record: Dict[str, Any], events: List[Dict[str, Any]]) -> in
     With no step recorded yet, steps 2 to 4 are still running and only the
     ledger knows which: the step after the last one that ended (step 2 when
     none has). After a recorded step, the next step is the one after it,
-    except that a step 8 that asked for a retry, or a step 7 whose build did
-    not close, sends the run back to step 7.
+    except that a step 8 that asked for a retry sends the run back to step 7.
     """
     steps = record["steps"]
     if not steps:
         ended = [e["step"] for e in events if e.get("event") == StepEvent.done.value and e.get("step") in runner.STEPS]
         return max(ended) + 1 if ended else runner.STEPS[0]
     last = steps[-1]
-    if _sends_back(last):
+    if last["step"] == QA_STEP and last["status"] == RETRY_STATUS:
         return BUILD_STEP
     return min(last["step"] + 1, STEPS_TOTAL)
 
 
-def _sends_back(entry: Dict[str, Any]) -> bool:
-    """A recorded step after which step 7 runs again: a step 8 that asked for a
-    retry, or a step 7 whose build did not close."""
-    return (entry["step"], entry["status"]) in ((QA_STEP, RETRY_STATUS), (BUILD_STEP, NOT_BUILT))
-
-
 def retry_rounds(record: Dict[str, Any]) -> int:
-    """How many rounds sent the build back to step 7: each step 8 that asked
-    for a retry and each step 7 that did not close, except the last round of a
-    run that ended ``not_built`` (nothing came after it)."""
-    steps = record["steps"]
-    if record["outcome"] == NOT_BUILT_OUTCOME:
-        steps = steps[:-1]
-    return sum(1 for e in steps if _sends_back(e))
+    """How many step-8 rounds sent the build back to step 7."""
+    return sum(1 for e in record["steps"] if e["step"] == QA_STEP and e["status"] == RETRY_STATUS)
 
 
 def _ledger_events(workspace: Path, unreadable: List[str]) -> List[Dict[str, Any]]:
@@ -264,18 +251,13 @@ def plan_review_facts(review: plan_review.PlanReview) -> Dict[str, Any]:
     }
 
 
-def not_built_reasons(record: Dict[str, Any], receipt: Optional[build_receipt.BuildReceipt], unreadable: List[str]) -> List[str]:
-    """The facts of the last round of a run that ended ``not_built``, made by
-    ``build_round.not_built_facts`` from its build receipt; empty for any other
-    outcome. A receipt that has no such facts (BUILT, or NOT_BUILT with no fact
-    that says why) is named under ``unreadable``, never skipped in silence."""
+def not_built_reasons(record: Dict[str, Any], receipt: Optional[build_receipt.BuildReceipt]) -> List[str]:
+    """Why the last round of a run that ended ``not_built`` did not close, made
+    by ``build_round.not_built_facts`` from its build receipt (the same facts
+    the Writer was sent); empty for any other outcome."""
     if record["outcome"] != NOT_BUILT_OUTCOME or receipt is None:
         return []
-    try:
-        return build_round.not_built_facts(receipt)
-    except build_round.RetryOutOfTurn:
-        unreadable.append(Path(build_receipt.RECEIPT_RELPATH).name)
-        return []
+    return build_round.not_built_facts(receipt)
 
 
 def stop_record(
@@ -377,7 +359,7 @@ def status_facts(
         boot = _load(qa_receipts.load_boot_receipt, Path(qa_root), qa_receipts.BOOT_FILE, errors, unreadable)
 
     at = in_progress_step(record, events) if started else CHAT_STEP
-    build_reasons = not_built_reasons(record, receipt, unreadable) if started else []
+    build_reasons = not_built_reasons(record, receipt) if started else []
     stop = stop_record(record, at, error, review, gate, build_reasons) if started else None
     running = started and record["outcome"] == "running" and stop is None
     running_step = at if running else None
@@ -421,8 +403,7 @@ def status_facts(
                 "files_written": len(receipt.files_written),
                 "manifest_missing": list(receipt.manifest_missing),
                 "environment_missing": list(receipt.environment_missing),
-                "selftest": receipt.selftest.model_dump(mode="json") if receipt.selftest is not None else None,
-                "declaration_refused": receipt.declaration_refused,
+                "selftest": receipt.selftest.model_dump(mode="json"),
             }
             if receipt is not None
             else None

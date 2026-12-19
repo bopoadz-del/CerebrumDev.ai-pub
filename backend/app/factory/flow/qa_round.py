@@ -124,6 +124,7 @@ def run_qa_round(
     boot_timeout_s: float,
     http_timeout_s: float,
     host_boot: Optional[HostBoot] = None,
+    settings: Optional[Mapping[str, str]] = None,
 ) -> RoundOutcome:
     """Run the Grader, then the Tester, on the built product and decide the round."""
     if not (isinstance(max_rounds, int) and not isinstance(max_rounds, bool) and max_rounds >= 1):
@@ -150,6 +151,7 @@ def run_qa_round(
         boot_timeout_s=boot_timeout_s,
         http_timeout_s=http_timeout_s,
         host_boot=host_boot,
+        settings=settings,
     )
     if tester.status == "PASS" and grader.status == "PASS":
         return RoundOutcome("PASS", round_, tester, grader)

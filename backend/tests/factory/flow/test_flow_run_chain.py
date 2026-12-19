@@ -130,7 +130,7 @@ def test_the_retry_8_to_7_is_the_one_step_back(tmp_path, ran):
 def test_step7_after_max_rounds_step8_rounds_is_refused(max_rounds, allowed, refused):
     """Orders section 24, #405 F2: the retry 8 -> 7 is capped by the max_rounds passed in."""
     flow_run.check_steps(_steps(allowed), max_rounds=max_rounds)
-    with pytest.raises(flow_run.FlowRunInvalid, match=f"after {max_rounds} rounds: a run has at most {max_rounds}"):
+    with pytest.raises(flow_run.FlowRunInvalid, match=f"after {max_rounds} step-8 rounds: the run holds after {max_rounds}"):
         flow_run.check_steps(_steps(refused), max_rounds=max_rounds)
 
 
@@ -138,7 +138,7 @@ def test_step7_after_max_rounds_step8_rounds_is_refused(max_rounds, allowed, ref
 def test_the_run_passes_two_rounds(tmp_path, ran, refused):
     record = {"build_id": "d" * 32, "outcome": "running", "steps": _steps(ran)}
     if refused:
-        with pytest.raises(flow_run.FlowRunInvalid, match="a run has at most 2"):
+        with pytest.raises(flow_run.FlowRunInvalid, match="the run holds after 2"):
             flow_run.write_flow_run(tmp_path, record)
         assert not (tmp_path / "docs" / "FLOW_RUN.json").exists()
     else:

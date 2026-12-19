@@ -22,7 +22,7 @@ written, or noted on the error already in flight; it is never passed over.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Dict, List, Optional, Protocol, Sequence, Union
+from typing import Dict, List, Mapping, Optional, Protocol, Sequence, Union
 
 from app.factory.flow.qa_brief import TestingItem
 from app.factory.flow.probe_run import (
@@ -61,6 +61,11 @@ class BuiltProduct(Protocol):
     start: Optional[_Start]
 
 
+class HostStartSettingsNotCarried(RuntimeError):
+    """The sealed brief names start settings and the boot is on a host, which
+    takes no variable. Refused before any probe, never run without them."""
+
+
 def require_build_ended(build: BuiltProduct, round_: int) -> _Start:
     """The build's ``start`` when step 7 ended for ``round_``; else refuse."""
     if build.status != "BUILT":
@@ -91,11 +96,17 @@ def run_testing_list(
     boot_timeout_s: float,
     http_timeout_s: float,
     host_boot: Optional[HostBoot] = None,
+    settings: Optional[Mapping[str, str]] = None,
 ) -> TesterReceipt:
     """Boot the product (on ``host_boot`` when given), make every probe, write
-    and return the receipt."""
+    and return the receipt. ``settings`` are the sealed QA brief's start
+    settings: the product and its command probes run with them."""
     start = require_build_ended(build, round_)
     ids = _item_ids(items)
+    if host_boot is not None and settings:
+        raise HostStartSettingsNotCarried(
+            "the QA brief names start settings and a host boot does not carry them: no probe ran"
+        )
     if host_boot is not None:
         _same_limits(host_boot, boot_timeout_s, http_timeout_s)
     start_map = {"argv": list(start.argv), "port": start.port, "health": start.health}
@@ -110,6 +121,7 @@ def run_testing_list(
                 build.build_id,
                 boot_timeout_s=boot_timeout_s,
                 http_timeout_s=http_timeout_s,
+                settings=settings,
             )
         else:
             running = host_boot.boot(product_root, qa_root, start_map, build.build_id)

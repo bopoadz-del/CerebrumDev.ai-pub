@@ -1,15 +1,6 @@
 {
   "schema": "retry_facts.v1",
   "lead": "Step 8, round {round}: the behaviour below did not work in the product you built. Build it so it does; each line is the user's own requirement or level item.",
-  "not_built": {
-    "lead": "Step 7, round {round}: the build you wrote did not close, so it was not tested. Each line below is a fact of that round, read from its build receipt; fix each one in this pass.",
-    "declaration_refused": "{fact}",
-    "selftest_exit": "Your test_command {argv} ran once in the Factory's clean process and exited {exit_code} after {seconds} seconds.",
-    "selftest_timed_out": "Your test_command {argv} ran once in the Factory's clean process and was stopped after {seconds} seconds, before it finished.",
-    "selftest_not_started": "Your test_command {argv} could not be started in the Factory's clean process.",
-    "selftest_tail": "The end of its output:\n{tail}",
-    "manifest_missing": "These files of the approved plan's file manifest are not on disk: {paths}.",
-    "environment_missing": "These environment items are not declared as asked, or a file they name is not on disk or not in the file manifest: {ids}.",
-    "restart": "Start the build again: the Writer gets {rounds} new rounds, and each round that does not close sends its facts back to the Writer."
-  }
+  "not_closed_lead": "Your last pass did not close the build. The facts below are why. Put them right in this pass, then write the close declaration again.",
+  "not_built_restart": "Start the build again: the Writer gets a new round of {passes} passes to close the build, and each pass that does not close sends its facts back to the Writer."
 }

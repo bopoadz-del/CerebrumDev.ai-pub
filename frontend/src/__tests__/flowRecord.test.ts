@@ -95,7 +95,7 @@ describe('flowToBuild: ended', () => {
     [
       ['Your test_command ["pytest"] ran once in the Factory\'s clean process and exited 4 after 1.2 seconds.'],
       'Start the build again: the Writer gets 2 new rounds.',
-      [[7, 'NOT_BUILT'], [7, 'NOT_BUILT']] as [number, string][],
+      [[7, 'NOT_BUILT']] as [number, string][],
     ],
     [
       ['These files of the approved plan\'s file manifest are not on disk: app/main.py.', 'close declaration not accepted: no file'],
@@ -117,7 +117,7 @@ describe('flowToBuild: ended', () => {
   })
 
   it.each([null, '  '])('not_built with no restart offer (%j) keeps only the table sentence', (restart) => {
-    const status = { ...notBuilt(['x'], '', [[7, 'NOT_BUILT'], [7, 'NOT_BUILT']]), restart_suggestion: restart }
+    const status = { ...notBuilt(['x'], '', [[7, 'NOT_BUILT']]), restart_suggestion: restart }
     expect(flowToBuild(status)?.stop?.check_plain).toBe(W.stops.not_built.check)
   })
 

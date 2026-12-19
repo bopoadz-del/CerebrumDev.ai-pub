@@ -123,12 +123,7 @@ class BuildReceipt(BaseModel):
     manifest_missing: list[str]
     environment: list[EnvironmentEntry] = Field(default_factory=list)
     environment_missing: list[str] = Field(default_factory=list)
-    #: None only when the Writer declared no usable close (``declaration_refused``):
-    #: no command was declared, so none ran.
-    selftest: SelfTestResult | None
-    #: The named fact why the Writer's close declaration was not accepted
-    #: (``close_declaration.declaration_fact``); None when it was.
-    declaration_refused: str | None = None
+    selftest: SelfTestResult
     start: StartSpec | None
     dispatches: list[Dispatch] = Field(default_factory=list)
     takeovers: list[Takeover] = Field(default_factory=list)
@@ -168,20 +163,18 @@ class BuildReceipt(BaseModel):
     def _built_needs_facts(self) -> "BuildReceipt":
         if self.status != "BUILT":
             return self
-        if self.declaration_refused is not None:
-            raise ValueError(f"BUILT with the close declaration refused: {self.declaration_refused}")
         if self.manifest_missing:
             raise ValueError(f"BUILT with manifest files missing: {self.manifest_missing}")
         if self.environment_missing:
             raise ValueError(f"BUILT with environment items not declared: {self.environment_missing}")
-        if self.selftest is None or self.selftest.exit_code != 0 or self.selftest.timed_out:
+        if self.selftest.exit_code != 0 or self.selftest.timed_out:
             raise ValueError("BUILT needs a green self-test (exit code 0, no timeout)")
         if self.start is None:
             raise ValueError("BUILT needs the start block the Writer declares")
         return self
 
 
-#: The two statuses a round can end with, read from the receipt's own type.
+#: The two statuses a step-7 round can end with, read from the receipt's own type.
 BUILT, NOT_BUILT = get_args(BuildReceipt.model_fields["status"].annotation)
 
 
@@ -190,24 +183,19 @@ def make_receipt(
     *,
     build_id: str,
     round: int,
-    selftest: SelfTestResult | None,
+    selftest: SelfTestResult,
     start: StartSpec | dict | None,
     environment: list[EnvironmentEntry | dict] | None = None,
-    declaration_refused: str | None = None,
     dispatches: list[Dispatch] | None = None,
     takeovers: list[Takeover] | None = None,
 ) -> BuildReceipt:
     """The receipt for the product at ``root``. Its facts come from the files;
-    the status is ``BUILT`` only when those facts allow it. A round whose close
-    declaration was refused has no self-test (``selftest`` None) and names
-    the refusal (``declaration_refused``); it is never BUILT."""
+    the status is ``BUILT`` only when those facts allow it."""
     facts = derive_facts(root)
     entries = [EnvironmentEntry.model_validate(e) for e in environment or []]
     gaps = environment_gaps(root, facts, entries)
-    green = selftest is not None and selftest.exit_code == 0 and not selftest.timed_out
-    built = (
-        declaration_refused is None and not facts.manifest_missing and not gaps and green and start is not None
-    )
+    green = selftest.exit_code == 0 and not selftest.timed_out
+    built = not facts.manifest_missing and not gaps and green and start is not None
     return BuildReceipt(
         build_id=build_id,
         round=round,
@@ -220,7 +208,6 @@ def make_receipt(
         environment=entries,
         environment_missing=gaps,
         selftest=selftest,
-        declaration_refused=declaration_refused,
         start=start,
         dispatches=dispatches or [],
         takeovers=takeovers or [],
