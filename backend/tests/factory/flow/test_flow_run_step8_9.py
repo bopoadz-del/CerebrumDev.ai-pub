@@ -17,7 +17,7 @@ import app.factory.flow.qa_brief as qa_brief
 from app.factory.flow.architect_order import ArchitectOrder, write_order
 from app.factory.flow.build_receipt import RECEIPT_RELPATH, BuildReceipt
 from app.factory.flow.build_selftest import SelfTestResult
-from app.factory.flow.qa_receipts import GRADER_FILE, PLAIN_PROCESS, TESTER_FILE, load_boot_receipt
+from app.factory.flow.qa_receipts import BOOT_FILE, GRADER_FILE, PLAIN_PROCESS, TESTER_FILE, load_boot_receipt
 from tests.factory.flow.test_step8_tester_chain import ProcessHost
 
 
@@ -161,8 +161,7 @@ def test_run_step8_records_the_round_on_the_sealed_lists(tmp_path, probe_path, r
         product, qa, llm=_met, evidence_max_bytes=100_000, boot_timeout_s=20, http_timeout_s=5)
     assert (round_.status, round_.round, record["outcome"]) == (status, sum(s == 8 for s, _ in ran) + 1, outcome)
     assert record["steps"][-1] == {"step": 8, "status": status, "files": [
-        {"file": TESTER_FILE, "sha256": flow_run.plan_review.sha256_of(qa / TESTER_FILE)},
-        {"file": GRADER_FILE, "sha256": flow_run.plan_review.sha256_of(qa / GRADER_FILE)}]}
+        {"file": name, "sha256": flow_run.plan_review.sha256_of(qa / name)} for name in (BOOT_FILE, TESTER_FILE, GRADER_FILE)]}
     assert flow_run.load_flow_run(product) == record
     kept = qa / flow_run.ROUNDS_DIR / str(round_.round)
     assert sorted(p.name for p in kept.iterdir()) == sorted(flow_run.ROUND_RECEIPTS)

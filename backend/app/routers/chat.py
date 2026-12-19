@@ -413,6 +413,29 @@ async def _flow_stream(state, message: str, action, value):
             yield chunk
         return
 
+    if action is FloorAction.CONTINUE:
+        # Try again on a flow build: the same core as the HTTP door.
+        from ..factory.blocks_source import resolve_blocks_root
+        from .flow_build import _run_flow_build, try_again_core
+
+        store_root = resolve_blocks_root()
+        if store_root is None:
+            async for chunk in _emit("The Store root is unavailable; the build cannot start."):
+                yield chunk
+            return
+        try:
+            picked = try_again_core(state.session_id, state, by=getattr(state, "user_id", None) or "owner")
+        except Exception as exc:  # noqa: BLE001 — surface a refused Try again in the stream
+            async for chunk in _emit(f"The build could not be picked up again: {exc}"):
+                yield chunk
+            return
+        asyncio.get_event_loop().run_in_executor(
+            None, _run_flow_build, picked["chat_brief"], picked["workspace"], store_root, state.session_id, state
+        )
+        async for chunk in _emit(f"Picking the build up again at step {picked['step']}.", []):
+            yield chunk
+        return
+
     try:
         llm = chat_llm()
     except Exception as exc:  # noqa: BLE001 — the chat model is a deploy setting
@@ -801,7 +824,7 @@ async def chat(
         _require_build_tenant(state, principal)
         assert_entitled(principal)
     if flow_engine_selected():
-        if action is FloorAction.APPROVE:
+        if action in (FloorAction.APPROVE, FloorAction.CONTINUE):
             from .session_product import _require_build_tenant
 
             _require_build_tenant(state, principal)

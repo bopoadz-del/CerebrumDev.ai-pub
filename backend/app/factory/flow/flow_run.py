@@ -42,15 +42,24 @@ from app.factory.flow.product_host import HostBoot
 from app.factory.flow.prompt import WriterPrompt
 
 FLOW_RUN_RELPATH = Path("docs") / "FLOW_RUN.json"
+#: Where a stopped run says which step it stopped in, who stopped it and when.
+FLOW_STOP_RELPATH = Path("docs") / "FLOW_STOP.json"
 SCHEMA = "flow_run.v1"
 FIRST_STEP = 2
 LAST_STEP = 9
-OUTCOMES = ("running", "plan_blocked", "held_qa", "not_built", "not_ready", "store_green")
+#: How a run ends when no step decided it: the owner pressed Stop
+#: (``owner_stopped``), or the server went away while the run was running
+#: (``interrupted``). Only these two are picked up again by Try again.
+STOPPED_OUTCOMES = ("owner_stopped", "interrupted")
+OUTCOMES = ("running", "plan_blocked", "held_qa", "not_built", "not_ready", "store_green", *STOPPED_OUTCOMES)
 ENTRY_KEYS = frozenset({"step", "status", "files"})
 FILE_KEYS = frozenset({"file", "sha256"})
 REPLY_RETURNS = 2  # orders section 11 item 11: the run passes 2 to every step
 MAX_ROUNDS = 2  # the step 8 rule (orders sections 11 and 12): HOLD after at most 2 rounds
 RETRY = (8, 7)  # the spec's retry: after step 8, step 7 runs again
+# The most entries a run can hold: steps 2 to 9 once, plus 7 and 8 again for
+# every round after the first.
+MOST_STEPS = LAST_STEP - FIRST_STEP + 1 + 2 * (MAX_ROUNDS - 1)
 ROUNDS_DIR = "rounds"  # qa_root/rounds/<n>/: each step-8 round's receipts, kept
 ROUND_RECEIPTS = (qa_receipts.BOOT_FILE, qa_receipts.TESTER_FILE, qa_receipts.GRADER_FILE)
 # Steps 2 to 4 and the one file each writes in the product root (runner.run through step 4).
@@ -83,6 +92,11 @@ class StepOutOfTurn(FlowRunInvalid):
     """A step whose input is not the one the record allows: a step-7 retry
     after a step 8 that did not ask for one, a step 9 after a step 8 that did
     not pass, or a step file written for another build or another round."""
+
+
+class RunNotStopped(FlowRunInvalid):
+    """Try again asked of a run that did not stop: its outcome is a step's own
+    verdict (or the run is still going), so no step is picked up again."""
 
 
 class BlindRuleBroken(ValueError):
@@ -193,6 +207,95 @@ def record_planned(product_root: Path) -> Dict[str, Any]:
         steps.append({"step": step, "status": "written", "files": _named(root, relpath)})
     updated = flow_run_record(record["build_id"], "running", steps)
     write_flow_run(root, updated)
+    return updated
+
+
+def record_planned_step(product_root: Path, step: int) -> Dict[str, Any]:
+    """Record one of steps 2 to 4 from the one file it wrote, as soon as it
+    has run, so a run stopped at step 3 or 4 keeps the steps before it. The
+    step must be the one the record takes next and its file must be there."""
+    root = Path(product_root)
+    relpath = dict(PLANNED).get(step)
+    if relpath is None:
+        raise StepOutOfTurn(f"step {step} is not one of the planned steps {[s for s, _ in PLANNED]}")
+    record = load_flow_run(root)
+    require_next(record, step, max_rounds=MAX_ROUNDS)
+    if not (root / relpath).is_file():
+        raise StepOutOfTurn(f"step {step} wrote no {Path(relpath).as_posix()}: it is not recorded")
+    entry = {"step": step, "status": "written", "files": _named(root, relpath)}
+    updated = flow_run_record(record["build_id"], "running", record["steps"] + [entry])
+    write_flow_run(root, updated)
+    return updated
+
+
+def next_step(record: Dict[str, Any]) -> Optional[int]:
+    """The step a running record takes next, from its own entries: step 2 on
+    an empty record, step 7 again after a step-8 RETRY, step 9 after a step-8
+    PASS, the step after the last one otherwise. None when nothing comes next:
+    the run ended, step 5 did not approve the plan, step 8 held, or step 9 ran."""
+    if record["outcome"] != "running":
+        return None
+    if not record["steps"]:
+        return FIRST_STEP
+    last = record["steps"][-1]
+    if last["step"] == LAST_STEP:
+        return None
+    if last["step"] == 5 and last["status"] != "approved":
+        return None
+    if last["step"] == RETRY[0]:
+        return {"RETRY": RETRY[1], "PASS": LAST_STEP}.get(last["status"])
+    return last["step"] + 1
+
+
+def require_progress(before: Dict[str, Any], after: Dict[str, Any], step: int) -> None:
+    """Refuse a step that ran and wrote no entry: the run would take the same
+    step again for ever."""
+    if after["steps"] == before["steps"]:
+        raise StepOutOfTurn(f"step {step} ran and recorded nothing: the run does not go on")
+
+
+def end_run(product_root: Path, outcome: str) -> Dict[str, Any]:
+    """End a running run that no step ended: the owner's Stop or an
+    interrupted server. Its steps are kept as they are."""
+    if outcome not in STOPPED_OUTCOMES:
+        raise FlowRunInvalid(f"a run is ended here only as one of {STOPPED_OUTCOMES}, not {outcome!r}")
+    record = load_flow_run(product_root)
+    require_running(record, next_step(record) or LAST_STEP)
+    updated = flow_run_record(record["build_id"], outcome, record["steps"])
+    write_flow_run(product_root, updated)
+    return updated
+
+
+def write_flow_stop(
+    product_root: Path, *, kind: str, step: int, by: Optional[str], at: Optional[float]
+) -> Path:
+    """Write ``docs/FLOW_STOP.json`` for a run ended as ``kind``: the build,
+    the step it stopped in, who stopped it and when. No step's text."""
+    record = load_flow_run(product_root)
+    if record["outcome"] != kind or kind not in STOPPED_OUTCOMES:
+        raise FlowRunInvalid(f"the run is {record['outcome']}: no {kind!r} stop is written")
+    if not isinstance(step, int) or isinstance(step, bool) or not FIRST_STEP <= step <= LAST_STEP:
+        raise FlowRunInvalid(f"step {step!r} is not one of {FIRST_STEP} to {LAST_STEP}")
+    path = Path(product_root) / FLOW_STOP_RELPATH
+    stop = {"build_id": record["build_id"], "kind": kind, "step": step, "by": by, "at": at}
+    path.write_text(json.dumps(stop, indent=2, sort_keys=True), encoding="utf-8")
+    return path
+
+
+def reopen(product_root: Path, *, failed: bool) -> Dict[str, Any]:
+    """Try again: set a stopped run (``STOPPED_OUTCOMES``) running again, with
+    the same build id and every recorded step kept. ``failed`` says a step
+    raised and left the run running; such a run is reopened as it is. Any
+    other run is refused (``RunNotStopped``): a step's own verdict is never
+    taken back, and a run that is going is not started twice."""
+    record = load_flow_run(product_root)
+    stopped = record["outcome"] in STOPPED_OUTCOMES
+    if not (stopped or (failed and record["outcome"] == "running")):
+        raise RunNotStopped(f"the run is {record['outcome']}: Try again picks up only a stopped or failed run")
+    if next_step(dict(record, outcome="running")) is None:
+        raise RunNotStopped(f"the run is {record['outcome']} after its last step: no step is left to run")
+    updated = flow_run_record(record["build_id"], "running", record["steps"])
+    write_flow_run(product_root, updated)
     return updated
 
 
@@ -313,9 +416,10 @@ def run_step8(
 
     PASS and RETRY keep the run going; HOLD ends it as held_qa. The round's
     verdict is the Tester AND the Grader, and ``qa_round`` writes no file of
-    its own, so the entry names both receipts (``TESTER_RECEIPT.json``,
-    ``GRADER_RECEIPT.json``), each with its sha256: a changed Grader verdict
-    shows in the record. Names and hashes carry no list text. The round's
+    its own, so the entry names the round's three receipts
+    (``BOOT_RECEIPT.json``, ``TESTER_RECEIPT.json``, ``GRADER_RECEIPT.json``),
+    each with its sha256: a changed verdict or boot fact shows in the record,
+    and a later retry rebuilt from the kept copies checks all three. Names and hashes carry no list text. The round's
     ``feedback`` (failed behaviour, in the user's own texts) is what the next
     step-7 turn may get as facts; its ``reasons`` are for the user and never
     go into the product root. When the round writes nothing (the build is not
@@ -356,11 +460,47 @@ def run_step8(
     entry = {
         "step": 8,
         "status": outcome.status,
-        "files": _named(qa, qa_receipts.TESTER_FILE, qa_receipts.GRADER_FILE),
+        "files": _named(qa, *ROUND_RECEIPTS),
     }
     updated = flow_run_record(record["build_id"], "held_qa" if outcome.status == "HOLD" else "running", record["steps"] + [entry])
     write_flow_run(root, updated)
     return updated, outcome
+
+
+def retry_outcome(product_root: Path, qa_root: Path) -> Optional[qa_round.RoundOutcome]:
+    """The step-8 round a step-7 retry answers, decided again from the
+    receipts that round kept (``qa_root/rounds/<n>/``); None when the last
+    recorded step is not a step 8 that asked for a retry.
+
+    The kept receipts must be the ones the record names (same sha256) and of
+    this run's build, so a run picked up again after a stop or a restart
+    gives the Writer the same failed behaviour, and no other round's or other
+    build's receipt is used."""
+    root, qa = Path(product_root), Path(qa_root)
+    record = load_flow_run(root)
+    if _last_status(record, 8) != "RETRY":
+        return None
+    round_ = _rounds(record)
+    kept = qa / ROUNDS_DIR / str(round_)
+    named = {f["file"]: f["sha256"] for f in record["steps"][-1]["files"]}
+    for name, digest in named.items():
+        if not (kept / name).is_file() or plan_review.sha256_of(kept / name) != digest:
+            raise StepOutOfTurn(f"round {round_}'s kept {name} is not the receipt the run recorded")
+    tester, grader_receipt = qa_receipts.load_receipts(kept)
+    _same_build(record, tester.build_id, f"round {round_}'s receipts")
+    boot = qa_receipts.load_boot_receipt(kept)
+    _same_build(record, boot.build_id, f"round {round_}'s boot receipt")
+    order = architect_order.load_order(root)
+    return qa_round.decide_round(
+        round_,
+        tester,
+        grader_receipt,
+        qa_brief.load_testing_list(qa),
+        qa_brief.load_grading_list(qa),
+        booted=boot.booted,
+        targets={t.key: t.text for t in qa_brief.coverage_targets(order, order.level)},
+        max_rounds=MAX_ROUNDS,
+    )
 
 
 def keep_round(qa_root: Path, round_: int) -> Path:

@@ -379,7 +379,40 @@ def test_a_flow_error_reads_as_stopped_and_ends_the_run(tmp_path: Path, ran, led
     assert (stop["kind"], stop["step"], stop["steps_done"], stop["error_class"]) == ("run_error", str(step), step - 1, error)
     assert stop["technical"]["message"] == "it broke"
     assert status["running_step"] is None
-    assert status["actions"] == ["check_again", "start_over"]
+    # A step that raised is picked up again by Try again (flow_run.reopen).
+    assert status["actions"] == ["check_again", "try_again", "start_over"]
+
+
+@pytest.mark.parametrize(
+    "kind,ran,step,by,action",
+    [
+        ("owner_stopped", [(2, "written"), (3, "written")], 4, "user_a", "stop"),
+        ("interrupted", PLANNED + [(5, "approved"), (6, "written")], 7, None, "run"),
+    ],
+)
+def test_a_stopped_run_reads_its_stop_step_and_offers_try_again(tmp_path: Path, kind, ran, step, by, action) -> None:
+    ws = _workspace(tmp_path)
+    _record(ws, "running", ran)
+    flow_run.end_run(ws, kind)
+    flow_run.write_flow_stop(ws, kind=kind, step=step, by=by, at=1_700_000_000.0)
+    (ws / "docs" / "coder_control.json").write_text(json.dumps({"action": action, "by": by}), encoding="utf-8")
+    status = flow_build_status(ws, qa_root_for(ws))
+    stop = status["stop"]
+    assert (stop["kind"], stop["step_index"], stop["steps_done"]) == (kind, step, step - 1)
+    assert status["stopped"] == {"build_id": BUILD_ID, "kind": kind, "step": step, "by": by, "at": 1_700_000_000.0}
+    assert status["control"] == action
+    assert status["running_step"] is None
+    assert status["actions"] == ["check_again", "try_again", "start_over"]
+
+
+@pytest.mark.parametrize("text,named", [("not json", True), ("[1, 2]", False)])
+def test_an_unreadable_stop_file_is_named_not_hidden(tmp_path: Path, text: str, named: bool) -> None:
+    ws = _workspace(tmp_path)
+    _record(ws, "running", PLANNED)
+    (ws / "docs" / "FLOW_STOP.json").write_text(text, encoding="utf-8")
+    status = flow_build_status(ws, qa_root_for(ws))
+    assert status["stopped"] is None
+    assert ("FLOW_STOP.json" in status["unreadable"]) is named
 
 
 @pytest.mark.parametrize("outcome,expected", [("store_green", 9), ("running", 7)])
@@ -393,7 +426,7 @@ def test_store_green_has_no_stop_and_every_step_done(tmp_path: Path, outcome: st
     status = flow_build_status(ws, qa_root_for(ws))
     assert status["stop"] is None
     assert status["steps_done"] == expected - (outcome == "running")
-    assert status["actions"] == (["check_again", "start_over"] if outcome == "store_green" else ["check_again"])
+    assert status["actions"] == (["check_again", "start_over"] if outcome == "store_green" else ["check_again", "stop"])
 
 
 @pytest.mark.parametrize("ran,over,said,retries", NOT_BUILT_RUNS, ids=["red_selftest", "files_missing"])
@@ -443,9 +476,23 @@ def test_stop_record_kinds_are_the_closed_set(outcome, error, expected) -> None:
     assert (stop or {}).get("build_reasons", []) == (["a fact"] if expected == "not_built" else [])
 
 
-@pytest.mark.parametrize("in_flight,brief,expected", [(True, {"level": "x"}, ["check_again"]), (False, {"level": "x"}, ["check_again", "start_over"]), (False, None, ["check_again"])])
-def test_server_actions_list_only_routes_that_exist(in_flight, brief, expected) -> None:
-    assert facts.server_actions(in_flight, brief) == expected
+@pytest.mark.parametrize(
+    "in_flight,brief,kind,expected",
+    [
+        (True, {"level": "x"}, None, ["check_again", "stop"]),
+        (True, None, None, ["check_again", "stop"]),
+        (False, {"level": "x"}, None, ["check_again", "start_over"]),
+        (False, None, None, ["check_again"]),
+        (False, {"level": "x"}, "owner_stopped", ["check_again", "try_again", "start_over"]),
+        (False, None, "interrupted", ["check_again", "try_again"]),
+        (False, None, "run_error", ["check_again", "try_again"]),
+        (False, {"level": "x"}, "held_qa", ["check_again", "start_over"]),
+        (False, None, "plan_blocked", ["check_again"]),
+        (False, None, "not_ready", ["check_again"]),
+    ],
+)
+def test_server_actions_list_only_routes_that_exist(in_flight, brief, kind, expected) -> None:
+    assert facts.server_actions(in_flight, brief, kind) == expected
 
 
 # ---- what the screen reads ---------------------------------------------------

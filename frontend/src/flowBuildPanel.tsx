@@ -30,7 +30,7 @@ import { FLOW_NAMES, flowActions, flowEnded, flowToBuild } from './flowRecord'
 import { FLOW_REVIEW_STEP, FLOW_WORDS, type FlowWords } from './flowStepNames'
 
 /** The actions this page carries out for a flow build: each has a flow route (or is local). */
-export const FLOW_PRESSES: ReadonlySet<ActionId> = new Set<ActionId>(['start_over', 'check_again', 'copy_report'])
+export const FLOW_PRESSES: ReadonlySet<ActionId> = new Set<ActionId>(['start_over', 'check_again', 'copy_report', 'stop', 'try_again'])
 
 const POLL_MS = 3000
 /** How long after a failed read (the server restarting) the same read is made again. */
@@ -223,6 +223,19 @@ export function FlowBuildPanel({
           onRestarted?.()
           setEpoch((n) => n + 1)
           return { tone: 'done', text: results.start_over, next: null }
+        } catch (e) {
+          return { tone: 'error', text: humanError(e, results.failed), next: null }
+        }
+      }
+      if (id === 'stop' || id === 'try_again') {
+        // Stop writes the owner's stop (coder-control); Try again picks the run
+        // up at the step that stopped (flow/try-again). Either way the status
+        // is read again, so the card follows the server.
+        try {
+          if (id === 'stop') await product.coderControl(sessionId, 'stop')
+          else await product.flowTryAgain(sessionId)
+          setEpoch((n) => n + 1)
+          return { tone: 'done', text: results[id], next: null }
         } catch (e) {
           return { tone: 'error', text: humanError(e, results.failed), next: null }
         }

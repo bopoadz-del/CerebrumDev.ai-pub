@@ -227,7 +227,14 @@ def run_step7_round(
         prompt = flow_run.check_blind(
             build_run.execution_handoff(root, facts=[*instructions, *facts, *not_closed]), qa, root
         )
-        receipt_w = writer_job(prompt, root)
+        # A pass the owner stops still has its writes to the Factory's own
+        # files taken back, so a run picked up again starts from the
+        # Factory's copies; a pass that returns is checked in ``_close_pass``.
+        try:
+            receipt_w = writer_job(prompt, root)
+        except BaseException:
+            factory_owned.refuse_changes(root, owned, kept)
+            raise
         try:
             receipt = _close_pass(root, record, receipt_w, owned, kept, timeout_s)
         except WorkerPassNotBuilt as exc:

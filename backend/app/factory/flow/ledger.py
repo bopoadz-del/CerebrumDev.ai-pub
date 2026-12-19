@@ -2,8 +2,9 @@
 ``<workspace>/docs/FLOW_LEDGER.jsonl``.
 
 Copied from the old build ledger's append and read, stripped of the old
-roles and phases: the flow records only which step started, finished or was
-refused, and why. A line that cannot be read back is a typed error.
+roles and phases: the flow records only which step started, finished, was
+refused or was stopped, and why. A line that cannot be read back is a typed
+error.
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ class StepEvent(str, Enum):
     started = "STEP_STARTED"
     done = "STEP_DONE"
     refused = "STEP_REFUSED"
+    stopped = "STEP_STOPPED"
 
 
 class LedgerError(ValueError):

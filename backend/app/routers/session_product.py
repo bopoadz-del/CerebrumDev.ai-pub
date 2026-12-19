@@ -15,6 +15,7 @@ POST /v1/sessions/{id}/product/mode
 from __future__ import annotations
 
 import logging
+import time
 import zipfile
 from pathlib import Path
 from typing import Any, Dict, Literal, Optional, Sequence
@@ -920,7 +921,16 @@ def set_coder_control(
     out = Path(gen["output_dir"])
     if not out.is_dir():
         raise HTTPException(status_code=404, detail="generated product not found on disk")
-    control = write_control(out, body.action, by=principal.account_id or principal.kind)
+    by = principal.account_id or principal.kind
+    control = write_control(out, body.action, by=by)
+    if gen.get("engine") == "flow" and body.action == "stop":
+        # The flow reads its own copy of the Stop, beside the product root:
+        # docs/ is the Writer's workspace, so the flow never reads a file the
+        # Writer can edit. Every flow model call, and step 7's CLI wait,
+        # reads it (build_receipt.stop_requested / check_stop).
+        from app.factory.flow.build_receipt import request_stop
+
+        request_stop(out, by=by, at=time.time())
     return {"ok": True, "control": control}
 
 

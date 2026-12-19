@@ -57,6 +57,8 @@ FACT_KEYS = (
     "product_name",
     "level",
     "actions",
+    "stopped",
+    "control",
     "unreadable",
 )
 
@@ -77,8 +79,16 @@ STOP_KINDS = (*ENDED_OUTCOMES, RUN_ERROR)
 #: Actions the server accepts for a flow build, by the routes that exist.
 CHECK_AGAIN = "check_again"  # GET flow-status
 START_OVER = "start_over"  # POST flow/start with the stored chat brief
+STOP = "stop"  # POST coder-control {action: stop}: the flow's run-record stop
+TRY_AGAIN = "try_again"  # POST flow/try-again: flow_adapter.try_again_flow
+
+#: The stops Try again picks up (``flow_run.reopen``): the owner's Stop, an
+#: interrupted server, and a step that raised. A step's own verdict
+#: (plan_blocked, held_qa, not_ready) is not picked up again.
+REOPENABLE_KINDS = (*flow_run.STOPPED_OUTCOMES, RUN_ERROR)
 
 CHAT_BRIEF_RELPATH = Path("docs") / "CHAT_BRIEF.json"  # written by routers.flow_build.start_flow_core
+CONTROL_RELPATH = Path("docs") / "coder_control.json"  # written by routers.session_product.set_coder_control
 FLOW_ERROR_RELPATH = Path("docs") / "FLOW_ERROR.json"  # written by routers.flow_build._run_flow_build
 WRITER_PROGRESS_RELPATH = Path("docs") / "writer_progress.jsonl"  # flow.codewhale_worker, step 7
 ACTIVITY_TAIL = 30
@@ -272,12 +282,18 @@ def stop_record(
 
     ``kind`` is one of ``STOP_KINDS``: the run record's ended outcome, or
     ``run_error`` when a step raised and the record stayed ``running``. The
-    step is the last recorded step for an ended outcome and the step in
-    progress for an error. ``build_reasons`` (``not_built_reasons``) are the
-    facts of the last round of a ``not_built`` run; the stop carries them for
-    that kind only. Codes go under ``technical`` only."""
+    step is the last recorded step for a step's own verdict and the step in
+    progress for an error, the owner's Stop or an interrupted server.
+    ``build_reasons`` (``not_built_reasons``) are the facts of the last round
+    of a ``not_built`` run; the stop carries them for that kind only. Codes go
+    under ``technical`` only."""
     outcome = record["outcome"]
-    if outcome in ENDED_OUTCOMES:
+    if outcome in flow_run.STOPPED_OUTCOMES:
+        # The owner's Stop or an interrupted server ends a run inside a step
+        # that recorded nothing: the step it stopped in is the step in progress.
+        kind = outcome
+        step = at
+    elif outcome in ENDED_OUTCOMES:
         kind = outcome
         step = record["steps"][-1]["step"] if record["steps"] else at
     elif outcome == "running" and error is not None:
@@ -314,11 +330,19 @@ def stop_record(
     }
 
 
-def server_actions(in_flight: bool, chat_brief: Optional[Dict[str, Any]]) -> List[str]:
+def server_actions(
+    in_flight: bool, chat_brief: Optional[Dict[str, Any]], stop_kind: Optional[str] = None
+) -> List[str]:
     """The actions the server accepts now, by the routes that exist: a status
-    read always; a fresh start from the stored chat brief once no run is in
-    flight (``flow/start`` refuses one while a run is in flight)."""
+    read always; Stop while the run is in flight; Try again on a stop that
+    ``flow_run.reopen`` picks up (``REOPENABLE_KINDS``); a fresh start from the
+    stored chat brief once no run is in flight (``flow/start`` refuses one
+    while a run is in flight)."""
     actions = [CHECK_AGAIN]
+    if in_flight:
+        actions.append(STOP)
+    elif stop_kind in REOPENABLE_KINDS:
+        actions.append(TRY_AGAIN)
     if not in_flight and chat_brief is not None:
         actions.append(START_OVER)
     return actions
@@ -344,6 +368,8 @@ def status_facts(
     started = record["outcome"] != "not_started"
     events = _ledger_events(workspace, unreadable)
     error = _read_json(workspace / FLOW_ERROR_RELPATH, unreadable) if started else None
+    stopped = _read_json(workspace / flow_run.FLOW_STOP_RELPATH, unreadable) if started else None
+    control = _read_json(workspace / CONTROL_RELPATH, unreadable)
     chat_brief = _read_json(workspace / CHAT_BRIEF_RELPATH, unreadable)
     order = _load(architect_order.load_order, workspace, architect_order.ORDER_RELPATH, (architect_order.OrderError,), unreadable)
     review_model = _load(plan_review.load_review, workspace, plan_review.REVIEW_RELPATH, (plan_review.PlanNotApproved,), unreadable)
@@ -418,6 +444,11 @@ def status_facts(
         "chat_brief": chat_brief,
         "product_name": order.product_name if order is not None else None,
         "level": level or (order.level if order is not None else None) or (chat_brief or {}).get("level"),
-        "actions": server_actions(running, chat_brief),
+        "actions": server_actions(running, chat_brief, stop["kind"] if stop is not None else None),
+        # The owner's Stop or an interrupted server: the step it stopped in,
+        # who stopped it and when (``docs/FLOW_STOP.json``), else None.
+        "stopped": stopped,
+        # The last control pressed (``docs/coder_control.json``): stop or run.
+        "control": control.get("action") if control is not None else None,
         "unreadable": sorted(set(unreadable)),
     }

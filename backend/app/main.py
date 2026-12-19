@@ -257,6 +257,17 @@ async def _lifespan(app: FastAPI):
             "stranded N3 handoff recovery failed"
         )
     try:
+        from app.factory.flow_adapter import sweep_interrupted_runs
+        from app.factory.paths import factory_outputs_root
+
+        # A flow build that was running when the server went away is ended as
+        # interrupted, so the page offers Try again; nothing resumes by itself.
+        sweep_interrupted_runs(factory_outputs_root())
+    except Exception:  # noqa: BLE001 — boot must not die on the flow sweep
+        logging.getLogger("cerebrumdev.factory.flow").exception(
+            "interrupted flow run sweep failed"
+        )
+    try:
         yield
     finally:
         task = getattr(app.state, "backup_task", None)

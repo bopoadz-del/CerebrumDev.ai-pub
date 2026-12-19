@@ -36,7 +36,7 @@ from app.factory.flow.collector import COLLECTION_RELPATH, CollectError, Collect
 from app.factory.flow.ledger import Ledger, StepEvent
 from app.factory.flow import roles
 from app.factory.flow.factory_stamp import StampError, writer_lines
-from app.factory.flow.llm import CallStopped, CallTimedOut, NoJsonObject, Post
+from app.factory.flow.llm import CallTimedOut, NoJsonObject, Post
 from app.factory.flow.store import StoreReadError, block_lines
 from app.factory.flow.work_plan import (
     BriefMissing,
@@ -57,7 +57,9 @@ COLLECT_STEP = 3
 WRITER_STEP = 4
 STEPS = (ARCHITECT_STEP, COLLECT_STEP, WRITER_STEP)
 
-_PROVIDER_REFUSALS: Tuple[Type[BaseException], ...] = (ModelUnavailable, CallTimedOut, CallStopped)
+# The owner's Stop (``CallStopped``) is not a refusal: the run that asked
+# for the call records the stop itself (``step_events.stopped``).
+_PROVIDER_REFUSALS: Tuple[Type[BaseException], ...] = (ModelUnavailable, CallTimedOut)
 # Errors that refuse each step: recorded in the ledger, then raised unchanged.
 _REFUSALS: Dict[int, Tuple[Type[BaseException], ...]] = {
     ARCHITECT_STEP: (
@@ -174,17 +176,21 @@ def run(
     through: int = WRITER_STEP,
     env: Optional[Mapping[str, str]] = None,
     post: Optional[Post] = None,
+    should_stop: Callable[[], bool] = lambda: False,
 ) -> FlowResult:
     """Run steps 2 to *through* from the chat brief.
 
     The Architect (step 2) and the Writer (step 4) are each called from
     their own role setting (``roles.role_call``); the caller chooses no
     model. A role the run needs and that is unset is refused by name before
-    any step runs."""
+    any step runs. ``should_stop`` is the owner's Stop, read before every
+    model call."""
     if through not in STEPS:
         raise UnknownStep(f"the flow runs through steps {STEPS}, not {through!r}")
-    llm = roles.role_call("architect", env=env, post=post)
-    writer_llm = roles.role_call("writer", env=env, post=post) if through >= WRITER_STEP else None
+    llm = roles.role_call("architect", env=env, post=post, should_stop=should_stop)
+    writer_llm = (
+        roles.role_call("writer", env=env, post=post, should_stop=should_stop) if through >= WRITER_STEP else None
+    )
     workspace, store_root = Path(workspace), Path(store_root)
     ledger = Ledger(workspace)
 
@@ -204,6 +210,29 @@ def run(
 
     result.ledger = ledger.read()
     return result
+
+
+def planned_step(
+    step: int,
+    chat_brief: Dict[str, Any],
+    *,
+    workspace: Path,
+    store_root: Path,
+    architect_llm: LlmCall | None,
+    writer_llm: LlmCall | None,
+) -> Path:
+    """Run one of steps 2 to 4 and return the one file it wrote; the caller
+    records the step (``flow_run.record_planned_step``) and its ledger lines.
+    Each step reads only what the steps before it wrote, so a run picked up
+    again at step 3 or 4 does not ask the Architect again."""
+    workspace, store_root = Path(workspace), Path(store_root)
+    if step == ARCHITECT_STEP:
+        return _architect(chat_brief, store_root, workspace, architect_llm)
+    if step == COLLECT_STEP:
+        return _collect(store_root, workspace)[2]
+    if step == WRITER_STEP:
+        return _writer(workspace, writer_llm, Ledger(workspace))[1]
+    raise UnknownStep(f"step {step!r} is not one of the planned steps {STEPS}")
 
 
 def _revise(workspace: Path, feedback: str, llm: LlmCall | None, ledger: Ledger) -> Tuple[WorkPlan, Path]:
