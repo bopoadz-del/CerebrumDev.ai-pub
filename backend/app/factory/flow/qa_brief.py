@@ -19,6 +19,7 @@ import re
 from pathlib import Path
 from typing import Annotated, Any, Callable, Literal, Union
 
+import bcrypt
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from app.factory.flow import architect_order, levels, plan_review
@@ -206,12 +207,27 @@ _SETTING_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 STARTS_OWN_VARIABLES = frozenset(name.upper() for name in (*PASSTHROUGH, *SET_BY_START))
 
 
+def _bcrypt(plain: str) -> str:
+    return bcrypt.hashpw(plain.encode("utf-8"), bcrypt.gensalt()).decode("ascii")
+
+
+#: The methods by which the Tester computes a start setting's value from a plain
+#: value the Architect states, for a value no seat can work out by hand (a salted
+#: hash the product verifies the plain value against). Each runs in the Factory's
+#: own image; ``bcrypt`` is how the Store's sign-in blocks verify a password.
+COMPUTED_SETTING_METHODS: dict[str, Callable[[str], str]] = {"bcrypt": _bcrypt}
+
+
 class StartSetting(_Strict):
     """One deploy setting the product is started with for the probes: a name
-    the approved plan gives and the value the Architect's probes stand on."""
+    the approved plan gives and either the value the Architect's probes stand on
+    (``value``) or a plain value and the method the Tester computes the value
+    from (``from_value``, ``method``)."""
 
     name: str = Field(min_length=1)
-    value: str
+    value: str | None = None
+    from_value: str | None = None
+    method: str | None = None
 
     @model_validator(mode="after")
     def _a_variable_name_that_is_not_the_starts_own(self) -> "StartSetting":
@@ -220,6 +236,30 @@ class StartSetting(_Strict):
         if self.name.upper() in STARTS_OWN_VARIABLES:
             raise ValueError(f"setting {self.name!r} is a variable of the Tester's own start; it cannot be set")
         return self
+
+    @model_validator(mode="after")
+    def _a_value_or_a_method_to_compute_it(self) -> "StartSetting":
+        computed = (self.from_value, self.method) != (None, None)
+        if self.value is None and not computed:
+            raise ValueError(f"setting {self.name!r} gives no value: give a value, or a from_value and a method")
+        if self.value is not None and computed:
+            raise ValueError(f"setting {self.name!r} gives a value and a from_value or method: give one form")
+        if computed and (self.from_value is None or self.method is None):
+            raise ValueError(f"setting {self.name!r}: a computed value needs both a from_value and a method")
+        if computed and self.method not in COMPUTED_SETTING_METHODS:
+            raise ValueError(
+                f"setting {self.name!r}: method {self.method!r} is not one the Tester computes"
+                f" ({', '.join(sorted(COMPUTED_SETTING_METHODS))})"
+            )
+        return self
+
+    def start_value(self) -> str:
+        """The value the product is started with: the stated one, or the one the
+        method computes from the plain value (a salted method gives a new value
+        on each call; the product verifies the plain value against it)."""
+        if self.value is not None:
+            return self.value
+        return COMPUTED_SETTING_METHODS[self.method](self.from_value)
 
 
 class QaReply(_Strict):
@@ -354,7 +394,7 @@ def fingerprint(
         "grading": [item.model_dump(mode="json", exclude={"id"}) for item in grading],
     }
     if settings:
-        body["settings"] = [setting.model_dump(mode="json") for setting in settings]
+        body["settings"] = [setting.model_dump(mode="json", exclude_none=True) for setting in settings]
     canonical = json.dumps(body, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
@@ -372,7 +412,8 @@ _TEACHING = """You are the Architect. The plan is approved. Write the QA brief: 
 - Testing List: black-box probes a program runs against the built product exactly as written. A probe is
   {"kind": "http", "method", "path", "body"} or {"kind": "command", "argv", "timeout_s"}. An http probe expects
   "status", "body_contains" and/or "json_path_equals" ({"path": [key or index, ...], "value": ...}); a command
-  probe expects "exit_code". An http probe may add "carry": a list of {"from_probe": <id of an earlier http
+  probe expects "exit_code". "body" is the request's JSON itself, written as a JSON object or list and
+  never as text inside quotes; the Tester sends it as JSON. An http probe may add "carry": a list of {"from_probe": <id of an earlier http
   probe>, "reply_json_path": [key or index, ...] or "reply_header": <name>, "into": "header" | "cookie",
   "name": <header or cookie name>, "prefix": <text put before the value, may be "">}; the value is taken from
   that earlier probe's reply and sent with this probe's request. A sign-in that answers with a cookie is
@@ -401,7 +442,10 @@ _TEACHING = """You are the Architect. The plan is approved. Write the QA brief: 
   {"name", "value"}, and with no other. Where the WORK_PLAN says the product reads a setting from the deploy
   environment and a probe of yours stands on it (what a sign-in checks a person against, what it signs with,
   where the product keeps its store), give that setting under the name the plan gives it, with the value your
-  probes use. Leave out a setting no probe stands on; when none does, the list is empty.
+  probes use. You cannot work out a salted hash or any other computed value by hand: where the plan's setting
+  holds one (a password hash a sign-in checks the sent password against), give {"name", "from_value": <the
+  plain value your probe sends>, "method": <how the plan says it is made>} in place of "value", and the Tester
+  computes it. Leave out a setting no probe stands on; when none does, the list is empty.
 - Reply with one JSON object {"settings": [...], "testing": [...], "grading": [...]} and nothing else. Each
   item has a unique "id"."""
 
@@ -576,8 +620,9 @@ def load_grading_list(qa_root: str | Path) -> list[GradingItem]:
 
 
 def load_start_settings(qa_root: str | Path) -> dict[str, str]:
-    """The deploy settings the sealed brief starts the product with, name to value."""
-    return {setting.name: setting.value for setting in load_qa_brief(qa_root).settings}
+    """The deploy settings the sealed brief starts the product with, name to value;
+    a computed setting's value is computed here, once for each call (each round)."""
+    return {setting.name: setting.start_value() for setting in load_qa_brief(qa_root).settings}
 
 
 def blind_leaks(writer_prompt: str, qa_root: str | Path, order_text: str = "") -> list[str]:
@@ -601,6 +646,9 @@ def blind_leaks(writer_prompt: str, qa_root: str | Path, order_text: str = "") -
         pieces.append((f"{graded.id}: criterion", graded.criterion))
         pieces.append((f"{graded.id}: evidence", graded.evidence))
     for setting in brief.settings:
-        pieces.append((f"setting {setting.name}: value", setting.value))
+        if setting.value is not None:
+            pieces.append((f"setting {setting.name}: value", setting.value))
+        else:
+            pieces.append((f"setting {setting.name}: from_value", setting.from_value))
     leaks += [f"{where} appears in the Writer prompt" for where, text in pieces if text and text in writer_prompt and text not in order_text]
     return leaks
