@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 import app.factory.flow.flow_run as flow_run
+import app.factory.flow.build_selftest as build_selftest
 import app.factory.flow.grader as grader
 import app.factory.flow.probe_run as probe_run
 import app.factory.flow.qa_brief as qa_brief
@@ -25,6 +26,7 @@ from app.factory.flow.build_selftest import PASSTHROUGH, SET_BY_START, SelfTestR
 from app.factory.flow.qa_receipts import load_boot_receipt
 from tests.factory.flow.test_flow_run_step8_9 import _run
 from tests.factory.flow.test_qa_brief_chain import Scripted, _full_reply, _make
+from tests.factory.flow.test_step7_requirements_install_chain import _wheel
 from tests.factory.flow.test_step8_tester_chain import ProcessHost, _host_boot
 
 BUILD_ID = "b" * 32
@@ -434,8 +436,32 @@ def test_the_round_copy_imports_the_packages_installed_beside_the_product_root(t
     _scratch(tmp_path, monkeypatch)
     with probe_run.round_ground(product, {}) as (ground, _):
         paths = [Path(part).resolve() for part in minimal_env(ground)["PYTHONPATH"].split(os.pathsep)]
-        assert paths == ([ground.resolve(), packages_dir(product).resolve()] if installed else [ground.resolve()])
+        assert paths == ([ground.resolve(), packages_dir(ground).resolve()] if installed else [ground.resolve()])
+        copied = packages_dir(ground) / "kept.py"
+        assert (copied.is_file() and not copied.is_symlink() and not packages_dir(ground).is_symlink()) is installed
+        assert not installed or copied.resolve() != (packages_dir(product) / "kept.py").resolve()
     assert (packages_dir(product) / "kept.py").is_file() is installed
+
+
+@pytest.mark.parametrize("level,name", [("prototype", "roundpkg_alpha"), ("pilot", "roundpkg_beta")])
+def test_a_round_boots_a_product_whose_requirements_the_factory_installed(tmp_path, monkeypatch, level, name):
+    """#455 installs the product's requirements beside the root; a round runs
+    the product from its copy, so the copy must carry them: the product imports
+    a package made in the test (no network) and boots in both rounds, the
+    installed folder is left as it was, and the round's holder is gone."""
+    product, qa, _ = _store_product(tmp_path, level, lambda product: "data/accounts")
+    _wheel(tmp_path / "wheels", name, "1.0")
+    (product / build_selftest.REQUIREMENTS_NAME).write_text(
+        f"--no-index\n--find-links {(tmp_path / 'wheels').as_posix()}\n{name}==1.0\n", encoding="utf-8")
+    server = product / "server.py"
+    server.write_text(f"import {name}\nassert {name}.ANSWER == 42\n" + server.read_text(encoding="utf-8"), encoding="utf-8")
+    installed = build_selftest.install_requirements(product, 120)
+    assert installed is not None and installed.exit_code == 0, installed
+    before = _files(packages_dir(product))
+    scratch = _scratch(tmp_path, monkeypatch)
+    _rounds(product, qa)
+    assert _files(packages_dir(product)) == before
+    assert list(scratch.iterdir()) == []
 
 
 @pytest.mark.parametrize("level,where", STORE_WHERE)

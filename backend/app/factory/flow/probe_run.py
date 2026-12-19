@@ -217,8 +217,9 @@ def round_ground(
     is left as it was found. The copy leaves out the coder's own folders
     (``ROUND_SKIP_DIRS``) and what is not a file, folder or link; a link into
     the root points into the copy. The packages the Factory installed beside
-    the root (``build_selftest.packages_dir``) sit beside the copy too, so the
-    product imports them as it does from the root."""
+    the root (``build_selftest.packages_dir``) are copied beside the copy, so the
+    product imports them as it does from the root and its imports never write
+    into the original; the copy goes with the round."""
     root = Path(product_root).resolve()
     holder = Path(tempfile.mkdtemp(prefix="tester_round_"))
     try:
@@ -226,7 +227,7 @@ def round_ground(
         shutil.copytree(root, ground, symlinks=True, ignore=_round_ignore)
         _retarget_links(root, ground)
         if packages_dir(root).is_dir():
-            packages_dir(ground).symlink_to(packages_dir(root), target_is_directory=True)
+            shutil.copytree(packages_dir(root), packages_dir(ground), symlinks=True)
         yield ground, {name: repoint_setting(root, ground, value, holder) for name, value in (settings or {}).items()}
     finally:
         shutil.rmtree(holder)
