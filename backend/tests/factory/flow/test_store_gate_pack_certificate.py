@@ -19,7 +19,6 @@ import json
 import pytest
 
 import app.factory.flow.collector as collector
-import app.factory.flow.store_gate as store_gate
 from app.factory.flow.architect_order import ArchitectOrder, OrderBlock, OrderCapability
 from app.factory.flow.store import MANIFEST, PACK_MANIFEST, PACKS, REGISTRY
 from app.factory.flow.store_gate import FAILED, PASSED, certify_blocks, check_block_certificate

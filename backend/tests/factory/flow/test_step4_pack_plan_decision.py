@@ -20,7 +20,6 @@ import json
 
 import pytest
 
-import app.factory.flow.brief_compiler as brief_compiler
 import app.factory.flow.collector as collector
 import app.factory.flow.plan_review as plan_review
 import app.factory.flow.work_plan as work_plan
