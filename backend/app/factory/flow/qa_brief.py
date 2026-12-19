@@ -361,6 +361,12 @@ def fingerprint(
 
 # ---- the prompt and the reply check ----------------------------------------
 
+#: The Writer builds without seeing the probes: a probe can only expect what he was given.
+STATED_VALUES_RULE = """- A probe expects only what the user's own lines or the WORK_PLAN state, or what your own request and
+  settings fix (a value you sent in comes back; a setting holds the value you gave it). Where the plan names a
+  reply field and gives no value for it, expect the field (its name in the reply, with "body_contains") and not
+  a value of your choosing: its spelling, letter case and format are the Writer's, who cannot see your probes."""
+
 _TEACHING = """You are the Architect. The plan is approved. Write the QA brief: the Testing List and the Grading List.
 
 - Testing List: black-box probes a program runs against the built product exactly as written. A probe is
@@ -385,6 +391,7 @@ _TEACHING = """You are the Architect. The plan is approved. Write the QA brief: 
 - Probe the routes with the fields the plan gives: where the WORK_PLAN names a route's request or reply fields,
   use those names; where it names none, a probe asks only what the route's line states (its method, its path, a
   status) and leaves the field names to a Grading item.
+""" + STATED_VALUES_RULE + """
 - An unassigned line that asks for nothing to build (a go-ahead, or who will try the product) is covered by one
   Grading item that says so.
 - A block-unchanged check (a fetched block against the Store's copy) is the Store gate's, not a Grading item.

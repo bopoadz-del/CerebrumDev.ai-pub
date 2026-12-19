@@ -110,7 +110,8 @@ def test_settings_the_architect_names_reach_the_product_step_8_starts(tmp_path, 
     reply["settings"] = [{"name": name, "value": value} for name, value in settings.items()]
     llm = Scripted([json.dumps(reply)])
     qa_brief.write_qa_brief(product, qa, llm, build_id=BUILD_ID, reply_returns=0)
-    assert '"settings"' in llm.seen[0][0]["content"] + llm.seen[0][1]["content"]
+    asked = llm.seen[0][0]["content"] + llm.seen[0][1]["content"]
+    assert '"settings"' in asked and qa_brief.STATED_VALUES_RULE in asked
     assert qa_brief.load_start_settings(qa) == settings
     record, round_ = _step8(product, qa, reply)
     assert (round_.status, record["steps"][-1]["status"]) == ("PASS", "PASS")
