@@ -1,9 +1,10 @@
 """Step 9, the Store gate (the shipping dock): four checks, then STORE_GREEN.
 
 1. QA receipts: the Tester and the Grader both passed, for this build.
-2. Block certificate: every fetched block under ``vendor/blocks/<id>/`` is
-   byte-identical to the Store's copy; every block built from scratch ships a
-   ``block.json`` that follows the Store's form.
+2. Block certificate: every fetched block under ``vendor/blocks/<id>/`` and
+   every fetched pack under ``vendor/packs/<id>/`` is byte-identical to the
+   Store's copy; every block built from scratch ships a ``block.json`` that
+   follows the Store's form.
 3. ``STORE_RECOMMENDATIONS.json``: the scratch blocks of a build that passed,
    each with its receipts. It never blocks.
 4. Environment readiness, one fact per environment item of the level. An item
@@ -28,10 +29,17 @@ from app.factory.flow import levels
 from app.factory.flow.architect_order import load_order
 from app.factory.flow.build_facts import PLAN_JSON_RELPATH, FactsError, derive_facts, on_disk, plan_files
 from app.factory.flow.build_receipt import ReceiptError, load_receipt
-from app.factory.flow.collector import COLLECTION_RELPATH, VENDOR_RELPATH, copied_files, tree_sha256
+from app.factory.flow.collector import (
+    COLLECTION_RELPATH,
+    PACKS_VENDOR_RELPATH,
+    VENDOR_RELPATH,
+    copied_files,
+    copy_rule_drops,
+    tree_sha256,
+)
 from app.factory.flow.qa_brief import BOOT_RECEIPT_PROOF, cover_key, environment_key, load_qa_brief
 from app.factory.flow.qa_receipts import ReceiptMalformed, ReceiptMissing, load_receipts
-from app.factory.flow.store import read_blocks
+from app.factory.flow.store import read_blocks, read_packs
 
 GATE_SCHEMA = "store_gate.v1"
 CERTIFICATE_SCHEMA = "block_certificate.v1"
@@ -150,10 +158,13 @@ def _compare_fetched(block_id: str, vendored: Path, source: Path) -> Dict[str, A
     # The Store side is what the Collector copies -- a block's declared files,
     # or, for a folder with no digests, the pack copy's kept files (collector
     # ``copied_files``) -- never every file of the Store folder, which carries
-    # undeclared caches the Collector left behind. The fetched side stays every
-    # file in the vendored copy, so a declared file the Writer changed or
-    # deleted, or a file it added inside the block, still fails the certificate.
-    have = _files(vendored)
+    # undeclared caches the Collector left behind. The fetched side is every
+    # file in the vendored copy less the ones the same copy rule drops (the
+    # interpreter writes a bytecode cache beside a module the build imported),
+    # so a declared file the Writer changed or deleted, or any other file it
+    # added inside the block, still fails the certificate.
+    have = {name: path for name, path in _files(vendored).items()
+            if not copy_rule_drops(PurePosixPath(name).parts)}
     want = {path.relative_to(source).as_posix(): path for path in copied_files(source)}
     differs = [f"{name}: changed" for name in sorted(have.keys() & want.keys())
                if have[name].read_bytes() != want[name].read_bytes()]
@@ -213,7 +224,11 @@ def certify_blocks(product_root: Path, store_root: Path, build_id: str) -> Dict[
     if not isinstance(collected, dict) or not isinstance(collected.get("pulled"), dict) \
             or not isinstance(collected.get("from_scratch"), list):
         raise StoreGateError(f"{COLLECTION_RELPATH.as_posix()} has no pulled / from_scratch")
+    packs_collected = collected.get("packs") or {}
+    if not isinstance(packs_collected, dict):
+        raise StoreGateError(f"{COLLECTION_RELPATH.as_posix()} has a packs that is not an object")
     store = read_blocks(Path(store_root))
+    packs = read_packs(Path(store_root))
     fetched: List[Dict[str, Any]] = []
     for block_id in sorted(collected["pulled"]):
         if block_id not in store:
@@ -223,6 +238,19 @@ def certify_blocks(product_root: Path, store_root: Path, build_id: str) -> Dict[
             "block_id": block_id, "pristine_sha256": tree_sha256(store[block_id][0]), "vendored_sha256": None,
             "identical": False, "differs": [f"{VENDOR_RELPATH.as_posix()}/{block_id}: folder missing"]}
         entry["recorded_sha256"] = collected["pulled"][block_id].get("sha256")
+        fetched.append(entry)
+    # A pulled pack is certified like a pulled block: its vendored copy under
+    # vendor/packs/<id>/ must match the Store, compared file by file (a pack
+    # declares no digests, so ``_compare_fetched`` uses the pack copy's kept
+    # files). It joins the same ``fetched`` list the certificate checks.
+    for pack_id in sorted(packs_collected):
+        if pack_id not in packs:
+            raise StoreGateError(f"pack {pack_id} was pulled but the Store has no such pack")
+        vendored = product_root / PACKS_VENDOR_RELPATH / pack_id
+        entry = _compare_fetched(pack_id, vendored, packs[pack_id][0]) if vendored.is_dir() else {
+            "block_id": pack_id, "pristine_sha256": tree_sha256(packs[pack_id][0]), "vendored_sha256": None,
+            "identical": False, "differs": [f"{PACKS_VENDOR_RELPATH.as_posix()}/{pack_id}: folder missing"]}
+        entry["recorded_sha256"] = packs_collected[pack_id].get("sha256")
         fetched.append(entry)
     form = _store_form()
     keys = _scratch_form_keys({bid: manifest for bid, (_, manifest) in store.items()}, form)

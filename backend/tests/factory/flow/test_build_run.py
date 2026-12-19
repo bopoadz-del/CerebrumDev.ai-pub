@@ -274,9 +274,13 @@ def test_approved_plan_section_is_the_approved_work_plan(tmp_path, paths):
 
 
 @pytest.mark.parametrize("paths", [["svc/a.py"], ["svc/a.py", "svc/b.py"]])
-def test_the_handoff_is_the_step_four_prompt_plus_the_approval_block(tmp_path, paths):
-    """The step-7 prompt is the stage-4 prompt builder's output + the approval
-    block: no second teaching bundle, no brief re-inline beyond step 4's own."""
+def test_the_handoff_is_the_step_four_source_under_the_build_envelope_plus_the_approval_block(tmp_path, paths):
+    """The step-7 prompt is the stage-4 prompt builder's output under the build
+    envelope + the approval block: no second teaching bundle, no brief re-inline
+    beyond step 4's own, and no plan-pass instruction (a real coder handed
+    "write only the plan / Return ONLY a JSON object" returned a plan and wrote
+    no code: whole-run seat test, 19 Dec 2026)."""
+    from app.factory.flow import rules
     from app.factory.flow import architect_order as ao
     from app.factory.flow import collector as col
     from app.factory.flow import plan_review as pr
@@ -290,13 +294,31 @@ def test_the_handoff_is_the_step_four_prompt_plus_the_approval_block(tmp_path, p
     collection = col.load_collection(tmp_path)
     brief = (tmp_path / "docs" / "BUILD_BRIEF.md").read_text(encoding="utf-8")
     blocks = (tmp_path / "docs" / "BLOCKS_COLLECTED.json").read_text(encoding="utf-8")
-    system, user = wp.plan_messages(brief, blocks, order, collection, order.level, factory_files=writer_lines(tmp_path))
+    system, user = wp.plan_messages(
+        brief, blocks, order, collection, order.level, factory_files=writer_lines(tmp_path), rules=rules.BUILD_RULES_BLOCK
+    )
+    plan_system, plan_user = wp.plan_messages(
+        brief, blocks, order, collection, order.level, factory_files=writer_lines(tmp_path)
+    )
     review = pr.require_approved(tmp_path)
     expected = system["content"] + "\n\n" + user["content"] + "\n\n" + approved_plan_section(tmp_path, review) + "\n"
     handoff = execution_handoff(tmp_path, facts=[])
     assert handoff == expected
     assert handoff.count(brief.rstrip("\n")) == 1
-    assert handoff.count("Return ONLY a JSON object with this shape") == 1
+    # Same single source and same level/readiness/Factory-files text as step 4;
+    # only the pass rules differ.
+    assert user == plan_user
+    assert system["content"].startswith(rules.BUILD_RULES_BLOCK)
+    assert plan_system["content"].startswith(rules.RULES_BLOCK)
+    assert system["content"][len(rules.BUILD_RULES_BLOCK):] == plan_system["content"][len(rules.RULES_BLOCK):]
+    assert handoff.count(rules.BUILD_PASS_RULES) == 1
     assert handoff.count("You are the Writer of a software Factory") == 1
+    for plan_pass_text in ("Return ONLY a JSON object", "You write only the plan now",
+                           "Write no production code", "no production code is written in this pass"):
+        assert plan_pass_text in plan_system["content"]
+        assert plan_pass_text not in handoff
+    for build_rule in (rules.WRITER_TEACHING, rules.PASS_RULES, rules.PROCESS_RULES, rules.HELPER_BRIEFING,
+                       rules.BLIND_SENTENCE):
+        assert handoff.count(build_rule) == 1
     assert APPROVED_PLAN_HEADER in handoff and APPROVED_PLAN_RULE in handoff
     assert handoff.index(brief.rstrip("\n")) < handoff.index(APPROVED_PLAN_HEADER)

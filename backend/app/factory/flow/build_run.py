@@ -6,9 +6,10 @@ at the product root; nothing here asks a model.
   ``docs/WORK_PLAN.json`` (never from the caller), loaded when saved before.
 - ``execution_handoff``: the step-7 execution handoff, only for an approved plan
   (``require_approved``, the one gate of every coding prompt). The CodeWhale
-  Writer is stateless, so the handoff is self-contained: the same stage-4 prompt
-  the plan pass read (``docs/BUILD_BRIEF.md`` + ``docs/BLOCKS_COLLECTED.json`` +
-  the shared rules block) followed by the approved ``docs/WORK_PLAN.md``
+  Writer is stateless, so the handoff is self-contained: the stage-4 prompt's
+  single source (``docs/BUILD_BRIEF.md`` + ``docs/BLOCKS_COLLECTED.json``) under
+  the build envelope of the shared rules block (``rules.BUILD_RULES_BLOCK``: no
+  plan-pass text), followed by the approved ``docs/WORK_PLAN.md``
   (``approved_plan_section``), one two-fails alert per closed work item (keyed
   on the item), and the ``facts`` (failure facts, declaration instructions).
 - ``close_build``: the Writer says the round is done. The self-test is run
@@ -33,6 +34,7 @@ from app.factory.flow.factory_stamp import writer_lines
 from app.factory.flow.level_checks import Fact, ProductIntake, facts_of, requirement_lines
 from app.factory.flow.plan_review import PLAN_RELPATH, PlanReview, require_approved
 from app.factory.flow.prompt import WriterPrompt
+from app.factory.flow.rules import BUILD_RULES_BLOCK
 from app.factory.flow.work_plan import parse_plan, plan_messages
 
 APPROVED_PLAN_HEADER = "APPROVED WORK PLAN (build these files and routes):"
@@ -70,9 +72,11 @@ def open_ledger(root: Path | str) -> FailLedger:
 
 
 def execution_handoff(root: Path | str, *, facts: list[str]) -> str:
-    """Step 7's execution handoff: the same stage-4 Writer prompt (the single
-    source — docs/BUILD_BRIEF.md and docs/BLOCKS_COLLECTED.json — with the
-    shared rules block) followed by the approved WORK_PLAN.md block (hash-matched
+    """Step 7's execution handoff: the stage-4 Writer prompt builder's output
+    (the single source — docs/BUILD_BRIEF.md and docs/BLOCKS_COLLECTED.json)
+    under the build envelope of the shared rules block, which tells the coder
+    this pass writes the code and carries no plan-pass instruction, followed by
+    the approved WORK_PLAN.md block (hash-matched
     to ``approved_plan_sha256``), one two-fails alert per closed work item, and
     the facts. Self-contained because the CodeWhale Writer is stateless. Only
     for an approved plan (``require_approved``)."""
@@ -82,7 +86,9 @@ def execution_handoff(root: Path | str, *, facts: list[str]) -> str:
     collection = load_collection(root)
     brief = (root / BRIEF_RELPATH).read_text(encoding="utf-8")
     blocks = (root / COLLECTION_RELPATH).read_text(encoding="utf-8")
-    system, user = plan_messages(brief, blocks, order, collection, order.level, factory_files=writer_lines(root))
+    system, user = plan_messages(
+        brief, blocks, order, collection, order.level, factory_files=writer_lines(root), rules=BUILD_RULES_BLOCK
+    )
     sections = [system["content"], user["content"], approved_plan_section(root, review)]
     alerts = [two_fails_alert(item["agent"], item["work_item_id"]) for item in open_ledger(root).takeovers()]
     if alerts:

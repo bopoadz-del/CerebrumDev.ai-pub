@@ -50,8 +50,8 @@ def _wire(monkeypatch, *, plan="approved", rounds=("PASS",)):
         calls.append((6, llm))
         return {"outcome": "running"}
 
-    def step7(root, qa, *, retry, timeout_s):
-        calls.append((7, retry, timeout_s))
+    def step7(root, qa, *, retry, timeout_s, tenant_store, product_id):
+        calls.append((7, retry, timeout_s, tenant_store, product_id))
         return {"outcome": "running"}, None
 
     def step8(root, qa, *, llm, evidence_max_bytes, boot_timeout_s, http_timeout_s, host_boot):
@@ -167,20 +167,24 @@ def test_a_retry_hands_the_rounds_own_outcome_to_the_next_step7(tmp_path, monkey
     "over, limits",
     [
         ({}, (30, 20, 5, 5)),
-        ({"timeout_s": 9.0, "env": _roles_env("b"), "post": "p2"}, (40, 17, 3, 8)),
+        (
+            {"timeout_s": 9.0, "env": _roles_env("b"), "post": "p2", "tenant_store": "a-store", "product_id": "p-9"},
+            (40, 17, 3, 8),
+        ),
     ],
 )
 def test_each_step_gets_its_own_inputs(tmp_path, monkeypatch, over, limits):
     """Step 8's boot and http timeouts are the host's own limits, from no other
-    place. Step 7 gets the round's retry and the run's timeout only -- the
-    moved Writer reads its own role settings, so the run passes it no env/post."""
+    place. Step 7 gets the round's retry, the run's timeout, and the owner's
+    tenant store and product id the run was given -- the moved Writer reads its
+    own role settings, so the run passes it no env/post."""
     calls = _wire(monkeypatch)
     _run(tmp_path, _docker_host("1g", limits), **over)
-    want = dict(timeout_s=40.0, env=_roles_env(), post="the-post")
+    want = dict(timeout_s=40.0, env=_roles_env(), post="the-post", tenant_store=None, product_id="")
     want.update(over)
     by_step = {c[0]: c for c in calls}
     assert by_step[5][1].role == by_step[6][1].role == "architect"
-    assert by_step[7][1:] == (None, want["timeout_s"])
+    assert by_step[7][1:] == (None, want["timeout_s"], want["tenant_store"], want["product_id"])
     assert by_step[8][1].role == "grader" and by_step[8][3:] == (4096, limits[1], limits[2])
     assert by_step[9][1] == tmp_path / "store"
 

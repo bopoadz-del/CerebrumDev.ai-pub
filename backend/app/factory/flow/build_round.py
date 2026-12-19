@@ -35,6 +35,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from app.factory.flow import build_run, close_declaration, factory_owned, flow_run
+from app.factory.flow.architect_order import load_order
 from app.factory.flow.build_receipt import RECEIPT_RELPATH, BuildReceipt
 from app.factory.flow.codewhale_worker import WorkerReceipt, run_worker_job
 from app.factory.flow.qa_round import RoundOutcome
@@ -134,7 +135,9 @@ def run_step7_round(
     flow_run.require_next(record, 7, max_rounds=flow_run.MAX_ROUNDS)
     facts = retry_facts(record, retry)
     prompt = flow_run.check_blind(
-        build_run.execution_handoff(root, facts=[*close_declaration.declaration_instructions(), *facts]),
+        build_run.execution_handoff(
+            root, facts=[*close_declaration.declaration_instructions(load_order(root).level), *facts]
+        ),
         qa,
         root,
     )
