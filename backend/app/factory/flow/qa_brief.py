@@ -412,7 +412,8 @@ _TEACHING = """You are the Architect. The plan is approved. Write the QA brief: 
 - Testing List: black-box probes a program runs against the built product exactly as written. A probe is
   {"kind": "http", "method", "path", "body"} or {"kind": "command", "argv", "timeout_s"}. An http probe expects
   "status", "body_contains" and/or "json_path_equals" ({"path": [key or index, ...], "value": ...}); a command
-  probe expects "exit_code". An http probe may add "carry": a list of {"from_probe": <id of an earlier http
+  probe expects "exit_code". "body" is the request's JSON itself, written as a JSON object or list and
+  never as text inside quotes; the Tester sends it as JSON. An http probe may add "carry": a list of {"from_probe": <id of an earlier http
   probe>, "reply_json_path": [key or index, ...] or "reply_header": <name>, "into": "header" | "cookie",
   "name": <header or cookie name>, "prefix": <text put before the value, may be "">}; the value is taken from
   that earlier probe's reply and sent with this probe's request. A sign-in that answers with a cookie is
@@ -441,7 +442,10 @@ _TEACHING = """You are the Architect. The plan is approved. Write the QA brief: 
   {"name", "value"}, and with no other. Where the WORK_PLAN says the product reads a setting from the deploy
   environment and a probe of yours stands on it (what a sign-in checks a person against, what it signs with,
   where the product keeps its store), give that setting under the name the plan gives it, with the value your
-  probes use. Leave out a setting no probe stands on; when none does, the list is empty.
+  probes use. You cannot work out a salted hash or any other computed value by hand: where the plan's setting
+  holds one (a password hash a sign-in checks the sent password against), give {"name", "from_value": <the
+  plain value your probe sends>, "method": <how the plan says it is made>} in place of "value", and the Tester
+  computes it. Leave out a setting no probe stands on; when none does, the list is empty.
 - Reply with one JSON object {"settings": [...], "testing": [...], "grading": [...]} and nothing else. Each
   item has a unique "id"."""
 
