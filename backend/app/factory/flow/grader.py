@@ -43,8 +43,24 @@ class GraderRefused(RuntimeError):
     """The model's reply failed a check after the allowed returns."""
 
 
-def collect_evidence(product_root: Path, *, max_bytes: int, skip_dirs: Sequence[str] = ()) -> Dict[str, str]:
-    """Every readable text file under ``product_root`` as ``{relative path: text}``.
+#: Folder names under a product root that are never the product: the coder
+#: CLI's own home and state, VCS internals, installed packages, bytecode and
+#: the caches and environments tools build beside the source. A test holds
+#: this set equal to the Writer worker's own lists (``codewhale_worker``), less
+#: ``vendor`` (a pulled block is part of the product the Grader reads), plus
+#: the CLI's state folder ``.codewhale``; each name is tested as skipped.
+WORKSPACE_DIRS = frozenset({
+    ".codewhale-home", ".codewhale", ".git", "node_modules", "__pycache__",
+    ".pytest_cache", ".mypy_cache", ".ruff_cache", ".venv", "venv",
+})
+
+
+def collect_evidence(
+    product_root: Path, *, max_bytes: int, skip_dirs: Sequence[str] = tuple(sorted(WORKSPACE_DIRS))
+) -> Dict[str, str]:
+    """Every readable text file under ``product_root`` as ``{relative path: text}``,
+    less the folders that are not the product (``WORKSPACE_DIRS`` by default:
+    the coder's 14 MB home sat in the root and no product was ever graded).
 
     A file that is not UTF-8 text is left out. If the text together passes
     ``max_bytes`` the call refuses rather than cut: a Grader that saw half the

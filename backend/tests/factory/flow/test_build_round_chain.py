@@ -199,6 +199,12 @@ def test_the_first_round_runs_under_the_records_build_and_round_one_with_no_qa_f
     # instructions so the Writer knows where and what to write.
     assert BLIND_SENTENCE in prompt
     assert close_declaration.CLOSE_DECLARATION_RELPATH.as_posix() in prompt
+    # The environment ids named to the Writer are this build's level's, read
+    # from the order on disk: a prototype Writer is told to declare none, a
+    # pilot Writer its level's ids, never the other level's line.
+    other = {"prototype": "pilot", "pilot": "prototype"}[level]
+    assert close_declaration.environment_instruction(level) in prompt
+    assert close_declaration.environment_instruction(other) not in prompt
     assert "Step 8, round" not in prompt and "Step 8, round" in lead
 
 

@@ -76,12 +76,19 @@ class EnvironmentEntry(BaseModel):
     paths: list[str]
 
 
+def declared_environment_items(level_id: str) -> list[dict[str, str]]:
+    """The level's environment items the Writer declares: every item no receipt
+    proves. The one list ``environment_gaps`` holds the declaration to and the
+    step-7 handoff names to the Writer (``close_declaration``)."""
+    return [i for i in levels.environment_items(level_id) if i.get("proof") != BOOT_RECEIPT_PROOF]
+
+
 def environment_gaps(root: Path, facts: RootFacts, environment: list[EnvironmentEntry]) -> list[str]:
     """The environment ids that are not properly declared, in level order, then
     any declared id the level does not ask for. An id is declared when exactly
     one entry names it, with one path or more, each inside the root, on disk
     and in the file manifest of the work plan."""
-    wanted = [i["id"] for i in levels.environment_items(facts.level) if i.get("proof") != BOOT_RECEIPT_PROOF]
+    wanted = [i["id"] for i in declared_environment_items(facts.level)]
     declared = [e.id for e in environment]
     gaps: list[str] = []
     for item_id in wanted:
