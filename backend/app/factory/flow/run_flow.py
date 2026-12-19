@@ -35,7 +35,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Dict, Optional
 
-from app.factory.flow import build_round, flow_run, roles, runner
+from app.factory.flow import build_round, build_selftest, flow_run, roles, runner
 from app.factory.flow.llm import Post
 from app.factory.flow.product_host import HostBoot, _positive_number
 
@@ -85,27 +85,31 @@ def run_flow(
         return record
     flow_run.run_step6(root, qa, llm=calls["architect"])
     retry = None
-    while True:
-        build_round.run_step7_from_roles(
-            root,
-            qa,
-            retry=retry,
-            timeout_s=timeout_s,
-            tenant_store=tenant_store,
-            product_id=product_id,
-        )
-        record, outcome = flow_run.run_step8(
-            root,
-            qa,
-            llm=calls["grader"],
-            evidence_max_bytes=evidence_max_bytes,
-            boot_timeout_s=boot_timeout_s,
-            http_timeout_s=http_timeout_s,
-            host_boot=host_boot,
-        )
-        if outcome.status != "RETRY":
-            break
-        retry = outcome
+    try:
+        while True:
+            build_round.run_step7_from_roles(
+                root,
+                qa,
+                retry=retry,
+                timeout_s=timeout_s,
+                tenant_store=tenant_store,
+                product_id=product_id,
+            )
+            record, outcome = flow_run.run_step8(
+                root,
+                qa,
+                llm=calls["grader"],
+                evidence_max_bytes=evidence_max_bytes,
+                boot_timeout_s=boot_timeout_s,
+                http_timeout_s=http_timeout_s,
+                host_boot=host_boot,
+            )
+            if outcome.status != "RETRY":
+                break
+            retry = outcome
+    finally:
+        # what step 7 installed for the Factory's own runs of the product is not kept past them
+        build_selftest.remove_packages(root)
     if outcome.status == "PASS":
         record, _ = flow_run.run_step9(root, qa, Path(store_root))
     return record

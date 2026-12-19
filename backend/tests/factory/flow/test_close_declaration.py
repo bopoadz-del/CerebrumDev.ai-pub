@@ -161,7 +161,7 @@ def test_a_declaration_written_to_the_instruction_has_no_gap_and_a_guessed_id_is
     assert environment_gaps(tmp_path, facts, [*told, EnvironmentEntry(id=guessed, paths=["ops/f.txt"])]) == [guessed]
 
 
-@pytest.mark.parametrize("stray", ["VIRTUAL_ENV", "PYTHONPATH"])
+@pytest.mark.parametrize("stray", ["VIRTUAL_ENV", "PYTEST_ADDOPTS"])
 @pytest.mark.parametrize("level_id", ["prototype", "pilot"])
 def test_what_the_writer_is_told_about_the_self_test_is_how_it_is_run(tmp_path, monkeypatch, level_id, stray):
     """The instruction carries the fact, and the fact is what ``run_selftest``
@@ -198,3 +198,53 @@ def test_what_the_writer_is_told_about_the_self_test_is_how_it_is_run(tmp_path, 
         assert name in fact and seen[name] == str(tmp_path)
     for name in PASSTHROUGH:
         assert name in fact
+
+
+LAYOUTS = [("app", "tests/check_app.py"), ("planner_core", "checks/deep/run_checks.py")]
+
+
+@pytest.mark.parametrize("package, script", LAYOUTS)
+def test_the_clean_process_finds_the_products_own_packages_from_the_root(tmp_path, monkeypatch, package, script):
+    """A whole run with the real coder closed NOT_BUILT: the declared command
+    ran in a folder below the root and could not import the product's own
+    package, which the Writer's shell and the product's image both find. The
+    self-test and the product the Tester starts now find it; a package that is
+    not under the root is still not found."""
+    import socket
+    import sys
+
+    from app.factory.flow.build_selftest import run_selftest
+    from app.factory.flow.probe_run import start_product, stop_product
+
+    monkeypatch.delenv("PYTHONPATH", raising=False)
+    (tmp_path / package).mkdir()
+    (tmp_path / package / "__init__.py").write_text("ANSWER = 41 + 1\n", encoding="utf-8")
+    path = tmp_path / script
+    path.parent.mkdir(parents=True)
+    path.write_text(f"import {package}, sys\nsys.exit(0 if {package}.ANSWER == 42 else 9)\n", encoding="utf-8")
+    assert run_selftest(tmp_path, [sys.executable, script], 60).exit_code == 0
+    missing = run_selftest(tmp_path, [sys.executable, "-c", f"import not_{package}"], 60)
+    assert missing.exit_code == 1 and f"not_{package}" in missing.output_tail
+
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    server = tmp_path / "bin" / "serve.py"
+    server.parent.mkdir()
+    server.write_text(
+        f"import {package}, sys\n"
+        "from http.server import BaseHTTPRequestHandler, HTTPServer\n"
+        "class H(BaseHTTPRequestHandler):\n"
+        "    def log_message(self, *a): pass\n"
+        "    def do_GET(self):\n"
+        "        self.send_response(200); self.send_header('Content-Length', '2'); self.end_headers()\n"
+        "        self.wfile.write(b'{}')\n"
+        "HTTPServer(('127.0.0.1', int(sys.argv[1])), H).serve_forever()\n",
+        encoding="utf-8",
+    )
+    start = {"argv": [sys.executable, "bin/serve.py", str(port)], "port": port, "health": "/health"}
+    running = start_product(tmp_path, tmp_path.parent / "qa", start, "b1", boot_timeout_s=30, http_timeout_s=5)
+    try:
+        assert running.receipt.booted is True
+    finally:
+        stop_product(running)
