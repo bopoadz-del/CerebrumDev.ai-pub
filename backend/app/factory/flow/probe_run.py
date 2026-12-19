@@ -54,6 +54,7 @@ class RunningProduct:
     http_timeout_s: float
     log_path: Path
     receipt: BootReceipt
+    settings: Mapping[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -117,6 +118,11 @@ def failed_boot(
     return ProductDidNotStart(reason)
 
 
+def start_env(root: Path, settings: Optional[Mapping[str, str]]) -> Dict[str, str]:
+    """``minimal_env`` plus the QA brief's start settings, and nothing else."""
+    return {**minimal_env(Path(root)), **dict(settings or {})}
+
+
 def start_product(
     product_root: Path,
     qa_root: Path,
@@ -127,8 +133,13 @@ def start_product(
     http_timeout_s: float,
     poll_s: float = 0.1,
     tail_chars: int = 2000,
+    settings: Optional[Mapping[str, str]] = None,
 ) -> RunningProduct:
     """Start the product with ``start['argv']`` and wait for its health path.
+
+    The product's environment is ``minimal_env`` plus ``settings``: the deploy
+    settings of the sealed QA brief (``qa_brief.load_start_settings``), the
+    only variables the Tester adds. The command probes run with the same.
 
     ``BOOT_RECEIPT.json`` is written whether it booted or not. When it did
     not, :class:`ProductDidNotStart` follows, with the reason.
@@ -174,7 +185,7 @@ def start_product(
     try:
         with open(log_path, "wb") as sink:
             process = subprocess.Popen(
-                argv, cwd=root, env=minimal_env(root), stdout=sink, stderr=subprocess.STDOUT
+                argv, cwd=root, env=start_env(root, settings), stdout=sink, stderr=subprocess.STDOUT
             )
     except OSError as exc:
         raise failed_boot(
@@ -228,7 +239,7 @@ def start_product(
     )
     write_boot_receipt(qa_root, receipt)
     return RunningProduct(
-        process, f"http://127.0.0.1:{port}", root, http_timeout_s, log_path, receipt
+        process, f"http://127.0.0.1:{port}", root, http_timeout_s, log_path, receipt, dict(settings or {})
     )
 
 
@@ -354,7 +365,7 @@ def _command(probe: CommandProbe, running: RunningProduct) -> Observation:
         done = subprocess.run(
             probe.argv,
             cwd=running.product_root,
-            env=minimal_env(running.product_root),
+            env=start_env(running.product_root, running.settings),
             capture_output=True,
             timeout=timeout_s,
         )
