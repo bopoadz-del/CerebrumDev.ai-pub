@@ -150,7 +150,9 @@ def drive(
         except Exception as exc:
             events.refused(step, exc)
             raise
-        record = flow_run.load_flow_run(root)
+        before, record = record, flow_run.load_flow_run(root)
+        if record["steps"] == before["steps"]:
+            raise flow_run.StepOutOfTurn(f"step {step} ran and recorded nothing: the run does not go on")
         events.ended(step, record["steps"][-1]["status"])
 
 

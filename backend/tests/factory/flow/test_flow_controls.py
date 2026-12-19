@@ -23,6 +23,7 @@ import app.factory.flow_adapter as flow_adapter
 import app.routers.flow_build as flow_build_router
 import app.routers.session_product as session_product
 from app.factory.flow.ledger import Ledger
+from tests.factory.flow.role_post import role_env
 
 
 def _entry(step, status="written"):
@@ -231,7 +232,7 @@ def test_the_driver_records_a_raising_step_as_refused_and_raises_it_unchanged(tm
     with pytest.raises(type(error)):
         run_flow.drive({}, tmp_path, tmp_path / "qa", tmp_path / "store", session_id="s", timeout_s=1,
                        evidence_max_bytes=1, boot_timeout_s=1, http_timeout_s=1,
-                       env=__import__("tests.factory.flow.role_post", fromlist=["role_env"]).role_env())
+                       env=role_env())
     assert Ledger(tmp_path).read()[-1]["detail"] == type(error).__name__
     assert flow_run.load_flow_run(tmp_path)["outcome"] == "running"
 
@@ -375,3 +376,14 @@ def test_the_try_again_door_refuses_by_code(tmp_path, monkeypatch, outcome, engi
         flow_build_router.try_again_flow_build("s1", BackgroundTasks(), principal=_principal())
     assert info.value.status_code == code
     assert flow_run.load_flow_run(root)["outcome"] == outcome
+
+
+@pytest.mark.parametrize("ran,step_fn", [([2, 3, 4], "run_step5"), ([2, 3, 4, (5, "approved")], "run_step6")])
+def test_the_driver_refuses_a_step_that_ran_and_recorded_nothing(tmp_path, monkeypatch, ran, step_fn):
+    _run(tmp_path, "running", ran)
+    monkeypatch.setattr(flow_run, step_fn, lambda *a, **k: None)
+    with pytest.raises(flow_run.StepOutOfTurn, match="recorded nothing"):
+        run_flow.drive({}, tmp_path, tmp_path / "qa", tmp_path / "store", session_id="s", timeout_s=1,
+                       evidence_max_bytes=1, boot_timeout_s=1, http_timeout_s=1,
+                       env=role_env())
+    assert [e["step"] for e in flow_run.load_flow_run(tmp_path)["steps"]] == [s if isinstance(s, int) else s[0] for s in ran]
