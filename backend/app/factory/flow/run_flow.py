@@ -52,8 +52,15 @@ def run_flow(
     evidence_max_bytes: int,
     env: Optional[Dict[str, str]] = None,
     post: Optional[Post] = None,
+    tenant_store: Any = None,
+    product_id: str = "",
 ) -> Dict[str, Any]:
-    """Run steps 5 to 9 and return the last run record written."""
+    """Run steps 5 to 9 and return the last run record written.
+
+    ``tenant_store`` is the build owner's bound store handle
+    (``tenant_bind.bind_tenant_store``) and ``product_id`` names the product in
+    the worker's own record; both go to step 7's Writer worker unchanged. The
+    worker refuses to run with no handle (``no_authenticated_tenant``)."""
     if host_boot is not None and not isinstance(host_boot, HostBoot):
         raise ValueError(
             f"host_boot must be a HostBoot, got a {type(host_boot).__name__}: no step ran"
@@ -84,6 +91,8 @@ def run_flow(
             qa,
             retry=retry,
             timeout_s=timeout_s,
+            tenant_store=tenant_store,
+            product_id=product_id,
         )
         record, outcome = flow_run.run_step8(
             root,
