@@ -179,7 +179,12 @@ def test_what_the_writer_is_told_about_the_self_test_is_how_it_is_run(tmp_path, 
     result = run_selftest(tmp_path, [sys.executable, "-c", code], 60)
     seen = json.loads(result.output_tail.strip().splitlines()[-1])
     assert result.exit_code == 0 and stray not in seen and stray not in fact
-    assert {name.upper() for name in seen} <= {name.upper() for name in (*PASSTHROUGH, *SET_BY_START)}
+    # what reached the child from the Factory's own environment (an interpreter may add
+    # a variable of its own, such as a locale; that is not the Factory's)
+    import os
+
+    passed = {name.upper() for name, value in seen.items() if os.environ.get(name) == value}
+    assert passed <= {name.upper() for name in PASSTHROUGH}
     for name in SET_BY_START:
         assert name in fact and seen[name] == str(tmp_path)
     for name in PASSTHROUGH:
