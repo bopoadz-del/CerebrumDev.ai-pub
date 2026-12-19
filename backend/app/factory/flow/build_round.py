@@ -49,6 +49,12 @@ CLOSE_PASSES = 2
 NOT_BUILT_TAIL_CHARS = 2000
 NOT_CLOSED_LEAD = json.loads(RETRY_FACTS_PATH.read_text(encoding="utf-8"))["not_closed_lead"]
 
+
+def not_built_restart(path: Path = RETRY_FACTS_PATH) -> str:
+    """The restart offer, for the user, of a run that ended ``not_built``: a
+    step-7 round spent its ``CLOSE_PASSES`` passes without closing the build."""
+    return json.loads(Path(path).read_text(encoding="utf-8"))["not_built_restart"].format(passes=CLOSE_PASSES)
+
 #: ``(prompt, product_root) -> WorkerReceipt``. The moved CodeWhale Writer's
 #: pass; a parameter so a run can drive it with a double (the chain test).
 WriterJob = Callable[[str, Path], WorkerReceipt]

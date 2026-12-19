@@ -118,6 +118,33 @@ export function heldQa(rows: string[]): FlowStatus {
   }
 }
 
+/** A run whose step-7 round spent its passes without closing: ``ran`` is the steps after step 6. */
+export function notBuilt(reasons: string[], restart: string, ran: [number, string][]): FlowStatus {
+  return {
+    ...BASE,
+    outcome: 'not_built',
+    steps: entries([...PLANNED, [5, 'approved'], [6, 'written'], ...ran]),
+    running_step: null,
+    steps_done: 6,
+    restart_suggestion: restart,
+    actions: ['check_again', 'start_over'],
+    build_reasons: reasons,
+    stop: {
+      kind: 'not_built',
+      step: '7',
+      step_index: 7,
+      steps_total: 9,
+      steps_done: 6,
+      fix_rounds: ran.filter(([step, st]) => step === 8 && st === 'RETRY').length,
+      blocked_reason: null,
+      failed_checks: [],
+      build_reasons: reasons,
+      error_class: null,
+      technical: { code: 'not_built', reason_chain: ['not_built'], message: '' },
+    },
+  }
+}
+
 export function notReady(failed: string[]): FlowStatus {
   const all = ['qa_receipts', 'block_certificate', 'store_recommendations', 'environment']
   return {

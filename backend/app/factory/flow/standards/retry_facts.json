@@ -1,5 +1,6 @@
 {
   "schema": "retry_facts.v1",
   "lead": "Step 8, round {round}: the behaviour below did not work in the product you built. Build it so it does; each line is the user's own requirement or level item.",
-  "not_closed_lead": "Your last pass did not close the build. The facts below are why. Put them right in this pass, then write the close declaration again."
+  "not_closed_lead": "Your last pass did not close the build. The facts below are why. Put them right in this pass, then write the close declaration again.",
+  "not_built_restart": "Start the build again: the Writer gets a new round of {passes} passes to close the build, and each pass that does not close sends its facts back to the Writer."
 }

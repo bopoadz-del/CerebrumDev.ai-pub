@@ -17,7 +17,7 @@ import os
 import re
 import tempfile
 from pathlib import Path
-from typing import Literal
+from typing import Literal, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
@@ -174,6 +174,10 @@ class BuildReceipt(BaseModel):
         return self
 
 
+#: The two statuses a step-7 round can end with, read from the receipt's own type.
+BUILT, NOT_BUILT = get_args(BuildReceipt.model_fields["status"].annotation)
+
+
 def make_receipt(
     root: Path,
     *,
@@ -195,7 +199,7 @@ def make_receipt(
     return BuildReceipt(
         build_id=build_id,
         round=round,
-        status="BUILT" if built else "NOT_BUILT",
+        status=BUILT if built else NOT_BUILT,
         level=facts.level,
         work_plan_sha256=facts.work_plan_sha256,
         build_brief_sha256=facts.build_brief_sha256,

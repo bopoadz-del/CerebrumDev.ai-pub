@@ -51,12 +51,22 @@ export function FlowDetail({ status, words = FLOW_WORDS }: { status: FlowStatus;
   const d = words.detail
   const findings = status.plan_review?.findings ?? []
   const hold = status.hold_reasons ?? []
+  const built = status.build_reasons ?? []
   const checks = status.gate?.checks ?? []
   const receipt = status.build_receipt
   const boot = status.boot
   const unreadable = status.unreadable ?? []
   const codes = status.stop?.technical?.reason_chain ?? []
-  if (!codes.length && !findings.length && !hold.length && !checks.length && !receipt && !boot && !unreadable.length) {
+  if (
+    !codes.length &&
+    !findings.length &&
+    !hold.length &&
+    !built.length &&
+    !checks.length &&
+    !receipt &&
+    !boot &&
+    !unreadable.length
+  ) {
     return null
   }
   return (
@@ -83,6 +93,16 @@ export function FlowDetail({ status, words = FLOW_WORDS }: { status: FlowStatus;
           <p className="tech-label">{d.hold_reasons}</p>
           <ol className="tech-list" data-testid="flow-hold-reasons">
             {hold.map((r, i) => (
+              <li key={i}>{r}</li>
+            ))}
+          </ol>
+        </>
+      )}
+      {built.length > 0 && (
+        <>
+          <p className="tech-label">{d.build_reasons}</p>
+          <ol className="tech-list" data-testid="flow-build-reasons">
+            {built.map((r, i) => (
               <li key={i}>{r}</li>
             ))}
           </ol>

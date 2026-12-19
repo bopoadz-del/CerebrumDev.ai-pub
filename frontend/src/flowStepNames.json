@@ -51,6 +51,11 @@
       "as": "check_failed",
       "check": "The Tester and Grader held the build after its last round. What they found is listed below."
     },
+    "not_built": {
+      "as": "check_failed",
+      "check": "The build did not close in its last round, so the Tester and Grader did not check it. What that round found is in Technical detail.",
+      "advice": "What to do next: {advice}"
+    },
     "not_ready": {
       "as": "check_failed",
       "check": "The Store gate did not pass: {checks}."
@@ -134,6 +139,7 @@
   "detail": {
     "plan_findings": "Plan review findings",
     "hold_reasons": "Hold reasons",
+    "build_reasons": "Why the build did not close",
     "gate": "Store gate checks",
     "build_receipt": "Build receipt",
     "boot": "Boot",

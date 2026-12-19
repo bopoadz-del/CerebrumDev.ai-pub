@@ -6,8 +6,8 @@ POST /v1/sessions/{id}/product/flow/start
 The new flow engine's run is read straight off its files — ``docs/FLOW_RUN.json``
 in the product root, the plan review, the QA receipts (in the QA root, outside
 the Writer's workspace) and ``docs/STORE_GATE.json`` — and returned with the
-engine's real vocabulary: outcome ``running | plan_blocked | held_qa | not_ready
-| store_green``, QA round ``PASS | RETRY | HOLD``, tester/grader ``PASS | FAIL``,
+engine's real vocabulary: outcome ``running | plan_blocked | held_qa | not_built
+| not_ready | store_green``, QA round ``PASS | RETRY | HOLD``, tester/grader ``PASS | FAIL``,
 gate ``STORE_GREEN | NOT_READY``. Nothing is renamed or folded into the old
 ``generation`` shape; the old ``/product/build-status`` route stays for legacy
 builds only.

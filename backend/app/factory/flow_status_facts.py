@@ -11,7 +11,9 @@ found. Every one of those is already written to disk by the engine:
 * ``docs/CHAT_BRIEF.json``  written when the build started (step 1's result);
 * ``docs/FLOW_ERROR.json``  written when a step raised and the run stopped;
 * ``docs/ARCHITECT_ORDER.json``, ``docs/PLAN_REVIEW.json``,
-  ``docs/BUILD_RECEIPT.json``, ``docs/writer_progress.jsonl``;
+  ``docs/BUILD_RECEIPT.json`` (for a run that ended ``not_built``, the facts of
+  its last round, made by ``build_round.not_built_facts``),
+  ``docs/writer_progress.jsonl``;
 * the boot, Tester and Grader receipts in the QA root (outside the product).
 
 This module only reads. It decides on typed fields (step numbers, statuses,
@@ -27,7 +29,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from app.factory.flow import architect_order, build_receipt, flow_run, plan_review, qa_receipts, qa_round, runner
+from app.factory.flow import architect_order, build_receipt, build_round, flow_run, plan_review, qa_receipts, qa_round
+from app.factory.flow import runner
 from app.factory.flow import brief_compiler, store_gate, work_plan
 from app.factory.flow.ledger import Ledger, LedgerError, StepEvent
 
@@ -42,6 +45,7 @@ FACT_KEYS = (
     "deadline",
     "stop",
     "hold_reasons",
+    "build_reasons",
     "qa_findings",
     "qa_budget",
     "plan_review",
@@ -61,6 +65,7 @@ STEPS_TOTAL = flow_run.LAST_STEP
 BUILD_STEP = flow_run.RETRY[1]  # step 7, the step the QA retry returns to
 QA_STEP = flow_run.RETRY[0]  # step 8, the Tester and Grader round
 RETRY_STATUS = "RETRY"  # qa_round.RoundOutcome.status when step 8 sends the build back
+NOT_BUILT_OUTCOME = "not_built"  # flow_run.OUTCOMES: a step-7 round spent its passes without closing
 PLAN_FEEDBACK = "feedback"  # plan_review round-1 decision that sends the plan back to the Writer
 
 #: How the run ended: the run record's own ended outcomes, plus ``run_error``
@@ -246,19 +251,31 @@ def plan_review_facts(review: plan_review.PlanReview) -> Dict[str, Any]:
     }
 
 
+def not_built_reasons(record: Dict[str, Any], receipt: Optional[build_receipt.BuildReceipt]) -> List[str]:
+    """Why the last round of a run that ended ``not_built`` did not close, made
+    by ``build_round.not_built_facts`` from its build receipt (the same facts
+    the Writer was sent); empty for any other outcome."""
+    if record["outcome"] != NOT_BUILT_OUTCOME or receipt is None:
+        return []
+    return build_round.not_built_facts(receipt)
+
+
 def stop_record(
     record: Dict[str, Any],
     at: int,
     error: Optional[Dict[str, Any]],
     review: Optional[Dict[str, Any]],
     gate: Optional[Dict[str, Any]],
+    build_reasons: Optional[List[str]] = None,
 ) -> Optional[Dict[str, Any]]:
     """How the run ended, or None while it runs (or once it is store green).
 
     ``kind`` is one of ``STOP_KINDS``: the run record's ended outcome, or
     ``run_error`` when a step raised and the record stayed ``running``. The
     step is the last recorded step for an ended outcome and the step in
-    progress for an error. Codes go under ``technical`` only."""
+    progress for an error. ``build_reasons`` (``not_built_reasons``) are the
+    facts of the last round of a ``not_built`` run; the stop carries them for
+    that kind only. Codes go under ``technical`` only."""
     outcome = record["outcome"]
     if outcome in ENDED_OUTCOMES:
         kind = outcome
@@ -287,6 +304,7 @@ def stop_record(
         "fix_rounds": fix_rounds,
         "blocked_reason": blocked_reason,
         "failed_checks": failed_checks if kind == "not_ready" else [],
+        "build_reasons": list(build_reasons or []) if kind == NOT_BUILT_OUTCOME else [],
         "error_class": error_class,
         "technical": {
             "code": kind,
@@ -341,7 +359,8 @@ def status_facts(
         boot = _load(qa_receipts.load_boot_receipt, Path(qa_root), qa_receipts.BOOT_FILE, errors, unreadable)
 
     at = in_progress_step(record, events) if started else CHAT_STEP
-    stop = stop_record(record, at, error, review, gate) if started else None
+    build_reasons = not_built_reasons(record, receipt) if started else []
+    stop = stop_record(record, at, error, review, gate, build_reasons) if started else None
     running = started and record["outcome"] == "running" and stop is None
     running_step = at if running else None
     if record["outcome"] == "store_green":
@@ -373,6 +392,7 @@ def status_facts(
         "deadline": deadline,
         "stop": stop,
         "hold_reasons": qa_round.hold_reasons(*pair) if pair is not None and record["outcome"] == "held_qa" else [],
+        "build_reasons": build_reasons,
         "qa_findings": qa_findings(*pair) if pair is not None else None,
         "qa_budget": flow_run.MAX_ROUNDS,
         "plan_review": review,
