@@ -25,7 +25,9 @@ import hashlib
 import http.cookies
 import json
 import os
+import re
 import shutil
+import stat
 import subprocess
 import tempfile
 import time
@@ -36,7 +38,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Mapping, Optional, Protocol, Tuple
 
-from app.factory.flow.build_selftest import minimal_env
+from app.factory.flow.build_selftest import minimal_env, packages_dir
+from app.factory.flow.codewhale_worker import WORKER_CLI_HOME_DIR
 from app.factory.flow.qa_brief import CommandProbe, HttpProbe, JsonPathEquals, TestingItem
 from app.factory.flow.qa_receipts import PLAIN_PROCESS, BootReceipt, write_boot_receipt
 
@@ -121,22 +124,83 @@ def failed_boot(
     return ProductDidNotStart(reason)
 
 
-def repoint_setting(product_root: Path, ground: Path, value: str) -> str:
-    """``value`` as the product run from ``ground`` must see it: an absolute
-    path inside ``product_root`` becomes the same place inside ``ground``; any
-    other value (a relative path already resolves against the working folder,
-    which is ``ground``; a path outside the root; a value that is no path) is
-    left as it is. Only where the path lands is read, never the setting's name
-    or wording."""
+#: Folders under a product root a Tester round does not copy: the coder CLI's
+#: own home and state, VCS internals, bytecode and tool caches. They are the
+#: coder's, not what the product boots from, and its home can hold a socket or
+#: a pipe that no copy takes. A test holds this set equal to
+#: ``grader.WORKSPACE_DIRS`` less the folders a product boots from.
+ROUND_SKIP_DIRS = frozenset({
+    WORKER_CLI_HOME_DIR, ".codewhale", ".git", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache",
+})
+
+
+def _root_forms(product_root: Path) -> List[str]:
+    """The product root as it may be written in a value: as given and resolved,
+    longest first so the longer form is replaced before a shorter one."""
+    given = str(Path(product_root))
+    resolved = str(Path(product_root).resolve())
+    return sorted({given, resolved}, key=len, reverse=True)
+
+
+def repoint_setting(product_root: Path, ground: Path, value: str, holder: Optional[Path] = None) -> str:
+    """``value`` as the product run from ``ground`` must see it. Only where a
+    path lands is read, never the setting's name or wording.
+
+    - Every place the product root's path stands in the value, followed by a
+      separator or the end of the value (a path, a ``sqlite:///`` address, a
+      ``key=path`` pair), becomes the same place inside ``ground``.
+    - An absolute path outside the root that does not exist when the round
+      starts would be made by the product in round 1 and found again in round
+      2: it becomes the same path under ``holder``'s ``outside`` folder (made
+      as deep as the original's deepest existing folder), which goes with the
+      round. An outside path that exists is left as it is.
+    - A relative path already resolves against the working folder, which is
+      ``ground``; any other value is left as it is."""
+    moved = value
+    for form in _root_forms(product_root):
+        moved = re.sub(re.escape(form) + r"(?=[/\\\\]|$)", lambda _m: str(ground), moved)
+    if moved != value or holder is None:
+        return moved
     path = Path(value)
-    if not path.is_absolute():
+    if not path.is_absolute() or path.exists():
         return value
-    try:
-        inside = path.resolve().relative_to(Path(product_root).resolve())
-    except ValueError:
-        return value
-    moved = str(Path(ground) / inside)
-    return moved + os.sep if value.endswith(("/", os.sep)) and not moved.endswith(os.sep) else moved
+    relocated = Path(holder) / "outside" / path.relative_to(path.anchor)
+    existing = next(parent for parent in path.parents if parent.exists())
+    (Path(holder) / "outside" / existing.relative_to(existing.anchor)).mkdir(parents=True, exist_ok=True)
+    return str(relocated) + (os.sep if value.endswith(("/", os.sep)) else "")
+
+
+def _round_ignore(folder: str, names: List[str]) -> List[str]:
+    """For ``copytree``: the coder's folders (``ROUND_SKIP_DIRS``) and every
+    entry that is not a regular file, a folder or a link (a socket, a pipe, a
+    device), which no copy can take."""
+    skipped = []
+    for name in names:
+        mode = os.lstat(os.path.join(folder, name)).st_mode
+        if name in ROUND_SKIP_DIRS or not (stat.S_ISREG(mode) or stat.S_ISDIR(mode) or stat.S_ISLNK(mode)):
+            skipped.append(name)
+    return skipped
+
+
+def _retarget_links(root: Path, ground: Path) -> None:
+    """A link copied as it was still points where it pointed. One whose target
+    lands inside the product root would write through to the root, so it is
+    pointed at the same place inside ``ground``; a link that is relative or
+    lands outside the root is kept as it is."""
+    for folder, dirs, files in os.walk(ground):
+        for name in [*dirs, *files]:
+            link = Path(folder) / name
+            if not link.is_symlink():
+                continue
+            target = Path(os.readlink(link))
+            if not target.is_absolute():
+                continue
+            try:
+                inside = target.resolve().relative_to(root)
+            except ValueError:
+                continue
+            link.unlink()
+            link.symlink_to(ground / inside, target_is_directory=(ground / inside).is_dir())
 
 
 @contextmanager
@@ -144,19 +208,26 @@ def round_ground(
     product_root: Path, settings: Optional[Mapping[str, str]]
 ) -> Iterator[Tuple[Path, Dict[str, str]]]:
     """A fresh copy of the product root, outside it, for one Tester round, and
-    the start settings re-pointed into that copy (``repoint_setting``).
+    the start settings re-pointed for that copy (``repoint_setting``).
 
     The product runs and the command probes run in the copy, so what the
     product writes while the Tester runs it (stored data, uploads, a database)
     never reaches the next round, the Grader's evidence or the package; the
     copy is removed when the round ends, however it ends, and the product root
-    is left as it was found."""
+    is left as it was found. The copy leaves out the coder's own folders
+    (``ROUND_SKIP_DIRS``) and what is not a file, folder or link; a link into
+    the root points into the copy. The packages the Factory installed beside
+    the root (``build_selftest.packages_dir``) sit beside the copy too, so the
+    product imports them as it does from the root."""
     root = Path(product_root).resolve()
     holder = Path(tempfile.mkdtemp(prefix="tester_round_"))
     try:
         ground = holder / root.name
-        shutil.copytree(root, ground, symlinks=True)
-        yield ground, {name: repoint_setting(root, ground, value) for name, value in (settings or {}).items()}
+        shutil.copytree(root, ground, symlinks=True, ignore=_round_ignore)
+        _retarget_links(root, ground)
+        if packages_dir(root).is_dir():
+            packages_dir(ground).symlink_to(packages_dir(root), target_is_directory=True)
+        yield ground, {name: repoint_setting(root, ground, value, holder) for name, value in (settings or {}).items()}
     finally:
         shutil.rmtree(holder)
 
