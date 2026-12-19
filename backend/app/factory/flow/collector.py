@@ -33,7 +33,7 @@ import shutil
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence
 
 from app.factory.flow.architect_order import ArchitectOrder, Usage
 from app.factory.flow.factory_stamp import stamp
@@ -198,6 +198,12 @@ def _declared_copy_files(suggestion_id: str, source: Path, digests: Dict[str, An
 _PACK_IGNORE_PATTERNS = ("__pycache__", "*.pyc", "*.pyo", ".git")
 
 
+def copy_rule_drops(parts: Sequence[str]) -> bool:
+    """True when the pack copy rule leaves this relative path out: its own name
+    or an enclosing directory name matches ``_PACK_IGNORE_PATTERNS``."""
+    return any(fnmatch.fnmatch(part, pat) for part in parts for pat in _PACK_IGNORE_PATTERNS)
+
+
 def _pack_copy_files(source: Path) -> List[Path]:
     """Every file the pack copy keeps out of ``source``: all files except those
     whose own name or an enclosing directory name matches
@@ -208,7 +214,7 @@ def _pack_copy_files(source: Path) -> List[Path]:
         if not path.is_file():
             continue
         parts = path.relative_to(source).parts
-        if any(fnmatch.fnmatch(part, pat) for part in parts for pat in _PACK_IGNORE_PATTERNS):
+        if copy_rule_drops(parts):
             continue
         kept.append(path)
     return kept
