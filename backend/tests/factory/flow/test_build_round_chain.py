@@ -205,6 +205,7 @@ def test_the_first_round_runs_under_the_records_build_and_round_one_with_no_qa_f
     other = {"prototype": "pilot", "pilot": "prototype"}[level]
     assert close_declaration.environment_instruction(level) in prompt
     assert close_declaration.environment_instruction(other) not in prompt
+    assert close_declaration.selftest_instruction() in prompt
     assert "Step 8, round" not in prompt and "Step 8, round" in lead
 
 
