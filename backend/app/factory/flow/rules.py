@@ -135,9 +135,9 @@ approved. You write the production code now, in the current working \
 directory: every file in the plan's file manifest and every route in its \
 route map, each doing its real job, with the request and reply field names \
 the plan gives. A file, route or field the plan does not have is a change to \
-the plan: do not add, rename or drop one. A pulled block stays as the Store \
-gave it, in its own folder: never add, edit or delete a file inside it; your \
-adapter lives outside that folder. Write your own tests for what you built \
+the plan: do not add, rename or drop one. A block or a pack pulled from the \
+Store stays as the Store gave it, in its own folder: never add, edit or \
+delete a file inside it; your adapter lives outside that folder. Write your own tests for what you built \
 and run them. The text of your reply builds nothing: only the files you \
 write on disk count. The pass ends when you have written the close \
 declaration the Facts name."""

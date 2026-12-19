@@ -223,7 +223,8 @@ def test_grading_messages_teach_how_to_quote_for_an_absence(index):
     assert ITEMS[index].criterion not in system
 
 
-@pytest.mark.parametrize("workspace_dir, product_file", [(".codewhale-home", "app/main.py"), (".pytest_cache", "svc/run.py")])
+@pytest.mark.parametrize("workspace_dir", sorted(grader.WORKSPACE_DIRS))
+@pytest.mark.parametrize("product_file", ["app/main.py", "svc/run.py"])
 def test_the_coders_own_folders_are_not_evidence_and_do_not_count_to_the_limit(tmp_path, workspace_dir, product_file):
     """Whole-run seat test, 19 Dec 2026: the coder CLI's home sits in the product
     root (14 MB of its own session text) and the evidence passed the limit, so
@@ -243,5 +244,7 @@ def test_the_coders_own_folders_are_not_evidence_and_do_not_count_to_the_limit(t
 def test_the_evidence_skip_list_covers_the_writer_workers_own_lists():
     from app.factory.flow import codewhale_worker as worker
 
-    assert (worker._NOT_AUTHORED_DIRS - {"vendor"}) | worker._TOOL_DIRS <= grader.WORKSPACE_DIRS
+    # Exactly the worker's own lists (less vendor) plus the CLI's state folder
+    # (``.codewhale``, written beside ``.codewhale-home`` in the product root).
+    assert grader.WORKSPACE_DIRS == (worker._NOT_AUTHORED_DIRS - {"vendor"}) | worker._TOOL_DIRS | {".codewhale"}
     assert "vendor" not in grader.WORKSPACE_DIRS and "docs" not in grader.WORKSPACE_DIRS

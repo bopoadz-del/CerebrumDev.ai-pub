@@ -46,8 +46,9 @@ class GraderRefused(RuntimeError):
 #: Folder names under a product root that are never the product: the coder
 #: CLI's own home and state, VCS internals, installed packages, bytecode and
 #: the caches and environments tools build beside the source. A test holds
-#: this set to the Writer worker's own lists (``codewhale_worker``), less
-#: ``vendor``: a pulled block is part of the product the Grader reads.
+#: this set equal to the Writer worker's own lists (``codewhale_worker``), less
+#: ``vendor`` (a pulled block is part of the product the Grader reads), plus
+#: the CLI's state folder ``.codewhale``; each name is tested as skipped.
 WORKSPACE_DIRS = frozenset({
     ".codewhale-home", ".codewhale", ".git", "node_modules", "__pycache__",
     ".pytest_cache", ".mypy_cache", ".ruff_cache", ".venv", "venv",
