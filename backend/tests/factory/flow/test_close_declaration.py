@@ -169,22 +169,31 @@ def test_what_the_writer_is_told_about_the_self_test_is_how_it_is_run(tmp_path, 
     the Factory's own shell."""
     import sys
 
+    import os
+
+    from app.factory.flow import build_selftest
     from app.factory.flow.build_selftest import PASSTHROUGH, SET_BY_START, clean_process_fact, run_selftest
     from app.factory.flow.close_declaration import selftest_instruction
 
     fact = clean_process_fact()
     assert fact in selftest_instruction() and selftest_instruction() in declaration_instructions(level_id)
     monkeypatch.setenv(stray, "set in the Factory's own shell")
+    handed = {}
+    real_run = build_selftest.subprocess.run
+
+    def spy(*args, **kwargs):
+        handed.update(kwargs["env"])
+        return real_run(*args, **kwargs)
+
+    monkeypatch.setattr(build_selftest.subprocess, "run", spy)
     code = "import json, os; print(json.dumps({k: os.environ[k] for k in os.environ}))"
     result = run_selftest(tmp_path, [sys.executable, "-c", code], 60)
     seen = json.loads(result.output_tail.strip().splitlines()[-1])
     assert result.exit_code == 0 and stray not in seen and stray not in fact
-    # what reached the child from the Factory's own environment (an interpreter may add
-    # a variable of its own, such as a locale; that is not the Factory's)
-    import os
-
-    passed = {name.upper() for name, value in seen.items() if os.environ.get(name) == value}
-    assert passed <= {name.upper() for name in PASSTHROUGH}
+    # the environment run_selftest hands the process is exactly what the fact names:
+    # the passed-through names the Factory's own environment holds, and the names it sets
+    assert set(handed) == {name for name in PASSTHROUGH if name in os.environ} | set(SET_BY_START)
+    assert all(handed[name] == os.environ[name] for name in PASSTHROUGH if name in os.environ)
     for name in SET_BY_START:
         assert name in fact and seen[name] == str(tmp_path)
     for name in PASSTHROUGH:

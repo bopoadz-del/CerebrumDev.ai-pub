@@ -346,7 +346,7 @@ def run_step8(
         boot_timeout_s=boot_timeout_s,
         http_timeout_s=http_timeout_s,
         host_boot=host_boot,
-        settings={setting.name: setting.value for setting in brief.settings},
+        settings=qa_brief.load_start_settings(qa),
     )
     keep_round(qa, _rounds(record) + 1)
     entry = {
