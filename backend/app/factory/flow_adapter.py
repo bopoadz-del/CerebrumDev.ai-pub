@@ -27,6 +27,7 @@ Rulings it encodes (owner, 2026-12-18):
 from __future__ import annotations
 
 import json
+import logging
 import os
 import threading
 import time
@@ -40,6 +41,8 @@ from app.factory.flow import build_receipt, flow_run, levels, roles, run_flow
 from app.factory.flow.step_events import StepEvents
 from app.factory.flow.chat_session import ChatSession, Role, record_turn, set_level
 from app.factory import flow_status_facts
+
+logger = logging.getLogger("cerebrumdev.factory.flow")
 
 FLOW = "flow"
 
@@ -584,14 +587,19 @@ def sweep_interrupted_runs(outputs_root: Path) -> List[Dict[str, Any]]:
     of this server and no error file is ended as ``interrupted`` and its stop
     written (the step it would have run next), so the page can offer Try
     again. Nothing is picked up by itself. Returns ``{workspace, step}`` per
-    run ended."""
+    run ended. A record that cannot be read is logged (its error's class
+    name) and left as it is; the runs after it are still swept."""
     ended: List[Dict[str, Any]] = []
     root = Path(outputs_root)
     for path in sorted(root.glob(f"sessions/*/*/{flow_run.FLOW_RUN_RELPATH.as_posix()}")):
         workspace = path.parent.parent
         if run_is_live(workspace) or (workspace / FLOW_ERROR_RELPATH).is_file():
             continue
-        record = flow_run.load_flow_run(workspace)
+        try:
+            record = flow_run.load_flow_run(workspace)
+        except (ValueError, OSError) as exc:
+            logger.warning("flow sweep unreadable_record session=%s error=%s", workspace.parent.name, type(exc).__name__)
+            continue
         step = flow_run.next_step(record)
         if step is None:
             continue

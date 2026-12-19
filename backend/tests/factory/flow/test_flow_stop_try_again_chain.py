@@ -173,3 +173,27 @@ def test_the_restart_sweep_ends_a_run_left_running_and_try_again_picks_it_up_the
     assert picked["step"] == next_step
     assert flow_run.load_flow_run(left)["outcome"] == "running"
     assert [e["step"] for e in flow_run.load_flow_run(left)["steps"]] == [s for s, _ in steps]
+
+
+@pytest.mark.parametrize(
+    "broken_text,error",
+    [("{not json", "JSONDecodeError"), (json.dumps({"schema": "another"}), "FlowRunInvalid")],
+)
+def test_the_restart_sweep_logs_a_record_it_cannot_read_and_still_sweeps_the_runs_after_it(
+    tmp_path, caplog, broken_text, error
+):
+    outputs = tmp_path / "outputs"
+    steps = [(2, "written"), (3, "written")]
+    # "a_broken" sorts before "b_left": the sweep meets the unreadable record first.
+    broken = _record(outputs / "sessions" / "s1" / "a_broken", "running", steps)
+    (broken / flow_run.FLOW_RUN_RELPATH).write_text(broken_text, encoding="utf-8")
+    left = _record(outputs / "sessions" / "s1" / "b_left", "running", steps)
+
+    with caplog.at_level("WARNING", logger="cerebrumdev.factory.flow"):
+        swept = flow_adapter.sweep_interrupted_runs(outputs)
+
+    assert swept == [{"workspace": str(left), "step": 4}]
+    assert flow_run.load_flow_run(left)["outcome"] == "interrupted"
+    assert (broken / flow_run.FLOW_RUN_RELPATH).read_text(encoding="utf-8") == broken_text
+    lines = [r.getMessage() for r in caplog.records if "unreadable_record" in r.getMessage()]
+    assert lines == [f"flow sweep unreadable_record session=s1 error={error}"]

@@ -171,3 +171,150 @@ def test_a_stop_while_the_writer_runs_ends_its_process_group_and_try_again_runs_
     receipt = build_receipt.load_receipt(product)
     assert (receipt.build_id, receipt.round) == (before["build_id"], 2)
     assert json.loads((product / flow_run.FLOW_STOP_RELPATH).read_text(encoding="utf-8"))["step"] == 8
+
+
+# The program writes into the Factory's own folder, names its pid and sleeps.
+OWNED_PROGRAM = """
+import json, os, sys, time
+path = sys.argv[2]
+os.makedirs(os.path.dirname(path), exist_ok=True)
+open(path, "w").write(sys.argv[3])
+open(sys.argv[1], "w").write(json.dumps([os.getpid()]))
+time.sleep(60)
+"""
+
+
+def _owned_tree(product):
+    stamped = product / "factory_stamped"
+    return {p.relative_to(product).as_posix(): p.read_bytes() for p in stamped.rglob("*") if p.is_file()}
+
+
+@pytest.mark.parametrize(
+    "existing,written",
+    [({}, ("factory_stamped/probe_new.txt", "new")), ({"factory_stamped/kept.py": "A = 1\n"}, ("factory_stamped/kept.py", "A = 2\n"))],
+)
+def test_a_stop_takes_back_what_the_writer_wrote_into_factory_owned_files(tmp_path, monkeypatch, existing, written):
+    product, qa, _ = _at_step7(tmp_path)
+    for rel, text in existing.items():
+        (product / rel).parent.mkdir(parents=True, exist_ok=True)
+        (product / rel).write_text(text, encoding="utf-8")
+    before = _owned_tree(product)
+    pids_file = tmp_path / "pids.json"
+    real_popen = subprocess.Popen
+
+    def program(argv, **kwargs):
+        if argv[0] != CLI:
+            return real_popen(argv, **kwargs)
+        return real_popen([sys.executable, "-c", OWNED_PROGRAM, str(pids_file), str(product / written[0]), written[1]], **kwargs)
+
+    monkeypatch.setattr(subprocess, "Popen", program)
+    monkeypatch.setattr(codewhale_worker, "worker_cli_path", lambda: CLI)
+    monkeypatch.setattr(agent_confine, "confinement_popen_kwargs", lambda *a, **k: {})
+    binding = TenantStoreBinding(tenant_key="key_owned", store_dir=tmp_path / "tenant", bound_at=0.0)
+
+    def press_stop():
+        deadline = time.monotonic() + 30
+        while not pids_file.is_file() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert (product / written[0]).read_text(encoding="utf-8") == written[1]
+        build_receipt.request_stop(product, by="owner")
+
+    stopper = threading.Thread(target=press_stop)
+    stopper.start()
+    record = _drive(product, qa, binding)
+    stopper.join(30)
+
+    assert record["outcome"] == "owner_stopped"
+    assert _owned_tree(product) == before
+
+
+class Never:
+    """A door the stopped run must not open."""
+
+    def __init__(self, what):
+        self.what = what
+
+    def __call__(self, *args, **kwargs):
+        raise AssertionError(f"{self.what} was started after the Stop")
+
+
+@pytest.mark.parametrize("next_step", [7, 8])
+def test_a_stop_written_before_the_driver_runs_ends_the_run_at_the_next_step_with_nothing_started(
+    tmp_path, monkeypatch, next_step
+):
+    product, qa, _ = _at_step7(tmp_path)
+    if next_step == 8:
+        build_round.run_step7_round(product, qa, writer_job=_fake_codewhale({}, IDS), retry=None, timeout_s=60)
+    before = flow_run.load_flow_run(product)
+    assert flow_run.next_step(before) == next_step
+    build_receipt.request_stop(product, by="owner", at=3000.0 + next_step)
+    monkeypatch.setattr(build_round, "run_worker_job", Never("the Writer"))
+    monkeypatch.setattr(subprocess, "Popen", Never("a process"))
+    binding = TenantStoreBinding(tenant_key="key_early", store_dir=tmp_path / "tenant", bound_at=0.0)
+
+    record = run_flow.drive(
+        {}, product, qa, product.parent / "store", session_id="sess", timeout_s=60,
+        evidence_max_bytes=10_000_000, boot_timeout_s=5, http_timeout_s=5, env=role_env(),
+        post=Never("a model call"), tenant_store=binding,
+    )
+
+    assert record["outcome"] == "owner_stopped"
+    assert record["steps"] == before["steps"]
+    stop = json.loads((product / flow_run.FLOW_STOP_RELPATH).read_text(encoding="utf-8"))
+    assert (stop["step"], stop["at"]) == (next_step, 3000.0 + next_step)
+    assert [e["event"] for e in Ledger(product).read()][-1:] == ["STEP_STOPPED"]
+
+
+def _rewrite(path, change):
+    data = json.loads(path.read_text(encoding="utf-8"))
+    change(data)
+    path.write_text(json.dumps(data, indent=1), encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "name,change,rehash",
+    [
+        ("BOOT_RECEIPT.json", lambda d: d.update(booted=not d["booted"]), False),
+        ("TESTER_RECEIPT.json", lambda d: None, False),
+        ("GRADER_RECEIPT.json", lambda d: None, False),
+        ("BOOT_RECEIPT.json", lambda d: d.update(build_id="another-build-0000"), True),
+    ],
+)
+def test_a_retry_refuses_a_kept_round_receipt_that_is_not_the_one_the_run_recorded(
+    tmp_path, monkeypatch, name, change, rehash
+):
+    product, qa, _ = _at_step7(tmp_path)
+    calls: list = []
+    built = _fake_codewhale({}, IDS)
+
+    def writer(prompt, root, **kwargs):
+        calls.append(prompt)
+        return built(prompt, root, **kwargs)
+
+    real_step8 = flow_run.run_step8
+
+    def step8_then_stop(*args, **kwargs):
+        result = real_step8(*args, **kwargs)
+        build_receipt.request_stop(product, by="owner")
+        return result
+
+    monkeypatch.setattr(build_round, "run_worker_job", writer)
+    monkeypatch.setattr(flow_run, "run_step8", step8_then_stop)
+    binding = TenantStoreBinding(tenant_key="key_kept", store_dir=tmp_path / "tenant", bound_at=0.0)
+    stopped = _drive(product, qa, binding)
+    assert [(e["step"], e["status"]) for e in stopped["steps"][-2:]] == [(7, "BUILT"), (8, "RETRY")]
+    assert [f["file"] for f in stopped["steps"][-1]["files"]] == list(flow_run.ROUND_RECEIPTS)
+
+    kept = qa / flow_run.ROUNDS_DIR / "1" / name
+    _rewrite(kept, change)
+    if rehash:
+        record = flow_run.load_flow_run(product)
+        for named in record["steps"][-1]["files"]:
+            if named["file"] == name:
+                named["sha256"] = flow_run.plan_review.sha256_of(kept)
+        flow_run.write_flow_run(product, record)
+    assert flow_adapter.try_again_flow(product)["step"] == 7
+
+    with pytest.raises(flow_run.StepOutOfTurn):
+        _drive(product, qa, binding)
+    assert len(calls) == 1

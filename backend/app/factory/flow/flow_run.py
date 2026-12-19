@@ -412,9 +412,10 @@ def run_step8(
 
     PASS and RETRY keep the run going; HOLD ends it as held_qa. The round's
     verdict is the Tester AND the Grader, and ``qa_round`` writes no file of
-    its own, so the entry names both receipts (``TESTER_RECEIPT.json``,
-    ``GRADER_RECEIPT.json``), each with its sha256: a changed Grader verdict
-    shows in the record. Names and hashes carry no list text. The round's
+    its own, so the entry names the round's three receipts
+    (``BOOT_RECEIPT.json``, ``TESTER_RECEIPT.json``, ``GRADER_RECEIPT.json``),
+    each with its sha256: a changed verdict or boot fact shows in the record,
+    and a later retry rebuilt from the kept copies checks all three. Names and hashes carry no list text. The round's
     ``feedback`` (failed behaviour, in the user's own texts) is what the next
     step-7 turn may get as facts; its ``reasons`` are for the user and never
     go into the product root. When the round writes nothing (the build is not
@@ -455,7 +456,7 @@ def run_step8(
     entry = {
         "step": 8,
         "status": outcome.status,
-        "files": _named(qa, qa_receipts.TESTER_FILE, qa_receipts.GRADER_FILE),
+        "files": _named(qa, *ROUND_RECEIPTS),
     }
     updated = flow_run_record(record["build_id"], "held_qa" if outcome.status == "HOLD" else "running", record["steps"] + [entry])
     write_flow_run(root, updated)
@@ -483,6 +484,8 @@ def retry_outcome(product_root: Path, qa_root: Path) -> Optional[qa_round.RoundO
             raise StepOutOfTurn(f"round {round_}'s kept {name} is not the receipt the run recorded")
     tester, grader_receipt = qa_receipts.load_receipts(kept)
     _same_build(record, tester.build_id, f"round {round_}'s receipts")
+    boot = qa_receipts.load_boot_receipt(kept)
+    _same_build(record, boot.build_id, f"round {round_}'s boot receipt")
     order = architect_order.load_order(root)
     return qa_round.decide_round(
         round_,
@@ -490,7 +493,7 @@ def retry_outcome(product_root: Path, qa_root: Path) -> Optional[qa_round.RoundO
         grader_receipt,
         qa_brief.load_testing_list(qa),
         qa_brief.load_grading_list(qa),
-        booted=qa_receipts.load_boot_receipt(kept).booted,
+        booted=boot.booted,
         targets={t.key: t.text for t in qa_brief.coverage_targets(order, order.level)},
         max_rounds=MAX_ROUNDS,
     )
