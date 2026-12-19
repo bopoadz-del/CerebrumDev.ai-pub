@@ -9,6 +9,9 @@ import json
 import socket
 import sys
 import textwrap
+from urllib.parse import quote
+
+import bcrypt
 
 import pytest
 
@@ -166,6 +169,10 @@ REFUSED = [
     ([{"name": "9LIVES", "value": "v"}], "not an environment variable name"),
     ([{"name": "APP_ONE", "value": "a"}, {"name": "APP_ONE", "value": "b"}], "given twice"),
     ([{"name": "APP_ONE"}], "value"),
+    ([{"name": "APP_ONE", "value": "v", "from_value": "p", "method": "bcrypt"}], "give one form"),
+    ([{"name": "APP_ONE", "from_value": "p"}], "needs both a from_value and a method"),
+    ([{"name": "APP_ONE", "from_value": "p", "method": "md5"}], "'md5' is not one the Tester computes"),
+    ([{"name": "APP_ONE", "from_value": "p", "method": "BCRYPT"}], "'BCRYPT' is not one the Tester computes"),
 ]
 
 
@@ -230,3 +237,120 @@ def test_a_brief_with_no_settings_keeps_the_fingerprint_of_its_two_lists(tmp_pat
     assert qa_brief.fingerprint(reply.testing, reply.grading, []) == by_hand
     named = [qa_brief.StartSetting(name=name, value=value) for name, value in settings.items()]
     assert qa_brief.fingerprint(reply.testing, reply.grading, named) != by_hand
+
+
+# /signin/<password> answers 200 when the password matches the bcrypt hash the
+# product was started with in the setting named on its command line, 401 when it
+# does not; every other path is 200.
+SIGNIN_SERVER = textwrap.dedent(
+    """
+    import os, sys
+    from urllib.parse import unquote
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    import bcrypt
+    NAME = sys.argv[2]
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a): pass
+        def do_GET(self):
+            code = 200
+            if self.path.startswith("/signin/"):
+                sent = unquote(self.path[len("/signin/"):]).encode()
+                held = os.environ.get(NAME, "").encode()
+                try:
+                    code = 200 if bcrypt.checkpw(sent, held) else 401
+                except ValueError:
+                    code = 401
+            self.send_response(code)
+            self.send_header("Content-Length", "2"); self.end_headers(); self.wfile.write(b"{}")
+    HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
+    """
+)
+
+COMPUTED = [
+    ("prototype", "APP_ADMIN_PASSWORD_HASH", "probe-password-1"),
+    ("pilot", "APP_SIGNIN_HASH", "another secret 2"),
+]
+
+
+def _signin_built(tmp_path, level, name):
+    product, qa, order = _built(tmp_path, level, [name])
+    (product / "server.py").write_text(SIGNIN_SERVER, encoding="utf-8")
+    path = product / RECEIPT_RELPATH
+    receipt = json.loads(path.read_text(encoding="utf-8"))
+    receipt["start"]["argv"] = [*receipt["start"]["argv"], name]
+    path.write_text(json.dumps(receipt), encoding="utf-8")
+    return product, qa, order
+
+
+def _signin_reply(order, level, password, setting):
+    reply = _full_reply(order, level)
+    reply["testing"].append({
+        "id": "signin", "covers": reply["testing"][0]["covers"],
+        "probe": {"kind": "http", "method": "GET", "path": f"/signin/{quote(password)}"},
+        "expect": {"status": 200},
+    })
+    reply["settings"] = [setting]
+    return reply
+
+
+@pytest.mark.parametrize("level,name,password", COMPUTED)
+def test_a_setting_the_tester_computes_lets_the_sign_in_probe_pass(tmp_path, level, name, password):
+    product, qa, order = _signin_built(tmp_path, level, name)
+    reply = _signin_reply(order, level, password, {"name": name, "from_value": password, "method": "bcrypt"})
+    qa_brief.write_qa_brief(product, qa, Scripted([json.dumps(reply)]), build_id=BUILD_ID, reply_returns=0)
+    first, second = qa_brief.load_start_settings(qa)[name], qa_brief.load_start_settings(qa)[name]
+    assert first != second  # salted: computed afresh for each round
+    assert all(bcrypt.checkpw(password.encode(), held.encode()) for held in (first, second))
+    record, round_ = _step8(product, qa, reply)
+    assert (round_.status, record["steps"][-1]["status"]) == ("PASS", "PASS")
+    on_disk = (product / flow_run.FLOW_RUN_RELPATH).read_text(encoding="utf-8")
+    assert password not in on_disk and "$2b$" not in on_disk
+    blind = f"# brief\n{qa_brief.BLIND_SENTENCE}\n"
+    assert qa_brief.blind_leaks(blind + password, qa) == [f"setting {name}: from_value appears in the Writer prompt"]
+    assert qa_brief.blind_leaks(blind + name, qa) == []
+
+
+@pytest.mark.parametrize("level,name,password", COMPUTED)
+def test_a_stated_value_that_does_not_match_the_password_fails_the_sign_in_as_before(tmp_path, level, name, password):
+    product, qa, order = _signin_built(tmp_path, level, name)
+    other = bcrypt.hashpw(b"not-" + password.encode(), bcrypt.gensalt()).decode()
+    reply = _signin_reply(order, level, password, {"name": name, "value": other})
+    qa_brief.write_qa_brief(product, qa, Scripted([json.dumps(reply)]), build_id=BUILD_ID, reply_returns=0)
+    assert qa_brief.load_start_settings(qa) == {name: other}
+    _, round_ = _step8(product, qa, reply)
+    assert round_.status == "RETRY"
+    assert {r.item_id for r in round_.tester.results if r.unmet} == {"signin"}
+
+
+@pytest.mark.parametrize("level,settings", CHAIN)
+def test_a_brief_with_stated_settings_keeps_its_fingerprint(tmp_path, level, settings):
+    """Briefs sealed with stated settings before computed ones existed still load:
+    the fingerprint is worked out here by hand over {name, value} only."""
+    product, _, order = _built(tmp_path, level, list(settings))
+    reply = qa_brief.check_qa_reply(_reply(order, level, settings), qa_brief.coverage_targets(order, level))
+    named = [qa_brief.StartSetting(name=name, value=value) for name, value in settings.items()]
+    body = {
+        "testing": [item.model_dump(mode="json", exclude={"id"}) for item in reply.testing],
+        "grading": [item.model_dump(mode="json", exclude={"id"}) for item in reply.grading],
+        "settings": [{"name": name, "value": value} for name, value in settings.items()],
+    }
+    by_hand = hashlib.sha256(json.dumps(body, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+    assert qa_brief.fingerprint(reply.testing, reply.grading, named) == by_hand
+    computed = [qa_brief.StartSetting(name=name, from_value=value, method="bcrypt") for name, value in settings.items()]
+    assert qa_brief.fingerprint(reply.testing, reply.grading, computed) != by_hand
+
+
+@pytest.mark.parametrize("change", [
+    lambda doc: doc["settings"][0].update(from_value="another password"),
+    lambda doc: doc["settings"][0].update(from_value=None, method=None, value="probe-password-1"),
+])
+def test_the_seal_covers_a_computed_setting(tmp_path, change):
+    level, name, password = COMPUTED[0]
+    product, qa, order = _signin_built(tmp_path, level, name)
+    reply = _signin_reply(order, level, password, {"name": name, "from_value": password, "method": "bcrypt"})
+    path = qa_brief.write_qa_brief(product, qa, Scripted([json.dumps(reply)]), build_id=BUILD_ID, reply_returns=0)
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    change(doc)
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    with pytest.raises(qa_brief.QaError, match="the fingerprint does not match the lists"):
+        qa_brief.load_qa_brief(qa)
