@@ -615,9 +615,27 @@ def test_start_product_and_command_probe_get_only_the_minimal_env(
 # ---- the http probe's upload: a multipart/form-data request the Tester sends ----
 
 
+def _strict_multipart(raw: bytes, boundary: str) -> bool:
+    """What a strict form parser asks of a multipart body (the standard library's
+    MIME parser forgives it): every delimiter line and every part-header line ends
+    with CRLF, and each part's headers end with an empty CRLF line."""
+    mark = b"--" + boundary.encode()
+    pieces = raw.split(mark)
+    if pieces[0] != b"" or not pieces[-1].startswith(b"--") or len(pieces) < 3:
+        return False
+    for piece in pieces[1:-1]:
+        headers, gap, _content = piece.partition(b"\r\n\r\n")
+        if not (piece.startswith(b"\r\n") and gap and piece.endswith(b"\r\n")):
+            return False
+        if b"\n" in headers.replace(b"\r\n", b""):
+            return False
+    return True
+
+
 class _UploadReader(BaseHTTPRequestHandler):
-    """A product route that reads a multipart upload with the standard library's MIME
-    parser and answers with what arrived; ``/signin`` answers with a token and a cookie."""
+    """A product route that reads a multipart upload as a strict form parser does
+    (``_strict_multipart``) and answers with what arrived; ``/signin`` answers with a
+    token and a cookie."""
 
     def log_message(self, *args):
         pass
@@ -638,7 +656,7 @@ class _UploadReader(BaseHTTPRequestHandler):
             return self._answer(200, {"token": f"t-{word}"}, cookie=f"c-{word}")
         head = f"Content-Type: {self.headers['Content-Type']}\r\n\r\n".encode()
         message = email.message_from_bytes(head + raw, policy=email.policy.HTTP)
-        if not message.is_multipart() or message.defects:
+        if not message.is_multipart() or message.defects or not _strict_multipart(raw, message.get_boundary()):
             return self._answer(400, {"error": "Invalid multipart data"})
         parts = [
             {
