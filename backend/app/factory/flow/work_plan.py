@@ -25,8 +25,15 @@ from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationError
 
 from app.factory.flow.architect_draft import MAX_RETRIES, LlmCall, Messages
 from app.factory.flow.architect_order import ArchitectOrder, Usage, load_order
-from app.factory.flow.brief_compiler import BRIEF_RELPATH, level_kernel_lines, pulled_line, quoted, scratch_lines
-from app.factory.flow.collector import COLLECTION_RELPATH, VENDOR_RELPATH, Collection, block_uses, load_collection
+from app.factory.flow.brief_compiler import BRIEF_RELPATH, level_kernel_lines, pack_line, pulled_line, quoted, scratch_lines
+from app.factory.flow.collector import (
+    COLLECTION_RELPATH,
+    PACKS_VENDOR_RELPATH,
+    VENDOR_RELPATH,
+    Collection,
+    block_uses,
+    load_collection,
+)
 from app.factory.flow.factory_stamp import writer_lines
 from app.factory.flow.llm import NoJsonObject
 from app.factory.flow.paths import inside_root
@@ -163,9 +170,11 @@ def _duplicates(values: List[str]) -> List[str]:
 
 
 def _inside_block_folder(path: str) -> bool:
-    """True for a path under vendor/blocks/<block>/: a fetched block's own folder."""
+    """True for a path under vendor/blocks/<block>/ or vendor/packs/<pack>/: a
+    fetched block's or pack's own folder, whose source is never edited and
+    whose files are not listed in the plan."""
     parts = PurePosixPath(path.replace("\\", "/")).parts
-    return len(parts) >= 3 and parts[:2] == VENDOR_RELPATH.parts
+    return len(parts) >= 3 and parts[:2] in (VENDOR_RELPATH.parts, PACKS_VENDOR_RELPATH.parts)
 
 
 def _check_files(plan: WorkPlan) -> Iterator[str]:
@@ -222,7 +231,7 @@ def unknown_blocks_reason(unknown: List[str], order: ArchitectOrder, collection:
     build: what each id is, read from the order (a capability's own Scratch
     line, or a block the brief marks none), and the ids a block line is
     accepted for."""
-    pulled, scratch = set(collection.pulled), set(collection.from_scratch)
+    pulled, scratch = set(collection.pulled) | set(collection.packs), set(collection.from_scratch)
     capabilities = {c.id for c in order.capabilities}
     marked_none = {u.block_id for u in block_uses(order) if u.usage is Usage.none}
     by_capability = [i for i in unknown if i in capabilities]
@@ -246,7 +255,7 @@ def unknown_blocks_reason(unknown: List[str], order: ArchitectOrder, collection:
 
 
 def _check_blocks(plan: WorkPlan, collection: Collection, order: ArchitectOrder) -> Iterator[str]:
-    pulled, scratch = set(collection.pulled), set(collection.from_scratch)
+    pulled, scratch = set(collection.pulled) | set(collection.packs), set(collection.from_scratch)
     decided = [b.block_id for b in plan.blocks]
     unknown = sorted(set(decided) - pulled - scratch)
     if unknown:
@@ -420,6 +429,9 @@ def _source_faults(brief: str, blocks_collected: str, order: ArchitectOrder, col
     for bid, entry in sorted(collection.pulled.items()):
         if pulled_line(bid, entry) not in brief:
             faults.append(f"the brief lacks the Store blocks pulled line for the block {bid}")
+    for pid, entry in sorted(collection.packs.items()):
+        if pack_line(pid, entry) not in brief:
+            faults.append(f"the brief lacks the Store blocks pulled line for the pack {pid}")
     for line in scratch_lines(order, collection):
         if line not in brief:
             faults.append(f"the brief's Build from Scratch list lacks: {line!r}")
@@ -440,6 +452,14 @@ def _source_faults(brief: str, blocks_collected: str, order: ArchitectOrder, col
                 faults.append('BLOCKS_COLLECTED.json has no "from_scratch" list')
             elif sorted(scratch) != sorted(collection.from_scratch):
                 faults.append("BLOCKS_COLLECTED.json's from_scratch list does not match the collection")
+            packs = data.get("packs")
+            if packs is None:
+                if collection.packs:
+                    faults.append('BLOCKS_COLLECTED.json has no "packs" object')
+            elif not isinstance(packs, dict):
+                faults.append('BLOCKS_COLLECTED.json\'s "packs" is not an object')
+            elif set(packs) != set(collection.packs):
+                faults.append("BLOCKS_COLLECTED.json's packs do not match the collection")
     return faults
 
 
