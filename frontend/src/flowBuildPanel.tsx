@@ -54,9 +54,17 @@ export function FlowDetail({ status, words = FLOW_WORDS }: { status: FlowStatus;
   const receipt = status.build_receipt
   const boot = status.boot
   const unreadable = status.unreadable ?? []
-  if (!findings.length && !hold.length && !checks.length && !receipt && !boot && !unreadable.length) return null
+  const codes = status.stop?.technical?.reason_chain ?? []
+  if (!codes.length && !findings.length && !hold.length && !checks.length && !receipt && !boot && !unreadable.length) {
+    return null
+  }
   return (
     <div data-testid="flow-tech-detail">
+      {codes.length > 0 && (
+        <p className="tech-line" data-testid="flow-stop-codes">
+          {codes.join(' · ')}
+        </p>
+      )}
       {findings.length > 0 && (
         <>
           <p className="tech-label">{d.plan_findings}</p>

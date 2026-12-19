@@ -1,0 +1,174 @@
+/**
+ * The Floor with a flow build: the build card mounts from GET /product and
+ * polls flow-status; it appears after Approve without a reload; the brief
+ * survives a reload; the composer is locked while the run runs; polling ends
+ * when the server sends a stop and goes on through not_started only after
+ * this page's own start; a runner session is drawn exactly as before.
+ */
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { Floor } from '../App'
+import { FlowBuildPanel } from '../flowBuildPanel'
+import { FLOW_WORDS } from '../flowStepNames'
+import type { FlowStatus } from '../api/factory'
+import { NOT_STARTED, flowError, planBlocked, running, storeGreen } from './flowFixtures'
+
+const chatStreamMock = vi.fn()
+const watchBuildMock = vi.fn()
+const getMock = vi.fn()
+const flowStatusMock = vi.fn()
+const sessionStateMock = vi.fn()
+const getHealthMock = vi.fn()
+
+vi.mock('../api/factory', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../api/factory')>()
+  return {
+    ...actual,
+    chatStream: (...args: unknown[]) => chatStreamMock(...args),
+    watchBuildStatus: (...args: unknown[]) => watchBuildMock(...args),
+    getHealth: (...args: unknown[]) => getHealthMock(...args),
+    product: {
+      ...actual.product,
+      get: (...args: unknown[]) => getMock(...args),
+      flowStatus: (...args: unknown[]) => flowStatusMock(...args),
+      verticals: () => Promise.resolve({ verticals: [], chosen: null, default: 'general' }),
+    },
+    sessions: { ...actual.sessions, state: (...args: unknown[]) => sessionStateMock(...args) },
+  }
+})
+
+const BRIEF = { level: 'prototype', features: [{ text: 'take bakery orders' }, { text: 'print a receipt' }] }
+
+function flowDesign(withRun: boolean) {
+  return {
+    build_engine: 'flow',
+    generation: withRun ? { engine: 'flow', output_dir: '/x', build_id: 'b1', level: 'prototype', chat_brief: BRIEF } : null,
+  }
+}
+
+beforeEach(() => {
+  chatStreamMock.mockReset()
+  watchBuildMock.mockReset()
+  getMock.mockReset()
+  flowStatusMock.mockReset()
+  sessionStateMock.mockReset()
+  sessionStateMock.mockResolvedValue({ chat_history: [] })
+  getHealthMock.mockReset()
+  getHealthMock.mockResolvedValue({ factory_code_cli: { available: true, credentials_file_present: true } })
+  watchBuildMock.mockResolvedValue(undefined)
+})
+
+afterEach(() => {
+  vi.useRealTimers()
+})
+
+describe('Floor with a flow build', () => {
+  it.each([
+    [running(3), 'Building'],
+    [planBlocked('off_track'), 'Stopped'],
+  ])('mounts the build card from GET /product and reads flow-status', async (status, word) => {
+    getMock.mockResolvedValue(flowDesign(true))
+    flowStatusMock.mockResolvedValue(status)
+    render(<Floor sessionId="sess_f" goPlatforms={() => {}} />)
+    expect(await screen.findByTestId('flow-build-panel')).toBeInTheDocument()
+    expect(screen.getByTestId('floor-build-state')).toHaveTextContent(word)
+    expect(flowStatusMock).toHaveBeenCalledWith('sess_f')
+    expect(watchBuildMock).not.toHaveBeenCalled()
+  })
+
+  it.each([[BRIEF.features.map((f) => f.text)], [['take bakery orders']]])(
+    'the brief hydrates from generation.chat_brief after a reload (%j)',
+    async (features: string[]) => {
+      getMock.mockResolvedValue({
+        ...flowDesign(true),
+        generation: { ...flowDesign(true).generation, chat_brief: { level: 'prototype', features: features.map((text) => ({ text })) } },
+      })
+      flowStatusMock.mockResolvedValue(running(2))
+      render(<Floor sessionId="sess_f" goPlatforms={() => {}} />)
+      const card = await screen.findByTestId('flow-brief-features')
+      expect(Array.from(card.querySelectorAll('li')).map((li) => li.textContent)).toEqual(features)
+      expect(screen.getByTestId('brief-card')).toHaveTextContent(FLOW_WORDS.blueprint.brief_title)
+      expect(screen.getByTestId('brief-feature-count')).toHaveTextContent(`${features.length} feature`)
+      expect(screen.queryByTestId('brief-missing')).toBeNull()
+    },
+  )
+
+  it.each([
+    [running(7), true],
+    [storeGreen(null), false],
+  ])('the composer is locked only while the run runs', async (status, locked) => {
+    getMock.mockResolvedValue(flowDesign(true))
+    flowStatusMock.mockResolvedValue(status)
+    render(<Floor sessionId="sess_f" goPlatforms={() => {}} />)
+    await screen.findByTestId('flow-build-panel')
+    const input = screen.getByRole('textbox')
+    await waitFor(() => (locked ? expect(input).toBeDisabled() : expect(input).toBeEnabled()))
+  })
+
+  it.each([running(2), running(4)])('the card appears after Approve without a reload', async (status) => {
+    getMock.mockResolvedValueOnce(flowDesign(false)).mockResolvedValue(flowDesign(true))
+    flowStatusMock.mockResolvedValue(status)
+    chatStreamMock.mockImplementation(async (_sid: string, _msg: string, onEvent: (ev: { event: string; data: unknown }) => void, ...rest: unknown[]) => {
+      const typed = rest[2] as { action?: string } | undefined
+      if (typed?.action === 'approve') {
+        onEvent({ event: 'info', data: { ok: true, summary: 'Build started.', stream_delta: false, controls: [] } })
+        return
+      }
+      onEvent({ event: 'chat_brief', data: BRIEF })
+      onEvent({ event: 'info', data: { ok: true, controls: ['approve'] } })
+    })
+    render(<Floor sessionId="sess_f" goPlatforms={() => {}} />)
+    await waitFor(() => expect(getMock).toHaveBeenCalledTimes(1))
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'a bakery order platform' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    const approve = await screen.findByTestId('floor-flow-approve')
+    expect(approve).toHaveTextContent(FLOW_WORDS.blueprint.approve)
+    expect(screen.queryByTestId('flow-build-panel')).toBeNull()
+    fireEvent.click(approve)
+    expect(await screen.findByTestId('flow-build-panel')).toBeInTheDocument()
+    expect(getMock).toHaveBeenCalledTimes(2)
+    expect(chatStreamMock.mock.calls.map((c) => (c[5] as { action?: string } | undefined)?.action)).toEqual([undefined, 'approve'])
+  })
+
+  it.each(['runner', 'none'])('a %s session draws no flow card and reads no flow status', async (engine) => {
+    getMock.mockResolvedValue(engine === 'runner' ? { generation: { engine: 'runner', output_dir: '/r' } } : {})
+    render(<Floor sessionId="sess_r" goPlatforms={() => {}} />)
+    await waitFor(() => expect(getMock).toHaveBeenCalled())
+    if (engine === 'runner') await screen.findByTestId('floor-coder-takeover')
+    expect(screen.queryByTestId('flow-build-panel')).toBeNull()
+    expect(flowStatusMock).not.toHaveBeenCalled()
+    expect((watchBuildMock.mock.calls.length > 0) === (engine === 'runner')).toBe(true)
+  })
+})
+
+describe('FlowBuildPanel polling', () => {
+  async function ticks(n: number) {
+    for (let i = 0; i < n; i += 1) {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3000)
+      })
+    }
+  }
+
+  it.each([
+    [[running(5), planBlocked('round2_fail'), running(5)], 2],
+    [[running(5), running(6), flowError(6, 'GraderRefused'), running(6)], 3],
+  ])('ends when the server sends a stop', async (sequence: FlowStatus[], calls: number) => {
+    vi.useFakeTimers()
+    sequence.forEach((s) => flowStatusMock.mockResolvedValueOnce(s))
+    render(<FlowBuildPanel sessionId="sess_p" />)
+    await ticks(sequence.length + 2)
+    expect(flowStatusMock).toHaveBeenCalledTimes(calls)
+  })
+
+  it.each([
+    [true, 2],
+    [false, 1],
+  ])('goes on through not_started only after this page started the build (startedHere=%s)', async (startedHere, calls) => {
+    vi.useFakeTimers()
+    flowStatusMock.mockResolvedValueOnce(NOT_STARTED).mockResolvedValueOnce(planBlocked('off_track'))
+    render(<FlowBuildPanel sessionId="sess_p" startedHere={startedHere} />)
+    await ticks(3)
+    expect(flowStatusMock).toHaveBeenCalledTimes(calls)
+  })
+})
