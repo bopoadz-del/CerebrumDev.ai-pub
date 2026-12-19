@@ -238,3 +238,38 @@ def test_the_caller_cannot_choose_a_model(tmp_path, monkeypatch, caller_model):
     _wire(monkeypatch)
     with pytest.raises(TypeError, match=caller_model):
         _run(tmp_path, _docker_host("1g"), **{caller_model: "a-model"})
+
+
+@pytest.mark.parametrize(
+    "rounds,raises",
+    [(("PASS",), False), (("HOLD",), False), (("RETRY", "PASS"), False), (("RETRY",), True)],
+)
+def test_what_step_7_installed_is_there_for_step_8_and_gone_when_the_rounds_end(tmp_path, monkeypatch, rounds, raises):
+    """Step 7 installs the product's requirements beside the product root for
+    the Factory's own runs of it. Step 8 finds them; when steps 7 and 8 end,
+    by a PASS, a HOLD or an error, they are gone."""
+    from app.factory.flow import build_selftest
+
+    _wire(monkeypatch, rounds=rounds)
+    packages = build_selftest.packages_dir(tmp_path / "product")
+    step7, step8 = build_round.run_step7_from_roles, flow_run.run_step8
+    seen = []
+
+    def installing_step7(root, qa, **kwargs):
+        packages.mkdir(parents=True, exist_ok=True)
+        (packages / "installed.py").write_text("X = 1\n", encoding="utf-8")
+        return step7(root, qa, **kwargs)
+
+    def watching_step8(root, qa, **kwargs):
+        seen.append(packages.is_dir())
+        return step8(root, qa, **kwargs)
+
+    monkeypatch.setattr(build_round, "run_step7_from_roles", installing_step7)
+    monkeypatch.setattr(flow_run, "run_step8", watching_step8)
+    if raises:
+        with pytest.raises(IndexError):
+            _run(tmp_path, None, boot_timeout_s=5.0, http_timeout_s=5.0)
+    else:
+        _run(tmp_path, None, boot_timeout_s=5.0, http_timeout_s=5.0)
+    assert seen == [True] * (len(rounds) + (1 if raises else 0))
+    assert not packages.exists()
