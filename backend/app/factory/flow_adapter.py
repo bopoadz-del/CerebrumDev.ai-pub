@@ -442,6 +442,8 @@ def run_new_engine(
     http_timeout_s: Optional[float] = None,
     env: Optional[Mapping[str, str]] = None,
     run_started: bool = False,
+    tenant_store: Any = None,
+    product_id: str = "",
 ) -> Dict[str, Any]:
     """Run steps 2-4 (``runner.run``) then steps 5-9 (``run_flow.run_flow``).
 
@@ -452,6 +454,10 @@ def run_new_engine(
     ``flow_run.start_run`` (so ``build_id`` is known before the slow steps 2-4);
     the default mints it here, before step 2, so the record spine always exists
     once the run is underway.
+
+    ``tenant_store`` (the build owner's bound store handle) and ``product_id``
+    go to step 7's Writer worker through ``run_flow.run_flow``; the worker
+    refuses to run without the handle.
     """
     merged = flow_role_env(env)
     missing = missing_flow_roles(merged)
@@ -483,6 +489,8 @@ def run_new_engine(
         boot_timeout_s=boot_timeout_s,
         http_timeout_s=http_timeout_s,
         env=merged,
+        tenant_store=tenant_store,
+        product_id=product_id,
     )
 
 
