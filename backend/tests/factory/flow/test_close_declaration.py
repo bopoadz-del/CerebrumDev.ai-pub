@@ -117,7 +117,7 @@ def test_declaration_fact_wraps_the_reason_for_the_writer(reason):
 def test_declaration_instructions_name_where_and_what(key, level_id):
     lines = declaration_instructions(level_id)
     joined = "\n".join(lines)
-    assert len(lines) == 3
+    assert len(lines) == 4
     assert CLOSE_DECLARATION_RELPATH.as_posix() in joined
     assert key in joined
     assert "not closed" in joined
@@ -159,3 +159,28 @@ def test_a_declaration_written_to_the_instruction_has_no_gap_and_a_guessed_id_is
     told = [EnvironmentEntry(id=i["id"], paths=["ops/f.txt"]) for i in declared_environment_items(level_id)]
     assert environment_gaps(tmp_path, facts, told) == []
     assert environment_gaps(tmp_path, facts, [*told, EnvironmentEntry(id=guessed, paths=["ops/f.txt"])]) == [guessed]
+
+
+@pytest.mark.parametrize("stray", ["VIRTUAL_ENV", "PYTHONPATH"])
+@pytest.mark.parametrize("level_id", ["prototype", "pilot"])
+def test_what_the_writer_is_told_about_the_self_test_is_how_it_is_run(tmp_path, monkeypatch, level_id, stray):
+    """The instruction carries the fact, and the fact is what ``run_selftest``
+    does: a child it runs sees the variables the fact names and no variable of
+    the Factory's own shell."""
+    import sys
+
+    from app.factory.flow.build_selftest import PASSTHROUGH, SET_BY_START, clean_process_fact, run_selftest
+    from app.factory.flow.close_declaration import selftest_instruction
+
+    fact = clean_process_fact()
+    assert fact in selftest_instruction() and selftest_instruction() in declaration_instructions(level_id)
+    monkeypatch.setenv(stray, "set in the Factory's own shell")
+    code = "import json, os; print(json.dumps({k: os.environ[k] for k in os.environ}))"
+    result = run_selftest(tmp_path, [sys.executable, "-c", code], 60)
+    seen = json.loads(result.output_tail.strip().splitlines()[-1])
+    assert result.exit_code == 0 and stray not in seen and stray not in fact
+    assert {name.upper() for name in seen} <= {name.upper() for name in (*PASSTHROUGH, *SET_BY_START)}
+    for name in SET_BY_START:
+        assert name in fact and seen[name] == str(tmp_path)
+    for name in PASSTHROUGH:
+        assert name in fact

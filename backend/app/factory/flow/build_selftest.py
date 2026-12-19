@@ -24,6 +24,16 @@ PASSTHROUGH = ("PATH", "SYSTEMROOT", "COMSPEC", "PATHEXT", "TEMP", "TMP", "TMPDI
 SET_BY_START = ("HOME", "USERPROFILE")
 
 
+def clean_process_fact() -> str:
+    """How ``run_selftest`` runs a declared command, as one line the Writer is told."""
+    return (
+        "The Factory runs that command itself, once, from the product root, as a plain process with no shell "
+        f"and a clean environment: only {', '.join(PASSTHROUGH)} are passed through from its own, and "
+        f"{' and '.join(SET_BY_START)} are set to the product root. Nothing of your own shell reaches it "
+        "(no activated environment, no variable you exported, no other working directory)."
+    )
+
+
 class SelfTestResult(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
