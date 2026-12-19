@@ -33,7 +33,8 @@ import { FLOW_REVIEW_STEP, FLOW_WORDS, type FlowWords } from './flowStepNames'
 export const FLOW_PRESSES: ReadonlySet<ActionId> = new Set<ActionId>(['start_over', 'check_again', 'copy_report'])
 
 const POLL_MS = 3000
-const RETRY_MS = 5000
+/** How long after a failed read (the server restarting) the same read is made again. */
+export const RETRY_MS = 5000
 
 /** The face sentences of the flow build, from the table. */
 export function flowFaceWords(words: FlowWords = FLOW_WORDS): FaceWords {

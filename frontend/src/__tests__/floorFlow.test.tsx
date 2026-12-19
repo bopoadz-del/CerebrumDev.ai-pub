@@ -11,7 +11,8 @@ import { Floor } from '../App'
 import { Platforms } from '../accountViews'
 import { stopWords } from '../stopSentence'
 import { FLOW_NAMES } from '../flowRecord'
-import { FlowBuildPanel } from '../flowBuildPanel'
+import { FlowBuildPanel, RETRY_MS } from '../flowBuildPanel'
+import { FlowPlatformCard } from '../flowPlatform'
 import { FLOW_WORDS } from '../flowStepNames'
 import type { FlowStatus } from '../api/factory'
 import { NOT_STARTED, flowError, planBlocked, running, storeGreen } from './flowFixtures'
@@ -133,6 +134,38 @@ describe('Floor with a flow build', () => {
     expect(chatStreamMock.mock.calls.map((c) => (c[5] as { action?: string } | undefined)?.action)).toEqual([undefined, 'approve'])
   })
 
+  it.each([1, 2])('after Approve a failed read of the design is made again until the card appears (%s failed)', async (failed) => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    getMock.mockResolvedValueOnce(flowDesign(false))
+    for (let i = 0; i < failed; i += 1) getMock.mockRejectedValueOnce(new Error('the server is restarting'))
+    getMock.mockResolvedValue(flowDesign(true))
+    flowStatusMock.mockResolvedValue(running(2))
+    chatStreamMock.mockImplementation(async (_sid: string, _msg: string, onEvent: (ev: { event: string; data: unknown }) => void, ...rest: unknown[]) => {
+      const typed = rest[2] as { action?: string } | undefined
+      if (typed?.action === 'approve') {
+        onEvent({ event: 'info', data: { ok: true, summary: 'Build started.', stream_delta: false, controls: [] } })
+        return
+      }
+      onEvent({ event: 'chat_brief', data: BRIEF })
+      onEvent({ event: 'info', data: { ok: true, controls: ['approve'] } })
+    })
+    render(<Floor sessionId="sess_f" goPlatforms={() => {}} />)
+    await waitFor(() => expect(getMock).toHaveBeenCalledTimes(1))
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'a bakery order platform' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    fireEvent.click(await screen.findByTestId('floor-flow-approve'))
+    await waitFor(() => expect(getMock).toHaveBeenCalledTimes(2))
+    for (let i = 1; i <= failed; i += 1) {
+      expect(screen.queryByTestId('flow-build-panel')).toBeNull()
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(RETRY_MS)
+      })
+      expect(getMock).toHaveBeenCalledTimes(2 + i)
+    }
+    expect(await screen.findByTestId('flow-build-panel')).toBeInTheDocument()
+    expect(getMock).toHaveBeenCalledTimes(2 + failed)
+  })
+
   it.each(['runner', 'none'])('a %s session draws no flow card and reads no flow status', async (engine) => {
     getMock.mockResolvedValue(engine === 'runner' ? { generation: { engine: 'runner', output_dir: '/r' } } : {})
     render(<Floor sessionId="sess_r" goPlatforms={() => {}} />)
@@ -173,6 +206,37 @@ describe('FlowBuildPanel polling', () => {
     render(<FlowBuildPanel sessionId="sess_p" startedHere={startedHere} />)
     await ticks(3)
     expect(flowStatusMock).toHaveBeenCalledTimes(calls)
+  })
+})
+
+describe('a failed status read (the server restarting) is made again', () => {
+  async function pass(ms: number) {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ms)
+    })
+  }
+
+  it.each([
+    ['the build card', RETRY_MS, 1],
+    ['the build card', RETRY_MS, 2],
+    ['the Your Platforms card', 4000, 1],
+    ['the Your Platforms card', 4000, 2],
+  ])('%s reads again %s ms after each of %s failed reads, and ends on the stop', async (card, wait, failed) => {
+    vi.useFakeTimers()
+    for (let i = 0; i < failed; i += 1) flowStatusMock.mockRejectedValueOnce(new Error('the server is restarting'))
+    flowStatusMock.mockResolvedValueOnce(running(5)).mockResolvedValueOnce(planBlocked('round2_fail')).mockResolvedValue(running(5))
+    if (card === 'the build card') render(<FlowBuildPanel sessionId="sess_p" />)
+    else render(<FlowPlatformCard sessionId="sess_p" fallbackTitle="t" />)
+    await pass(0)
+    for (let i = 1; i <= failed; i += 1) {
+      expect(flowStatusMock).toHaveBeenCalledTimes(i)
+      await pass(wait - 1)
+      expect(flowStatusMock).toHaveBeenCalledTimes(i)
+      await pass(1)
+      expect(flowStatusMock).toHaveBeenCalledTimes(i + 1)
+    }
+    await pass(20000)
+    expect(flowStatusMock).toHaveBeenCalledTimes(failed + 2)
   })
 })
 

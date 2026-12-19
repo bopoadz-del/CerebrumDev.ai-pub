@@ -43,7 +43,7 @@ import { actionOutcome, doneText, holdCardTop, humanError, type ActionOutcome, t
 import { BriefCard, briefStatus } from './briefCard'
 import { BriefSheet, type BriefAnswers } from './briefSheet'
 import { FloorUpload } from './FloorUpload'
-import { FlowBuildPanel } from './flowBuildPanel'
+import { FlowBuildPanel, RETRY_MS } from './flowBuildPanel'
 import { FlowBriefCard } from './flowBlueprint'
 import { flowRunning } from './flowRecord'
 import { FLOW_WORDS } from './flowStepNames'
@@ -981,13 +981,21 @@ export function Floor({
   // The flow chat's Approve starts the build on the server; the saved design
   // then carries generation.engine 'flow', so it is read again at once and the
   // flow build card mounts without a reload.
+  // A failed read (the server restarting) is made again after RETRY_MS until
+  // the design arrives: the build has started and its card mounts from it.
+  const rereadTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  useEffect(() => () => clearTimeout(rereadTimer.current), [sessionId])
   const rereadDesign = useCallback(async () => {
-    try {
-      const design = await product.get(sessionId)
-      if (design) setProductDesign(design)
-    } catch {
-      // The panel mounts on the next reload; the build itself has started.
+    const read = async (): Promise<void> => {
+      try {
+        const design = await product.get(sessionId)
+        if (design) setProductDesign(design)
+      } catch {
+        rereadTimer.current = setTimeout(() => void read(), RETRY_MS)
+      }
     }
+    clearTimeout(rereadTimer.current)
+    await read()
   }, [sessionId])
   const approveFlow = useCallback(async () => {
     setFlowStartedHere(true)
