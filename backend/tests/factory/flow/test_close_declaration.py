@@ -112,11 +112,50 @@ def test_declaration_fact_wraps_the_reason_for_the_writer(reason):
     assert declaration_fact(CloseDeclarationError(reason)) == f"close declaration not accepted: {reason}"
 
 
+@pytest.mark.parametrize("level_id", ["prototype", "pilot", "production"])
 @pytest.mark.parametrize("key", ['"start"', '"environment"', '"test_command"'])
-def test_declaration_instructions_name_where_and_what(key):
-    lines = declaration_instructions()
+def test_declaration_instructions_name_where_and_what(key, level_id):
+    lines = declaration_instructions(level_id)
     joined = "\n".join(lines)
-    assert len(lines) == 2
+    assert len(lines) == 3
     assert CLOSE_DECLARATION_RELPATH.as_posix() in joined
     assert key in joined
     assert "not closed" in joined
+
+
+@pytest.mark.parametrize("level_id", ["prototype", "pilot", "production"])
+def test_the_instructions_name_exactly_the_ids_the_receipt_holds_the_declaration_to(level_id):
+    """The Writer is told the level's own environment ids (read from the level
+    data), or told to write none: it never has to guess an id."""
+    from app.factory.flow import levels
+    from app.factory.flow.build_receipt import BOOT_RECEIPT_PROOF, declared_environment_items
+    from app.factory.flow.close_declaration import environment_instruction
+
+    wanted = declared_environment_items(level_id)
+    line = environment_instruction(level_id)
+    assert line in declaration_instructions(level_id)
+    proven = [i for i in levels.environment_items(level_id) if i.get("proof") == BOOT_RECEIPT_PROOF]
+    assert wanted == [i for i in levels.environment_items(level_id) if i not in proven]
+    for item in wanted:
+        assert f'"{item["id"]}" ({item["text"]})' in line
+    for item in proven:
+        assert f'"{item["id"]}"' not in line
+    assert ('"environment": []' in line) is (not wanted)
+    assert ("for no other id" in line) is bool(wanted)
+
+
+@pytest.mark.parametrize("level_id, guessed", [("prototype", "sign_in_route"), ("pilot", "SESSION_SECRET"),
+                                               ("production", "dockerfile")])
+def test_a_declaration_written_to_the_instruction_has_no_gap_and_a_guessed_id_is_one(tmp_path, level_id, guessed):
+    """The instruction and the receipt read one list: entries for the named ids
+    close with no environment gap; an id the level does not ask for is a gap."""
+    from types import SimpleNamespace
+
+    from app.factory.flow.build_receipt import EnvironmentEntry, declared_environment_items, environment_gaps
+
+    (tmp_path / "ops").mkdir()
+    (tmp_path / "ops" / "f.txt").write_text("x\n", encoding="utf-8")
+    facts = SimpleNamespace(level=level_id, manifest=["ops/f.txt"])
+    told = [EnvironmentEntry(id=i["id"], paths=["ops/f.txt"]) for i in declared_environment_items(level_id)]
+    assert environment_gaps(tmp_path, facts, told) == []
+    assert environment_gaps(tmp_path, facts, [*told, EnvironmentEntry(id=guessed, paths=["ops/f.txt"])]) == [guessed]

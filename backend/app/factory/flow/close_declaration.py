@@ -23,7 +23,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from app.factory.flow.build_receipt import EnvironmentEntry, StartSpec
+from app.factory.flow.build_receipt import EnvironmentEntry, StartSpec, declared_environment_items
 
 #: Where the Writer writes its close declaration, relative to the product root.
 CLOSE_DECLARATION_RELPATH = Path("docs") / "CLOSE_DECLARATION.json"
@@ -109,7 +109,24 @@ def declaration_fact(exc: CloseDeclarationError) -> str:
     return f"close declaration not accepted: {exc}"
 
 
-def declaration_instructions() -> list[str]:
+def environment_instruction(level_id: str) -> str:
+    """Which ``environment`` entries the receipt holds the declaration to at
+    *level_id*: the level's own item ids, read from the level data. Without
+    them the Writer can only guess ids, and the receipt counts every id the
+    level does not ask for as a gap (a good build closed NOT_BUILT: whole-run
+    seat test, 19 Dec 2026)."""
+    items = declared_environment_items(level_id)
+    if not items:
+        return 'This level asks for no "environment" entry: write "environment": [].'
+    named = "; ".join(f'"{item["id"]}" ({item["text"]})' for item in items)
+    return (
+        f'In "environment" write exactly one entry for each of these ids and for no other id: {named}. '
+        "Each entry's paths are the files of the approved plan's file manifest that make the item present; "
+        "every path must be on disk."
+    )
+
+
+def declaration_instructions(level_id: str) -> list[str]:
     """The lines the step-7 prompt carries so the Writer knows where and what to
     write (the prompt says where and what; code validates it). Factory text
     only -- carries no QA list content, so it passes the Blind Rule."""
@@ -119,6 +136,7 @@ def declaration_instructions() -> list[str]:
         '"start" {"argv": [...], "port": <int>, "health": "/<path>"}, '
         '"environment" [{"id": "<item>", "paths": ["<repo-relative file>", ...]}, ...], '
         'and "test_command" [<argv of the self-test to run once>].',
+        environment_instruction(level_id),
         "The build is closed from that file; a missing or malformed declaration "
         "is returned to you as a fact and the build is not closed.",
     ]
