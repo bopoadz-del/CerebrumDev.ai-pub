@@ -4,6 +4,7 @@ each against the approved plan and seals them in the brief, and step 8 starts
 the product and its command probes with them and with nothing else."""
 from __future__ import annotations
 
+import hashlib
 import json
 import socket
 import sys
@@ -211,3 +212,21 @@ def test_a_host_boot_is_refused_when_the_brief_names_settings(tmp_path, level, s
                            http_timeout_s=5, host_boot=_host_boot(ProcessHost([sys.executable, "server.py"])))
     assert (product / flow_run.FLOW_RUN_RELPATH).read_bytes() == before
     assert not (qa / "TESTER_RECEIPT.json").exists()
+
+
+@pytest.mark.parametrize("level,settings", CHAIN)
+def test_a_brief_with_no_settings_keeps_the_fingerprint_of_its_two_lists(tmp_path, level, settings):
+    """Briefs sealed before settings existed still load: with none, the
+    fingerprint is the sha256 of the two lists alone, worked out here by hand;
+    with settings it is another."""
+    product, _, order = _built(tmp_path, level, list(settings))
+    reply = qa_brief.check_qa_reply(_reply(order, level, settings), qa_brief.coverage_targets(order, level))
+    body = {
+        "testing": [item.model_dump(mode="json", exclude={"id"}) for item in reply.testing],
+        "grading": [item.model_dump(mode="json", exclude={"id"}) for item in reply.grading],
+    }
+    by_hand = hashlib.sha256(json.dumps(body, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+    assert qa_brief.fingerprint(reply.testing, reply.grading) == by_hand
+    assert qa_brief.fingerprint(reply.testing, reply.grading, []) == by_hand
+    named = [qa_brief.StartSetting(name=name, value=value) for name, value in settings.items()]
+    assert qa_brief.fingerprint(reply.testing, reply.grading, named) != by_hand
