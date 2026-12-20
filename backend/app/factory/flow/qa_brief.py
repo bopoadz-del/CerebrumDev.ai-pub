@@ -359,6 +359,9 @@ Do not write probes.
 - An unassigned line that asks for nothing to build (a go-ahead, or who will try the product) is covered by one
   Grading item that says so.
 - A block-unchanged check (a fetched block against the Store's copy) is the Store gate's, not a Grading item.
+- A criterion says what the product does, as its requirement asks. Neither the criterion nor the evidence asks
+  that a Store block, a package or one way of building be used: a product that does the thing with code of its
+  own meets the requirement as much as one that does it with a block.
 - The product is started for the tests with the deploy settings you list in "settings", each {"name", "value"},
   and with no other. Where the WORK_PLAN says the product reads a setting from the deploy environment that a
   test stands on (what a sign-in checks a person against, what it signs with, where the product keeps its

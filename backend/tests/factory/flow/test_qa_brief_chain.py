@@ -484,6 +484,7 @@ def test_qa_messages_teach_fields_go_ahead_and_store_gate_and_show_each_capabili
     assert "code generates it from the approved plan" in system and "Do not write probes" in system
     assert "asks for nothing to build (a go-ahead, or who will try the product)" in system
     assert "A block-unchanged check (a fetched block against the Store's copy) is the Store gate's, not a Grading item" in system
+    assert "Neither the criterion nor the evidence asks\n  that a Store block, a package or one way of building be used" in system
     for cap in caps:
         for index, text in enumerate(cap.requirements):
             assert f"- [{qa_brief.requirement_key(cap.id, index)}] ({cap.id}: statement of {cap.id}) {text}" in user
