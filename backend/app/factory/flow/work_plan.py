@@ -20,7 +20,7 @@ import re
 from collections import Counter
 from enum import Enum
 from pathlib import Path, PurePosixPath
-from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple, Union
+from typing import Any, Callable, Dict, Iterator, List, Literal, Optional, Sequence, Tuple, Union
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationError
 
@@ -68,10 +68,41 @@ class _Strict(BaseModel):
 #: field. Code reads a field by its declared type, never by guessing from its
 #: name (no rule keyed on a field's name). ``id_ref`` is a value that is an id
 #: another route's reply produced; the route and field it comes from are given
-#: in ``reply_ids`` so a test can carry it (into a path, a body or a query).
+#: in ``id_sources`` so a test can carry it (into a path, a body or a query).
+#: ``file`` is an uploaded file; its sample is ``{"filename": ..., "content": ...}``.
 FIELD_TYPES = frozenset(
-    ("text", "whole_number", "number", "boolean", "date", "datetime", "list", "object", "id_ref")
+    ("text", "whole_number", "number", "boolean", "date", "datetime", "list", "object", "id_ref", "file")
 )
+
+#: How a route's request fields are sent. Left out, a route that writes
+#: (POST, PUT, PATCH) takes them as JSON and any other route as query values.
+SENT_AS = ("json", "form", "query", "multipart")
+
+
+def value_fits(value: Any, type_name: str) -> bool:
+    """Whether a sample value is of the declared type (the type decides, never
+    the field's name)."""
+    if type_name == "whole_number":
+        return isinstance(value, int) and not isinstance(value, bool)
+    if type_name == "number":
+        return isinstance(value, (int, float)) and not isinstance(value, bool)
+    if type_name == "boolean":
+        return isinstance(value, bool)
+    if type_name in ("text", "date", "datetime"):
+        return isinstance(value, str)
+    if type_name == "id_ref":
+        return isinstance(value, (str, int)) and not isinstance(value, bool)
+    if type_name == "list":
+        return isinstance(value, list)
+    if type_name == "object":
+        return isinstance(value, dict)
+    if type_name == "file":
+        return (
+            isinstance(value, dict)
+            and set(value) == {"filename", "content"}
+            and all(isinstance(v, str) and v for v in value.values())
+        )
+    return False
 
 
 _PATH_PARAM = re.compile(r"\{([^{}/]+)\}")
@@ -91,6 +122,17 @@ class ReplyId(_Strict):
 
     from_route: str = Field(min_length=1)
     field: str = Field(min_length=1)
+
+
+class Credential(_Strict):
+    """How a signed-in request carries the sign-in, where it is not a cookie the
+    sign-in sets: the sign-in route's reply field that holds the token, the
+    request header that carries it, and the text before the token in that
+    header (may be empty). A product whose sign-in is a cookie declares none."""
+
+    reply_field: str = Field(min_length=1)
+    header: str = Field(min_length=1)
+    prefix: str = ""
 
 
 class PlannedFile(_Strict):
@@ -123,6 +165,17 @@ class PlannedRoute(_Strict):
     request_types: Dict[str, str] = Field(default_factory=dict)
     reply_types: Dict[str, str] = Field(default_factory=dict)
     id_sources: Dict[str, ReplyId] = Field(default_factory=dict)
+    # ``sample`` is one request the route accepts whole: a value for each
+    # request field it needs (a field whose id comes from ``id_sources`` is
+    # filled by the test, so it needs no sample value). The code is written to
+    # accept it and the QA Tester sends it. ``sent_as`` says how the request
+    # fields are sent where that is not the usual way for the method.
+    # ``needs_first`` names the routes that must have been called, in order,
+    # before this one can succeed and that give it no id (the route that makes
+    # a user, before the route that signs that user in).
+    sample: Dict[str, Any] = Field(default_factory=dict)
+    sent_as: Optional[Literal["json", "form", "query", "multipart"]] = None
+    needs_first: List[str] = Field(default_factory=list)
 
     def key(self) -> str:
         return f"{self.method.value} {self.path}"
@@ -162,6 +215,9 @@ class WorkPlan(_Strict):
     # absent.
     data_dir_setting: Optional[str] = None
     app_entry: Optional[str] = None
+    # How a signed-in request carries the sign-in when it is a token in a
+    # header; None when the sign-in is a cookie or the product has no sign-in.
+    credential: Optional[Credential] = None
 
     _reasks: Tuple[Tuple[int, str], ...] = PrivateAttr(default=())
 
@@ -498,6 +554,72 @@ def _check_field_facts(plan: WorkPlan) -> Iterator[str]:
                     f"route {route.key()!r} id source {name!r} comes from {ref.from_route!r} field "
                     f"{ref.field!r}, which that route does not return as an id (id_ref)"
                 )
+        yield from _check_sample(route)
+        for first in route.needs_first:
+            if first not in keys:
+                yield f"route {route.key()!r} needs {first!r} first, which is not a route"
+    yield from _check_order(plan)
+    yield from _check_credential(plan)
+
+
+def _check_sample(route: PlannedRoute) -> Iterator[str]:
+    """A route that takes request fields gives one request it accepts whole."""
+    request = set(route.request)
+    carried = set(route.id_sources) & request
+    own = [f for f in route.request if f not in carried]
+    if own and not route.sample:
+        yield f"route {route.key()!r} takes request fields but gives no sample request (sample)"
+        return
+    for field, value in route.sample.items():
+        if field not in request:
+            yield f"route {route.key()!r} sample gives {field!r}, which the route does not take"
+            continue
+        declared = route.request_types.get(field)
+        if declared in FIELD_TYPES and field not in carried and not value_fits(value, declared):
+            yield f"route {route.key()!r} sample value for {field!r} is not of its declared type {declared}"
+        allowed = route.fixed_set.get(field)
+        if allowed and value not in allowed:
+            yield f"route {route.key()!r} sample value for {field!r} is not one of its fixed set"
+    missing = [f for f in route.required if f not in carried and f not in route.sample]
+    if route.sample and missing:
+        yield f"route {route.key()!r} sample leaves out required field(s): {', '.join(missing)}"
+    files = [f for f in route.request if route.request_types.get(f) == "file"]
+    if files and route.sent_as != "multipart":
+        yield f"route {route.key()!r} takes a file ({', '.join(files)}) but is not sent as multipart (sent_as)"
+
+
+def _check_order(plan: WorkPlan) -> Iterator[str]:
+    """No route waits, through ``needs_first`` and ``id_sources``, on itself."""
+    keys = {r.key() for r in plan.routes}
+    before = {
+        r.key(): [k for k in (*r.needs_first, *(ref.from_route for ref in r.id_sources.values())) if k in keys]
+        for r in plan.routes
+    }
+    for start in before:
+        seen, stack = set(), list(before[start])
+        while stack:
+            key = stack.pop()
+            if key == start:
+                yield f"route {start!r} must come before itself (needs_first / id_sources go round in a circle)"
+                break
+            if key not in seen:
+                seen.add(key)
+                stack.extend(before[key])
+
+
+def _check_credential(plan: WorkPlan) -> Iterator[str]:
+    """A declared credential names a reply field of the plan's sign-in route."""
+    if plan.credential is None:
+        return
+    sign_in = plan.readiness.get("sign_in_route")
+    route = next((r for r in plan.routes if r.key() == sign_in), None)
+    if route is None:
+        yield "the plan declares a credential but no sign_in_route in readiness"
+    elif plan.credential.reply_field not in route.reply:
+        yield (
+            f"the credential's reply field {plan.credential.reply_field!r} is not a reply field of "
+            f"the sign-in route {route.key()!r}"
+        )
 
 
 def check_plan(plan: WorkPlan, order: ArchitectOrder, collection: Collection) -> None:
@@ -698,7 +820,32 @@ def _fields(route: PlannedRoute) -> str:
         out += f" Required: {', '.join(_one_line(n) for n in route.required)}."
     for name, values in route.fixed_set.items():
         out += f" Fixed set {_one_line(name)}: {', '.join(_one_line(v) for v in values)}."
+    if route.sample:
+        out += f" Sample request: {json.dumps(route.sample, sort_keys=True)}."
+    if route.sent_as:
+        out += f" Sent as: {route.sent_as}."
+    for name, ref in route.id_sources.items():
+        out += f" Id {_one_line(name)}: from {_one_line(ref.from_route)}, field {_one_line(ref.field)}."
+    if route.needs_first:
+        out += f" Needs first: {', '.join(_one_line(k) for k in route.needs_first)}."
     return out
+
+
+def _test_fact_lines(plan: WorkPlan) -> List[str]:
+    """The plan's facts the tests are generated from that belong to no one
+    route: the data-folder setting, the app entry and how a sign-in is carried."""
+    lines = []
+    if plan.data_dir_setting:
+        lines.append(f"- Data folder setting: `{_one_line(plan.data_dir_setting)}`")
+    if plan.app_entry:
+        lines.append(f"- App entry: `{_one_line(plan.app_entry)}`")
+    if plan.credential:
+        lines.append(
+            f"- Sign-in carried in header `{_one_line(plan.credential.header)}` as "
+            f"`{plan.credential.prefix}<token>`, the token from the sign-in reply field "
+            f"`{_one_line(plan.credential.reply_field)}`"
+        )
+    return lines
 
 
 def render_plan(plan: WorkPlan, order: ArchitectOrder) -> str:
@@ -754,6 +901,8 @@ def render_plan(plan: WorkPlan, order: ArchitectOrder) -> str:
         f"- `{_one_line(item)}`: " + ", ".join(f"`{_one_line(p)}`" for p in (provider if isinstance(provider, list) else [provider]))
         for item, provider in plan.readiness.items()
     ])
+    lines += ["", "## Test facts"]
+    lines += rows(_test_fact_lines(plan))
     return "\n".join(lines) + "\n"
 
 

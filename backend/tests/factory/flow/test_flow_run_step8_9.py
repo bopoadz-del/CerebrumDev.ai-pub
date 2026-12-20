@@ -136,7 +136,7 @@ def plan_for(*, cap_id="items", extra_files=()) -> WorkPlan:
             PlannedRoute(method="GET", path="/health", file="server.py", purpose="health",
                          reply=["ok"], reply_types={"ok": "boolean"}),
             PlannedRoute(method="POST", path="/items", file="server.py", purpose="create",
-                         request=["name"], reply=["item_id"],
+                         request=["name"], sample={"name": "first"}, reply=["item_id"],
                          request_types={"name": "text"}, reply_types={"item_id": "id_ref"}),
             PlannedRoute(method="GET", path="/items", file="server.py", purpose="list",
                          reply=["items"], reply_types={"items": "list"}),
@@ -231,7 +231,8 @@ def test_run_step8_records_the_round_on_the_sealed_lists(tmp_path, sound, ran, s
     assert sorted(p.name for p in kept.iterdir()) == sorted(flow_run.ROUND_RECEIPTS)
     for name in flow_run.ROUND_RECEIPTS:
         assert (kept / name).read_bytes() == (qa / name).read_bytes()
-    assert round_.feedback == ([] if status == "PASS" else [REQUIREMENT])
+    # The Writer gets the requirement the failed route serves and what the test saw.
+    assert round_.feedback == ([] if status == "PASS" else [REQUIREMENT, "GET /health reply field 'ok' is not boolean"])
     assert (round_.reasons != []) == (status == "HOLD")
     on_disk = (product / flow_run.FLOW_RUN_RELPATH).read_text(encoding="utf-8")
     for list_text in (CRIT, EVID, "g1"):

@@ -5,24 +5,33 @@ The module ``qa_gen`` wrote (``test_qa_generated.py``) holds black-box tests
 that drive the product through a test client, with the product's app imported
 by its declared entry after the data-folder setting points at a fresh empty
 folder. This runner copies the product to clean ground (``round_ground``, so a
-round never sees the last round's data), writes the module and a small result
-recorder beside it, and runs pytest once, on the same interpreter the product
-boots on, with the sealed start settings in the environment. No server, no
-port, no health wait.
+round never sees the last round's data), writes the module, a small result
+recorder and an empty pytest settings file in a folder of their own BESIDE the
+copy, and runs each test in a fresh process of its own, working in the copy,
+with the sealed start settings in the environment. A fresh process per test
+means no test sees what another imported or stored; the folder of its own and
+``--noconftest`` mean the product's own test settings and fixtures never reach
+the Tester's run. No server, no port, no health wait.
 
-Each test's outcome is one ``ProbeResult`` (``item_id`` the test's node id):
-a passed or skipped test ``ran`` and is met; a failed test ``ran`` and carries
-its failure as ``unmet``. When the module cannot be collected or imported, the
-round ``could_not_run``: the receipt is a FAIL with the reason, and the caller
-sends the build back to QA once (a QA fault), never to the Writer as a product
-fault. The receipt keeps the ``PASS | FAIL`` vocabulary.
+Each test's outcome is one ``ProbeResult`` (``item_id`` the test's node id): a
+passed test ``ran`` and is met; a failed test ``ran`` and carries its failure
+message as ``unmet``; a skipped test did NOT run and carries its reason as
+``unmet`` (a route whose prerequisite did not succeed). Only the failure
+message is kept, never the test's code. When the module cannot be collected or
+imported, the round ``could_not_run``: the receipt is a FAIL with the reason,
+and the caller sends the build back to QA once (a QA fault), never to the
+Writer as a product fault. The receipt keeps the ``PASS | FAIL`` vocabulary.
 """
 
 from __future__ import annotations
 
 import json
+import os
+import re
 import subprocess
 import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import List, Mapping, Optional
@@ -40,6 +49,10 @@ from app.factory.flow.qa_receipts import (
 
 BOOT_TEST_ID = "test_the_app_boots"
 
+#: How many tests run at once, each in a fresh process of its own.
+RUN_AT_ONCE = 4
+RUN_DIR_NAME = "qa_run"
+SETTINGS_NAME = "qa_pytest.ini"
 RECORDER_NAME = "_qa_record.py"
 REPORT_NAME = "_qa_report.json"
 REPORT_ENV = "QA_REPORT_PATH"
@@ -55,12 +68,25 @@ _results = []
 _collect_errors = []
 
 
+def _message(report):
+    """The failure message or the skip reason alone, never the test's code."""
+    longrepr = report.longrepr
+    if report.skipped and isinstance(longrepr, tuple) and len(longrepr) == 3:
+        said = str(longrepr[2])
+        return said[len("Skipped: "):] if said.startswith("Skipped: ") else said
+    crash = getattr(longrepr, "reprcrash", None)
+    if crash is not None and getattr(crash, "message", ""):
+        said = str(crash.message).splitlines()[0]
+        return said[len("AssertionError: "):] if said.startswith("AssertionError: ") else said
+    return str(longrepr) if longrepr else ""
+
+
 def pytest_runtest_logreport(report):
     if report.when == "call" or (report.when == "setup" and report.outcome != "passed"):
         _results.append({
             "id": report.nodeid,
             "outcome": report.outcome,
-            "longrepr": str(report.longrepr) if report.failed else "",
+            "longrepr": "" if report.passed else _message(report),
         })
 
 
@@ -98,16 +124,27 @@ def _results_from_report(report: dict) -> List[ProbeResult]:
     results: List[ProbeResult] = []
     for entry in report.get("results", []):
         outcome = entry.get("outcome")
-        failed = outcome in ("failed", "error")
+        said = _short(entry.get("longrepr", "") or "")
+        if outcome == "passed":
+            unmet: List[str] = []
+        elif outcome == "skipped":
+            unmet = [said or "the test was skipped and did not run"]
+        else:
+            unmet = [said or "the test failed"]
         results.append(
             ProbeResult(
                 item_id=entry.get("id") or "unknown",
-                ran=True,
-                observation=f"outcome={outcome}" + (f" {_short(entry.get('longrepr', ''))}" if failed else ""),
-                unmet=[_short(entry.get("longrepr", "") or "the test failed")] if failed else [],
+                ran=outcome != "skipped",
+                observation=f"outcome={outcome}" + (f" {said}" if unmet else ""),
+                unmet=unmet,
             )
         )
     return results
+
+
+def generated_test_ids(module_text: str) -> List[str]:
+    """The test functions the generated module defines, in order."""
+    return re.findall(r"^def (test_\w+)\(", module_text, flags=re.MULTILINE)
 
 
 def run_generated_round(
@@ -129,34 +166,64 @@ def run_generated_round(
     in-process), with the Dockerfile and start command the build declared, so
     the Store gate's environment check reads the same receipt as before."""
     start = require_build_ended(build, round_)
+    deadline = time.monotonic() + tests_timeout_s
+    report: dict = {"results": [], "collect_errors": []}
     with round_ground(product_root, settings) as (ground, carried):
-        (ground / QA_TESTING_MODULE_NAME).write_text(module_text, encoding="utf-8")
-        (ground / RECORDER_NAME).write_text(_RECORDER, encoding="utf-8")
-        report_path = ground / REPORT_NAME
+        run_dir = ground.parent / RUN_DIR_NAME
+        run_dir.mkdir()
+        module_path = run_dir / QA_TESTING_MODULE_NAME
+        module_path.write_text(module_text, encoding="utf-8")
+        (run_dir / RECORDER_NAME).write_text(_RECORDER, encoding="utf-8")
+        (run_dir / SETTINGS_NAME).write_text("[pytest]\n", encoding="utf-8")
         env = start_env(ground, carried)
-        env[REPORT_ENV] = str(report_path)
-        try:
-            subprocess.run(
-                [sys.executable, "-m", "pytest", QA_TESTING_MODULE_NAME,
-                 "-p", RECORDER_NAME[:-3], "-p", "no:cacheprovider", "-q", "--no-header"],
-                cwd=str(ground),
-                env=env,
-                capture_output=True,
-                text=True,
-                timeout=tests_timeout_s,
+        env["PYTHONPATH"] = os.pathsep.join(
+            [str(run_dir), str(ground), *([env["PYTHONPATH"]] if env.get("PYTHONPATH") else [])]
+        )
+        ids = generated_test_ids(module_text)
+
+        def run_one(test_id: str) -> Optional[dict]:
+            """One test in a fresh process; its report, or None when out of time."""
+            own_report = run_dir / f"{test_id}.{REPORT_NAME}"
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return None
+            try:
+                subprocess.run(
+                    [sys.executable, "-m", "pytest", f"{module_path}::{test_id}",
+                     "-c", str(run_dir / SETTINGS_NAME), "--rootdir", str(run_dir), "--noconftest",
+                     "-p", RECORDER_NAME[:-3], "-p", "no:cacheprovider", "-q", "--no-header"],
+                    cwd=str(ground),
+                    env={**env, REPORT_ENV: str(own_report)},
+                    capture_output=True,
+                    text=True,
+                    timeout=remaining,
+                )
+            except subprocess.TimeoutExpired:
+                return None
+            return _read_report(own_report)
+
+        with ThreadPoolExecutor(max_workers=RUN_AT_ONCE) as pool:
+            reports = list(pool.map(run_one, ids))
+
+    if any(one is None for one in reports):
+        receipt = _fail_receipt(
+            build, fingerprint,
+            [ProbeResult(item_id=QA_TESTING_MODULE_NAME, ran=False,
+                         unmet=[f"the generated tests did not finish within {tests_timeout_s}s"],
+                         observation="")],
+            reason=f"the generated tests did not finish within {tests_timeout_s}s",
+        )
+        _write_boot(qa_root, build, start, product_root, booted=False)
+        write_tester_receipt(qa_root, receipt)
+        return GeneratedOutcome(receipt, could_not_run=False)
+    for test_id, one in zip(ids, reports):
+        report["collect_errors"] += one.get("collect_errors") or []
+        if one.get("results"):
+            report["results"] += one["results"]
+        elif not one.get("collect_errors"):
+            report["collect_errors"].append(
+                {"id": test_id, "longrepr": f"the generated test {test_id} produced no result"}
             )
-        except subprocess.TimeoutExpired:
-            receipt = _fail_receipt(
-                build, fingerprint,
-                [ProbeResult(item_id=QA_TESTING_MODULE_NAME, ran=False,
-                             unmet=[f"the generated tests did not finish within {tests_timeout_s}s"],
-                             observation="")],
-                reason=f"the generated tests did not finish within {tests_timeout_s}s",
-            )
-            _write_boot(qa_root, build, start, product_root, booted=False)
-            write_tester_receipt(qa_root, receipt)
-            return GeneratedOutcome(receipt, could_not_run=False)
-        report = _read_report(report_path)
 
     collect_errors = report.get("collect_errors") or []
     if collect_errors or not report.get("results"):

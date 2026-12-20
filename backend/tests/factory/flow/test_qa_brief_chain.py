@@ -15,12 +15,14 @@ from pathlib import Path
 import pytest
 
 import app.factory.flow.qa_brief as qa_brief
+import app.factory.flow.qa_gen as qa_gen
 from app.factory.flow import architect_order, levels, plan_review, roles
 
 PLAN = "# WORK_PLAN\n## File manifest\n- `a.py`: x. Capability: cap_1\n"
 
 
-def _make(tmp_path: Path, level: str, n_caps: int, n_lines: int, build_id: str, plan: str = PLAN):
+def _make(tmp_path: Path, level: str, n_caps: int, n_lines: int, build_id: str, plan: str = PLAN,
+          tested_capability: str | None = None):
     """A real approved product: order, work plan, review. Returns (product, qa, lines)."""
     product, qa = tmp_path / "product", tmp_path / "qa"
     lines = [f"user line {i}" for i in range(1, n_lines + 1)]
@@ -44,7 +46,8 @@ def _make(tmp_path: Path, level: str, n_caps: int, n_lines: int, build_id: str, 
         "files": [{"path": "a.py", "purpose": "app"}],
         "routes": [{"method": "GET", "path": "/health", "file": "a.py", "purpose": "health",
                     "reply": ["ok"], "reply_types": {"ok": "boolean"}}],
-        "capabilities": [{"capability_id": "cap_gen", "routes": [], "approach": "x"}],
+        "capabilities": [{"capability_id": tested_capability or "cap_gen",
+                          "routes": ["GET /health"] if tested_capability else [], "approach": "x"}],
         "data_dir_setting": "DATA_DIR", "app_entry": "a:app",
     }
     (product / plan_review.PLAN_JSON_RELPATH).write_text(json.dumps(json_plan), encoding="utf-8")
@@ -478,7 +481,7 @@ def test_qa_messages_teach_fields_go_ahead_and_store_gate_and_show_each_capabili
     order = order.model_copy(update={"capabilities": caps})
     targets = qa_brief.coverage_targets(order, level)
     system, user = (m["content"] for m in qa_brief.qa_messages(order, PLAN, level, "s", targets))
-    assert "code generates it from the approved plan" in system and "do not write probes" in system
+    assert "code generates it from the approved plan" in system and "Do not write probes" in system
     assert "asks for nothing to build (a go-ahead, or who will try the product)" in system
     assert "A block-unchanged check (a fetched block against the Store's copy) is the Store gate's, not a Grading item" in system
     for cap in caps:
@@ -514,3 +517,61 @@ def test_check_qa_reply_names_every_fault_in_one_return(tmp_path, level, n_caps,
     returned = llm.seen[1][-1]["content"]
     assert returned.startswith("Your reply was returned: 1) item ") and "2) not covered" in returned
     assert qa_brief.numbered(["a", "b", "c"]) == "1) a 2) b 3) c"
+
+
+# ---- the seal covers the settings and the generated tests; every target is graded
+
+
+@pytest.mark.parametrize("level,n_caps,n_lines,build_id", CASES)
+def test_the_seal_covers_the_settings_and_the_generated_tests(tmp_path, level, n_caps, n_lines, build_id):
+    _, _, order, _ = _make(tmp_path, level, n_caps, n_lines, build_id)
+    targets = qa_brief.coverage_targets(order, level)
+    named = _full_reply(order, level)
+    named["settings"] = [{"name": "WORK_PLAN", "value": f"value-{n_caps}"}]
+    reply = qa_brief.check_qa_reply(named, targets, PLAN)
+    bare = qa_brief.fingerprint(reply.grading)
+    with_settings = qa_brief.fingerprint(reply.grading, reply.settings)
+    with_tests = qa_brief.fingerprint(reply.grading, reply.settings, build_id * 8)
+    assert len({bare, with_settings, with_tests}) == 3
+    unnamed = _full_reply(order, level)
+    unnamed["settings"] = [{"name": f"NOT_IN_THE_PLAN_{n_lines}", "value": "v"}]
+    with pytest.raises(qa_brief.QaError, match="names no such setting"):
+        qa_brief.check_qa_reply(unnamed, targets, PLAN)
+    assert qa_brief.check_qa_reply(unnamed, targets).settings[0].name == f"NOT_IN_THE_PLAN_{n_lines}"
+
+
+@pytest.mark.parametrize("level,n_caps,n_lines,build_id", CASES)
+@pytest.mark.parametrize("gone", [qa_gen.QA_TESTING_MODULE_NAME, qa_gen.QA_TESTING_MANIFEST_NAME])
+def test_a_sealed_testing_list_that_is_changed_or_missing_is_refused(tmp_path, level, n_caps, n_lines, build_id, gone):
+    product, qa, order, _ = _make(tmp_path, level, n_caps, n_lines, build_id)
+    qa_brief.write_qa_brief(product, qa, Scripted([json.dumps(_full_reply(order, level))]), build_id=build_id, reply_returns=0)
+    module = qa / qa_gen.QA_TESTING_MODULE_NAME
+    sealed = module.read_text(encoding="utf-8")
+    assert qa_brief.load_testing_module(qa) == sealed
+    module.write_text(sealed + "\n# changed after sealing\n", encoding="utf-8")
+    with pytest.raises(qa_brief.QaError, match="do not match the brief's seal"):
+        qa_brief.load_testing_module(qa)
+    module.write_text(sealed, encoding="utf-8")
+    (qa / gone).unlink()
+    with pytest.raises(qa_brief.QaError, match="missing"):
+        qa_brief.load_testing_module(qa)
+    if gone == qa_gen.QA_TESTING_MANIFEST_NAME:
+        with pytest.raises(qa_brief.QaError, match="manifest is missing"):
+            qa_brief.load_testing_manifest(qa)
+    else:
+        assert qa_brief.load_testing_manifest(qa)
+
+
+@pytest.mark.parametrize("level,n_caps,n_lines,build_id", CASES)
+def test_a_requirement_whose_route_has_a_generated_test_still_needs_a_grading_item(tmp_path, level, n_caps, n_lines, build_id):
+    """A generated test shows a route works, not that a requirement is met: the
+    Architect is told no target is covered already, and a reply that leaves one
+    out goes back."""
+    product, qa, order, _ = _make(tmp_path, level, n_caps, n_lines, build_id, tested_capability="cap_1")
+    left_out = json.dumps({"capability_id": "cap_1", "requirement": 0}, sort_keys=True)
+    llm = Scripted([json.dumps(_full_reply(order, level, drop=(left_out,))), json.dumps(_full_reply(order, level))])
+    qa_brief.write_qa_brief(product, qa, llm, build_id=build_id, reply_returns=1)
+    assert len(llm.seen) == 2 and "not covered" in llm.seen[1][-1]["content"]
+    assert "already cover" not in llm.seen[0][0]["content"] + llm.seen[0][1]["content"]
+    covered = [c for e in qa_brief.load_testing_manifest(qa) for c in e["covers"]]
+    assert {c["capability_id"] for c in covered} == {"cap_1"}

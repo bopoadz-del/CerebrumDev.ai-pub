@@ -92,6 +92,12 @@ def _failed_behaviour(
             if not result.ran or result.unmet:
                 func = _test_func(result.item_id)
                 lines += _texts_for_covers(covers_of_test.get(func, []), targets, f"generated test {func!r}")
+                # What the generated test saw, in its own words: the route (the
+                # Writer's own plan names it) and what it answered. A route no
+                # capability maps (a health route, the sign-in) has no order
+                # text, so without this its failure would reach the Writer as
+                # nothing at all.
+                lines += list(result.unmet)
     for verdict in grader.verdicts:
         if verdict.verdict != "met":
             lines += _texts_for_covers(by_grade[verdict.item_id].covers, targets, f"grading item {verdict.item_id!r}")

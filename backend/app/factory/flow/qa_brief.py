@@ -3,8 +3,8 @@
 The Architect LLM writes the Grading List and the start settings only. Code
 writes the Testing List from the approved plan (``qa_gen``), seals it beside
 this brief, and gives the Architect the facts (the approved plan, the order,
-the level's not-at-this-level items, the seed, the coverage targets, and which
-targets the generated tests already cover) and checks the reply. A reply that
+the level's not-at-this-level items, the seed and the coverage targets) and
+checks the reply: every target is covered by a Grading item. A reply that
 fails a check goes back to the LLM with the reason, at most ``reply_returns``
 times. Code never picks, adds, cuts or fills a grading item; with no LLM
 nothing is written.
@@ -310,10 +310,11 @@ def coverage_targets(order: architect_order.ArchitectOrder, level_id: str) -> li
     return targets
 
 
-def uncovered(reply: QaReply, targets: list[Target], covered_by_tests: frozenset[str] = frozenset()) -> list[Target]:
-    """The targets that neither a Grading item's ``covers`` nor the generated
-    tests (``covered_by_tests``) name."""
-    named = {cover_key(c) for item in reply.grading for c in item.covers} | set(covered_by_tests)
+def uncovered(reply: QaReply, targets: list[Target]) -> list[Target]:
+    """The targets no Grading item's ``covers`` names. The generated tests show
+    that a route works; whether a requirement is met is the Grader's to judge,
+    so every target needs a Grading item."""
+    named = {cover_key(c) for item in reply.grading for c in item.covers}
     return [t for t in targets if t.key not in named]
 
 
@@ -341,10 +342,12 @@ def fingerprint(
 
 _TEACHING = """You are the Architect. The plan is approved. Write the Grading List and the start settings.
 
-The Testing List is NOT yours to write: code generates it from the approved plan — black-box tests that run the
-built product and check that every declared route answers, that a route which is not open refuses a request with
-no sign-in, that an open route's reply carries its declared fields, and that the level's limits hold. The targets
-those generated tests already cover are named below; do not write probes.
+The Testing List is NOT yours to write: code generates it from the approved plan. Its tests run the built
+product: each route is called with the sample request the plan gives for it, after the routes the plan says come
+first and the sign-in, and is checked for its reply fields, for reading back what it stored, for refusing a
+missing required field and a value outside a fixed set, and for refusing a request with no sign-in. Those tests
+show that a route works. They do not show that a requirement is met: that is the Grading List's.
+Do not write probes.
 
 - Grading List: what a test cannot show (screens and pages, roles, a level breach, and that every manifest file
   does real work with no stubs or placeholders). Each item has a "criterion" and the "evidence" the Grader looks
@@ -352,8 +355,7 @@ those generated tests already cover are named below; do not write probes.
 - Every item carries "covers": the targets it covers, written as {"capability_id", "requirement"},
   {"unassigned"}, {"level_item"} with the index shown on the target's line, or {"environment"} with the id shown
   on the target's line (an environment item is judged from the product's files: a Grading item).
-- MANDATORY: every target listed below that the generated tests do NOT already cover is covered by at least one
-  Grading item. A target the generated tests cover may also be graded where a test cannot show the whole of it.
+- MANDATORY: every target listed below is covered by at least one Grading item.
 - An unassigned line that asks for nothing to build (a go-ahead, or who will try the product) is covered by one
   Grading item that says so.
 - A block-unchanged check (a fetched block against the Store's copy) is the Store gate's, not a Grading item.
@@ -363,8 +365,9 @@ those generated tests already cover are named below; do not write probes.
   store), give that setting under the name the plan gives it, with the value the tests use. You cannot work out
   a salted hash or any other computed value by hand: where the plan's setting holds one (a password hash a
   sign-in checks the sent password against), give {"name", "from_value": <the plain value>, "method": <how the
-  plan says it is made>} in place of "value", and the Tester computes it. The data-folder setting is set by the
-  Tester to a fresh folder; do not list it. Leave out a setting no test stands on; when none does, the list is
+  plan says it is made>} in place of "value", and the Tester computes it. The tests send each route's "sample"
+  from the plan as it is written, so a setting a sign-in checks a person against is made from the values the
+  plan's sign-in sample sends. The data-folder setting is set by the Tester to a fresh folder; do not list it. Leave out a setting no test stands on; when none does, the list is
   empty.
 - Reply with one JSON object {"settings": [...], "grading": [...]} and nothing else. Each item has a unique
   "id"."""
@@ -376,10 +379,9 @@ def qa_messages(
     level_id: str,
     seed: str,
     targets: list[Target],
-    covered_by_tests: frozenset[str] = frozenset(),
 ) -> Messages:
-    """The Architect's prompt. Code writes no grading item; it only states which
-    targets the generated tests already cover, so the Architect grades the rest."""
+    """The Architect's prompt. Code writes no grading item: the Architect covers
+    every target."""
     system = "\n\n".join(
         [
             _TEACHING,
@@ -392,15 +394,11 @@ def qa_messages(
         for cap in order.capabilities
         for index in range(len(cap.requirements))
     }
-
-    def mark(key: str) -> str:
-        return " [the generated tests already cover this]" if key in covered_by_tests else ""
-
-    target_lines = "\n".join(f"- [{t.key}] {statement.get(t.key, '')}{t.text}{mark(t.key)}" for t in targets)
+    target_lines = "\n".join(f"- [{t.key}] {statement.get(t.key, '')}{t.text}" for t in targets)
     schema = json.dumps(QaReply.model_json_schema(), sort_keys=True)
     user = (
         f"Product: {order.product_name}\n\nSeed: {seed}\n\n"
-        f"Targets (cover every one the generated tests do not):\n{target_lines}\n\n"
+        f"Targets (cover every one):\n{target_lines}\n\n"
         f"WORK_PLAN.md:\n{work_plan_text}\n\nReply schema:\n{schema}"
     )
     return [{"role": "system", "content": system}, {"role": "user", "content": user}]
@@ -410,11 +408,10 @@ def check_qa_reply(
     raw: Any,
     targets: list[Target],
     plan_text: str | None = None,
-    covered_by_tests: frozenset[str] = frozenset(),
 ) -> QaReply:
     """Facts only: the shape, each cover pointing at a real target, every target
-    the generated tests do not cover covered by a Grading item, and (given the
-    approved plan's text) each start setting named as the plan names it.
+    covered by a Grading item, and (given the approved plan's text) each start
+    setting named as the plan names it.
 
     Every fault the checks find is named in one refusal, numbered; a reply that is
     not in the shape is refused on its own, as nothing else can be read."""
@@ -439,7 +436,7 @@ def check_qa_reply(
             if not re.search(rf"(?<![A-Za-z0-9_]){re.escape(setting.name)}(?![A-Za-z0-9_])", plan_text)
         ]
     faults = list(wrong)
-    gaps = uncovered(reply, targets, covered_by_tests)
+    gaps = uncovered(reply, targets)
     if gaps:
         faults.append("not covered: " + "; ".join(f"[{t.key}] {t.text}" for t in gaps))
     graded = {cover_key(c) for item in reply.grading for c in item.covers}
@@ -462,11 +459,6 @@ def numbered(faults: list[str]) -> str:
 # ---- the chain ------------------------------------------------------------
 
 Llm = Callable[[Messages], Any]
-
-
-def _covered_by_tests(manifest: list[dict]) -> frozenset[str]:
-    """The target keys the generated tests cover, read from the coverage manifest."""
-    return frozenset(cover_key(Cover(**cover)) for entry in manifest for cover in entry.get("covers", []))
 
 
 def write_qa_brief(
@@ -494,9 +486,8 @@ def write_qa_brief(
     plan = work_plan.parse_plan((Path(product_root) / work_plan.PLAN_JSON_RELPATH).read_bytes())
     seed = qa_seed(build_id, review.approved_plan_sha256)
     generated = qa_gen.generate_testing(plan, order, order.level, seed)
-    covered = _covered_by_tests(generated.manifest)
     targets = coverage_targets(order, order.level)
-    messages = qa_messages(order, plan_text, order.level, seed, targets, covered)
+    messages = qa_messages(order, plan_text, order.level, seed, targets)
     attempts = reply_returns + 1
     reason = ""
     reply: QaReply | None = None
@@ -514,7 +505,7 @@ def write_qa_brief(
             ]
             continue
         try:
-            reply = check_qa_reply(raw, targets, plan_text, covered)
+            reply = check_qa_reply(raw, targets, plan_text)
             break
         except QaError as exc:
             reason = str(exc)

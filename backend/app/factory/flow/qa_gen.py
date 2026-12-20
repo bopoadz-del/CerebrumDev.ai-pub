@@ -10,23 +10,25 @@ with the level data. No product, route, field or setting name, and no figure,
 decides anything here; every such value is read from the plan or the level
 data.
 
-The generated tests are chains, one per route: each signs in, makes the records
-the route needs (taking each id from the maker's reply and putting it in the
-address or the body), then calls the route and checks it for real — the route
-answers, its reply fields have the declared type, a record it creates is read
-back with the values sent, a missing required field is refused, and a protected
-route refuses a request with no sign-in. Nothing is skipped: a prerequisite the
-plan does not give is a generator refusal, not a skipped test.
+The generated tests are chains, one per route: each makes what the route needs
+first (the routes the plan says come first, the sign-in, the records whose ids
+it carries, each id taken from the maker's reply and put in the address or the
+request), then calls the route with the plan's sample request and checks it for
+real: the route answers, its reply carries each declared field at the declared
+type, a record it creates is read back with the values sent, a missing required
+field and a value outside a fixed set are refused, and a protected route
+refuses a request with no sign-in. A route whose prerequisite did not succeed
+is recorded as not run, with the prerequisite named; the prerequisite's own
+test is the one that fails.
 
-How the sign-in credential is carried is NOT baked in: the generated module runs
-at step 8, after step 7, so it reads ``docs/CLOSE_DECLARATION.json`` at run time
-for the credential header and prefix the Writer declared, and attaches the
-sign-in that way (cookies the sign-in sets are kept by the test client on their
-own).
+Every fact comes from the approved plan, sealed at step 6: the sample request
+of each route, how its fields are sent, and how a signed-in request carries the
+sign-in (``WorkPlan.credential``; a cookie the sign-in sets is kept by the test
+client on its own). Nothing is read from the Writer's product files.
 
-If the plan lacks what the generator needs — no routes, a route whose fields
+If the plan lacks what the generator needs (no routes, a route whose fields
 carry no declared type, a path parameter with no id source, no capability
-mapping, no data-folder setting or no app entry — it refuses and holds
+mapping, no data-folder setting or no app entry) it refuses and holds
 (``QaGenRefused``): a QA fault, never a Writer product fault, with no fall-back
 to a probe language.
 """
@@ -136,56 +138,66 @@ def _missing(plan: WorkPlan) -> List[str]:
 
 
 def _read_of(plan: WorkPlan) -> Dict[str, Dict[str, str]]:
-    """For each create route (one that returns an id), a GET route that reads
-    that record back by id — the GET whose path parameter's id comes from the
-    create route — as ``{create_key: {"route": get_key, "param": name}}``. Used
-    for the read-back check; a create route with no such reader gets none."""
+    """For each route that makes a record, the GET route that reads that one
+    record back: the GET whose path ENDS in a parameter whose id comes from the
+    making route, as ``{make_key: {"route": get_key, "param": name}}``. A GET
+    that only passes through the record on its way to another (a record under a
+    parent) is not its reader. A making route with no such reader gets none."""
     read_of: Dict[str, Dict[str, str]] = {}
     for route in plan.routes:
         if route.method.value != "GET":
             continue
-        for name, ref in route.id_sources.items():
-            if name in _path_params(route.path) and ref.from_route not in read_of:
-                read_of[ref.from_route] = {"route": route.key(), "param": name}
+        params = _path_params(route.path)
+        last = params[-1] if params and route.path.rstrip("/").endswith("{" + params[-1] + "}") else None
+        ref = route.id_sources.get(last) if last else None
+        if ref is not None and ref.from_route not in read_of:
+            read_of[ref.from_route] = {"route": route.key(), "param": last}
     return read_of
 
 
+def _sent_as(route: PlannedRoute) -> str:
+    """How the route's request fields are sent: as the plan says, else JSON for
+    a route that writes and query values for any other."""
+    if route.sent_as:
+        return route.sent_as
+    return "json" if route.method.value in ("POST", "PUT", "PATCH") else "query"
+
+
 def _route_spec(route: PlannedRoute, open_routes: List[str], sign_in: Optional[str]) -> Dict[str, Any]:
-    id_field = _id_field(route)
     return {
         "key": route.key(),
         "method": route.method.value,
         "path": route.path,
         "request": list(route.request),
         "reply": list(route.reply),
-        "request_types": dict(route.request_types),
         "reply_types": dict(route.reply_types),
+        "file_fields": [f for f in route.request if route.request_types.get(f) == "file"],
         "fixed_set": {k: list(v) for k, v in route.fixed_set.items()},
         "required": list(route.required),
-        "has_body": bool(route.request) and route.method.value in ("POST", "PUT", "PATCH"),
+        "sample": dict(route.sample),
+        "sent_as": _sent_as(route),
+        "needs_first": list(route.needs_first),
         "open": route.key() in open_routes,
         "is_sign_in": route.key() == sign_in,
         "id_sources": {name: {"from_route": ref.from_route, "field": ref.field}
                        for name, ref in route.id_sources.items()},
-        "id_field": id_field,
-        "is_create": id_field is not None and route.method.value in ("POST", "PUT"),
+        "id_field": _id_field(route),
     }
 
 
 def _spec(plan: WorkPlan, order: architect_order.ArchitectOrder, level_id: str, seed: str) -> Dict[str, Any]:
     open_routes = _routes_item(plan, "open_routes")
     sign_in = _route_item(plan, "sign_in_route")
-    sign_in_route = _by_key(plan).get(sign_in) if sign_in else None
-    token_field = next(
-        (f for f in (sign_in_route.reply if sign_in_route else [])
-         if sign_in_route.reply_types.get(f) in ("text", "id_ref")),
-        None,
-    )
+    credential = plan.credential
     return {
         "data_dir_setting": plan.data_dir_setting,
         "app_entry": plan.app_entry,
         "sign_in_route": sign_in,
-        "sign_in_token_field": token_field,
+        "credential": (
+            {"reply_field": credential.reply_field, "header": credential.header, "prefix": credential.prefix}
+            if credential
+            else None
+        ),
         "open_routes": open_routes,
         "routes": [_route_spec(r, open_routes, sign_in) for r in plan.routes],
         "read_of": _read_of(plan),
@@ -229,9 +241,10 @@ _PREAMBLE = '''\
 """Generated by the Factory QA Tester generator (qa_gen). Do not edit.
 
 Chains run in-process against the built product. The SPEC below is the only
-product-specific data; the test bodies are general. Each route test signs in,
-makes the records the route needs (carrying each id from the maker's reply into
-the address or the body), calls the route and checks it for real.
+product-specific data; the test bodies are general. Each route test makes what
+the route needs first (the routes the plan says come first, the sign-in, the
+records whose ids it carries), calls the route with the plan's sample request
+and checks it for real.
 """
 import json
 import os
@@ -240,27 +253,17 @@ import sys
 import pytest
 from starlette.testclient import TestClient
 
-SPEC = json.loads(r\'\'\'__SPEC__\'\'\')
+SPEC = json.loads(__SPEC__)
 ROUTES = {route["key"]: route for route in SPEC["routes"]}
 
-_SAMPLES = {
-    "text": "qa-value",
-    "whole_number": 1,
-    "number": 1.5,
-    "boolean": True,
-    "date": "2025-01-01",
-    "datetime": "2025-01-01T00:00:00",
-    "list": [],
-    "object": {},
-    "id_ref": "qa-id",
-}
+
+class _NotReady(Exception):
+    """Something the route needs first did not succeed; the route was not run."""
 
 
 def _load_app(data_dir):
     os.environ[SPEC["data_dir_setting"]] = str(data_dir)
     module_name, _, attr = SPEC["app_entry"].partition(":")
-    for name in [n for n in list(sys.modules) if n == module_name or n.startswith(module_name + ".")]:
-        del sys.modules[name]
     import importlib
 
     return getattr(importlib.import_module(module_name), attr)
@@ -270,61 +273,15 @@ def _load_app(data_dir):
 def client(tmp_path):
     folder = tmp_path / "qa_data"
     folder.mkdir()
-    with TestClient(_load_app(folder)) as running:
+    with TestClient(_load_app(folder), raise_server_exceptions=False) as running:
         yield running
 
 
-def _close_declaration():
+def _payload(reply):
     try:
-        with open(os.path.join("docs", "CLOSE_DECLARATION.json"), encoding="utf-8") as handle:
-            return json.load(handle)
-    except (OSError, ValueError):
-        return {}
-
-
-def _sign_in_headers(client):
-    """Sign in and return the headers a signed-in request carries. The credential
-    header and prefix are read from the Writer's close declaration at run time;
-    cookies the sign-in sets are kept by the test client. {} when there is no
-    sign-in route or it did not accept the sample sign-in."""
-    key = SPEC["sign_in_route"]
-    if not key:
-        return {}
-    route = ROUTES[key]
-    kwargs = {}
-    if route["has_body"]:
-        kwargs["json"] = _body(route, {})
-    reply = client.request(route["method"], route["path"], **kwargs)
-    if reply.status_code >= 400:
-        return {}
-    decl = _close_declaration()
-    header = decl.get("credential_header")
-    if not header:
-        return {}
-    prefix = decl.get("credential_prefix") or ""
-    field = SPEC.get("sign_in_token_field")
-    try:
-        body = reply.json()
+        return reply.json()
     except ValueError:
-        body = {}
-    token = body.get(field) if (field and isinstance(body, dict)) else None
-    return {header: prefix + token} if isinstance(token, str) and token else {}
-
-
-def _sample(type_name):
-    return _SAMPLES.get(type_name, "qa-value")
-
-
-def _body(route, ids):
-    out = {}
-    for field in route["request"]:
-        if field in route["id_sources"]:
-            out[field] = ids.get(field)
-        elif route["fixed_set"].get(field):
-            out[field] = route["fixed_set"][field][0]
-        else:
-            out[field] = _sample(route["request_types"].get(field, "text"))
-    return out
+        return None
 
 
 def _fill(path, ids):
@@ -333,26 +290,87 @@ def _fill(path, ids):
     return path
 
 
-def _ensure(client, key, headers, cache):
-    """Make the record route ``key`` stores (recursively making the records it
-    needs first) and return its id from the reply."""
-    if key in cache:
-        return cache[key]
-    route = ROUTES[key]
-    ids = {name: _ensure(client, src["from_route"], headers, cache) for name, src in route["id_sources"].items()}
+def _body(route, ids):
+    """The plan's sample request, with each id the route carries filled in."""
+    out = dict(route["sample"])
+    for field in route["id_sources"]:
+        if field in route["request"]:
+            out[field] = ids[field]
+    return out
+
+
+def _send(client, route, ids, body, headers):
     kwargs = {"headers": headers}
-    if route["has_body"]:
-        kwargs["json"] = _body(route, ids)
-    reply = client.request(route["method"], _fill(route["path"], ids), **kwargs)
-    assert reply.status_code < 400, f"making the record for {key} answered {reply.status_code}"
-    record_id = None
-    if route["id_field"]:
-        try:
-            record_id = reply.json().get(route["id_field"])
-        except (ValueError, AttributeError):
-            record_id = None
-    cache[key] = record_id
-    return record_id
+    if body:
+        how = route["sent_as"]
+        if how == "json":
+            kwargs["json"] = body
+        elif how == "query":
+            kwargs["params"] = body
+        elif how == "form":
+            kwargs["data"] = body
+        else:
+            files = {
+                f: (body[f]["filename"], body[f]["content"].encode("utf-8"))
+                for f in route["file_fields"] if f in body
+            }
+            if files:
+                kwargs["files"] = files
+            data = {f: v for f, v in body.items() if f not in route["file_fields"]}
+            if data:
+                kwargs["data"] = data
+    return client.request(route["method"], _fill(route["path"], ids), **kwargs)
+
+
+def _headers_for(client, route, chain):
+    """The headers a request to ``route`` carries: none for an open route or the
+    sign-in itself; else the sign-in, made once per test. A sign-in that is a
+    cookie is kept by the test client; a token is carried as the plan declares."""
+    if route["open"] or route["is_sign_in"] or not SPEC["sign_in_route"]:
+        return {}
+    if "headers" not in chain:
+        signed = _made(client, SPEC["sign_in_route"], chain)
+        credential = SPEC["credential"]
+        headers = {}
+        if credential:
+            token = signed.get(credential["reply_field"]) if isinstance(signed, dict) else None
+            if not isinstance(token, str) or not token:
+                raise _NotReady(
+                    "the sign-in reply carries no " + repr(credential["reply_field"]) + " to sign requests with"
+                )
+            headers = {credential["header"]: credential["prefix"] + token}
+        chain["headers"] = headers
+    return chain["headers"]
+
+
+def _ids_for(client, key, chain):
+    """Call what ``key`` needs first, and return the ids it carries, each taken
+    from the reply of the route the plan says makes that record."""
+    route = ROUTES[key]
+    for first in route["needs_first"]:
+        _made(client, first, chain)
+    ids = {}
+    for name, source in route["id_sources"].items():
+        made = _made(client, source["from_route"], chain)
+        value = made.get(source["field"]) if isinstance(made, dict) else None
+        if value is None:
+            raise _NotReady(source["from_route"] + " returned no " + repr(source["field"]) + " to carry")
+        ids[name] = value
+    return ids
+
+
+def _made(client, key, chain):
+    """Call ``key`` once in this test, after what it needs, and return its reply."""
+    if key in chain["made"]:
+        return chain["made"][key]
+    route = ROUTES[key]
+    headers = _headers_for(client, route, chain)
+    ids = _ids_for(client, key, chain)
+    reply = _send(client, route, ids, _body(route, ids), headers)
+    if reply.status_code >= 400:
+        raise _NotReady(key + ", which must come first, answered " + str(reply.status_code))
+    chain["made"][key] = _payload(reply)
+    return chain["made"][key]
 
 
 def _type_ok(value, type_name):
@@ -364,8 +382,10 @@ def _type_ok(value, type_name):
         return isinstance(value, (int, float)) and not isinstance(value, bool)
     if type_name == "boolean":
         return isinstance(value, bool)
-    if type_name in ("text", "date", "datetime", "id_ref"):
+    if type_name in ("text", "date", "datetime"):
         return isinstance(value, str)
+    if type_name == "id_ref":
+        return isinstance(value, (str, int)) and not isinstance(value, bool)
     if type_name == "list":
         return isinstance(value, list)
     if type_name == "object":
@@ -373,51 +393,78 @@ def _type_ok(value, type_name):
     return True
 
 
-def _exercise(client, key):
-    """Sign in, make the records the route needs, call it, and check it."""
-    route = ROUTES[key]
-    headers = {} if route["open"] else _sign_in_headers(client)
-    cache = {}
-    ids = {name: _ensure(client, src["from_route"], headers, cache) for name, src in route["id_sources"].items()}
-    body = _body(route, ids)
-    url = _fill(route["path"], ids)
-    kwargs = {"headers": headers}
-    if route["has_body"]:
-        kwargs["json"] = body
-    reply = client.request(route["method"], url, **kwargs)
-    assert reply.status_code < 500, f"{key} answered a server error {reply.status_code}"
-    assert reply.status_code != 404, f"{key} answered 404 for a record it should reach"
-    assert reply.status_code not in SPEC["refusal_statuses"], f"{key} refused the signed-in request ({reply.status_code})"
-
-    try:
-        payload = reply.json()
-    except ValueError:
-        payload = None
-    if isinstance(payload, dict):
+def _check_reply(key, route, payload):
+    records = payload if isinstance(payload, list) else [payload]
+    for record in records:
+        if not isinstance(record, dict):
+            continue
         for field, type_name in route["reply_types"].items():
-            if field in payload:
-                assert _type_ok(payload[field], type_name), f"{key} reply field {field!r} is not {type_name}"
+            assert field in record, f"{key} reply does not carry the declared field {field!r}"
+            assert _type_ok(record[field], type_name), f"{key} reply field {field!r} is not {type_name}"
 
+
+def _check_read_back(client, key, route, ids, body, payload, chain):
     read = SPEC["read_of"].get(key)
-    if read and route["id_field"] and isinstance(payload, dict) and payload.get(route["id_field"]) is not None:
-        reader = ROUTES[read["route"]]
-        read_reply = client.request(reader["method"], _fill(reader["path"], {read["param"]: payload[route["id_field"]]}), headers=headers)
-        assert read_reply.status_code == 200, f"{key}'s record could not be read back ({read_reply.status_code})"
-        blob = json.dumps(read_reply.json())
-        for field, value in body.items():
-            if isinstance(value, str) or (isinstance(value, (int, float)) and not isinstance(value, bool)):
-                assert str(value) in blob, f"{key}: the {field!r} that was sent was not read back"
+    if not read or not route["id_field"] or not isinstance(payload, dict):
+        return
+    new_id = payload.get(route["id_field"])
+    assert new_id is not None, f"{key} returned no {route['id_field']!r} for the record it made"
+    reader = ROUTES[read["route"]]
+    chain["made"][key] = payload
+    reader_ids = _ids_for(client, read["route"], chain)
+    reply = _send(client, reader, reader_ids, {}, _headers_for(client, reader, chain))
+    assert reply.status_code == 200, f"{key}'s record could not be read back ({reply.status_code})"
+    stored = _payload(reply)
+    if not isinstance(stored, dict):
+        return
+    for field, value in body.items():
+        if field in route["file_fields"] or field not in reader["reply"] or field not in stored:
+            continue
+        assert stored[field] == value, f"{key}: the {field!r} that was sent was not read back"
+
+
+def _exercise(client, key):
+    """Make what the route needs, call it, and check it."""
+    route = ROUTES[key]
+    chain = {"made": {}}
+    try:
+        headers = _headers_for(client, route, chain)
+        ids = _ids_for(client, key, chain)
+    except _NotReady as exc:
+        pytest.skip(f"not run: {exc}")
+    body = _body(route, ids)
+    reply = _send(client, route, ids, body, headers)
+    assert reply.status_code < 400, f"{key} answered {reply.status_code} to the plan's sample request"
+    payload = _payload(reply)
+    _check_reply(key, route, payload)
+    _check_read_back(client, key, route, ids, body, payload, chain)
 
     for required in route["required"]:
+        if required not in body:
+            continue
         short = {k: v for k, v in body.items() if k != required}
-        kw = {"headers": headers, "json": short}
-        refused = client.request(route["method"], url, **kw)
-        assert 400 <= refused.status_code < 500, f"{key}: a request missing the required {required!r} was not refused ({refused.status_code})"
+        refused = _send(client, route, ids, short, headers)
+        assert 400 <= refused.status_code < 500, (
+            f"{key}: a request missing the required {required!r} was not refused ({refused.status_code})"
+        )
+
+    for field, allowed in route["fixed_set"].items():
+        if field not in body:
+            continue
+        outside = "qa-not-in-the-set"
+        while outside in allowed:
+            outside += "-x"
+        refused = _send(client, route, ids, {**body, field: outside}, headers)
+        assert 400 <= refused.status_code < 500, (
+            f"{key}: a {field!r} outside its fixed set was not refused ({refused.status_code})"
+        )
 
     if not route["open"] and not route["is_sign_in"]:
-        kw = {"json": body} if route["has_body"] else {}
-        no_auth = client.request(route["method"], url, **kw)
-        assert no_auth.status_code in SPEC["refusal_statuses"], f"{key} did not refuse a request with no sign-in ({no_auth.status_code})"
+        client.cookies.clear()
+        no_auth = _send(client, route, ids, body, {})
+        assert no_auth.status_code in SPEC["refusal_statuses"], (
+            f"{key} did not refuse a request with no sign-in ({no_auth.status_code})"
+        )
 
 
 def test_capability_count_within_the_level_limit():
@@ -432,7 +479,7 @@ def test_the_app_boots(client):
 
 
 def _module_text(spec: Dict[str, Any]) -> str:
-    preamble = _PREAMBLE.replace("__SPEC__", json.dumps(spec, sort_keys=True))
+    preamble = _PREAMBLE.replace("__SPEC__", repr(json.dumps(spec, sort_keys=True)))
     tests = [
         f"\n\ndef {_test_name(route['key'])}(client):\n    _exercise(client, {route['key']!r})\n"
         for route in spec["routes"]
