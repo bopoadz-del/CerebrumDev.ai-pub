@@ -117,10 +117,32 @@ def test_declaration_fact_wraps_the_reason_for_the_writer(reason):
 def test_declaration_instructions_name_where_and_what(key, level_id):
     lines = declaration_instructions(level_id)
     joined = "\n".join(lines)
-    assert len(lines) == 4
+    assert len(lines) == 5
     assert CLOSE_DECLARATION_RELPATH.as_posix() in joined
     assert key in joined
     assert "not closed" in joined
+
+
+@pytest.mark.parametrize("dockerfile,argv", [
+    ('FROM python:3.11\nCMD ["serve", "--port", "8000"]\n', ["serve", "--port", "8000"]),
+    ('FROM python:3.11\nENTRYPOINT ["python", "-m"]\nCMD ["web.run", "--port", "9000"]\n',
+     ["python", "-m", "web.run", "--port", "9000"]),
+])
+def test_a_start_written_as_the_writer_is_told_is_the_command_the_store_gate_reads(tmp_path, dockerfile, argv):
+    """The step-7 prompt tells the Writer how the Store gate reads a Dockerfile's
+    command; a start written that way is what the gate reads, and the same start
+    with the interpreter put in front of it is not."""
+    from app.factory.flow.close_declaration import start_instruction
+    from app.factory.flow.store_gate import dockerfile_command
+
+    line = start_instruction()
+    assert all(line in declaration_instructions(level) for level in ("prototype", "pilot", "production"))
+    assert "ENTRYPOINT followed by its CMD" in line and "JSON list" in line
+    _write(tmp_path, {"start": {"argv": argv, "port": 8000, "health": "/health"}, "environment": [],
+                      "test_command": ["pytest"]})
+    declared = read_close_declaration(tmp_path)
+    assert dockerfile_command(dockerfile) == declared.start.argv
+    assert dockerfile_command(dockerfile) != ["python", "-m"] + declared.start.argv
 
 
 @pytest.mark.parametrize("level_id", ["prototype", "pilot", "production"])
