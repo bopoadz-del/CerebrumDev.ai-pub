@@ -660,3 +660,81 @@ def test_the_seal_covers_a_computed_setting(tmp_path, change):
     path.write_text(json.dumps(doc), encoding="utf-8")
     with pytest.raises(qa_brief.QaError, match="the fingerprint does not match the lists"):
         qa_brief.load_qa_brief(qa)
+
+
+class _Held:
+    """Another process's server on a port: it answers every GET with 200 and
+    counts what reached it."""
+
+    def __init__(self, port):
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        import threading
+        held = self
+        self.requests = 0
+
+        class Other(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                held.requests += 1
+                self.send_response(200)
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"{}")
+
+            do_POST = do_GET
+
+        self.server = HTTPServer(("127.0.0.1", port), Other)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+@pytest.mark.parametrize("level,where", STORE_WHERE)
+def test_a_declared_port_another_process_holds_is_not_taken_for_the_product(tmp_path, monkeypatch, level, where):
+    """The product's declared port is held by another server that answers the
+    health path (the Factory's own, where the two share a port number). The
+    product is started on a free port and every probe reaches the product: the
+    other server gets none, in both rounds."""
+    product, qa = _store_product(tmp_path, level, where)[:2]
+    built = BuildReceipt.model_validate_json((product / RECEIPT_RELPATH).read_text(encoding="utf-8"))
+    held = _Held(built.start.port)
+    try:
+        _scratch(tmp_path, monkeypatch)
+        _rounds(product, qa)
+        boot = load_boot_receipt(qa)
+    finally:
+        held.close()
+    assert held.requests == 0
+    assert boot.booted and str(built.start.port) not in boot.start_argv
+
+
+@pytest.mark.parametrize("level,where", STORE_WHERE)
+def test_a_held_port_the_start_command_does_not_carry_is_a_failed_boot_with_the_fact(tmp_path, monkeypatch, level, where):
+    """The start command does not carry the declared port, so it cannot be
+    moved: the boot fails with the fact, and the other server's health answer
+    is not taken for the product's."""
+    product, qa = _store_product(tmp_path, level, where)[:2]
+    receipt_path = product / RECEIPT_RELPATH
+    built = json.loads(receipt_path.read_text(encoding="utf-8"))
+    port = built["start"]["port"]
+    (product / "server.py").write_text(STORE_SERVER.replace("int(sys.argv[1])", str(port)), encoding="utf-8")
+    built["start"]["argv"] = [sys.executable, "server.py"]
+    receipt_path.write_text(json.dumps(built), encoding="utf-8")
+    held = _Held(port)
+    try:
+        _scratch(tmp_path, monkeypatch)
+        receipt = tester.run_testing_list(
+            BuildReceipt.model_validate(built), 1, product, qa, qa_brief.load_testing_list(qa),
+            fingerprint=qa_brief.load_qa_brief(qa).fingerprint, boot_timeout_s=20, http_timeout_s=5,
+            settings=qa_brief.load_start_settings(qa),
+        )
+        boot = load_boot_receipt(qa)
+    finally:
+        held.close()
+    assert receipt.status == "FAIL" and not boot.booted
+    assert f"port {port} is held by another process" in receipt.reason
+    assert held.requests == 0

@@ -2300,7 +2300,7 @@ def run_worker_job(
                 fields[FILES_UNREADABLE] = True
             _relay(
                 heartbeat_line(
-                    now - started_at, files, narration["steps"], unreadable=unreadable
+                    now - started_at, files, narration["steps"], unreadable=unreadable, at_start=files_at_start
                 ),
                 # The same facts as data, for the budget ramp: the line is for
                 # people, these fields are what the inspector counts.
@@ -3073,13 +3073,15 @@ def agent_file_paths(root: Path) -> FrozenSet[str]:
 
 
 def heartbeat_line(
-    elapsed_s: float, files: int, steps_seen: int, *, unreadable: bool = False
+    elapsed_s: float, files: int, steps_seen: int, *, unreadable: bool = False, at_start: int = 0
 ) -> str:
     """What the factory can honestly say about a quiet agent.
 
     Observed facts only -- elapsed time, files on disk, steps reported. It
     never claims a step the agent did not report. ``unreadable``: this
     sample's walk failed, so ``files`` is the last count a walk completed.
+    ``files`` counts what this pass added; ``at_start`` is what was on disk
+    when the pass began (an earlier pass's files, in a pass that fixes).
     """
     minutes, seconds = divmod(int(elapsed_s), 60)
     clock = f"{minutes}m{seconds:02d}s"
@@ -3091,9 +3093,8 @@ def heartbeat_line(
         )
     if steps_seen == 0 and files == 0:
         return (
-            f"{HEARTBEAT_PREFIX} \u2014 {clock} in, still on its first pass: reading "
-            "the brief and the cloned blocks. No files yet; the first steps "
-            "usually land around the 10 minute mark."
+            f"{HEARTBEAT_PREFIX} \u2014 {clock} in, no new file and no step reported "
+            f"in this pass yet; {at_start} file(s) were on disk when it began."
         )
     return (
         f"{HEARTBEAT_PREFIX} \u2014 {clock} in, {files} file(s) on disk, "
