@@ -25,7 +25,7 @@ from typing import Callable, Dict, List, Optional
 
 import pytest
 
-from app.factory.flow import qa_gen, work_plan
+from app.factory.flow import qa_brief, qa_gen, work_plan
 from app.factory.flow.architect_order import ArchitectOrder, OrderCapability
 from app.factory.flow.qa_gen import (
     QA_TESTING_MODULE_NAME,
@@ -80,7 +80,9 @@ def _sites_plan() -> WorkPlan:
             _route("GET", "/sites", reply=["site_id", "name", "floors"],
                    reply_types={"site_id": "id_ref", "name": "text", "floors": "whole_number"},
                    needs_first=["POST /sites"]),
-            _route("GET", "/sites/{site_id}", reply=["site_id", "name", "floors"],
+            _route("GET", "/sites/{site_id}", request=["site_id"], required=["site_id"],
+                   request_types={"site_id": "id_ref"}, sample={"site_id": "a-site"},
+                   reply=["site_id", "name", "floors"],
                    reply_types={"site_id": "id_ref", "name": "text", "floors": "whole_number"},
                    id_sources={"site_id": site}),
             _route("POST", "/sites/{site_id}/visits", request=["kind", "note"], required=["kind"],
@@ -218,7 +220,9 @@ def _tides_plan() -> WorkPlan:
                    sample={"station": "pier-2", "metres": 1.25, "taken_on": "2024-03-09"},
                    reply=["reading_id", "station", "metres"],
                    reply_types={"reading_id": "id_ref", "station": "text", "metres": "number"}),
-            _route("GET", "/readings/{reading_id}", file="app.py", reply=["reading_id", "station", "metres"],
+            _route("GET", "/readings/{reading_id}", file="app.py", request=["reading_id"], required=["reading_id"],
+                   request_types={"reading_id": "id_ref"}, sample={"reading_id": 1},
+                   reply=["reading_id", "station", "metres"],
                    reply_types={"reading_id": "id_ref", "station": "text", "metres": "number"},
                    id_sources={"reading_id": reading}),
             _route("GET", "/search", file="app.py", request=["station"], required=["station"],
@@ -518,6 +522,32 @@ def test_the_plan_of_each_product_meets_the_plan_rules_and_the_fingerprint_is_st
 
 
 # ---- the plan rules name what a plan lacks (step 4 sends it to the Writer) ---
+
+
+@pytest.mark.parametrize("name", list(PRODUCTS))
+@pytest.mark.parametrize("level", LEVELS)
+def test_every_cover_of_a_generated_test_is_a_target_of_the_order(name, level):
+    """A route test covers each requirement the order gives its capabilities and
+    nothing the order does not have: a capability the Architect added with no
+    requirement of the user's gives its routes no cover, one with two gives two."""
+    product = PRODUCTS[name]
+    order = _order(name, product.caps)
+    none, two = product.caps[0], product.caps[-1]
+    caps = [
+        cap.model_copy(update={"requirements": ["first ask", "second ask"] if cap.id == two else [] if cap.id == none
+                               else cap.requirements})
+        for cap in order.capabilities
+    ]
+    order = order.model_copy(update={"capabilities": caps})
+    gen = generate_testing(product.plan(), order, level, seed=SEED)
+    targets = {t.key for t in qa_brief.coverage_targets(order, level)}
+    covers = [c for entry in gen.manifest for c in entry["covers"]]
+    assert covers and all(qa_brief.cover_key(qa_brief.Cover(**c)) in targets for c in covers)
+    by_cap = {cap_id: {c["requirement"] for c in covers if c["capability_id"] == cap_id} for cap_id in product.caps}
+    if none != two:
+        assert by_cap[none] == set() and by_cap[two] == {0, 1}
+    else:
+        assert by_cap[two] == {0, 1}
 
 
 def _by_key(plan: WorkPlan, key: str) -> PlannedRoute:

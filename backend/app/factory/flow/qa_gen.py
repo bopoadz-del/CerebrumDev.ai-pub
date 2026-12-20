@@ -165,6 +165,7 @@ def _route_spec(route: PlannedRoute, open_routes: List[str], sign_in: Optional[s
         "method": route.method.value,
         "path": route.path,
         "request": list(route.request),
+        "in_path": _path_params(route.path),
         "reply": list(route.reply),
         "reply_types": dict(route.reply_types),
         "file_fields": [f for f in route.request if route.request_types.get(f) == "file"],
@@ -217,14 +218,21 @@ def _test_name(route_key: str) -> str:
 
 def _manifest(plan: WorkPlan, order: architect_order.ArchitectOrder, level_id: str) -> List[Dict[str, Any]]:
     """One manifest entry per generated test, each naming the targets it covers.
-    A route test covers the capabilities the plan maps that route under."""
+    A route test covers every requirement the order gives the capabilities the
+    plan maps that route under; a capability the order gives no requirement has
+    no target, and a route under it covers none."""
+    asked = {cap.id: len(cap.requirements) for cap in order.capabilities}
     caps_of: Dict[str, List[str]] = {}
     for cap in plan.capabilities:
         for key in cap.routes:
             caps_of.setdefault(key, []).append(cap.capability_id)
     entries: List[Dict[str, Any]] = []
     for route in plan.routes:
-        covers = [{"capability_id": c, "requirement": 0} for c in caps_of.get(route.key(), [])]
+        covers = [
+            {"capability_id": c, "requirement": index}
+            for c in caps_of.get(route.key(), [])
+            for index in range(asked.get(c, 0))
+        ]
         entries.append({"id": _test_name(route.key()), "covers": covers})
     entries.append({"id": "test_capability_count_within_the_level_limit", "covers": []})
     entries.append({"id": "test_the_app_boots", "covers": []})
@@ -303,10 +311,12 @@ def _fill(path, ids):
 
 
 def _body(route, ids):
-    """The plan's sample request, with each id the route carries filled in."""
-    out = dict(route["sample"])
+    """The plan's sample request, with each id the route carries filled in. A
+    field that is a parameter of the route's own path travels in the path, so
+    it is no part of what is sent beside it."""
+    out = {name: value for name, value in route["sample"].items() if name not in route["in_path"]}
     for field in route["id_sources"]:
-        if field in route["request"]:
+        if field in route["request"] and field not in route["in_path"]:
             out[field] = ids[field]
     return out
 
