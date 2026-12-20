@@ -91,10 +91,6 @@ def _routes_item(plan: WorkPlan, name: str) -> List[str]:
     return [v for v in value if isinstance(v, str)] if isinstance(value, list) else []
 
 
-def _by_key(plan: WorkPlan) -> Dict[str, PlannedRoute]:
-    return {route.key(): route for route in plan.routes}
-
-
 def _id_field(route: PlannedRoute) -> Optional[str]:
     """The reply field a route returns a record's id in (typed ``id_ref``), or None."""
     return next((f for f in route.reply if route.reply_types.get(f) == "id_ref"), None)

@@ -180,9 +180,8 @@ def run_generated_round(
         def run_one(test_id: str) -> Optional[dict]:
             """One test in a fresh process; its report, or None when out of time."""
             own_report = run_dir / f"{test_id}.{REPORT_NAME}"
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                return None
+            # A run with no time left ends at once as out of time, like any other.
+            remaining = max(deadline - time.monotonic(), 0.001)
             try:
                 subprocess.run(
                     [sys.executable, "-m", "pytest", f"{module_path}::{test_id}",
