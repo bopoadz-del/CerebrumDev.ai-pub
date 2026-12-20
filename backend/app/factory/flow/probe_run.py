@@ -27,6 +27,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import stat
 import subprocess
 import tempfile
@@ -94,6 +95,30 @@ def get_status(url: str, timeout_s: float) -> Optional[int]:
         return int(exc.code)
     except (urllib.error.URLError, OSError):
         return None
+
+
+def port_answers(port: int, timeout_s: float = 1.0) -> bool:
+    """Whether something on this machine already accepts connections on
+    ``port``: another process holds it, so the product cannot."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.settimeout(timeout_s)
+        return probe.connect_ex(("127.0.0.1", port)) == 0
+
+
+def free_port() -> int:
+    """A port nothing holds now, picked by the operating system."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.bind(("127.0.0.1", 0))
+        return int(probe.getsockname()[1])
+
+
+def argv_on_port(argv: List[str], declared: int, port: int) -> Optional[List[str]]:
+    """``argv`` with the declared port number replaced by ``port`` wherever it
+    stands as a whole number in a word; ``None`` when no word carries it, so
+    the start command cannot be moved to another port."""
+    whole = re.compile(rf"(?<!\d){declared}(?!\d)")
+    moved = [whole.sub(str(port), word) for word in argv]
+    return moved if moved != list(argv) else None
 
 
 def failed_boot(
@@ -300,6 +325,24 @@ def start_product(
             host=PLAIN_PROCESS,
         )
 
+    # Another process on this machine may hold the declared port (the Factory's
+    # own server does, where the two share a port number). Its answers are not
+    # the product's: the product is started on a free port instead.
+    if port_answers(port):
+        free = free_port()
+        moved = argv_on_port(argv, port, free)
+        if moved is None:
+            raise failed_boot(
+                qa_root,
+                build_id,
+                start,
+                docker_hash,
+                f"port {port} is held by another process on this machine and start.argv does not carry "
+                "the port, so the product cannot be started on a free one",
+                host=PLAIN_PROCESS,
+            )
+        argv, port = moved, free
+
     log = tempfile.NamedTemporaryFile(prefix="boot_", suffix=".log", delete=False)
     log.close()
     log_path = Path(log.name)
@@ -322,7 +365,8 @@ def start_product(
     deadline = time.monotonic() + boot_timeout_s
     while True:
         status = get_status(url, http_timeout_s)
-        if status is not None and 200 <= status < 300:
+        # an answer counts only while the product's own process is running
+        if status is not None and 200 <= status < 300 and process.poll() is None:
             break
         if process.poll() is not None:
             tail = _tail(log_path, tail_chars)
