@@ -564,15 +564,25 @@ def test_a_sealed_testing_list_that_is_changed_or_missing_is_refused(tmp_path, l
 
 
 @pytest.mark.parametrize("level,n_caps,n_lines,build_id", CASES)
-def test_a_requirement_whose_route_has_a_generated_test_still_needs_a_grading_item(tmp_path, level, n_caps, n_lines, build_id):
-    """A generated test shows a route works, not that a requirement is met: the
-    Architect is told no target is covered already, and a reply that leaves one
-    out goes back."""
+def test_a_target_is_covered_by_a_generated_test_or_a_grading_item_as_before(tmp_path, level, n_caps, n_lines, build_id):
+    """The rule the two lists always had: a target is covered by an item of
+    either list. The Architect is shown which targets the generated tests
+    cover; a reply that grades none of those is accepted, and a reply that
+    leaves out a target no test covers goes back."""
     product, qa, order, _ = _make(tmp_path, level, n_caps, n_lines, build_id, tested_capability="cap_1")
-    left_out = json.dumps({"capability_id": "cap_1", "requirement": 0}, sort_keys=True)
-    llm = Scripted([json.dumps(_full_reply(order, level, drop=(left_out,))), json.dumps(_full_reply(order, level))])
+    tested = [json.dumps({"capability_id": "cap_1", "requirement": i}, sort_keys=True)
+              for i in range(len(order.capabilities[0].requirements))]
+    other = next(c for c in order.capabilities if c.id != "cap_1")
+    untested = json.dumps({"capability_id": other.id, "requirement": 0}, sort_keys=True)
+    llm = Scripted([json.dumps(_full_reply(order, level, drop=tested + [untested])),
+                    json.dumps(_full_reply(order, level, drop=tested))])
     qa_brief.write_qa_brief(product, qa, llm, build_id=build_id, reply_returns=1)
-    assert len(llm.seen) == 2 and "not covered" in llm.seen[1][-1]["content"]
-    assert "already cover" not in llm.seen[0][0]["content"] + llm.seen[0][1]["content"]
-    covered = [c for e in qa_brief.load_testing_manifest(qa) for c in e["covers"]]
-    assert {c["capability_id"] for c in covered} == {"cap_1"}
+    assert len(llm.seen) == 2
+    back = llm.seen[1][-1]["content"]
+    assert "not covered" in back and qa_brief.requirement_key(other.id, 0) in back
+    assert qa_brief.requirement_key("cap_1", 0) not in back
+    shown = llm.seen[0][1]["content"].splitlines()
+    marked = [line for line in shown if line.endswith("[the generated tests already cover this]")]
+    assert len(marked) == len(tested) and all(line.startswith("- [" + qa_brief.requirement_key("cap_1", 0)[:-1]) for line in marked)
+    graded = {qa_brief.cover_key(c) for item in qa_brief.load_qa_brief(qa).grading for c in item.covers}
+    assert qa_brief.requirement_key("cap_1", 0) not in graded and qa_brief.requirement_key(other.id, 0) in graded
