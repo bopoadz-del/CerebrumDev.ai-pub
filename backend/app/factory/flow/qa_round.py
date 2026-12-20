@@ -32,7 +32,7 @@ from app.factory.flow import qa_tester
 from app.factory.flow.architect_order import ArchitectOrder
 from app.factory.flow.qa_brief import Cover, GradingItem, cover_key, coverage_targets
 from app.factory.flow.qa_receipts import GraderReceipt, TesterReceipt, load_boot_receipt
-from app.factory.flow.tester import BuiltProduct
+from app.factory.flow.qa_ground import BuiltProduct
 
 BOOT_FAILURE_BEHAVIOUR = "the product does not start with its declared start command"
 

@@ -28,8 +28,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import List, Mapping, Optional
 
-from app.factory.flow.probe_run import dockerfile_sha256, round_ground, start_env
 from app.factory.flow.qa_gen import QA_TESTING_MODULE_NAME
+from app.factory.flow.qa_ground import BuiltProduct, dockerfile_sha256, require_build_ended, round_ground, start_env
 from app.factory.flow.qa_receipts import (
     PLAIN_PROCESS,
     BootReceipt,
@@ -38,7 +38,6 @@ from app.factory.flow.qa_receipts import (
     write_boot_receipt,
     write_tester_receipt,
 )
-from app.factory.flow.tester import BuiltProduct, require_build_ended
 
 BOOT_TEST_ID = "test_the_app_boots"
 
