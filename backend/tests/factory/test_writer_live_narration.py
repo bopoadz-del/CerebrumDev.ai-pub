@@ -31,7 +31,11 @@ from app.factory.build.tenant_bind import bind_tenant_store
 def test_the_heartbeat_only_states_what_the_factory_observed():
     quiet = heartbeat_line(245, files=0, steps_seen=0)
     assert quiet.startswith(HEARTBEAT_PREFIX)
-    assert "4m05s" in quiet and "No files yet" in quiet
+    assert "4m05s" in quiet and "no new file and no step reported in this pass yet" in quiet
+    # a pass that fixes begins on the earlier pass's files: the line says so and never calls it a first pass
+    for at_start in (3, 44):
+        fixing = heartbeat_line(120, files=0, steps_seen=0, at_start=at_start)
+        assert f"{at_start} file(s) were on disk when it began" in fixing and "first pass" not in fixing
     working = heartbeat_line(725, files=37, steps_seen=12)
     assert "12m05s" in working and "37 file(s)" in working and "12 step(s)" in working
     # It never names a step the agent did not report.
@@ -92,7 +96,7 @@ def test_a_silent_cli_gets_a_heartbeat_and_a_talking_one_does_not(tmp_path, monk
     assert receipt.status == "completed"
     beats = [ln for ln in relayed if ln.startswith(HEARTBEAT_PREFIX)]
     assert len(beats) >= 2, relayed
-    assert "No files yet" in beats[0]
+    assert "no new file and no step reported in this pass yet" in beats[0]
 
 
 # -- the model-call NOTE is CLOSED when the CLI session ends -------------------
