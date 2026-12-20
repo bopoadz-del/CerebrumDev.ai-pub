@@ -158,7 +158,9 @@ its fields as JSON and any other route takes them as query values; otherwise \
 say json, form, query or multipart. A route that takes a file is multipart.
 - What must come first. In "needs_first" name each route that must have been \
 called, in order, before this one can succeed and that gives it no id: the \
-route that makes a user comes before the route that signs that user in. Every \
+route that makes a user comes before the route that signs that user in, and a \
+route that prepares a record comes before the route that shows what was \
+prepared. Every \
 test starts on an empty data folder, so nothing exists that the plan does not \
 say how to make.
 - The sign-in. When a signed-in request carries a token in a header, give \

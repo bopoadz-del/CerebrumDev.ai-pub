@@ -8,8 +8,8 @@ Tester (``run_generated_round``):
 - ``sites``: a user signs up, then signs in for a token carried in a header;
   records under a parent; a fixed set; data kept in files in the data folder,
   read through a settings module loaded once per process.
-- ``tides``: no sign-in at all; a route that takes query values; a field the
-  product only accepts inside a range.
+- ``tides``: a plain WSGI app with no framework; no sign-in at all; a route
+  that takes query values; a field the product only accepts inside a range.
 - ``shelf``: the sign-in is a cookie, sent as a form; a file upload; a delete.
 
 A correct product passes every generated test. The same product with one
@@ -233,40 +233,44 @@ def _tides_plan() -> WorkPlan:
     )
 
 
+# A plain WSGI app, with no framework: the Tester must run a product whatever
+# way its web app is called.
 _TIDES = {
     "app.py": '''
-import datetime
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import HTMLResponse
-from pydantic import BaseModel
-app = FastAPI()
+import datetime, json
+from urllib.parse import parse_qs
 R = {}
-@app.get("/", response_class=HTMLResponse)
-def page():
-    return "<h1>Tides</h1>"
-class Reading(BaseModel):
-    station: str
-    metres: float
-    taken_on: str = "2024-01-01"
-@app.post("/readings", status_code=201)
-def add(b: Reading):
-    if not 0 <= b.metres <= 15:
-        raise HTTPException(status_code=422, detail="metres out of range")
-    try:
-        datetime.date.fromisoformat(b.taken_on)
-    except ValueError:
-        raise HTTPException(status_code=422, detail="taken_on is not a date")
-    rid = len(R) + 1
-    R[rid] = {"reading_id": rid, "station": b.station, "metres": b.metres}
-    return R[rid]
-@app.get("/readings/{reading_id}")
-def read(reading_id: int):
-    if reading_id not in R:
-        raise HTTPException(status_code=404, detail="no reading")
-    return R[reading_id]
-@app.get("/search")
-def search(station: str):
-    return {"matches": [r for r in R.values() if r["station"] == station]}
+def _answer(start_response, status, body, kind="application/json"):
+    data = body.encode("utf-8") if isinstance(body, str) else json.dumps(body).encode("utf-8")
+    start_response(status, [("Content-Type", kind), ("Content-Length", str(len(data)))])
+    return [data]
+def app(environ, start_response):
+    method, path = environ["REQUEST_METHOD"], environ.get("PATH_INFO", "")
+    if (method, path) == ("GET", "/"):
+        return _answer(start_response, "200 OK", "<h1>Tides</h1>", "text/html")
+    if (method, path) == ("POST", "/readings"):
+        try:
+            sent = json.loads(environ["wsgi.input"].read(int(environ.get("CONTENT_LENGTH") or 0)) or b"{}")
+            station, metres = sent["station"], float(sent["metres"])
+            datetime.date.fromisoformat(sent.get("taken_on", "2024-01-01"))
+        except (KeyError, ValueError, TypeError):
+            return _answer(start_response, "422 Unprocessable Entity", {"detail": "bad reading"})
+        if not 0 <= metres <= 15:
+            return _answer(start_response, "422 Unprocessable Entity", {"detail": "metres out of range"})
+        rid = len(R) + 1
+        R[rid] = {"reading_id": rid, "station": station, "metres": metres}
+        return _answer(start_response, "201 Created", R[rid])
+    if method == "GET" and path.startswith("/readings/"):
+        key = path.rsplit("/", 1)[1]
+        if not key.isdigit() or int(key) not in R:
+            return _answer(start_response, "404 Not Found", {"detail": "no reading"})
+        return _answer(start_response, "200 OK", R[int(key)])
+    if (method, path) == ("GET", "/search"):
+        station = parse_qs(environ.get("QUERY_STRING", "")).get("station")
+        if not station:
+            return _answer(start_response, "422 Unprocessable Entity", {"detail": "station"})
+        return _answer(start_response, "200 OK", {"matches": [r for r in R.values() if r["station"] == station[0]]})
+    return _answer(start_response, "404 Not Found", {"detail": "no route"})
 ''',
 }
 
@@ -430,10 +434,11 @@ _FAULTS = {
         "        raise HTTPException(status_code=404, detail=\"no visit\")\n    return {\"visit_id\": visit_id, \"kind\": visit[\"kind\"]}\n",
         "test_route_get_sites_site_id_visits_visit_id"),
     "a route that breaks on its own sample": (
-        "tides", "app.py", 'return {"matches": [r for r in R.values() if r["station"] == station]}',
-        'return {"matches": [r for r in R.values() if r["no_such_key"] == station]}', "test_route_get_search"),
+        "tides", "app.py", '{"matches": [r for r in R.values() if r["station"] == station[0]]})',
+        '{"matches": [r for r in R.values() if r["no_such_key"] == station[0]]})', "test_route_get_search"),
     "a record that cannot be read back": (
-        "tides", "app.py", "    if reading_id not in R:\n", "    if True:\n", "test_route_get_readings_reading_id"),
+        "tides", "app.py", "        if not key.isdigit() or int(key) not in R:\n", "        if True:\n",
+        "test_route_get_readings_reading_id"),
     "a delete that removes nothing and says so": (
         "shelf", "shelf.py", '    return {"removed": True}', '    return {"removed": "done"}',
         "test_route_delete_papers_paper_id"),
