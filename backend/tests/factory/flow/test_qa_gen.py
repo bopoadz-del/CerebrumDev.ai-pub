@@ -14,7 +14,6 @@ import json
 import re
 import subprocess
 import sys
-import textwrap
 from pathlib import Path
 
 import pytest
@@ -158,8 +157,20 @@ def _failed_tests(output: str) -> set[str]:
 # ---- the core proof: correct product passes; one fault fails one route -----
 
 
-def test_a_correct_product_passes_every_generated_route_test(tmp_path):
-    product = _write_product(tmp_path, _CORRECT_APP)
+# Two genuinely distinct correct products: one mints record ids from a counter,
+# one from a uuid. The generated tests take each record's id from its own reply
+# and read it back, so both pass every route test regardless of the id scheme.
+_CORRECT_VARIANTS = {
+    "counter": _CORRECT_APP,
+    "uuid": _CORRECT_APP
+    .replace('pid = "p%d" % (len(P)+1)', 'pid = "proj-" + __import__("uuid").uuid4().hex[:8]')
+    .replace('iid = "i%d" % (len(I)+1)', 'iid = "item-" + __import__("uuid").uuid4().hex[:8]'),
+}
+
+
+@pytest.mark.parametrize("variant", list(_CORRECT_VARIANTS))
+def test_a_correct_product_passes_every_generated_route_test(tmp_path, variant):
+    product = _write_product(tmp_path, _CORRECT_VARIANTS[variant])
     code, output = _run_pytest(product)
     assert code == 0, f"the correct product did not pass every generated test:\n{output}"
 

@@ -8,7 +8,6 @@ refuses, one that leaks it.
 
 from __future__ import annotations
 
-import textwrap
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
@@ -16,7 +15,7 @@ from typing import Optional
 import pytest
 
 from app.factory.flow.architect_order import ArchitectOrder, OrderCapability
-from app.factory.flow.qa_gen import QA_TESTING_MODULE_NAME, generate_testing
+from app.factory.flow.qa_gen import generate_testing
 from app.factory.flow.qa_tester import run_generated_round
 from app.factory.flow.work_plan import CapabilityPlan, PlannedFile, PlannedRoute, WorkPlan
 

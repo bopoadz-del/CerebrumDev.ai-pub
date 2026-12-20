@@ -14,12 +14,10 @@ from __future__ import annotations
 import json
 import socket
 import sys
-import textwrap
 
 import pytest
 
 import app.factory.flow.flow_run as flow_run
-import app.factory.flow.levels as levels
 import app.factory.flow.qa_brief as qa_brief
 import app.factory.flow.qa_gen as qa_gen
 from app.factory.flow.architect_order import ArchitectOrder, OrderCapability, write_order
