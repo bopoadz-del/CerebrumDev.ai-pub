@@ -94,9 +94,13 @@ def _sites_plan() -> WorkPlan:
             _route("GET", "/sites/{site_id}/visits/{visit_id}", reply=["visit_id", "kind", "note"],
                    reply_types={"visit_id": "id_ref", "kind": "text", "note": "text"},
                    id_sources={"site_id": site, "visit_id": visit}),
+            _route("POST", "/sites/{site_id}/seal", reply=["site_id", "sealed"],
+                   reply_types={"site_id": "id_ref", "sealed": "boolean"},
+                   id_sources={"site_id": site}, refuses_sample_person=True),
         ],
         capabilities=[
             CapabilityPlan(capability_id="people", routes=["POST /users", "POST /login"], approach="x"),
+            CapabilityPlan(capability_id="sealing", routes=["POST /sites/{site_id}/seal"], approach="x"),
             CapabilityPlan(capability_id="sites", routes=["POST /sites", "GET /sites", "GET /sites/{site_id}"], approach="x"),
             CapabilityPlan(capability_id="visits", approach="x",
                            routes=["POST /sites/{site_id}/visits", "GET /sites/{site_id}/visits/{visit_id}"]),
@@ -194,6 +198,11 @@ def make_visit(site_id: str, b: Visit, x_key: str | None = Header(default=None))
     visits[vid] = {"visit_id": vid, "site": site_id, "kind": b.kind, "note": b.note}
     store.save("visits", visits)
     return visits[vid]
+@app.post("/sites/{site_id}/seal")
+def seal_site(site_id: str, x_key: str | None = Header(default=None)):
+    if _user(x_key)["email"] != "chief@example.org":
+        raise HTTPException(status_code=403, detail="the chief only")
+    return {"site_id": site_id, "sealed": True}
 @app.get("/sites/{site_id}/visits/{visit_id}")
 def read_visit(site_id: str, visit_id: str, x_key: str | None = Header(default=None)):
     _user(x_key)
@@ -300,9 +309,14 @@ def _shelf_plan() -> WorkPlan:
                    id_sources={"paper_id": paper}),
             _route("DELETE", "/papers/{paper_id}", file="shelf.py", reply=["removed"],
                    reply_types={"removed": "boolean"}, id_sources={"paper_id": paper}),
+            _route("POST", "/papers/{paper_id}/shred", file="shelf.py", reply=["shredded"],
+                   reply_types={"shredded": "boolean"}, id_sources={"paper_id": paper}, refuses_sample_person=True),
         ],
-        capabilities=[CapabilityPlan(capability_id="papers", approach="x",
-                                     routes=["POST /papers", "GET /papers/{paper_id}", "DELETE /papers/{paper_id}"])],
+        capabilities=[
+            CapabilityPlan(capability_id="shredding", approach="x", routes=["POST /papers/{paper_id}/shred"]),
+            CapabilityPlan(capability_id="papers", approach="x",
+                           routes=["POST /papers", "GET /papers/{paper_id}", "DELETE /papers/{paper_id}"]),
+        ],
         readiness={"sign_in_route": "POST /session", "open_routes": ["POST /session"]},
         data_dir_setting="SHELF_ROOT", app_entry="shelf:app",
     )
@@ -340,6 +354,12 @@ def remove(paper_id: str, seat: str | None = Cookie(default=None)):
     if PAPERS.pop(paper_id, None) is None:
         raise HTTPException(status_code=404, detail="no paper")
     return {"removed": True}
+@app.post("/papers/{paper_id}/shred")
+def shred(paper_id: str, seat: str | None = Cookie(default=None)):
+    _reader(seat)
+    if seat != "seat-of-Keeper":
+        raise HTTPException(status_code=403, detail="the keeper only")
+    return {"shredded": PAPERS.pop(paper_id, None) is not None}
 ''',
 }
 
@@ -354,9 +374,9 @@ class _Product:
 
 
 PRODUCTS = {
-    "sites": _Product("sites", _sites_plan, _SITES, ["people", "sites", "visits"], "pilot"),
+    "sites": _Product("sites", _sites_plan, _SITES, ["people", "sealing", "sites", "visits"], "pilot"),
     "tides": _Product("tides", _tides_plan, _TIDES, ["log"], "prototype"),
-    "shelf": _Product("shelf", _shelf_plan, _SHELF, ["papers"], "production"),
+    "shelf": _Product("shelf", _shelf_plan, _SHELF, ["shredding", "papers"], "production"),
 }
 
 
@@ -446,6 +466,14 @@ _FAULTS = {
     "a delete that removes nothing and says so": (
         "shelf", "shelf.py", '    return {"removed": True}', '    return {"removed": "done"}',
         "test_route_delete_papers_paper_id"),
+    "a route for another person that lets the signed-in person in": (
+        "sites", "main.py", '    if _user(x_key)["email"] != "chief@example.org":\n', "    if not _user(x_key):\n",
+        "test_route_post_sites_site_id_seal"),
+    "a route for another person, behind a cookie, that lets the signed-in person in": (
+        "shelf", "shelf.py", '    if seat != "seat-of-Keeper":\n', "    if False:\n", "test_route_post_papers_paper_id_shred"),
+    "a route for another person that anyone can call with no sign-in": (
+        "shelf", "shelf.py", '    _reader(seat)\n    if seat != "seat-of-Keeper":\n', '    if seat == "seat-of-Rana":\n',
+        "test_route_post_papers_paper_id_shred"),
     "an upload whose size is not counted": (
         "shelf", "shelf.py", "    return PAPERS[pid]\n@app.get", '    return {**PAPERS[pid], "size": "big"}\n@app.get',
         "test_route_post_papers"),
@@ -501,7 +529,11 @@ def test_generator_writes_a_valid_module_and_manifest_for_any_product_and_level(
     module_path.write_text(gen.module_text, encoding="utf-8")
     assert compileall.compile_file(str(module_path), quiet=1)
     covered = {c["capability_id"] for e in gen.manifest for c in e["covers"] if c.get("capability_id")}
-    assert covered == set(product.caps)
+    # The test of a route that refuses the sample person shows the refusal only:
+    # it covers no target, and a capability with no other route has none covered.
+    refusing = {r.key() for r in plan.routes if r.refuses_sample_person}
+    assert covered == {c.capability_id for c in plan.capabilities if set(c.routes) - refusing}
+    assert all(e["covers"] == [] for e in gen.manifest if e["id"] in {qa_gen._test_name(k) for k in refusing})
     route_tests = [e["id"] for e in gen.manifest if e["id"].startswith("test_route_")]
     assert len(route_tests) == len(set(route_tests)) == len(plan.routes)
     for entry in gen.manifest:
@@ -573,6 +605,13 @@ _PLAN_FAULTS = [
     ("sites", lambda p: p.readiness.pop("sign_in_route"), "declares a credential but no sign_in_route"),
     ("sites", lambda p: setattr(p.credential, "scheme", "key "), "is not one word"),
     ("sites", lambda p: setattr(p.credential, "scheme", "my key"), "is not one word"),
+    ("sites", lambda p: setattr(_by_key(p, "GET /health"), "refuses_sample_person", True), "nobody is signed in"),
+    ("tides", lambda p: setattr(_by_key(p, "GET /search"), "refuses_sample_person", True), "nobody is signed in"),
+    ("shelf", lambda p: setattr(_by_key(p, "POST /session"), "refuses_sample_person", True), "nobody is signed in"),
+    ("sites", lambda p: setattr(_by_key(p, "POST /sites"), "refuses_sample_person", True),
+     "another route needs it first or takes an id"),
+    ("shelf", lambda p: setattr(_by_key(p, "POST /papers"), "refuses_sample_person", True),
+     "another route needs it first or takes an id"),
     ("sites", lambda p: setattr(p, "data_dir_setting", None), "names no data-folder setting"),
     ("shelf", lambda p: setattr(p, "app_entry", "shelf"), "is not of the form 'module:attr'"),
     ("tides", lambda p: _by_key(p, "GET /readings/{reading_id}").id_sources.clear(), "names no id source for it"),

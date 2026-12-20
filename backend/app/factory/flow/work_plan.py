@@ -175,9 +175,14 @@ class PlannedRoute(_Strict):
     # ``needs_first`` names the routes that must have been called, in order,
     # before this one can succeed and that give it no id (the route that makes
     # a user, before the route that signs that user in).
+    # ``refuses_sample_person`` is true on a route that must refuse the one
+    # person the tests sign in (the person the sign-in route's sample signs
+    # in): a route for another role, or one a rule keeps that person from. The
+    # test of such a route checks the refusal; who may call it is the Grader's.
     sample: Dict[str, Any] = Field(default_factory=dict)
     sent_as: Optional[Literal["json", "form", "query", "multipart"]] = None
     needs_first: List[str] = Field(default_factory=list)
+    refuses_sample_person: bool = False
 
     def key(self) -> str:
         return f"{self.method.value} {self.path}"
@@ -562,6 +567,7 @@ def _check_field_facts(plan: WorkPlan) -> Iterator[str]:
                 yield f"route {route.key()!r} needs {first!r} first, which is not a route"
     yield from _check_order(plan)
     yield from _check_credential(plan)
+    yield from _check_refusals(plan)
 
 
 def _check_sample(route: PlannedRoute) -> Iterator[str]:
@@ -607,6 +613,29 @@ def _check_order(plan: WorkPlan) -> Iterator[str]:
             if key not in seen:
                 seen.add(key)
                 stack.extend(before[key])
+
+
+def _check_refusals(plan: WorkPlan) -> Iterator[str]:
+    """A route that refuses the sample person is one a signed-in person calls,
+    and no other route waits on it: the tests make every record as that person."""
+    sign_in = plan.readiness.get("sign_in_route")
+    opened = plan.readiness.get("open_routes")
+    open_routes = set(opened) if isinstance(opened, list) else set()
+    waited_on = {k for r in plan.routes for k in (*r.needs_first, *(ref.from_route for ref in r.id_sources.values()))}
+    for route in plan.routes:
+        if not route.refuses_sample_person:
+            continue
+        key = route.key()
+        if not sign_in or key == sign_in or key in open_routes:
+            yield (
+                f"route {key!r} is marked refuses_sample_person, but nobody is signed in when it is called "
+                "(the plan has no sign-in route, or the route is the sign-in or an open route)"
+            )
+        if key in waited_on:
+            yield (
+                f"route {key!r} is marked refuses_sample_person, but another route needs it first or takes an id "
+                "from it: the tests make every record as the sample person, so choose a sample person who may call it"
+            )
 
 
 def _check_credential(plan: WorkPlan) -> Iterator[str]:
@@ -835,6 +864,8 @@ def _fields(route: PlannedRoute) -> str:
         out += f" Id {_one_line(name)}: from {_one_line(ref.from_route)}, field {_one_line(ref.field)}."
     if route.needs_first:
         out += f" Needs first: {', '.join(_one_line(k) for k in route.needs_first)}."
+    if route.refuses_sample_person:
+        out += " Refuses the sample person: the test checks the refusal only."
     return out
 
 

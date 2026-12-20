@@ -588,6 +588,9 @@ _TOLD_PEOPLE = {
         {"method": "GET", "path": "/visits/{visit_id}", "file": "app/visits.py", "purpose": "read a visit",
          "id_sources": {"visit_id": {"from_route": "POST /visits", "field": "visit_id"}},
          "reply": ["visit_id", "day"], "reply_types": {"visit_id": "id_ref", "day": "date"}},
+        {"method": "POST", "path": "/visits/{visit_id}/void", "file": "app/visits.py", "purpose": "void; the desk only",
+         "id_sources": {"visit_id": {"from_route": "POST /visits", "field": "visit_id"}},
+         "reply": ["voided"], "reply_types": {"voided": "boolean"}, "refuses_sample_person": True},
     ],
     "readiness": {"sign_in_route": "POST /login", "open_routes": ["POST /people", "POST /login"]},
     "credential": {"reply_field": "token", "header": "Authorization", "scheme": "Bearer"},
@@ -619,6 +622,7 @@ def _drop(key, field):
         (_TOLD_PEOPLE,
          ['Sample request: {"day": "2025-02-03"}', "Id person_id: from POST /people, field person_id",
           "Needs first: POST /people", "## Test facts", "- Data folder setting: `DATA_DIR`", "- App entry: `app.main:app`",
+          "Refuses the sample person: the test checks the refusal only.",
           "header `Authorization` as `Bearer <token>`, the token from the sign-in reply field `token`"],
          _drop("POST /visits", "sample"), "takes request fields but gives no sample request"),
         (_TOLD_UPLOADS,
@@ -629,7 +633,7 @@ def _drop(key, field):
 def test_the_writer_is_told_the_test_facts_and_a_plan_written_to_them_passes_and_shows_them(told, shown, left_out, reason):
     system = messages()[0]["content"]
     for name in ("request_types", "reply_types", "id_sources", "sample", "sent_as", "needs_first",
-                 "data_dir_setting", "app_entry", "credential"):
+                 "refuses_sample_person", "data_dir_setting", "app_entry", "credential"):
         assert f'"{name}"' in system, f"the Writer is not shown {name} in the plan's shape"
     for type_name in wp.FIELD_TYPES:
         assert type_name in system.split("closed list:", 1)[1].split(".", 1)[0]

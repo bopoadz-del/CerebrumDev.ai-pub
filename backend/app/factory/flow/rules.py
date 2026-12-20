@@ -88,7 +88,8 @@ Return ONLY a JSON object with this shape:
                               "field": "<the reply field of that route that carries the id>"}},
               "sample": {"<a request field>": <a value the route accepts>},
               "sent_as": "json | form | query | multipart",
-              "needs_first": ["<METHOD /path of a route that must be called before this one>"]}],
+              "needs_first": ["<METHOD /path of a route that must be called before this one>"],
+              "refuses_sample_person": <true only on a route that must refuse the person the tests sign in>}],
   "data_dir_setting": "<the name of the one setting that holds the folder the product keeps its data in>",
   "app_entry": "<module:attribute the web app is imported by>",
   "credential": {"reply_field": "<the sign-in reply field that holds the token>",
@@ -163,6 +164,15 @@ route that prepares a record comes before the route that shows what was \
 prepared. Every \
 test starts on an empty data folder, so nothing exists that the plan does not \
 say how to make.
+- Who the tests sign in. One person: the one your sign-in route's sample signs \
+in, made by the routes its "needs_first" names. Every record a test needs is \
+made by that person, so choose a person who may make them. Where a route must \
+refuse that person (it is for another role, or a rule keeps the person who \
+made a record from acting on it), write "refuses_sample_person": true on that \
+route. Its test then checks that the route refuses that person and refuses a \
+request with no sign-in; that the route works for the people who may call it \
+is judged by the Grader. No other route may need such a route first or take \
+an id from it.
 - The sign-in. When a signed-in request carries a token in a header, give \
 "credential": the sign-in route's reply field that holds the token, the \
 header, and in "scheme" the one word that stands before the token. The tests \

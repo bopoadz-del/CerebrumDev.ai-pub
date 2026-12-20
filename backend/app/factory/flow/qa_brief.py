@@ -347,8 +347,10 @@ _TEACHING = """You are the Architect. The plan is approved. Write the Grading Li
 The Testing List is NOT yours to write: code generates it from the approved plan. Its tests run the built
 product: each route is called with the sample request the plan gives for it, after the routes the plan says come
 first and the sign-in, and is checked for its reply fields, for reading back what it stored, for refusing a
-missing required field and a value outside a fixed set, and for refusing a request with no sign-in. Each target
-below that those tests already cover is marked. Do not write probes.
+missing required field and a value outside a fixed set, and for refusing a request with no sign-in. The tests
+sign in one person; a route the plan marks "Refuses the sample person" is tested for that refusal only, so that
+it works for the people who may call it is yours to put on the Grading List. Each target below that those tests
+already cover is marked. Do not write probes.
 
 - Grading List: what a test cannot show (screens and pages, roles, a level breach, and that every manifest file
   does real work with no stubs or placeholders). Each item has a "criterion" and the "evidence" the Grader looks

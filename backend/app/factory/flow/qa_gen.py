@@ -174,6 +174,7 @@ def _route_spec(route: PlannedRoute, open_routes: List[str], sign_in: Optional[s
         "sample": dict(route.sample),
         "sent_as": _sent_as(route),
         "needs_first": list(route.needs_first),
+        "refuses_sample_person": route.refuses_sample_person,
         "open": route.key() in open_routes,
         "is_sign_in": route.key() == sign_in,
         "id_sources": {name: {"from_route": ref.from_route, "field": ref.field}
@@ -220,7 +221,8 @@ def _manifest(plan: WorkPlan, order: architect_order.ArchitectOrder, level_id: s
     """One manifest entry per generated test, each naming the targets it covers.
     A route test covers every requirement the order gives the capabilities the
     plan maps that route under; a capability the order gives no requirement has
-    no target, and a route under it covers none."""
+    no target, and a route under it covers none. The test of a route that
+    refuses the sample person shows the refusal only, so it covers none."""
     asked = {cap.id: len(cap.requirements) for cap in order.capabilities}
     caps_of: Dict[str, List[str]] = {}
     for cap in plan.capabilities:
@@ -230,7 +232,7 @@ def _manifest(plan: WorkPlan, order: architect_order.ArchitectOrder, level_id: s
     for route in plan.routes:
         covers = [
             {"capability_id": c, "requirement": index}
-            for c in caps_of.get(route.key(), [])
+            for c in ([] if route.refuses_sample_person else caps_of.get(route.key(), []))
             for index in range(asked.get(c, 0))
         ]
         entries.append({"id": _test_name(route.key()), "covers": covers})
@@ -249,7 +251,8 @@ called (ASGI or WSGI). The SPEC below is the only
 product-specific data; the test bodies are general. Each route test makes what
 the route needs first (the routes the plan says come first, the sign-in, the
 records whose ids it carries), calls the route with the plan's sample request
-and checks it for real.
+and checks it for real. A route the plan marks as refusing the sample person
+is checked for that refusal only.
 """
 import inspect
 import json
@@ -457,6 +460,16 @@ def _exercise(client, key):
         pytest.skip(f"not run: {exc}")
     body = _body(route, ids)
     reply = _send(client, route, ids, body, headers)
+    if route["refuses_sample_person"]:
+        assert reply.status_code in SPEC["refusal_statuses"], (
+            f"{key} did not refuse the signed-in sample person ({reply.status_code})"
+        )
+        client.cookies.clear()
+        no_auth = _send(client, route, ids, body, {})
+        assert no_auth.status_code in SPEC["refusal_statuses"], (
+            f"{key} did not refuse a request with no sign-in ({no_auth.status_code})"
+        )
+        return
     assert reply.status_code < 400, f"{key} answered {reply.status_code} to the plan's sample request"
     payload = _payload(reply)
     _check_reply(key, route, payload)
