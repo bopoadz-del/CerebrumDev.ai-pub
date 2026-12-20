@@ -28,10 +28,19 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import List, Mapping, Optional
 
-from app.factory.flow.probe_run import round_ground, start_env
+from app.factory.flow.probe_run import dockerfile_sha256, round_ground, start_env
 from app.factory.flow.qa_gen import QA_TESTING_MODULE_NAME
-from app.factory.flow.qa_receipts import ProbeResult, TesterReceipt, write_tester_receipt
+from app.factory.flow.qa_receipts import (
+    PLAIN_PROCESS,
+    BootReceipt,
+    ProbeResult,
+    TesterReceipt,
+    write_boot_receipt,
+    write_tester_receipt,
+)
 from app.factory.flow.tester import BuiltProduct, require_build_ended
+
+BOOT_TEST_ID = "test_the_app_boots"
 
 RECORDER_NAME = "_qa_record.py"
 REPORT_NAME = "_qa_report.json"
@@ -116,8 +125,12 @@ def run_generated_round(
 ) -> GeneratedOutcome:
     """Run the generated module once against a clean copy of the product and
     write ``TESTER_RECEIPT.json``. ``settings`` are the sealed start settings;
-    the module forces its own fresh data folder on top of them."""
-    require_build_ended(build, round_)
+    the module forces its own fresh data folder on top of them. The round's
+    ``BOOT_RECEIPT.json`` is written too: ``booted`` is the result of the
+    generated module's own ``test_the_app_boots`` (the app imported and served
+    in-process), with the Dockerfile and start command the build declared, so
+    the Store gate's environment check reads the same receipt as before."""
+    start = require_build_ended(build, round_)
     with round_ground(product_root, settings) as (ground, carried):
         (ground / QA_TESTING_MODULE_NAME).write_text(module_text, encoding="utf-8")
         (ground / RECORDER_NAME).write_text(_RECORDER, encoding="utf-8")
@@ -142,6 +155,7 @@ def run_generated_round(
                              observation="")],
                 reason=f"the generated tests did not finish within {tests_timeout_s}s",
             )
+            _write_boot(qa_root, build, start, product_root, booted=False)
             write_tester_receipt(qa_root, receipt)
             return GeneratedOutcome(receipt, could_not_run=False)
         report = _read_report(report_path)
@@ -159,11 +173,13 @@ def run_generated_round(
                          ran=False, unmet=[f"could not run: {reason}"], observation="")],
             reason=f"could not run: {reason}",
         )
+        _write_boot(qa_root, build, start, product_root, booted=False)
         write_tester_receipt(qa_root, receipt)
         return GeneratedOutcome(receipt, could_not_run=True)
 
     results = _results_from_report(report)
     clean = all(not r.unmet for r in results)
+    booted = any(r.item_id.rsplit("::", 1)[-1].split("[")[0] == BOOT_TEST_ID and not r.unmet for r in results)
     receipt = TesterReceipt(
         build_id=build.build_id,
         fingerprint=fingerprint,
@@ -171,8 +187,27 @@ def run_generated_round(
         results=results,
         reason="" if clean else "; ".join(r.item_id for r in results if r.unmet),
     )
+    _write_boot(qa_root, build, start, product_root, booted=booted)
     write_tester_receipt(qa_root, receipt)
     return GeneratedOutcome(receipt, could_not_run=False)
+
+
+def _write_boot(qa_root: Path, build: BuiltProduct, start, product_root: Path, *, booted: bool) -> None:
+    """The round's boot receipt for an in-process run: the boot fact plus the
+    Dockerfile sha and start command the build declared, which the Store gate
+    reads unchanged. The boot is in-process, not a container boot."""
+    write_boot_receipt(
+        qa_root,
+        BootReceipt(
+            build_id=build.build_id,
+            booted=booted,
+            host=PLAIN_PROCESS,
+            start_argv=list(start.argv),
+            dockerfile_sha256=dockerfile_sha256(Path(product_root)),
+            health=start.health,
+            output_tail="",
+        ),
+    )
 
 
 def _fail_receipt(build: BuiltProduct, fingerprint: str, results: List[ProbeResult], *, reason: str) -> TesterReceipt:

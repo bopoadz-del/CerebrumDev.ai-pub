@@ -25,13 +25,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Literal, Mapping, Optional, Sequence, Union
+from typing import Dict, List, Literal, Mapping, Optional, Sequence
 
 from app.factory.flow import grader as grader_mod
-from app.factory.flow import tester as tester_mod
+from app.factory.flow import qa_tester
 from app.factory.flow.architect_order import ArchitectOrder
-from app.factory.flow.product_host import HostBoot
-from app.factory.flow.qa_brief import GradingItem, TestingItem, cover_key, coverage_targets
+from app.factory.flow.qa_brief import Cover, GradingItem, cover_key, coverage_targets
 from app.factory.flow.qa_receipts import GraderReceipt, TesterReceipt, load_boot_receipt
 from app.factory.flow.tester import BuiltProduct
 
@@ -60,35 +59,42 @@ class RoundOutcome:
     reasons: List[str] = field(default_factory=list)
 
 
-def _covered_texts(item: Union[TestingItem, GradingItem], targets: Mapping[str, str]) -> List[str]:
-    """What ``item`` covers, as the order's and the level's own texts; never list text."""
-    keys = [cover_key(cover) for cover in item.covers]
+def _texts_for_covers(covers: Sequence, targets: Mapping[str, str], who: str) -> List[str]:
+    """The order's and the level's own texts for a list of covers (``Cover`` or
+    the manifest's cover dicts); never list text."""
+    keys = [cover_key(c if isinstance(c, Cover) else Cover(**c)) for c in covers]
     unknown = [key for key in keys if key not in targets]
     if unknown:
-        raise CoverNotATarget(f"item {item.id!r} covers {unknown} that are not targets of this order and level")
+        raise CoverNotATarget(f"{who} covers {unknown} that are not targets of this order and level")
     return [targets[key] for key in keys]
+
+
+def _test_func(node_id: str) -> str:
+    """The test function name from a pytest node id (``file::func[param]`` -> ``func``)."""
+    return node_id.rsplit("::", 1)[-1].split("[")[0]
 
 
 def _failed_behaviour(
     tester: TesterReceipt,
     grader: GraderReceipt,
-    testing_items: Sequence[TestingItem],
+    testing_manifest: Sequence[dict],
     grading_items: Sequence[GradingItem],
     booted: bool,
     targets: Mapping[str, str],
 ) -> List[str]:
-    by_test = {item.id: item for item in testing_items}
     by_grade = {item.id: item for item in grading_items}
+    covers_of_test = {entry["id"]: entry.get("covers", []) for entry in testing_manifest}
     lines: List[str] = []
     if not booted:
         lines.append(BOOT_FAILURE_BEHAVIOUR)
     else:
         for result in tester.results:
             if not result.ran or result.unmet:
-                lines += _covered_texts(by_test[result.item_id], targets)
+                func = _test_func(result.item_id)
+                lines += _texts_for_covers(covers_of_test.get(func, []), targets, f"generated test {func!r}")
     for verdict in grader.verdicts:
         if verdict.verdict != "met":
-            lines += _covered_texts(by_grade[verdict.item_id], targets)
+            lines += _texts_for_covers(by_grade[verdict.item_id].covers, targets, f"grading item {verdict.item_id!r}")
     lines += list(grader.level_breaches)
     return list(dict.fromkeys(lines))
 
@@ -111,7 +117,8 @@ def run_qa_round(
     round_: int,
     product_root: Path,
     qa_root: Path,
-    testing_items: Sequence[TestingItem],
+    testing_module: str,
+    testing_manifest: Sequence[dict],
     grading_items: Sequence[GradingItem],
     files: Mapping[str, str],
     *,
@@ -122,11 +129,13 @@ def run_qa_round(
     reply_returns: int,
     max_rounds: int,
     boot_timeout_s: float,
-    http_timeout_s: float,
-    host_boot: Optional[HostBoot] = None,
     settings: Optional[Mapping[str, str]] = None,
 ) -> RoundOutcome:
-    """Run the Grader, then the Tester, on the built product and decide the round."""
+    """Run the Grader, then the code-generated Tester in-process, on the built
+    product and decide the round. ``testing_module`` is the sealed pytest module
+    and ``testing_manifest`` its coverage. A module that cannot be collected
+    (``could_not_run``) is a QA fault: the round HOLDs with the reason and sends
+    the Writer no feedback, never charging the product."""
     if not (isinstance(max_rounds, int) and not isinstance(max_rounds, bool) and max_rounds >= 1):
         raise MaxRoundsInvalid(f"max_rounds must be a whole number of 1 or more, not {max_rounds!r}")
     targets: Dict[str, str] = {t.key: t.text for t in coverage_targets(order, level_id)}
@@ -141,23 +150,23 @@ def run_qa_round(
         llm=llm,
         reply_returns=reply_returns,
     )
-    tester = tester_mod.run_testing_list(
+    tested = qa_tester.run_generated_round(
         build,
         round_,
         product_root,
         qa_root,
-        testing_items,
+        testing_module,
         fingerprint=fingerprint,
-        boot_timeout_s=boot_timeout_s,
-        http_timeout_s=http_timeout_s,
-        host_boot=host_boot,
+        tests_timeout_s=boot_timeout_s,
         settings=settings,
     )
+    if tested.could_not_run:
+        return RoundOutcome("HOLD", round_, tested.receipt, grader, [], hold_reasons(tested.receipt, grader))
     return decide_round(
         round_,
-        tester,
+        tested.receipt,
         grader,
-        testing_items,
+        testing_manifest,
         grading_items,
         booted=load_boot_receipt(qa_root).booted,
         targets=targets,
@@ -169,7 +178,7 @@ def decide_round(
     round_: int,
     tester: TesterReceipt,
     grader: GraderReceipt,
-    testing_items: Sequence[TestingItem],
+    testing_manifest: Sequence[dict],
     grading_items: Sequence[GradingItem],
     *,
     booted: bool,
@@ -183,7 +192,7 @@ def decide_round(
     if tester.status == "PASS" and grader.status == "PASS":
         return RoundOutcome("PASS", round_, tester, grader)
     feedback = _failed_behaviour(
-        tester, grader, testing_items, grading_items, booted, targets
+        tester, grader, testing_manifest, grading_items, booted, targets
     )
     if round_ >= max_rounds:
         return RoundOutcome("HOLD", round_, tester, grader, feedback, hold_reasons(tester, grader))

@@ -442,7 +442,8 @@ def run_step8(
         _rounds(record) + 1,
         root,
         qa,
-        qa_brief.load_testing_list(qa),
+        qa_brief.load_testing_module(qa),
+        qa_brief.load_testing_manifest(qa),
         qa_brief.load_grading_list(qa),
         grader.collect_evidence(root, max_bytes=evidence_max_bytes),
         order=order,
@@ -452,8 +453,6 @@ def run_step8(
         reply_returns=REPLY_RETURNS,
         max_rounds=MAX_ROUNDS,
         boot_timeout_s=boot_timeout_s,
-        http_timeout_s=http_timeout_s,
-        host_boot=host_boot,
         settings=qa_brief.load_start_settings(qa),
     )
     keep_round(qa, _rounds(record) + 1)
@@ -495,7 +494,7 @@ def retry_outcome(product_root: Path, qa_root: Path) -> Optional[qa_round.RoundO
         round_,
         tester,
         grader_receipt,
-        qa_brief.load_testing_list(qa),
+        qa_brief.load_testing_manifest(qa),
         qa_brief.load_grading_list(qa),
         booted=boot.booted,
         targets={t.key: t.text for t in qa_brief.coverage_targets(order, order.level)},

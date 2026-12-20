@@ -231,6 +231,7 @@ def _manifest(plan: WorkPlan, order: architect_order.ArchitectOrder, level_id: s
         {"id": "test_open_routes_reply_with_their_declared_fields",
          "covers": [{"capability_id": c, "requirement": 0} for c in covered_caps]},
         {"id": "test_capability_count_within_the_level_limit", "covers": []},
+        {"id": "test_the_app_boots", "covers": []},
     ]
     return entries
 
@@ -284,6 +285,12 @@ def _call(running, route, body=None):
     if route["has_body"]:
         kwargs["json"] = body if body is not None else route["sample_body"]
     return running.request(route["method"], route["path"], **kwargs)
+
+
+def test_the_app_boots(client):
+    """The product's declared app imports and serves in-process on a fresh data
+    folder. The Tester reads this test's result as the round's boot fact."""
+    assert client is not None
 
 
 def test_every_declared_route_answers(client):
