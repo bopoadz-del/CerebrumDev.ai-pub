@@ -50,12 +50,12 @@ def _plan() -> WorkPlan:
                          reply=["ok"], reply_types={"ok": "boolean"}),
             PlannedRoute(method="POST", path="/items", file="main.py", purpose="create",
                          request=["name"], reply=["item_id"],
-                         request_types={"name": "text"}, reply_types={"item_id": "text"}),
+                         request_types={"name": "text"}, reply_types={"item_id": "id_ref"}),
             PlannedRoute(method="GET", path="/items", file="main.py", purpose="list",
                          reply=["items"], reply_types={"items": "list"}),
         ],
         capabilities=[CapabilityPlan(capability_id="items", routes=["POST /items", "GET /items"], approach="x")],
-        readiness={"health_route": "GET /health", "open_routes": ["GET /health"]},
+        readiness={"health_route": "GET /health", "open_routes": ["GET /health", "POST /items", "GET /items"]},
         data_dir_setting="ITEMS_DIR", app_entry="main:app",
     )
 
@@ -65,45 +65,37 @@ def _order() -> ArchitectOrder:
         OrderCapability(id="items", description="items", requirements=["r"], origin="user", blocks=[])])
 
 
-# A product whose /items routes refuse without a bearer token (GOOD) or answer
-# 200 with no token (LEAKS, so the generated refuse-without-sign-in test fails).
+# An open-route product. Sound: /health replies the declared boolean. Faulty:
+# it replies a string, so only the /health route's generated test fails.
 _APP = '''
-import os
-from fastapi import FastAPI, Header, HTTPException
+from fastapi import FastAPI
 from pydantic import BaseModel
 app = FastAPI()
 _DATA = []
 @app.get("/health")
 def health():
-    return {"ok": True}
+    return {"ok": __OK__}
 class Item(BaseModel):
     name: str = ""
 @app.post("/items")
-def make(item: Item, authorization: str | None = Header(default=None)):
-    if __GUARD__ and not authorization:
-        raise HTTPException(status_code=401, detail="no auth")
+def make(item: Item):
     _DATA.append(item.name)
     return {"item_id": str(len(_DATA))}
 @app.get("/items")
-def listing(authorization: str | None = Header(default=None)):
-    if __GUARD__ and not authorization:
-        raise HTTPException(status_code=401, detail="no auth")
+def listing():
     return {"items": list(_DATA)}
 '''
 
 
-def _write_product(tmp_path: Path, *, guard: bool) -> Path:
+def _write_product(tmp_path: Path, *, faulty: bool) -> Path:
     product = tmp_path / "product"
     product.mkdir()
-    (product / "main.py").write_text(_APP.replace("__GUARD__", "True" if guard else "False"), encoding="utf-8")
-    gen = generate_testing(_plan(), _order(), "prototype", seed="7" * 64)
-    # The generated module is sealed in qa_root at step 6; here we pass its text.
-    product.joinpath(".seed_module_check").write_text("ok", encoding="utf-8")
+    (product / "main.py").write_text(_APP.replace("__OK__", '"yes"' if faulty else "True"), encoding="utf-8")
     return product
 
 
-def _run(tmp_path: Path, qa: Path, *, guard: bool):
-    product = _write_product(tmp_path, guard=guard)
+def _run(tmp_path: Path, qa: Path, *, faulty: bool):
+    product = _write_product(tmp_path, faulty=faulty)
     module_text = generate_testing(_plan(), _order(), "prototype", seed="7" * 64).module_text
     return run_generated_round(
         _build(), 1, product, qa, module_text,
@@ -111,18 +103,17 @@ def _run(tmp_path: Path, qa: Path, *, guard: bool):
     )
 
 
-@pytest.mark.parametrize("guard, status", [(True, "PASS"), (False, "FAIL")])
-def test_the_runner_reports_per_test_and_passes_only_a_sound_product(tmp_path, guard, status):
+@pytest.mark.parametrize("faulty, status", [(False, "PASS"), (True, "FAIL")])
+def test_the_runner_reports_per_test_and_passes_only_a_sound_product(tmp_path, faulty, status):
     qa = tmp_path / "qa"
     qa.mkdir()
-    outcome = _run(tmp_path, qa, guard=guard)
+    outcome = _run(tmp_path, qa, faulty=faulty)
     assert outcome.could_not_run is False
     assert outcome.receipt.status == status
     assert outcome.receipt.results, "the runner recorded no test result"
     assert (qa / "TESTER_RECEIPT.json").is_file()
     if status == "FAIL":
-        # the refuse-without-sign-in test is the one that fails on the leaky product
-        assert any("refuse" in r.item_id and r.unmet for r in outcome.receipt.results)
+        assert any("health" in r.item_id and r.unmet for r in outcome.receipt.results)
     else:
         assert all(not r.unmet for r in outcome.receipt.results)
 

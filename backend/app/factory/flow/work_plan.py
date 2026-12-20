@@ -16,6 +16,7 @@ is written to ``docs/WORK_PLAN.json`` and rendered to ``docs/WORK_PLAN.md``.
 from __future__ import annotations
 
 import json
+import re
 from collections import Counter
 from enum import Enum
 from pathlib import Path, PurePosixPath
@@ -73,10 +74,20 @@ FIELD_TYPES = frozenset(
 )
 
 
+_PATH_PARAM = re.compile(r"\{([^{}/]+)\}")
+
+
+def _path_params(path: str) -> List[str]:
+    """The names of the path parameters in a route path (``/a/{x}/b/{y}`` ->
+    ``[x, y]``), in order, each once."""
+    return list(dict.fromkeys(_PATH_PARAM.findall(path)))
+
+
 class ReplyId(_Strict):
-    """A reply field that is the id of a record another route made: which route
-    produced it (that route's ``key()``) and the reply field it is read from.
-    This is how an id is carried into a later route's path, body or query."""
+    """Where an id comes from: the route that makes the record (that route's
+    ``key()``) and the reply field it returns the id in (that field is typed
+    ``id_ref`` on that route). A test makes that record and takes the id from
+    the reply, so it can fill a path parameter or a request field with it."""
 
     from_route: str = Field(min_length=1)
     field: str = Field(min_length=1)
@@ -104,13 +115,14 @@ class PlannedRoute(_Strict):
     # The three facts the QA Tester generator needs (step 6), declared by the
     # Writer and optional so a plan written before they existed still validates.
     # ``request_types`` / ``reply_types`` give each named field a type from
-    # ``FIELD_TYPES``; ``reply_ids`` names, for a reply field that is an id,
-    # which earlier route's reply it comes from. ``check_plan`` checks these for
-    # consistency when present; the generator refuses and holds when a route it
-    # must test declares none.
+    # ``FIELD_TYPES`` (a reply field typed ``id_ref`` is the record's own id).
+    # ``id_sources`` names, for each path parameter and each request field that
+    # holds another record's id, which route makes that record and the reply
+    # field it returns the id in — so the QA Tester makes the record, takes the
+    # id from the reply and puts it in the address or the body.
     request_types: Dict[str, str] = Field(default_factory=dict)
     reply_types: Dict[str, str] = Field(default_factory=dict)
-    reply_ids: Dict[str, ReplyId] = Field(default_factory=dict)
+    id_sources: Dict[str, ReplyId] = Field(default_factory=dict)
 
     def key(self) -> str:
         return f"{self.method.value} {self.path}"
@@ -451,9 +463,10 @@ def _check_field_facts(plan: WorkPlan) -> Iterator[str]:
         elif ":" not in plan.app_entry:
             yield f"the app entry {plan.app_entry!r} is not of the form 'module:attr'"
     keys = {r.key() for r in plan.routes}
-    reply_of = {r.key(): set(r.reply) for r in plan.routes}
+    id_fields_of = {r.key(): {f for f, t in r.reply_types.items() if t == "id_ref"} for r in plan.routes}
     for route in plan.routes:
         request, reply = set(route.request), set(route.reply)
+        params = _path_params(route.path)
         missing_request = [f for f in route.request if f not in route.request_types]
         missing_reply = [f for f in route.reply if f not in route.reply_types]
         if missing_request:
@@ -472,15 +485,18 @@ def _check_field_facts(plan: WorkPlan) -> Iterator[str]:
                         f"route {route.key()!r} field {field!r} has type {typ!r}, "
                         f"not one of {', '.join(sorted(FIELD_TYPES))}"
                     )
-        for field, ref in route.reply_ids.items():
-            if field not in reply:
-                yield f"route {route.key()!r} names reply id {field!r}, which is not a reply field"
+        for name in params:
+            if name not in route.id_sources:
+                yield f"route {route.key()!r} has path parameter {name!r} but names no id source for it"
+        for name, ref in route.id_sources.items():
+            if name not in params and name not in request:
+                yield f"route {route.key()!r} names an id source for {name!r}, which is neither a path parameter nor a request field"
             if ref.from_route not in keys:
-                yield f"route {route.key()!r} reply id {field!r} comes from {ref.from_route!r}, which is not a route"
-            elif ref.field not in reply_of[ref.from_route]:
+                yield f"route {route.key()!r} id source {name!r} comes from {ref.from_route!r}, which is not a route"
+            elif ref.field not in id_fields_of[ref.from_route]:
                 yield (
-                    f"route {route.key()!r} reply id {field!r} comes from {ref.from_route!r} field "
-                    f"{ref.field!r}, which that route does not reply"
+                    f"route {route.key()!r} id source {name!r} comes from {ref.from_route!r} field "
+                    f"{ref.field!r}, which that route does not return as an id (id_ref)"
                 )
 
 
