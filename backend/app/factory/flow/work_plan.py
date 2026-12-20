@@ -63,6 +63,25 @@ class _Strict(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+#: The closed set of field types the plan may declare for a request or reply
+#: field. Code reads a field by its declared type, never by guessing from its
+#: name (no rule keyed on a field's name). ``id_ref`` is a value that is an id
+#: another route's reply produced; the route and field it comes from are given
+#: in ``reply_ids`` so a test can carry it (into a path, a body or a query).
+FIELD_TYPES = frozenset(
+    ("text", "whole_number", "number", "boolean", "date", "datetime", "list", "object", "id_ref")
+)
+
+
+class ReplyId(_Strict):
+    """A reply field that is the id of a record another route made: which route
+    produced it (that route's ``key()``) and the reply field it is read from.
+    This is how an id is carried into a later route's path, body or query."""
+
+    from_route: str = Field(min_length=1)
+    field: str = Field(min_length=1)
+
+
 class PlannedFile(_Strict):
     path: str = Field(min_length=1)
     purpose: str = Field(min_length=1)
@@ -82,6 +101,16 @@ class PlannedRoute(_Strict):
     # a plan that marks a field the route does not take.
     required: List[str] = Field(default_factory=list)
     fixed_set: Dict[str, List[str]] = Field(default_factory=dict)
+    # The three facts the QA Tester generator needs (step 6), declared by the
+    # Writer and optional so a plan written before they existed still validates.
+    # ``request_types`` / ``reply_types`` give each named field a type from
+    # ``FIELD_TYPES``; ``reply_ids`` names, for a reply field that is an id,
+    # which earlier route's reply it comes from. ``check_plan`` checks these for
+    # consistency when present; the generator refuses and holds when a route it
+    # must test declares none.
+    request_types: Dict[str, str] = Field(default_factory=dict)
+    reply_types: Dict[str, str] = Field(default_factory=dict)
+    reply_ids: Dict[str, ReplyId] = Field(default_factory=dict)
 
     def key(self) -> str:
         return f"{self.method.value} {self.path}"
@@ -112,6 +141,15 @@ class WorkPlan(_Strict):
     # The plan gate (step 5) refuses a plan when a level check that applies
     # needs a file or route item this map does not provide.
     readiness: Dict[str, Union[str, List[str]]] = Field(default_factory=dict)
+    # Two facts the QA Tester generator needs (step 6), declared by the Writer
+    # and optional for back-compatibility. ``data_dir_setting`` is the name of
+    # the one deploy setting that holds the product's data folder, so the Tester
+    # can force a fresh empty one before importing the app; ``app_entry`` is the
+    # ASGI app's import path ``module:attr`` the Tester imports in-process. The
+    # generator refuses and holds when it must run the product and either is
+    # absent.
+    data_dir_setting: Optional[str] = None
+    app_entry: Optional[str] = None
 
     _reasks: Tuple[Tuple[int, str], ...] = PrivateAttr(default=())
 
@@ -399,11 +437,46 @@ def numbered(faults: List[str]) -> str:
     return " ".join(f"{n}) {fault}" for n, fault in enumerate(faults, 1))
 
 
+def _check_field_facts(plan: WorkPlan) -> Iterator[str]:
+    """When a route declares the QA generator's facts, they are consistent: a
+    typed field is one the route takes, its type is one of ``FIELD_TYPES``, and
+    a reply id names a real earlier route and a reply field of it. Presence is
+    not required here (an older plan declares none); the generator refuses and
+    holds when a route it must test declares none."""
+    keys = {r.key() for r in plan.routes}
+    reply_of = {r.key(): set(r.reply) for r in plan.routes}
+    for route in plan.routes:
+        request, reply = set(route.request), set(route.reply)
+        for side, types, names in (
+            ("request", route.request_types, request),
+            ("reply", route.reply_types, reply),
+        ):
+            for field, typ in types.items():
+                if field not in names:
+                    yield f"route {route.key()!r} gives a type for {side} field {field!r}, which it does not take"
+                if typ not in FIELD_TYPES:
+                    yield (
+                        f"route {route.key()!r} field {field!r} has type {typ!r}, "
+                        f"not one of {', '.join(sorted(FIELD_TYPES))}"
+                    )
+        for field, ref in route.reply_ids.items():
+            if field not in reply:
+                yield f"route {route.key()!r} names reply id {field!r}, which is not a reply field"
+            if ref.from_route not in keys:
+                yield f"route {route.key()!r} reply id {field!r} comes from {ref.from_route!r}, which is not a route"
+            elif ref.field not in reply_of[ref.from_route]:
+                yield (
+                    f"route {route.key()!r} reply id {field!r} comes from {ref.from_route!r} field "
+                    f"{ref.field!r}, which that route does not reply"
+                )
+
+
 def check_plan(plan: WorkPlan, order: ArchitectOrder, collection: Collection) -> None:
     """Run every check; the plan comes back once with every fault found, numbered."""
     faults = [
         *_check_files(plan),
         *_check_routes(plan),
+        *_check_field_facts(plan),
         *readiness_faults(plan),
         *_check_capabilities(plan, order),
         *_check_blocks(plan, collection, order),
