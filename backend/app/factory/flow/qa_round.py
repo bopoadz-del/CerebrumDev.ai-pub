@@ -162,6 +162,7 @@ def run_qa_round(
         product_root,
         qa_root,
         testing_module,
+        [entry["id"] for entry in testing_manifest],
         fingerprint=fingerprint,
         tests_timeout_s=boot_timeout_s,
         settings=settings,

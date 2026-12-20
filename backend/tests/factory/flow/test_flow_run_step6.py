@@ -28,11 +28,13 @@ def _approved(tmp_path, level="prototype"):
 
 def _reply(product):
     """A grading-only QA reply built from the order on disk (code now writes the
-    Testing List). The generated route tests cover the capability requirements, so
-    the grading covers the rest: each unassigned line, each not-at-this-level item
-    and each environment item the boot receipt does not prove."""
+    Testing List). A generated test shows a route works, not that a requirement
+    is met, so the grading covers every target: each capability requirement,
+    each unassigned line, each not-at-this-level item and each environment item
+    the boot receipt does not prove."""
     order = architect_order.load_order(product)
-    covers = [{"unassigned": i} for i in range(len(order.unassigned_requirements))]
+    covers = [{"capability_id": c.id, "requirement": i} for c in order.capabilities for i in range(len(c.requirements))]
+    covers += [{"unassigned": i} for i in range(len(order.unassigned_requirements))]
     covers += [{"level_item": n} for n in range(len(levels.not_at_this_level(order.level)))]
     covers += [{"environment": i["id"]} for i in levels.environment_items(order.level)
                if i.get("proof") != qa_brief.BOOT_RECEIPT_PROOF]

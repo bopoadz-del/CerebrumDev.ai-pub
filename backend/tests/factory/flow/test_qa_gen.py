@@ -34,7 +34,7 @@ from app.factory.flow.qa_gen import (
     generate_testing,
     generated_fingerprint,
 )
-from app.factory.flow.qa_tester import generated_test_ids, run_generated_round
+from app.factory.flow.qa_tester import run_generated_round
 from app.factory.flow.work_plan import CapabilityPlan, Credential, PlannedFile, PlannedRoute, ReplyId, WorkPlan
 
 LEVELS = ["prototype", "pilot", "production"]
@@ -382,7 +382,7 @@ def _run(tmp_path: Path, product: _Product, files: Optional[Dict[str, str]] = No
     qa.mkdir()
     gen = generate_testing(plan or product.plan(), _order(product.name, product.caps), product.level, seed=SEED)
     build = _Build(build_id="b" * 32, round=1, status="BUILT", start=_Start(argv=["x"], port=8000, health="/health"))
-    outcome = run_generated_round(build, 1, root, qa, gen.module_text, fingerprint="f" * 64, tests_timeout_s=300)
+    outcome = run_generated_round(build, 1, root, qa, gen.module_text, [e["id"] for e in gen.manifest], fingerprint="f" * 64, tests_timeout_s=300)
     assert outcome.could_not_run is False, outcome.receipt.reason
     return outcome.receipt
 
@@ -495,7 +495,8 @@ def test_generator_writes_a_valid_module_and_manifest_for_any_product_and_level(
     assert covered == set(product.caps)
     route_tests = [e["id"] for e in gen.manifest if e["id"].startswith("test_route_")]
     assert len(route_tests) == len(set(route_tests)) == len(plan.routes)
-    assert [e["id"] for e in gen.manifest if e["id"] in generated_test_ids(gen.module_text)] == [e["id"] for e in gen.manifest]
+    for entry in gen.manifest:
+        assert f"\ndef {entry['id']}(" in gen.module_text, f"the manifest names {entry['id']}, which the module lacks"
     for token in ('"kind": "http"', '"kind": "command"', "body_contains", "json_path_equals", "CLOSE_DECLARATION"):
         assert token not in gen.module_text
 

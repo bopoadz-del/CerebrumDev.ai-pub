@@ -101,9 +101,9 @@ def _write_product(tmp_path: Path, *, faulty: bool) -> Path:
 
 def _run(tmp_path: Path, qa: Path, *, faulty: bool):
     product = _write_product(tmp_path, faulty=faulty)
-    module_text = generate_testing(_plan(), _order(), "prototype", seed="7" * 64).module_text
+    gen = generate_testing(_plan(), _order(), "prototype", seed="7" * 64)
     return run_generated_round(
-        _build(), 1, product, qa, module_text,
+        _build(), 1, product, qa, gen.module_text, [e["id"] for e in gen.manifest],
         fingerprint="f" * 64, tests_timeout_s=120,
     )
 
@@ -133,7 +133,7 @@ def test_a_module_that_cannot_be_collected_is_could_not_run(tmp_path, junk):
     product = tmp_path / "product"
     product.mkdir()
     (product / "main.py").write_text("from fastapi import FastAPI\napp = FastAPI()\n", encoding="utf-8")
-    outcome = run_generated_round(_build(), 1, product, qa, junk, fingerprint="f" * 64, tests_timeout_s=120)
+    outcome = run_generated_round(_build(), 1, product, qa, junk, ["test_a", "test_b"], fingerprint="f" * 64, tests_timeout_s=120)
     assert outcome.could_not_run is True
     assert outcome.receipt.status == "FAIL"
     assert any("could not run" in u for r in outcome.receipt.results for u in r.unmet)
@@ -150,8 +150,9 @@ def test_a_product_whose_app_cannot_be_imported_fails_and_is_not_could_not_run(t
     (product / "main.py").write_text("from fastapi import FastAPI\napp = FastAPI()\n", encoding="utf-8")
     plan = _plan()
     plan.app_entry = broken
-    module_text = generate_testing(plan, _order(), "prototype", seed="7" * 64).module_text
-    outcome = run_generated_round(_build(), 1, product, qa, module_text, fingerprint="f" * 64, tests_timeout_s=120)
+    gen = generate_testing(plan, _order(), "prototype", seed="7" * 64)
+    outcome = run_generated_round(_build(), 1, product, qa, gen.module_text, [e["id"] for e in gen.manifest],
+                                  fingerprint="f" * 64, tests_timeout_s=120)
     assert outcome.could_not_run is False
     assert outcome.receipt.status == "FAIL"
     # the client-dependent tests error in setup; the no-client capability-count test still passes
@@ -270,7 +271,7 @@ def test_an_absolute_value_with_no_folder_below_the_filesystem_root_is_not_a_sto
 
 @pytest.mark.parametrize("outcome, said, ran, unmet", [
     ("passed", "", True, []),
-    ("failed", "AssertionError: GET /x answered 500", True, ["AssertionError: GET /x answered 500"]),
+    ("failed", "GET /x answered 500", True, ["GET /x answered 500"]),
     ("skipped", "not run: POST /a, which must come first, answered 500", False,
      ["not run: POST /a, which must come first, answered 500"]),
     ("skipped", "", False, ["the test was skipped and did not run"]),
@@ -286,14 +287,9 @@ def test_tests_that_run_out_of_time_fail_the_round_without_being_could_not_run(t
     qa = tmp_path / "qa"
     qa.mkdir()
     product = _write_product(tmp_path, faulty=False)
-    module_text = generate_testing(_plan(), _order(), "prototype", seed="7" * 64).module_text
-    outcome = run_generated_round(_build(), 1, product, qa, module_text, fingerprint="f" * 64, tests_timeout_s=budget)
+    gen = generate_testing(_plan(), _order(), "prototype", seed="7" * 64)
+    outcome = run_generated_round(_build(), 1, product, qa, gen.module_text, [e["id"] for e in gen.manifest],
+                                  fingerprint="f" * 64, tests_timeout_s=budget)
     assert outcome.could_not_run is False
     assert outcome.receipt.status == "FAIL" and "did not finish" in outcome.receipt.reason
     assert load_boot_receipt(qa).booted is False
-
-
-@pytest.mark.parametrize("names", [["test_a", "test_b_c"], ["test_route_get_x"]])
-def test_the_runner_reads_the_test_names_the_module_defines(names):
-    text = "import x\n\n" + "".join(f"def {n}(client):\n    pass\n\n\ndef _helper_{n}():\n    pass\n\n" for n in names)
-    assert qa_tester.generated_test_ids(text) == names

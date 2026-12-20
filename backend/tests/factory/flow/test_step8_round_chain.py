@@ -169,13 +169,16 @@ def test_run_qa_round_passes_when_tester_and_grader_both_pass(tmp_path, probes):
 @pytest.mark.parametrize("verdict, probe_path", [("met", "/missing"), ("not_met", "/ping")])
 def test_failed_behaviour_sends_the_covered_order_text_and_never_list_text(tmp_path, verdict, probe_path):
     """The Blind Rule: one seat fails in turn; the Writer's feedback holds the
-    order's own covered text and no route path, criterion or evidence."""
+    order's own covered text and what the failed generated test itself saw (a
+    test written from the Writer's own plan), and never the Architect's Grading
+    List: no criterion, no evidence, no item id."""
     specs = [_probe("p1", probe_path, REQ0), _probe("p2", "/ping", REQ1)]
     out, qa = _round(tmp_path, specs, _llm(verdict), grading_cover={"unassigned": 0})
     assert out.status == "RETRY"
     sent = "\n".join(out.feedback)
-    for list_text in (probe_path, "/ping", "200", "status", "{}", CRITERION, EVIDENCE, "p1", "g1"):
+    for list_text in (CRITERION, EVIDENCE, "g1"):
         assert list_text not in sent
+    assert ("assert 404 == 200" in out.feedback) == (probe_path == "/missing")
     assert (REQUIREMENTS[0] in out.feedback) == (probe_path == "/missing")
     assert REQUIREMENTS[1] not in out.feedback
     assert (LOOSE in out.feedback) == (verdict == "not_met")
@@ -224,7 +227,7 @@ def test_failed_behaviour_a_level_item_is_told_as_the_level_own_text(tmp_path, i
     assert len(entries) > index, "the level data must list the item this test covers"
     specs = [_probe("p1", "/missing", {"level_item": index}), _probe("p2", "/ping", REQ0), _probe("p3", "/ping", REQ1)]
     out, _ = _round(tmp_path, specs, _llm())
-    assert out.feedback == [entries[index]]
+    assert out.feedback == [entries[index], "assert 404 == 200"]
 
 
 @pytest.mark.parametrize(

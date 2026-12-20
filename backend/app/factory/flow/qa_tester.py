@@ -27,14 +27,13 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import subprocess
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
-from typing import List, Mapping, Optional
+from typing import List, Mapping, Optional, Sequence
 
 from app.factory.flow.qa_gen import QA_TESTING_MODULE_NAME
 from app.factory.flow.qa_ground import BuiltProduct, dockerfile_sha256, require_build_ended, round_ground, start_env
@@ -68,17 +67,16 @@ _results = []
 _collect_errors = []
 
 
-def _message(report):
-    """The failure message or the skip reason alone, never the test's code."""
-    longrepr = report.longrepr
-    if report.skipped and isinstance(longrepr, tuple) and len(longrepr) == 3:
-        said = str(longrepr[2])
-        return said[len("Skipped: "):] if said.startswith("Skipped: ") else said
-    crash = getattr(longrepr, "reprcrash", None)
-    if crash is not None and getattr(crash, "message", ""):
-        said = str(crash.message).splitlines()[0]
-        return said[len("AssertionError: "):] if said.startswith("AssertionError: ") else said
-    return str(longrepr) if longrepr else ""
+_said = {}
+
+
+def pytest_runtest_makereport(item, call):
+    """Keep what a failed or skipped test itself said (its message alone, never
+    the test's code), read from the exception pytest caught."""
+    if call.excinfo is not None:
+        value = call.excinfo.value
+        said = getattr(value, "msg", None) or str(value)
+        _said[item.nodeid] = str(said).splitlines()[0] if str(said).strip() else type(value).__name__
 
 
 def pytest_runtest_logreport(report):
@@ -86,7 +84,7 @@ def pytest_runtest_logreport(report):
         _results.append({
             "id": report.nodeid,
             "outcome": report.outcome,
-            "longrepr": "" if report.passed else _message(report),
+            "longrepr": "" if report.passed else _said.get(report.nodeid, ""),
         })
 
 
@@ -142,23 +140,21 @@ def _results_from_report(report: dict) -> List[ProbeResult]:
     return results
 
 
-def generated_test_ids(module_text: str) -> List[str]:
-    """The test functions the generated module defines, in order."""
-    return re.findall(r"^def (test_\w+)\(", module_text, flags=re.MULTILINE)
-
-
 def run_generated_round(
     build: BuiltProduct,
     round_: int,
     product_root: Path,
     qa_root: Path,
     module_text: str,
+    test_ids: Sequence[str],
     *,
     fingerprint: str,
     tests_timeout_s: float,
     settings: Optional[Mapping[str, str]] = None,
 ) -> GeneratedOutcome:
-    """Run the generated module once against a clean copy of the product and
+    """Run the generated module's tests (``test_ids``, the ids of the sealed
+    coverage manifest), each in a process of its own, against a clean copy of
+    the product and
     write ``TESTER_RECEIPT.json``. ``settings`` are the sealed start settings;
     the module forces its own fresh data folder on top of them. The round's
     ``BOOT_RECEIPT.json`` is written too: ``booted`` is the result of the
@@ -179,7 +175,7 @@ def run_generated_round(
         env["PYTHONPATH"] = os.pathsep.join(
             [str(run_dir), str(ground), *([env["PYTHONPATH"]] if env.get("PYTHONPATH") else [])]
         )
-        ids = generated_test_ids(module_text)
+        ids = list(test_ids)
 
         def run_one(test_id: str) -> Optional[dict]:
             """One test in a fresh process; its report, or None when out of time."""
