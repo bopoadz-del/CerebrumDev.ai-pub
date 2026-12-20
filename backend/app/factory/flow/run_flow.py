@@ -36,30 +36,19 @@ from __future__ import annotations
 
 from functools import partial
 from pathlib import Path
-from typing import Any, Callable, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, Optional
 
 from app.factory.flow import build_receipt, build_round, build_selftest, flow_run, roles, runner
 from app.factory.flow.llm import CallStopped, Post
-from app.factory.flow.product_host import HostBoot, _positive_number
 from app.factory.flow.step_events import StepEvents
 
 
-def _step8_limits(
-    host_boot: Optional[HostBoot], boot_timeout_s: Optional[float], http_timeout_s: Optional[float]
-) -> Tuple[float, float]:
-    """Step 8's boot and probe timeouts: the caller's with no host, the
-    host's own limits with one. Checked before any step runs."""
-    if host_boot is not None and not isinstance(host_boot, HostBoot):
-        raise ValueError(
-            f"host_boot must be a HostBoot, got a {type(host_boot).__name__}: no step ran"
-        )
-    if host_boot is None:
-        for name, value in (("boot_timeout_s", boot_timeout_s), ("http_timeout_s", http_timeout_s)):
-            _positive_number(name, value)
-        return float(boot_timeout_s), float(http_timeout_s)  # type: ignore[arg-type]
-    if (boot_timeout_s, http_timeout_s) != (None, None):
-        raise ValueError("the host's limits set the step-8 timeouts, so give none: no step ran")
-    return host_boot.limits.boot_timeout_s, host_boot.limits.http_timeout_s
+def _step8_boot_timeout(boot_timeout_s: Optional[float]) -> float:
+    """Step 8 runs the code-generated Tester in-process; it needs one positive
+    timeout for the test run. Checked before any step runs."""
+    if not isinstance(boot_timeout_s, (int, float)) or isinstance(boot_timeout_s, bool) or boot_timeout_s <= 0:
+        raise ValueError(f"boot_timeout_s must be a positive number, got {boot_timeout_s!r}: no step ran")
+    return float(boot_timeout_s)
 
 
 def drive(
@@ -71,9 +60,7 @@ def drive(
     session_id: str,
     timeout_s: float,
     evidence_max_bytes: int,
-    host_boot: Optional[HostBoot] = None,
     boot_timeout_s: Optional[float] = None,
-    http_timeout_s: Optional[float] = None,
     env: Optional[Dict[str, str]] = None,
     post: Optional[Post] = None,
     tenant_store: Any = None,
@@ -98,7 +85,7 @@ def drive(
     own (Try again picking a run up at step 8) installs it first; an install
     that fails refuses that step 8 (``RequirementsNotInstalled``)."""
     root, qa, store = Path(product_root), Path(qa_root), Path(store_root)
-    boot_s, http_s = _step8_limits(host_boot, boot_timeout_s, http_timeout_s)
+    boot_s = _step8_boot_timeout(boot_timeout_s)
     should_stop = partial(build_receipt.stop_requested, root)
     calls = {
         role: roles.role_call(role, env=env, post=post, should_stop=should_stop)
@@ -135,8 +122,6 @@ def drive(
             llm=calls["grader"],
             evidence_max_bytes=evidence_max_bytes,
             boot_timeout_s=boot_s,
-            http_timeout_s=http_s,
-            host_boot=host_boot,
         )
 
     def _planned(step: int) -> Any:
@@ -225,9 +210,7 @@ def run_flow(
     qa_root: Path | str,
     store_root: Path | str,
     *,
-    host_boot: Optional[HostBoot] = None,
     boot_timeout_s: Optional[float] = None,
-    http_timeout_s: Optional[float] = None,
     timeout_s: float,
     evidence_max_bytes: int,
     env: Optional[Dict[str, str]] = None,
@@ -241,7 +224,7 @@ def run_flow(
     (``tenant_bind.bind_tenant_store``) and ``product_id`` names the product in
     the worker's own record; both go to step 7's Writer worker unchanged. The
     worker refuses to run with no handle (``no_authenticated_tenant``)."""
-    boot_timeout_s, http_timeout_s = _step8_limits(host_boot, boot_timeout_s, http_timeout_s)
+    boot_timeout_s = _step8_boot_timeout(boot_timeout_s)
     calls = {role: roles.role_call(role, env=env, post=post) for role in roles.ROLES}
     root, qa = Path(product_root), Path(qa_root)
     record = flow_run.run_step5(
@@ -271,8 +254,6 @@ def run_flow(
                 llm=calls["grader"],
                 evidence_max_bytes=evidence_max_bytes,
                 boot_timeout_s=boot_timeout_s,
-                http_timeout_s=http_timeout_s,
-                host_boot=host_boot,
             )
             if outcome.status != "RETRY":
                 break

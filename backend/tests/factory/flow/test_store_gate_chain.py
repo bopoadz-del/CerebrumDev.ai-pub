@@ -10,7 +10,7 @@ import shutil
 import pytest
 
 import app.factory.flow.levels as levels
-from app.factory.flow import qa_brief, qa_receipts
+from app.factory.flow import qa_brief, qa_gen, qa_receipts
 from app.factory.flow.architect_order import ArchitectOrder, OrderBlock, OrderCapability, write_order
 from app.factory.flow.build_receipt import make_receipt, write_receipt
 from app.factory.flow.build_selftest import SelfTestResult
@@ -20,11 +20,22 @@ from app.factory.flow.work_plan import BlockPlan, CapabilityPlan, Decision, Plan
 from app.factory.flow.store_gate import StoreGateError, dockerfile_command, run_store_gate
 
 BUILD = "b" * 32
-TESTING = [qa_brief.TestingItem(id="t1", covers=[qa_brief.Cover(unassigned=0)],
-                                probe=qa_brief.CommandProbe(kind="command", argv=["x"], timeout_s=5),
-                                expect=qa_brief.Expect(exit_code=0))]
+# The Testing List is now the code-generated pytest module; the Store gate reads
+# only its coverage manifest (the "listed" test ids) and the Tester receipt. A
+# minimal sealed module + manifest listing one test (``t1``, the id the Tester
+# receipt below carries) stands in for a real generated module here.
+TESTING_MODULE = "def test_t1():\n    pass\n"
+TESTING_MANIFEST = [{"id": "t1", "covers": [{"unassigned": 0}]}]
+TESTING_SHA = qa_gen.generated_fingerprint(TESTING_MODULE, TESTING_MANIFEST)
 GRADING = [qa_brief.GradingItem(id="g1", covers=[qa_brief.Cover(unassigned=0)], criterion="c", evidence="e")]
-FP = qa_brief.fingerprint(TESTING, GRADING)
+
+
+def _seal_tests(qa_root):
+    """Seal the generated Testing List files the Store gate reads: the module and
+    its coverage manifest (``{"tests": [...]}``)."""
+    (qa_root / qa_gen.QA_TESTING_MODULE_NAME).write_text(TESTING_MODULE, encoding="utf-8")
+    (qa_root / qa_gen.QA_TESTING_MANIFEST_NAME).write_text(
+        json.dumps({"tests": TESTING_MANIFEST}, indent=2) + "\n", encoding="utf-8")
 LEVELS = levels.level_ids()
 STORE_KEYS = {"id": None, "inputs": [], "outputs": [], "acceptance": ["x"], "signature": "s"}
 ARGV = ["serve", "--port", "8000"]
@@ -61,10 +72,11 @@ def _qa(qa_root, *, env=(), env_unmet=(), split=False, tester="PASS", grader="PA
     extra = [qa_brief.GradingItem(id=f"g_{i}", covers=[qa_brief.Cover(environment=i)], criterion="c", evidence="e")
              for i in env]
     grading = [*GRADING, *extra]
-    fp = qa_brief.fingerprint(TESTING, grading)
+    fp = qa_brief.fingerprint(grading, [], TESTING_SHA)
     brief = qa_brief.QaBrief(schema="qa_brief.v1", build_id=BUILD, level="x", seed="s", approved_plan_sha256="p",
-                             fingerprint=fp, testing=TESTING, grading=grading)
+                             testing_sha256=TESTING_SHA, fingerprint=fp, grading=grading)
     (qa_root / qa_brief.QA_BRIEF_NAME).write_text(brief.model_dump_json(by_alias=True), encoding="utf-8")
+    _seal_tests(qa_root)
     failed = "gX" if unlisted else "g1"
     ok = tester == "PASS"
     qa_receipts.write_tester_receipt(qa_root, qa_receipts.TesterReceipt(

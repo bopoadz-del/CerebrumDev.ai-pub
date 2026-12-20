@@ -20,16 +20,14 @@ import hashlib
 import json
 import re
 from pathlib import Path
-from typing import Annotated, Any, Callable, Literal, Union
+from typing import Any, Callable, Literal
 
 import bcrypt
 from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
-    SerializerFunctionWrapHandler,
     ValidationError,
-    model_serializer,
     model_validator,
 )
 
@@ -132,105 +130,11 @@ class Target(_Strict):
     text: str
 
 
-class JsonPathEquals(_Strict):
-    path: list[str | int] = Field(min_length=1)
-    value: Any
-
-
-class Expect(_Strict):
-    status: int | None = None
-    body_contains: str | None = None
-    json_path_equals: JsonPathEquals | None = None
-    exit_code: int | None = None
-
-
-class Carry(_Strict):
-    """One value an http probe takes from the reply of an earlier probe, named by that
-    probe's id: a reply JSON path or a reply header, sent as a header or a cookie whose
-    name the probe gives. The Tester resolves only what is declared here."""
-
-    from_probe: str = Field(min_length=1)
-    reply_json_path: list[str | int] | None = Field(default=None, min_length=1)
-    reply_header: str | None = Field(default=None, min_length=1)
-    into: Literal["header", "cookie"]
-    name: str = Field(min_length=1)
-    prefix: str = ""
-
-    @model_validator(mode="after")
-    def _one_source(self) -> "Carry":
-        if (self.reply_json_path is None) == (self.reply_header is None):
-            raise ValueError("a carry takes exactly one of reply_json_path or reply_header")
-        return self
-
-
-class Upload(_Strict):
-    """One file an http probe sends as a multipart/form-data request: the form field
-    it goes in, the file name and content type the part states, and its text. The
-    names and the type go into the part's headers, so they hold no quote and no line
-    break."""
-
-    field_name: str = Field(pattern=r'^[^"\r\n]+$')
-    file_name: str = Field(pattern=r'^[^"\r\n]+$')
-    content_type: str = Field(pattern=r"^[^\r\n]+$")
-    content: str
-
-
-class HttpProbe(_Strict):
-    kind: Literal["http"]
-    method: Literal["GET", "POST", "PUT", "PATCH", "DELETE"]
-    path: str = Field(pattern=r"^/")
-    body: Any = None
-    upload: Upload | None = None
-    carry: list[Carry] = Field(default_factory=list)
-
-    @model_validator(mode="after")
-    def _body_or_upload(self) -> "HttpProbe":
-        if self.body is not None and self.upload is not None:
-            raise ValueError("an http probe sends a body or an upload, not both")
-        return self
-
-    @model_serializer(mode="wrap")
-    def _no_upload_no_key(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
-        """A probe without an upload dumps as it did before uploads existed, so a brief
-        sealed then keeps its fingerprint."""
-        dumped = handler(self)
-        if self.upload is None:
-            dumped.pop("upload", None)
-        return dumped
-
-
-class CommandProbe(_Strict):
-    kind: Literal["command"]
-    argv: list[str] = Field(min_length=1)
-    timeout_s: int = Field(gt=0)
-
-
-Probe = Annotated[Union[HttpProbe, CommandProbe], Field(discriminator="kind")]
-
-_HTTP_EXPECTS = ("status", "body_contains", "json_path_equals")
-_COMMAND_EXPECTS = ("exit_code",)
-
-
-class TestingItem(_Strict):
-    __test__ = False  # not a pytest class
-
-    id: str = Field(min_length=1)
-    covers: list[Cover] = Field(min_length=1)
-    probe: Probe
-    expect: Expect
-
-    @model_validator(mode="after")
-    def _expect_fits_probe(self) -> "TestingItem":
-        given = {name for name, value in self.expect.model_dump().items() if value is not None}
-        if not given:
-            raise ValueError(f"item {self.id}: a probe needs at least one expectation")
-        allowed = _HTTP_EXPECTS if self.probe.kind == "http" else _COMMAND_EXPECTS
-        wrong = sorted(given - set(allowed))
-        if wrong:
-            raise ValueError(
-                f"item {self.id}: a {self.probe.kind} probe takes {list(allowed)}, not {wrong}"
-            )
-        return self
+# The Architect no longer writes a Testing List, so the probe-DSL models
+# (TestingItem, HttpProbe, CommandProbe, Carry, Upload, Expect, JsonPathEquals)
+# are gone with the probe path. Code generates the Testing List as a pytest
+# module from the approved plan (``qa_gen``); step 8's Tester (``qa_tester``)
+# runs it in-process.
 
 
 class GradingItem(_Strict):

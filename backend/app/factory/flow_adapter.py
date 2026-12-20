@@ -515,7 +515,6 @@ def run_new_engine(
         timeout_s=timeout_s,
         evidence_max_bytes=evidence_max_bytes,
         boot_timeout_s=boot_timeout_s,
-        http_timeout_s=http_timeout_s,
         env=merged,
         tenant_store=tenant_store,
         product_id=product_id,

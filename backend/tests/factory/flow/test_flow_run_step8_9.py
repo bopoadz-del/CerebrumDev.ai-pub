@@ -1,6 +1,14 @@
 """The run record's turns into and out of step 8: ``record_step7`` reads the
 receipt ``close_build`` wrote, ``run_step9`` comes only after a step 8 that
-passed. Each refusal leaves docs/FLOW_RUN.json as it was."""
+passed. Each refusal leaves docs/FLOW_RUN.json as it was.
+
+The step-8 chain runs the real mechanism: code generates the Testing List from
+the approved plan (``qa_gen``), the brief is sealed grading-only beside the
+product, and step 8's Tester runs the generated pytest module in-process against
+a clean copy of the product (no server, no port). A sound product passes every
+generated test (PASS); a product with a planted type fault fails one route's
+test, so the round RETRYs and then HOLDs on the capped second round.
+"""
 from __future__ import annotations
 
 import json
@@ -11,14 +19,14 @@ import textwrap
 import pytest
 
 import app.factory.flow.flow_run as flow_run
-import app.factory.flow.product_host as product_host
 import app.factory.flow.levels as levels
 import app.factory.flow.qa_brief as qa_brief
-from app.factory.flow.architect_order import ArchitectOrder, write_order
+import app.factory.flow.qa_gen as qa_gen
+from app.factory.flow.architect_order import ArchitectOrder, OrderCapability, write_order
 from app.factory.flow.build_receipt import RECEIPT_RELPATH, BuildReceipt
 from app.factory.flow.build_selftest import SelfTestResult
 from app.factory.flow.qa_receipts import BOOT_FILE, GRADER_FILE, PLAIN_PROCESS, TESTER_FILE, load_boot_receipt
-from tests.factory.flow.test_step8_tester_chain import ProcessHost
+from app.factory.flow.work_plan import CapabilityPlan, PlannedFile, PlannedRoute, WorkPlan
 
 
 def _entry(step, status):
@@ -82,23 +90,65 @@ def test_run_step9_runs_only_after_a_passing_step8(tmp_path, last):
     assert (tmp_path / flow_run.FLOW_RUN_RELPATH).read_bytes() == before
 
 
-# --- step 8 as a chain: real files in, a real product booted, the record out ---
+# --- step 8 as a chain: a real product, the generated Tester in-process, the record out ---
 
-SERVER = textwrap.dedent(
-    """
-    import sys
-    from http.server import BaseHTTPRequestHandler, HTTPServer
-    class H(BaseHTTPRequestHandler):
-        def log_message(self, *a): pass
-        def do_GET(self):
-            self.send_response(200 if self.path in ("/health", "/ping") else 404)
-            self.send_header("Content-Length", "2"); self.end_headers(); self.wfile.write(b"{}")
-    HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
-    """
-)
-LEVEL = levels.level_ids()[0]
+#: The product under test: a FastAPI app with an open ``/health`` (a declared
+#: boolean) and a protected-free items capability that reads records back. Sound,
+#: ``/health`` replies the declared boolean; faulty, it replies a string, so only
+#: ``/health``'s generated route test fails. ``server:app`` is the app entry the
+#: plan declares and the Tester imports in-process.
+SERVER = '''
+from fastapi import FastAPI
+from pydantic import BaseModel
+app = FastAPI()
+_DATA = []
+@app.get("/health")
+def health():
+    return {"ok": __OK__}
+class Item(BaseModel):
+    name: str = ""
+@app.post("/items")
+def make(item: Item):
+    _DATA.append(item.name)
+    return {"item_id": str(len(_DATA))}
+@app.get("/items")
+def listing():
+    return {"items": list(_DATA)}
+'''
+
+LEVEL = "prototype"
 REQUIREMENT = "the first requirement in the user's own words"
 BUILD_ID = "b" * 32
+# Distinctive grading list text, to prove no list text reaches the Writer-readable record.
+CRIT = "GRADING-CRITERION-XYZZY"
+EVID = "GRADING-EVIDENCE-PLUGH"
+
+
+def _plan() -> WorkPlan:
+    """The approved plan the generator reads: the items capability over every
+    route, with the QA facts (field types, app entry, data-folder setting)."""
+    return WorkPlan(
+        files=[PlannedFile(path="server.py", purpose="app")],
+        routes=[
+            PlannedRoute(method="GET", path="/health", file="server.py", purpose="health",
+                         reply=["ok"], reply_types={"ok": "boolean"}),
+            PlannedRoute(method="POST", path="/items", file="server.py", purpose="create",
+                         request=["name"], reply=["item_id"],
+                         request_types={"name": "text"}, reply_types={"item_id": "id_ref"}),
+            PlannedRoute(method="GET", path="/items", file="server.py", purpose="list",
+                         reply=["items"], reply_types={"items": "list"}),
+        ],
+        capabilities=[CapabilityPlan(
+            capability_id="items", routes=["GET /health", "POST /items", "GET /items"], approach="x")],
+        readiness={"health_route": "GET /health",
+                   "open_routes": ["GET /health", "POST /items", "GET /items"]},
+        data_dir_setting="ITEMS_DIR", app_entry="server:app",
+    )
+
+
+def _order() -> ArchitectOrder:
+    return ArchitectOrder(level=LEVEL, product_name="unit", capabilities=[
+        OrderCapability(id="items", description="items", requirements=[REQUIREMENT], origin="user", blocks=[])])
 
 
 def _port():
@@ -107,17 +157,35 @@ def _port():
         return s.getsockname()[1]
 
 
-def _world(tmp_path, probe_path, ran):
+def _seal_brief(qa, *, build_id=BUILD_ID, level=LEVEL):
+    """Seal the grading-only brief and the code-generated Testing List, the way
+    step 6 does, so step 8 reads real sealed files."""
+    generated = qa_gen.generate_testing(_plan(), _order(), level, seed="7" * 64)
+    testing_sha = qa_gen.generated_fingerprint(generated.module_text, generated.manifest)
+    grading = [qa_brief.GradingItem(id="g1", covers=[qa_brief.Cover(capability_id="items", requirement=0)],
+                                    criterion=CRIT, evidence=EVID)]
+    brief = qa_brief.QaBrief(
+        schema=qa_brief.QA_BRIEF_SCHEMA, build_id=build_id, level=level, seed="s",
+        approved_plan_sha256="h", testing_sha256=testing_sha,
+        fingerprint=qa_brief.fingerprint(grading, [], testing_sha), grading=grading, settings=[])
+    qa.mkdir(parents=True, exist_ok=True)
+    (qa / qa_brief.QA_BRIEF_NAME).write_text(brief.model_dump_json(by_alias=True, indent=2), encoding="utf-8")
+    (qa / qa_gen.QA_TESTING_MODULE_NAME).write_text(generated.module_text, encoding="utf-8")
+    (qa / qa_gen.QA_TESTING_MANIFEST_NAME).write_text(
+        json.dumps(generated.manifest_document(build_id=build_id, level=level, seed="7" * 64), indent=2) + "\n",
+        encoding="utf-8")
+
+
+def _world(tmp_path, sound, ran):
+    """A real product (sound or faulty), its build receipt BUILT, a sealed
+    grading-only brief with the generated tests, and a run record at ``ran``."""
     product, qa = tmp_path / "product", tmp_path / "qa"
     product.mkdir()
-    (product / "server.py").write_text(SERVER, encoding="utf-8")
+    (product / "server.py").write_text(SERVER.replace("__OK__", "True" if sound else '"yes"'), encoding="utf-8")
     (product / "docs").mkdir()
     (product / "docs" / "BUILD_BRIEF.md").write_text(f"# Brief\n\n{REQUIREMENT}\n", encoding="utf-8")
     (product / "docs" / "WORK_PLAN.md").write_text("# Work plan\n\nserver.py serves /health.\n", encoding="utf-8")
-    write_order(product, ArchitectOrder.model_validate({
-        "level": LEVEL, "product_name": "unit",
-        "capabilities": [{"id": "cap1", "description": "d", "requirements": [REQUIREMENT], "origin": "user"}],
-    }))
+    write_order(product, _order())
     port = _port()
     receipt = BuildReceipt(
         build_id=BUILD_ID, round=sum(s == 8 for s, _ in ran) + 1, status="BUILT", level=LEVEL,
@@ -126,39 +194,28 @@ def _world(tmp_path, probe_path, ran):
         start={"argv": [sys.executable, "server.py", str(port)], "port": port, "health": "/health"},
     )
     (product / RECEIPT_RELPATH).write_text(json.dumps(receipt.model_dump(by_alias=True)), encoding="utf-8")
-    reply = qa_brief.QaReply.model_validate({
-        "testing": [{"id": "p1", "covers": [{"capability_id": "cap1", "requirement": 0}],
-                     "probe": {"kind": "http", "method": "GET", "path": probe_path},
-                     "expect": {"status": 200}}],
-        "grading": [{"id": "g1", "covers": [{"capability_id": "cap1", "requirement": 0}],
-                     "criterion": "crit", "evidence": "evid"}],
-    })
-    brief = qa_brief.QaBrief(
-        schema=qa_brief.QA_BRIEF_SCHEMA, build_id=BUILD_ID, level=LEVEL, seed="s", approved_plan_sha256="h",
-        fingerprint=qa_brief.fingerprint(reply.testing, reply.grading), testing=reply.testing, grading=reply.grading,
-    )
-    qa.mkdir()
-    (qa / qa_brief.QA_BRIEF_NAME).write_text(brief.model_dump_json(by_alias=True, indent=2), encoding="utf-8")
+    _seal_brief(qa)
     _run(product, ran)
     return product, qa
 
 
 def _met(messages):
-    return {"verdicts": [{"item_id": "g1", "verdict": "met", "evidence": "serve_forever", "why": "w"}]}
+    # The Grader checks the evidence is a literal excerpt of a product file.
+    return {"verdicts": [{"item_id": "g1", "verdict": "met", "evidence": "def health", "why": "w"}]}
 
 
 STEP8 = [
-    ("/ping", [(5, "approved"), (6, "written"), (7, "BUILT")], "PASS", "running"),
-    ("/missing", [(5, "approved"), (6, "written"), (7, "BUILT")], "RETRY", "running"),
-    ("/missing", [(5, "approved"), (6, "written"), (7, "BUILT"), (8, "RETRY"), (7, "BUILT")], "HOLD", "held_qa"),
+    (True, [(5, "approved"), (6, "written"), (7, "BUILT")], "PASS", "running"),
+    (False, [(5, "approved"), (6, "written"), (7, "BUILT")], "RETRY", "running"),
+    (False, [(5, "approved"), (6, "written"), (7, "BUILT"), (8, "RETRY"), (7, "BUILT")], "HOLD", "held_qa"),
 ]
 
 
-@pytest.mark.parametrize("probe_path,ran,status,outcome", STEP8)
-def test_run_step8_records_the_round_on_the_sealed_lists(tmp_path, probe_path, ran, status, outcome):
-    product, qa = _world(tmp_path, probe_path, ran)
+@pytest.mark.parametrize("sound,ran,status,outcome", STEP8)
+def test_run_step8_records_the_round_on_the_sealed_lists(tmp_path, sound, ran, status, outcome):
+    product, qa = _world(tmp_path, sound, ran)
     record, round_ = flow_run.run_step8(
-        product, qa, llm=_met, evidence_max_bytes=100_000, boot_timeout_s=20, http_timeout_s=5)
+        product, qa, llm=_met, evidence_max_bytes=100_000, boot_timeout_s=120)
     assert (round_.status, round_.round, record["outcome"]) == (status, sum(s == 8 for s, _ in ran) + 1, outcome)
     assert record["steps"][-1] == {"step": 8, "status": status, "files": [
         {"file": name, "sha256": flow_run.plan_review.sha256_of(qa / name)} for name in (BOOT_FILE, TESTER_FILE, GRADER_FILE)]}
@@ -170,40 +227,41 @@ def test_run_step8_records_the_round_on_the_sealed_lists(tmp_path, probe_path, r
     assert round_.feedback == ([] if status == "PASS" else [REQUIREMENT])
     assert (round_.reasons != []) == (status == "HOLD")
     on_disk = (product / flow_run.FLOW_RUN_RELPATH).read_text(encoding="utf-8")
-    for list_text in (probe_path, "p1", "g1", "crit", "evid"):
+    for list_text in (CRIT, EVID, "g1"):
         assert list_text not in on_disk
     # check_blind on the record itself: its one fact is that a record is no Writer prompt
-    # (no blind sentence); no list text leaks. Control: the probe path put in is named.
+    # (no blind sentence); no list text leaks. Control: a grading criterion put in is named.
     with pytest.raises(flow_run.BlindRuleBroken, match=r"^the blind sentence is missing$"):
         flow_run.check_blind(on_disk, qa, product)
-    with pytest.raises(flow_run.BlindRuleBroken, match=r"p1: path appears in the Writer prompt"):
-        flow_run.check_blind(on_disk + probe_path, qa, product)
+    with pytest.raises(flow_run.BlindRuleBroken, match=r"g1: criterion appears in the Writer prompt"):
+        flow_run.check_blind(on_disk + CRIT, qa, product)
 
 
 @pytest.mark.parametrize("fixed,second_status", [(False, "HOLD"), (True, "PASS")])
 def test_run_step8_keeps_each_rounds_receipts_apart(tmp_path, fixed, second_status):
     """Round 1 RETRY, then step 7 again, then round 2: rounds/1 still holds
     round 1's receipts after round 2 wrote the same names again."""
-    product, qa = _world(tmp_path, "/missing", [(5, "approved"), (6, "written"), (7, "BUILT")])
-    _, first = flow_run.run_step8(product, qa, llm=_met, evidence_max_bytes=100_000, boot_timeout_s=20, http_timeout_s=5)
+    product, qa = _world(tmp_path, False, [(5, "approved"), (6, "written"), (7, "BUILT")])
+    _, first = flow_run.run_step8(product, qa, llm=_met, evidence_max_bytes=100_000, boot_timeout_s=120)
     assert first.status == "RETRY"
     round1 = {name: (qa / name).read_bytes() for name in flow_run.ROUND_RECEIPTS}
-    # Round 2: the product now serves the probed path (the retry fixed it) or still does not.
+    # Round 2: the retry fixed the product (it now replies the declared type) or it did not.
     port = _port()
     receipt = json.loads((product / RECEIPT_RELPATH).read_text(encoding="utf-8"))
     receipt.update(round=2, start={"argv": [sys.executable, "server.py", str(port)], "port": port, "health": "/health"})
     (product / RECEIPT_RELPATH).write_text(json.dumps(receipt), encoding="utf-8")
     flow_run.record_step7(product)
-    brief = json.loads((qa / qa_brief.QA_BRIEF_NAME).read_text(encoding="utf-8"))
-    assert brief["testing"][0]["probe"]["path"] == "/missing"
     if fixed:
-        (product / "server.py").write_text(SERVER.replace('"/ping"', '"/missing"'), encoding="utf-8")
-    record, second = flow_run.run_step8(product, qa, llm=_met, evidence_max_bytes=100_000, boot_timeout_s=20, http_timeout_s=5)
+        (product / "server.py").write_text(SERVER.replace("__OK__", "True"), encoding="utf-8")
+    record, second = flow_run.run_step8(product, qa, llm=_met, evidence_max_bytes=100_000, boot_timeout_s=120)
     assert (second.round, second.status, [e["step"] for e in record["steps"]]) == (2, second_status, [2, 3, 4, 5, 6, 7, 8, 7, 8])
     for name in flow_run.ROUND_RECEIPTS:
         assert (qa / flow_run.ROUNDS_DIR / "1" / name).read_bytes() == round1[name]
         assert (qa / flow_run.ROUNDS_DIR / "2" / name).read_bytes() == (qa / name).read_bytes()
-    assert (qa / flow_run.ROUNDS_DIR / "2" / flow_run.qa_receipts.BOOT_FILE).read_bytes() != round1[flow_run.qa_receipts.BOOT_FILE]
+    # The fixed round's kept Tester receipt now passes where round 1's did not.
+    assert json.loads(round1[TESTER_FILE])["status"] == "FAIL"
+    kept2 = json.loads((qa / flow_run.ROUNDS_DIR / "2" / TESTER_FILE).read_text(encoding="utf-8"))
+    assert kept2["status"] == ("PASS" if fixed else "FAIL")
 
 
 def _write_receipts(qa, tag):
@@ -274,41 +332,28 @@ FOREIGN = [("qa_brief", "e" * 32, "the QA brief"), ("qa_brief", "0" * 31 + "1", 
 
 @pytest.mark.parametrize("which,foreign_id,named", FOREIGN)
 def test_run_step8_refuses_a_brief_or_receipt_for_another_build(tmp_path, which, foreign_id, named):
-    product, qa = _world(tmp_path, "/ping", [(5, "approved"), (6, "written"), (7, "BUILT")])
+    product, qa = _world(tmp_path, True, [(5, "approved"), (6, "written"), (7, "BUILT")])
     path = qa / qa_brief.QA_BRIEF_NAME if which == "qa_brief" else product / RECEIPT_RELPATH
     data = json.loads(path.read_text(encoding="utf-8"))
     data["build_id"] = foreign_id
     path.write_text(json.dumps(data), encoding="utf-8")
     before = (product / flow_run.FLOW_RUN_RELPATH).read_bytes()
     with pytest.raises(flow_run.StepOutOfTurn, match=f"^{named} is for build {foreign_id}, not this run's build {BUILD_ID}$"):
-        flow_run.run_step8(product, qa, llm=_met, evidence_max_bytes=100_000, boot_timeout_s=20, http_timeout_s=5)
+        flow_run.run_step8(product, qa, llm=_met, evidence_max_bytes=100_000, boot_timeout_s=120)
     assert (product / flow_run.FLOW_RUN_RELPATH).read_bytes() == before
     assert not (qa / TESTER_FILE).exists() and not (qa / GRADER_FILE).exists()
 
 
-@pytest.mark.parametrize("probe_path,ran,status,outcome", STEP8[:2])
-def test_run_step8_boots_the_product_on_the_host_it_is_given(tmp_path, probe_path, ran, status, outcome):
-    """The host passed to run_step8 reaches the Tester: the product is built and
-    started on it, its container is removed after the probes, and the round's
-    boot receipt (kept in rounds/<n>/) names the host."""
-    product, qa = _world(tmp_path, probe_path, ran)
-    (product / "Dockerfile").write_text('CMD ["python", "server.py"]\n', encoding="utf-8")
+@pytest.mark.parametrize("sound,ran,status,outcome", STEP8[:2])
+def test_run_step8_boots_the_product_in_process(tmp_path, sound, ran, status, outcome):
+    """Step 8 no longer starts the product as its own process on a port: the
+    Tester imports the app in-process. The round's boot receipt records that
+    in-process boot (``booted``, host ``PLAIN_PROCESS``) with the start command
+    the build declared, so the Store gate reads the same receipt as before."""
+    product, qa = _world(tmp_path, sound, ran)
     start = json.loads((product / RECEIPT_RELPATH).read_text(encoding="utf-8"))["start"]
-    host = ProcessHost(start["argv"])
-    boot = product_host.HostBoot(host, product_host.HostLimits(30, 20, 5, 5), poll_s=0.05, tail_chars=200)
-    record, round_ = flow_run.run_step8(
-        product, qa, llm=_met, evidence_max_bytes=100_000, boot_timeout_s=20, http_timeout_s=5, host_boot=boot)
-    assert (round_.status, record["outcome"]) == (status, outcome)
-    assert [c[0] for c in host.calls] == ["build", "start", "stop"]
-    assert host.calls[1] == ("start", f"flow-{BUILD_ID}", start["port"])
-    assert load_boot_receipt(qa).host == "ProcessHost"
-    kept = json.loads((qa / flow_run.ROUNDS_DIR / "1" / "BOOT_RECEIPT.json").read_text(encoding="utf-8"))
-    assert (kept["booted"], kept["host"]) == (True, "ProcessHost")
-
-
-@pytest.mark.parametrize("probe_path,ran,status,outcome", STEP8[:2])
-def test_run_step8_with_no_host_starts_a_plain_process(tmp_path, probe_path, ran, status, outcome):
-    product, qa = _world(tmp_path, probe_path, ran)
-    _, round_ = flow_run.run_step8(product, qa, llm=_met, evidence_max_bytes=100_000, boot_timeout_s=20, http_timeout_s=5)
+    _, round_ = flow_run.run_step8(product, qa, llm=_met, evidence_max_bytes=100_000, boot_timeout_s=120)
     assert round_.status == status
-    assert (load_boot_receipt(qa).booted, load_boot_receipt(qa).host) == (True, PLAIN_PROCESS)
+    boot = load_boot_receipt(qa)
+    assert (boot.booted, boot.host) == (True, PLAIN_PROCESS)
+    assert boot.start_argv == start["argv"]
