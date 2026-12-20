@@ -62,6 +62,12 @@ def json_plan(text: str, level: str, leave_out=()) -> Dict[str, Any]:
         for item, declared in level_checks.plan_items(level, facts)
         if item not in leave_out and provides.get(declared.kind) is not None
     }
+    # The QA generator's facts, required for a route-ful plan (owner's 6:43 PM
+    # ruling). The fixture routes take no request or reply fields, so only the
+    # data-folder setting and app entry are needed.
+    if raw["routes"]:
+        raw["data_dir_setting"] = "DATA_DIR"
+        raw["app_entry"] = "app.main:app"
     return raw
 
 

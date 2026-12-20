@@ -2,7 +2,8 @@
 
 Functions covered (module app.factory.flow.qa_brief): write_qa_brief, sealed_root, qa_seed,
 coverage_targets, qa_messages, check_qa_reply, uncovered, fingerprint, load_qa_brief,
-load_testing_list, load_grading_list, blind_leaks, cover_key, environment_key. Synthetic ids; no model is called.
+load_testing_manifest, load_grading_list, blind_leaks, cover_key, environment_key. The Architect
+writes the Grading List only; code generates the Testing List. Synthetic ids; no model is called.
 """
 
 from __future__ import annotations
@@ -14,12 +15,14 @@ from pathlib import Path
 import pytest
 
 import app.factory.flow.qa_brief as qa_brief
+import app.factory.flow.qa_gen as qa_gen
 from app.factory.flow import architect_order, levels, plan_review, roles
 
 PLAN = "# WORK_PLAN\n## File manifest\n- `a.py`: x. Capability: cap_1\n"
 
 
-def _make(tmp_path: Path, level: str, n_caps: int, n_lines: int, build_id: str, plan: str = PLAN):
+def _make(tmp_path: Path, level: str, n_caps: int, n_lines: int, build_id: str, plan: str = PLAN,
+          tested_capability: str | None = None):
     """A real approved product: order, work plan, review. Returns (product, qa, lines)."""
     product, qa = tmp_path / "product", tmp_path / "qa"
     lines = [f"user line {i}" for i in range(1, n_lines + 1)]
@@ -36,7 +39,18 @@ def _make(tmp_path: Path, level: str, n_caps: int, n_lines: int, build_id: str, 
     (product / "docs").mkdir(parents=True, exist_ok=True)
     (product / "docs/WORK_PLAN.md").write_bytes(plan.encode())
     sha = hashlib.sha256(plan.encode()).hexdigest()
-    (product / plan_review.PLAN_JSON_RELPATH).write_text("{}", encoding="utf-8")
+    # A valid route plan the QA generator can drive. The one route is in no
+    # capability's route list, so the generated tests cover no target and the
+    # Architect's Grading List must cover every target (what these tests exercise).
+    json_plan = {
+        "files": [{"path": "a.py", "purpose": "app"}],
+        "routes": [{"method": "GET", "path": "/health", "file": "a.py", "purpose": "health",
+                    "reply": ["ok"], "reply_types": {"ok": "boolean"}}],
+        "capabilities": [{"capability_id": tested_capability or "cap_gen",
+                          "routes": ["GET /health"] if tested_capability else [], "approach": "x"}],
+        "data_dir_setting": "DATA_DIR", "app_entry": "a:app",
+    }
+    (product / plan_review.PLAN_JSON_RELPATH).write_text(json.dumps(json_plan), encoding="utf-8")
     (product / plan_review.BRIEF_RELPATH).write_text("# BUILD_BRIEF\n", encoding="utf-8")
     plan_review.write_review(
         product,
@@ -56,31 +70,23 @@ def _make(tmp_path: Path, level: str, n_caps: int, n_lines: int, build_id: str, 
 
 
 def _full_reply(order, level, drop=()):
-    keys = [{"capability_id": c.id, "requirement": i} for c in order.capabilities for i in range(len(c.requirements))]
-    keys += [{"unassigned": i} for i in range(len(order.unassigned_requirements))]
-    gradings = [{"level_item": i} for i in range(len(levels.not_at_this_level(level)))]
-    gradings += [
+    """A grading-only reply covering every target (the generated tests cover
+    none, since the plan's one route is in no capability). ``drop`` removes a
+    cover to make a coverage gap."""
+    covers = [{"capability_id": c.id, "requirement": i} for c in order.capabilities for i in range(len(c.requirements))]
+    covers += [{"unassigned": i} for i in range(len(order.unassigned_requirements))]
+    covers += [{"level_item": i} for i in range(len(levels.not_at_this_level(level)))]
+    covers += [
         {"environment": e["id"]}
         for e in levels.environment_items(level)
         if e.get("proof") != qa_brief.BOOT_RECEIPT_PROOF
     ]
-    keys = [k for k in keys if json.dumps(k, sort_keys=True) not in drop]
-    testing = [
-        {
-            "id": f"t{n}",
-            "covers": [k],
-            "probe": {"kind": "http", "method": "GET", "path": f"/r{n}"},
-            "expect": {"status": 200},
-        }
-        for n, k in enumerate(keys)
-    ]
+    covers = [k for k in covers if json.dumps(k, sort_keys=True) not in drop]
     grading = [
         {"id": f"g{n}", "covers": [k], "criterion": f"crit {n}", "evidence": f"ev {n}"}
-        for n, k in enumerate(gradings)
+        for n, k in enumerate(covers)
     ]
-    grading.append({"id": "g_x", "covers": [], "criterion": "crit extra", "evidence": "ev extra"})
-    grading[-1]["covers"] = gradings[:1] or keys[:1]
-    return {"testing": testing, "grading": grading}
+    return {"grading": grading, "settings": []}
 
 
 class Scripted:
@@ -105,7 +111,9 @@ def test_chain_writes_the_brief_the_loaders_read(tmp_path, level, n_caps, n_line
     brief = qa_brief.load_qa_brief(qa)
     assert brief.seed == hashlib.sha256((build_id + sha).encode()).hexdigest()
     assert (brief.build_id, brief.level, brief.approved_plan_sha256) == (build_id, level, sha)
-    assert [t.id for t in qa_brief.load_testing_list(qa)] == [t["id"] for t in reply["testing"]]
+    manifest_ids = [e["id"] for e in qa_brief.load_testing_manifest(qa)]
+    assert "test_the_app_boots" in manifest_ids and "test_route_get_health" in manifest_ids
+    assert qa_brief.load_testing_module(qa).lstrip().startswith('"""')
     assert [g.criterion for g in qa_brief.load_grading_list(qa)] == [g["criterion"] for g in reply["grading"]]
     assert brief.seed in llm.seen[0][1]["content"]
     for line in order.unassigned_requirements + [r for c in order.capabilities for r in c.requirements]:
@@ -126,7 +134,7 @@ def test_coverage_gap_goes_back_to_the_llm_and_is_never_filled(tmp_path, level, 
     assert len(llm.seen) == 2
     assert "requirement:cap_1:0" in llm.seen[1][-1]["content"]
     assert "user line 1" in llm.seen[1][-1]["content"]
-    assert len(qa_brief.load_testing_list(qa)) == len(good["testing"])
+    assert [g.criterion for g in qa_brief.load_grading_list(qa)] == [g["criterion"] for g in good["grading"]]
 
 
 @pytest.mark.parametrize("level,n_caps,n_lines,build_id", CASES)
@@ -182,7 +190,6 @@ def test_a_reply_the_seat_cannot_read_goes_back_to_the_model_and_the_brief_is_wr
     returned = sent[1]["messages"]
     assert returned[:-1] == sent[0]["messages"]
     assert returned[-1]["role"] == "user" and returned[-1]["content"].startswith("Your reply could not be read: ")
-    assert [t.id for t in qa_brief.load_testing_list(qa)] == [t["id"] for t in good["testing"]]
     assert [g.criterion for g in qa_brief.load_grading_list(qa)] == [g["criterion"] for g in good["grading"]]
 
 
@@ -260,39 +267,44 @@ def test_check_reply_refuses_each_kind_of_fault(tmp_path, level):
     _, _, order, _ = _make(tmp_path, level, 2, 3, "b")
     targets = qa_brief.coverage_targets(order, level)
     good = _full_reply(order, level)
-    assert qa_brief.check_qa_reply(json.dumps(good), targets).testing[0].id == "t0"
+    assert qa_brief.check_qa_reply(json.dumps(good), targets).grading[0].id == "g0"
+
     def mutate(fn):
         r = json.loads(json.dumps(good)); fn(r); return r
+
     faults = [
-        mutate(lambda r: r["testing"][0]["probe"].update(kind="grpc")),
-        mutate(lambda r: r["testing"][0]["expect"].update(exit_code=0)),
-        mutate(lambda r: r["testing"][0]["expect"].clear()),
-        mutate(lambda r: r["testing"][0]["covers"].__setitem__(0, {"capability_id": "cap_1", "requirement": 9})),
-        mutate(lambda r: r["testing"][1].update(id="t0")),
-        mutate(lambda r: r["testing"][0].update(extra=1)),
+        # a cover that points at no real target
+        mutate(lambda r: r["grading"][0]["covers"].__setitem__(0, {"capability_id": "cap_1", "requirement": 9})),
+        # a grading item with no evidence
+        mutate(lambda r: r["grading"][0].pop("evidence")),
+        # a duplicate grading id
+        mutate(lambda r: r["grading"][1].update(id="g0")),
+        # an extra field the shape forbids
+        mutate(lambda r: r["grading"][0].update(extra=1)),
+        # an empty covers list
+        mutate(lambda r: r["grading"][0].update(covers=[])),
+        # a target left uncovered (a coverage gap, still a QaError)
+        mutate(lambda r: r["grading"].pop(0)),
     ]
     for bad in faults:
         with pytest.raises(qa_brief.QaError):
             qa_brief.check_qa_reply(bad, targets)
-    cmd = mutate(lambda r: r["testing"][0].update(probe={"kind": "command", "argv": ["x"], "timeout_s": 5}, expect={"exit_code": 0}))
-    assert qa_brief.check_qa_reply(cmd, targets).testing[0].probe.kind == "command"
 
 
 @pytest.mark.parametrize("level,caps,lines", [("prototype", 2, 3), ("pilot", 3, 4)])
 def test_fingerprint_ignores_ids_and_sees_content(tmp_path, level, caps, lines):
-    if True:
-        _, _, order, _ = _make(tmp_path / level, level, caps, lines, "b")
-        t = qa_brief.coverage_targets(order, level)
-        a = qa_brief.check_qa_reply(_full_reply(order, level), t)
-        renamed = _full_reply(order, level)
-        for i, it in enumerate(renamed["testing"]):
-            it["id"] = f"z{i}"
-        b = qa_brief.check_qa_reply(renamed, t)
-        changed = _full_reply(order, level)
-        changed["testing"][0]["expect"]["status"] = 201
-        c = qa_brief.check_qa_reply(changed, t)
-        assert qa_brief.fingerprint(a.testing, a.grading) == qa_brief.fingerprint(b.testing, b.grading)
-        assert qa_brief.fingerprint(a.testing, a.grading) != qa_brief.fingerprint(c.testing, c.grading)
+    _, _, order, _ = _make(tmp_path / level, level, caps, lines, "b")
+    t = qa_brief.coverage_targets(order, level)
+    a = qa_brief.check_qa_reply(_full_reply(order, level), t)
+    renamed = _full_reply(order, level)
+    for i, it in enumerate(renamed["grading"]):
+        it["id"] = f"z{i}"
+    b = qa_brief.check_qa_reply(renamed, t)
+    changed = _full_reply(order, level)
+    changed["grading"][0]["criterion"] = "a different criterion"
+    c = qa_brief.check_qa_reply(changed, t)
+    assert qa_brief.fingerprint(a.grading) == qa_brief.fingerprint(b.grading)
+    assert qa_brief.fingerprint(a.grading) != qa_brief.fingerprint(c.grading)
 
 
 def test_load_refuses_missing_and_tampered_brief(tmp_path):
@@ -301,7 +313,7 @@ def test_load_refuses_missing_and_tampered_brief(tmp_path):
     product, qa, order, _ = _make(tmp_path, "prototype", 2, 3, "b")
     path = qa_brief.write_qa_brief(product, qa, Scripted([json.dumps(_full_reply(order, "prototype"))]), build_id="b", reply_returns=0)
     doc = json.loads(path.read_text())
-    doc["testing"][0]["expect"]["status"] = 500
+    doc["grading"][0]["criterion"] = "tampered after sealing"
     path.write_text(json.dumps(doc))
     with pytest.raises(qa_brief.QaError):
         qa_brief.load_qa_brief(qa)
@@ -314,12 +326,11 @@ def test_blind_leaks_reports_missing_sentence_and_copied_text(tmp_path, level):
     blind = f"# brief\n{qa_brief.BLIND_SENTENCE}\n"
     assert qa_brief.blind_leaks(blind, qa) == []
     assert qa_brief.blind_leaks("# brief\n", qa) == ["the blind sentence is missing"]
-    leaked = blind + "check /r0 and crit 0"
+    leaked = blind + "crit 0 and ev 0"
     out = qa_brief.blind_leaks(leaked, qa)
-    assert any("t0: path" in x for x in out) and any("g0: criterion" in x for x in out)
+    assert any("g0: criterion" in x for x in out) and any("g0: evidence" in x for x in out)
     # text that is already in the user's own order is the Writer's input, not a leak
-    assert qa_brief.blind_leaks(leaked, qa, order_text="check /r0 and crit 0 /r0 crit 0") != out
-    assert qa_brief.blind_leaks(blind + "/r0", qa, order_text="serves /r0") == []
+    assert qa_brief.blind_leaks(leaked, qa, order_text="crit 0 and ev 0") == []
 
 
 @pytest.mark.parametrize("cover", [
@@ -335,7 +346,7 @@ def test_a_cover_must_be_exactly_one_form(tmp_path, cover):
     _, _, order, _ = _make(tmp_path, "prototype", 2, 3, "b")
     targets = qa_brief.coverage_targets(order, "prototype")
     reply = _full_reply(order, "prototype")
-    reply["testing"][0]["covers"] = [cover]
+    reply["grading"][0]["covers"] = [cover]
     with pytest.raises(qa_brief.QaError):
         qa_brief.check_qa_reply(reply, targets)
 
@@ -428,18 +439,20 @@ def test_environment_gap_goes_back_named_and_is_never_filled(tmp_path, level, n_
 
 
 @pytest.mark.parametrize("level,n_env", ENV_CASES)
-def test_an_environment_item_covered_only_by_a_probe_is_refused(tmp_path, level, n_env):
+def test_an_environment_item_no_grading_item_covers_is_refused_as_the_graders(tmp_path, level, n_env):
+    """An environment item is judged by the Grader, so it must be covered by a
+    Grading item. A reply that covers it nowhere (the generated tests never cover
+    an environment item) is refused, naming the Grader and the item."""
     _, _, order, _ = _make(tmp_path, level, 2, 3, "b")
     targets = qa_brief.coverage_targets(order, level)
     reply = _full_reply(order, level)
-    moved = [g["covers"][0] for g in reply["grading"] if "environment" in g["covers"][0]]
+    removed = [g["covers"][0] for g in reply["grading"] if "environment" in g["covers"][0]]
     reply["grading"] = [g for g in reply["grading"] if "environment" not in g["covers"][0]]
-    reply["testing"][0]["covers"] += moved
     if n_env:
         with pytest.raises(qa_brief.CoverageGap) as err:
             qa_brief.check_qa_reply(reply, targets)
         assert "Grader" in str(err.value)
-        assert all(qa_brief.environment_key(c["environment"]) in str(err.value) for c in moved)
+        assert all(qa_brief.environment_key(c["environment"]) in str(err.value) for c in removed)
     else:
         assert qa_brief.check_qa_reply(reply, targets).grading
 
@@ -468,9 +481,10 @@ def test_qa_messages_teach_fields_go_ahead_and_store_gate_and_show_each_capabili
     order = order.model_copy(update={"capabilities": caps})
     targets = qa_brief.coverage_targets(order, level)
     system, user = (m["content"] for m in qa_brief.qa_messages(order, PLAN, level, "s", targets))
-    assert "Probe the routes with the fields the plan gives" in system
+    assert "code generates it from the approved plan" in system and "Do not write probes" in system
     assert "asks for nothing to build (a go-ahead, or who will try the product)" in system
     assert "A block-unchanged check (a fetched block against the Store's copy) is the Store gate's, not a Grading item" in system
+    assert "Neither the criterion nor the evidence asks\n  that a Store block, a package or one way of building be used" in system
     for cap in caps:
         for index, text in enumerate(cap.requirements):
             assert f"- [{qa_brief.requirement_key(cap.id, index)}] ({cap.id}: statement of {cap.id}) {text}" in user
@@ -504,3 +518,71 @@ def test_check_qa_reply_names_every_fault_in_one_return(tmp_path, level, n_caps,
     returned = llm.seen[1][-1]["content"]
     assert returned.startswith("Your reply was returned: 1) item ") and "2) not covered" in returned
     assert qa_brief.numbered(["a", "b", "c"]) == "1) a 2) b 3) c"
+
+
+# ---- the seal covers the settings and the generated tests; every target is graded
+
+
+@pytest.mark.parametrize("level,n_caps,n_lines,build_id", CASES)
+def test_the_seal_covers_the_settings_and_the_generated_tests(tmp_path, level, n_caps, n_lines, build_id):
+    _, _, order, _ = _make(tmp_path, level, n_caps, n_lines, build_id)
+    targets = qa_brief.coverage_targets(order, level)
+    named = _full_reply(order, level)
+    named["settings"] = [{"name": "WORK_PLAN", "value": f"value-{n_caps}"}]
+    reply = qa_brief.check_qa_reply(named, targets, PLAN)
+    bare = qa_brief.fingerprint(reply.grading)
+    with_settings = qa_brief.fingerprint(reply.grading, reply.settings)
+    with_tests = qa_brief.fingerprint(reply.grading, reply.settings, build_id * 8)
+    assert len({bare, with_settings, with_tests}) == 3
+    unnamed = _full_reply(order, level)
+    unnamed["settings"] = [{"name": f"NOT_IN_THE_PLAN_{n_lines}", "value": "v"}]
+    with pytest.raises(qa_brief.QaError, match="names no such setting"):
+        qa_brief.check_qa_reply(unnamed, targets, PLAN)
+    assert qa_brief.check_qa_reply(unnamed, targets).settings[0].name == f"NOT_IN_THE_PLAN_{n_lines}"
+
+
+@pytest.mark.parametrize("level,n_caps,n_lines,build_id", CASES)
+@pytest.mark.parametrize("gone", [qa_gen.QA_TESTING_MODULE_NAME, qa_gen.QA_TESTING_MANIFEST_NAME])
+def test_a_sealed_testing_list_that_is_changed_or_missing_is_refused(tmp_path, level, n_caps, n_lines, build_id, gone):
+    product, qa, order, _ = _make(tmp_path, level, n_caps, n_lines, build_id)
+    qa_brief.write_qa_brief(product, qa, Scripted([json.dumps(_full_reply(order, level))]), build_id=build_id, reply_returns=0)
+    module = qa / qa_gen.QA_TESTING_MODULE_NAME
+    sealed = module.read_text(encoding="utf-8")
+    assert qa_brief.load_testing_module(qa) == sealed
+    module.write_text(sealed + "\n# changed after sealing\n", encoding="utf-8")
+    with pytest.raises(qa_brief.QaError, match="do not match the brief's seal"):
+        qa_brief.load_testing_module(qa)
+    module.write_text(sealed, encoding="utf-8")
+    (qa / gone).unlink()
+    with pytest.raises(qa_brief.QaError, match="missing"):
+        qa_brief.load_testing_module(qa)
+    if gone == qa_gen.QA_TESTING_MANIFEST_NAME:
+        with pytest.raises(qa_brief.QaError, match="manifest is missing"):
+            qa_brief.load_testing_manifest(qa)
+    else:
+        assert qa_brief.load_testing_manifest(qa)
+
+
+@pytest.mark.parametrize("level,n_caps,n_lines,build_id", CASES)
+def test_a_target_is_covered_by_a_generated_test_or_a_grading_item_as_before(tmp_path, level, n_caps, n_lines, build_id):
+    """The rule the two lists always had: a target is covered by an item of
+    either list. The Architect is shown which targets the generated tests
+    cover; a reply that grades none of those is accepted, and a reply that
+    leaves out a target no test covers goes back."""
+    product, qa, order, _ = _make(tmp_path, level, n_caps, n_lines, build_id, tested_capability="cap_1")
+    tested = [json.dumps({"capability_id": "cap_1", "requirement": i}, sort_keys=True)
+              for i in range(len(order.capabilities[0].requirements))]
+    other = next(c for c in order.capabilities if c.id != "cap_1")
+    untested = json.dumps({"capability_id": other.id, "requirement": 0}, sort_keys=True)
+    llm = Scripted([json.dumps(_full_reply(order, level, drop=tested + [untested])),
+                    json.dumps(_full_reply(order, level, drop=tested))])
+    qa_brief.write_qa_brief(product, qa, llm, build_id=build_id, reply_returns=1)
+    assert len(llm.seen) == 2
+    back = llm.seen[1][-1]["content"]
+    assert "not covered" in back and qa_brief.requirement_key(other.id, 0) in back
+    assert qa_brief.requirement_key("cap_1", 0) not in back
+    shown = llm.seen[0][1]["content"].splitlines()
+    marked = [line for line in shown if line.endswith("[the generated tests already cover this]")]
+    assert len(marked) == len(tested) and all(line.startswith("- [" + qa_brief.requirement_key("cap_1", 0)[:-1]) for line in marked)
+    graded = {qa_brief.cover_key(c) for item in qa_brief.load_qa_brief(qa).grading for c in item.covers}
+    assert qa_brief.requirement_key("cap_1", 0) not in graded and qa_brief.requirement_key(other.id, 0) in graded

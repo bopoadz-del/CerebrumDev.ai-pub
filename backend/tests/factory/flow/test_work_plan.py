@@ -65,6 +65,10 @@ def plan(**change):
             {"block_id": "alpha", "decision": "use_part", "how": "wrap it"},
             {"block_id": "ghost", "decision": "build_new", "how": "write it"},
         ],
+        # The QA generator's facts, required for a route-ful plan (owner's 6:43 PM
+        # ruling). The base route takes no request/reply fields, so only these two.
+        "data_dir_setting": "DATA_DIR",
+        "app_entry": "app.main:app",
     }
     base.update(change)
     return base
@@ -404,6 +408,13 @@ def test_an_error_after_reasks_carries_each_of_them(last, error):
 def _route(**over):
     base = {"method": "GET", "path": "/visits", "file": "app/visits.py", "purpose": "list"}
     base.update(over)
+    # Every request and reply field needs a declared type (owner's 6:43 PM ruling);
+    # default each to "text" unless the case gives its own types.
+    base.setdefault("request_types", {f: "text" for f in base.get("request", [])})
+    base.setdefault("reply_types", {f: "text" for f in base.get("reply", [])})
+    # A route that takes request fields gives one sample request it accepts.
+    fixed = base.get("fixed_set", {})
+    base.setdefault("sample", {f: (fixed[f][0] if fixed.get(f) else "v") for f in base.get("request", [])})
     return base
 
 
@@ -460,6 +471,37 @@ def test_marks_and_readiness_pass_and_round_trip(routes, readiness, shown):
     text = wp.render_plan(parsed, RENDER_ORDER)
     for part in shown:
         assert part in text
+
+
+@pytest.mark.parametrize("change, reason", [
+    ({"data_dir_setting": None}, "names no data-folder setting"),
+    ({"app_entry": None}, "names no app entry"),
+    ({"app_entry": "notcolon"}, "is not of the form 'module:attr'"),
+    ({"routes": [_route(request=["a"], request_types={})]}, "declares no type for request field.s.: a"),
+    ({"routes": [_route(request=["a"], request_types={"a": "weird"})]}, "not one of"),
+    ({"routes": [_route(path="/visits/{vid}")]}, "has path parameter 'vid' but names no id source"),
+])
+def test_a_route_ful_plan_without_the_qa_facts_is_refused(change, reason):
+    """The QA generator's facts are required for any route-ful plan (owner's
+    6:43 PM ruling): the data-folder setting, the app entry, a type per field,
+    and an id source per path parameter."""
+    with pytest.raises(wp.PlanError, match=reason):
+        wp.check_plan(wp.parse_plan(plan(**change)), ORDER, COLLECTION)
+
+
+def test_an_id_source_must_name_a_real_id_ref_reply_of_a_real_route():
+    maker = _route(method="POST", path="/visits", file="app/visits.py", reply=["visit_id"],
+                   reply_types={"visit_id": "id_ref"})
+    caps = [{"capability_id": "c1", "files": ["app/visits.py"],
+             "routes": ["POST /visits", "GET /visits/{vid}"], "approach": "a"},
+            {"capability_id": "c2", "files": ["app/main.py"], "routes": [], "approach": "b"}]
+    good = _route(method="GET", path="/visits/{vid}", file="app/visits.py",
+                  id_sources={"vid": {"from_route": "POST /visits", "field": "visit_id"}})
+    wp.check_plan(wp.parse_plan(plan(routes=[maker, good], capabilities=caps)), ORDER, COLLECTION)  # no raise
+    bad = _route(method="GET", path="/visits/{vid}", file="app/visits.py",
+                 id_sources={"vid": {"from_route": "POST /visits", "field": "nope"}})
+    with pytest.raises(wp.PlanError, match="which that route does not return as an id"):
+        wp.check_plan(wp.parse_plan(plan(routes=[maker, bad], capabilities=caps)), ORDER, COLLECTION)
 
 
 @pytest.mark.parametrize(
@@ -521,3 +563,87 @@ def test_the_plan_teaching_and_the_runners_say_the_input_checks_read_the_marks(r
 
     assert "The input checks read these marks" in messages("pilot")[0]["content"]
     assert mark_source in inspect.getsource(getattr(level_checks, runner_name))
+
+
+# ---- the facts the tests are generated from: taught to the Writer, held by the plan check
+
+
+_TOLD_PEOPLE = {
+    "routes": [
+        {"method": "GET", "path": "/visits", "file": "app/visits.py", "purpose": "list",
+         "needs_first": ["POST /visits"]},
+        {"method": "POST", "path": "/people", "file": "app/visits.py", "purpose": "add a person",
+         "request": ["name", "pin"], "required": ["name", "pin"],
+         "request_types": {"name": "text", "pin": "text"}, "sample": {"name": "Sana", "pin": "4-digits-or-more"},
+         "reply": ["person_id"], "reply_types": {"person_id": "id_ref"}},
+        {"method": "POST", "path": "/login", "file": "app/visits.py", "purpose": "sign in",
+         "request": ["name", "pin"], "request_types": {"name": "text", "pin": "text"},
+         "sample": {"name": "Sana", "pin": "4-digits-or-more"}, "needs_first": ["POST /people"],
+         "reply": ["token"], "reply_types": {"token": "text"}},
+        {"method": "POST", "path": "/visits", "file": "app/visits.py", "purpose": "book a visit",
+         "request": ["person_id", "day"], "required": ["day"],
+         "request_types": {"person_id": "id_ref", "day": "date"}, "sample": {"day": "2025-02-03"},
+         "id_sources": {"person_id": {"from_route": "POST /people", "field": "person_id"}},
+         "reply": ["visit_id", "day"], "reply_types": {"visit_id": "id_ref", "day": "date"}},
+        {"method": "GET", "path": "/visits/{visit_id}", "file": "app/visits.py", "purpose": "read a visit",
+         "id_sources": {"visit_id": {"from_route": "POST /visits", "field": "visit_id"}},
+         "reply": ["visit_id", "day"], "reply_types": {"visit_id": "id_ref", "day": "date"}},
+        {"method": "POST", "path": "/visits/{visit_id}/void", "file": "app/visits.py", "purpose": "void; the desk only",
+         "id_sources": {"visit_id": {"from_route": "POST /visits", "field": "visit_id"}},
+         "reply": ["voided"], "reply_types": {"voided": "boolean"}, "refuses_sample_person": True},
+    ],
+    "readiness": {"sign_in_route": "POST /login", "open_routes": ["POST /people", "POST /login"]},
+    "credential": {"reply_field": "token", "header": "Authorization", "scheme": "Bearer"},
+}
+_TOLD_UPLOADS = {
+    "routes": [
+        {"method": "GET", "path": "/visits", "file": "app/visits.py", "purpose": "search",
+         "request": ["day"], "request_types": {"day": "date"}, "sample": {"day": "2025-02-03"},
+         "reply": ["found"], "reply_types": {"found": "list"}},
+        {"method": "POST", "path": "/sheets", "file": "app/visits.py", "purpose": "take a sheet",
+         "request": ["sheet", "kind"], "required": ["sheet"], "fixed_set": {"kind": ["plan", "photo"]},
+         "request_types": {"sheet": "file", "kind": "text"}, "sent_as": "multipart",
+         "sample": {"sheet": {"filename": "a.csv", "content": "x,y"}, "kind": "plan"},
+         "reply": ["sheet_id", "rows"], "reply_types": {"sheet_id": "id_ref", "rows": "whole_number"}},
+    ],
+    "readiness": {"open_routes": ["GET /visits", "POST /sheets"]},
+}
+
+
+def _drop(key, field):
+    def change(raw):
+        next(r for r in raw["routes"] if f"{r['method']} {r['path']}" == key).pop(field)
+    return change
+
+
+@pytest.mark.parametrize(
+    "told, shown, left_out, reason",
+    [
+        (_TOLD_PEOPLE,
+         ['Sample request: {"day": "2025-02-03"}', "Id person_id: from POST /people, field person_id",
+          "Needs first: POST /people", "## Test facts", "- Data folder setting: `DATA_DIR`", "- App entry: `app.main:app`",
+          "Refuses the sample person: the test checks the refusal only.",
+          "header `Authorization` as `Bearer <token>`, the token from the sign-in reply field `token`"],
+         _drop("POST /visits", "sample"), "takes request fields but gives no sample request"),
+        (_TOLD_UPLOADS,
+         ["Sent as: multipart", 'Sample request: {"day": "2025-02-03"}', "## Test facts", "- App entry: `app.main:app`"],
+         _drop("POST /sheets", "sent_as"), "is not sent as multipart"),
+    ],
+)
+def test_the_writer_is_told_the_test_facts_and_a_plan_written_to_them_passes_and_shows_them(told, shown, left_out, reason):
+    system = messages()[0]["content"]
+    for name in ("request_types", "reply_types", "id_sources", "sample", "sent_as", "needs_first",
+                 "refuses_sample_person", "data_dir_setting", "app_entry", "credential"):
+        assert f'"{name}"' in system, f"the Writer is not shown {name} in the plan's shape"
+    for type_name in wp.FIELD_TYPES:
+        assert type_name in system.split("closed list:", 1)[1].split(".", 1)[0]
+    good = plan(**told)
+    kept = draft(ORDER, COLLECTION, Llm(good))
+    text = wp.render_plan(kept, ORDER)
+    for line in shown:
+        assert line in text
+    bad = json.loads(json.dumps(good))
+    left_out(bad)
+    llm = Llm(bad, good)
+    assert draft(ORDER, COLLECTION, llm).routes == kept.routes
+    assert reason in llm.seen[1][-1]["content"]

@@ -1,0 +1,550 @@
+"""Step 6's QA Tester generator: code writes the Testing List as a pytest
+module and a coverage manifest from the approved plan and the level data.
+
+General for every product the Factory will build, at all three levels. It reads
+only the SHAPE of the approved plan — the routes and methods, each field's
+declared type, which field is a record's id (``id_ref``), where each path
+parameter and each foreign-id request field gets its id from (``id_sources``),
+which routes are open, the sign-in route, and the capability mapping — together
+with the level data. No product, route, field or setting name, and no figure,
+decides anything here; every such value is read from the plan or the level
+data.
+
+The generated tests are chains, one per route: each makes what the route needs
+first (the routes the plan says come first, the sign-in, the records whose ids
+it carries, each id taken from the maker's reply and put in the address or the
+request), then calls the route with the plan's sample request and checks it for
+real: the route answers, its reply carries each declared field at the declared
+type, a record it creates is read back with the values sent, a missing required
+field and a value outside a fixed set are refused, and a protected route
+refuses a request with no sign-in. A route whose prerequisite did not succeed
+is recorded as not run, with the prerequisite named; the prerequisite's own
+test is the one that fails.
+
+Every fact comes from the approved plan, sealed at step 6: the sample request
+of each route, how its fields are sent, and how a signed-in request carries the
+sign-in (``WorkPlan.credential``; a cookie the sign-in sets is kept by the test
+client on its own). Nothing is read from the Writer's product files.
+
+If the plan lacks what the generator needs (no routes, a route whose fields
+carry no declared type, a path parameter with no id source, no capability
+mapping, no data-folder setting or no app entry) it refuses and holds
+(``QaGenRefused``): a QA fault, never a Writer product fault, with no fall-back
+to a probe language.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from dataclasses import dataclass
+from typing import Any, Dict, List, Optional
+
+from app.factory.flow import architect_order, levels
+from app.factory.flow.work_plan import FIELD_TYPES, PlannedRoute, WorkPlan, _path_params
+
+QA_TESTING_MODULE_NAME = "test_qa_generated.py"
+QA_TESTING_MANIFEST_NAME = "TESTING_MANIFEST.json"
+QA_TESTING_MANIFEST_SCHEMA = "qa_testing_manifest.v1"
+
+
+class QaGenError(ValueError):
+    """The generator cannot run; the text names what the plan lacks."""
+
+
+class QaGenRefused(QaGenError):
+    """A QA fault: the approved plan does not carry what the generator needs, so
+    no testing list is written and the build holds. Never a Writer product
+    fault."""
+
+
+@dataclass(frozen=True)
+class GeneratedTests:
+    """The code-written Testing List: a pytest module (``module_text``) and the
+    coverage manifest (``manifest``: one entry per test id, each with the
+    targets it covers as ``qa_brief`` cover dicts)."""
+
+    module_text: str
+    manifest: List[Dict[str, Any]]
+
+    def manifest_document(self, *, build_id: str, level: str, seed: str) -> Dict[str, Any]:
+        return {
+            "schema": QA_TESTING_MANIFEST_SCHEMA,
+            "build_id": build_id,
+            "level": level,
+            "seed": seed,
+            "tests": self.manifest,
+        }
+
+
+# ---- reading the plan's route facts (the readiness map) -------------------
+
+
+def _route_item(plan: WorkPlan, name: str) -> Optional[str]:
+    value = plan.readiness.get(name)
+    return value if isinstance(value, str) else None
+
+
+def _routes_item(plan: WorkPlan, name: str) -> List[str]:
+    value = plan.readiness.get(name)
+    return [v for v in value if isinstance(v, str)] if isinstance(value, list) else []
+
+
+def _id_field(route: PlannedRoute) -> Optional[str]:
+    """The reply field a route returns a record's id in (typed ``id_ref``), or None."""
+    return next((f for f in route.reply if route.reply_types.get(f) == "id_ref"), None)
+
+
+# ---- refusal: what the plan must carry ------------------------------------
+
+
+def _missing(plan: WorkPlan) -> List[str]:
+    """Every reason the plan cannot drive the generator, named once."""
+    reasons: List[str] = []
+    if not plan.routes:
+        reasons.append("the plan declares no route to test")
+    if not plan.capabilities:
+        reasons.append("the plan maps no capability")
+    if not plan.data_dir_setting:
+        reasons.append("the plan names no data-folder setting (WorkPlan.data_dir_setting)")
+    if not plan.app_entry:
+        reasons.append("the plan names no app entry (WorkPlan.app_entry)")
+    elif ":" not in plan.app_entry:
+        reasons.append(f"the app entry {plan.app_entry!r} is not of the form 'module:attr'")
+    keys = {r.key() for r in plan.routes}
+    for route in plan.routes:
+        untyped = [f for f in route.request if f not in route.request_types]
+        untyped += [f for f in route.reply if f not in route.reply_types]
+        if untyped:
+            reasons.append(f"route {route.key()!r} declares no type for field(s): {', '.join(untyped)}")
+        bad = sorted({t for t in (*route.request_types.values(), *route.reply_types.values()) if t not in FIELD_TYPES})
+        if bad:
+            reasons.append(f"route {route.key()!r} uses unknown field type(s): {', '.join(bad)}")
+        for param in _path_params(route.path):
+            if param not in route.id_sources:
+                reasons.append(f"route {route.key()!r} has path parameter {param!r} with no id source")
+        for name, ref in route.id_sources.items():
+            if ref.from_route not in keys:
+                reasons.append(f"route {route.key()!r} id source {name!r} comes from {ref.from_route!r}, not a route")
+    return reasons
+
+
+# ---- the spec the generated module runs on --------------------------------
+
+
+def _read_of(plan: WorkPlan) -> Dict[str, Dict[str, str]]:
+    """For each route that makes a record, the GET route that reads that one
+    record back: the GET whose path ENDS in a parameter whose id comes from the
+    making route, as ``{make_key: {"route": get_key, "param": name}}``. A GET
+    that only passes through the record on its way to another (a record under a
+    parent) is not its reader. A making route with no such reader gets none."""
+    read_of: Dict[str, Dict[str, str]] = {}
+    for route in plan.routes:
+        if route.method.value != "GET":
+            continue
+        params = _path_params(route.path)
+        last = params[-1] if params and route.path.rstrip("/").endswith("{" + params[-1] + "}") else None
+        ref = route.id_sources.get(last) if last else None
+        if ref is not None and ref.from_route not in read_of:
+            read_of[ref.from_route] = {"route": route.key(), "param": last}
+    return read_of
+
+
+def _sent_as(route: PlannedRoute) -> str:
+    """How the route's request fields are sent: as the plan says, else JSON for
+    a route that writes and query values for any other."""
+    if route.sent_as:
+        return route.sent_as
+    return "json" if route.method.value in ("POST", "PUT", "PATCH") else "query"
+
+
+def _route_spec(route: PlannedRoute, open_routes: List[str], sign_in: Optional[str]) -> Dict[str, Any]:
+    return {
+        "key": route.key(),
+        "method": route.method.value,
+        "path": route.path,
+        "request": list(route.request),
+        "in_path": _path_params(route.path),
+        "reply": list(route.reply),
+        "reply_types": dict(route.reply_types),
+        "file_fields": [f for f in route.request if route.request_types.get(f) == "file"],
+        "fixed_set": {k: list(v) for k, v in route.fixed_set.items()},
+        "required": list(route.required),
+        "sample": dict(route.sample),
+        "sent_as": _sent_as(route),
+        "needs_first": list(route.needs_first),
+        "refuses_sample_person": route.refuses_sample_person,
+        "open": route.key() in open_routes,
+        "is_sign_in": route.key() == sign_in,
+        "id_sources": {name: {"from_route": ref.from_route, "field": ref.field}
+                       for name, ref in route.id_sources.items()},
+        "id_field": _id_field(route),
+    }
+
+
+def _spec(plan: WorkPlan, order: architect_order.ArchitectOrder, level_id: str, seed: str) -> Dict[str, Any]:
+    open_routes = _routes_item(plan, "open_routes")
+    sign_in = _route_item(plan, "sign_in_route")
+    credential = plan.credential
+    return {
+        "data_dir_setting": plan.data_dir_setting,
+        "app_entry": plan.app_entry,
+        "sign_in_route": sign_in,
+        "credential": (
+            {"reply_field": credential.reply_field, "header": credential.header, "scheme": credential.scheme}
+            if credential
+            else None
+        ),
+        "open_routes": open_routes,
+        "routes": [_route_spec(r, open_routes, sign_in) for r in plan.routes],
+        "read_of": _read_of(plan),
+        "max_capabilities": levels.max_capabilities(level_id),
+        "capability_count": len(plan.capabilities),
+        "level": level_id,
+        "refusal_statuses": [401, 403],
+        "seed": seed,
+    }
+
+
+# ---- the coverage manifest -------------------------------------------------
+
+
+def _test_name(route_key: str) -> str:
+    """A unique, valid pytest function name for a route (``POST /a/{b}`` ->
+    ``test_route_post_a_b``), so one route's failure names one test."""
+    slug = re.sub(r"[^a-z0-9]+", "_", route_key.lower()).strip("_")
+    return f"test_route_{slug}"
+
+
+def _manifest(plan: WorkPlan, order: architect_order.ArchitectOrder, level_id: str) -> List[Dict[str, Any]]:
+    """One manifest entry per generated test, each naming the targets it covers.
+    A route test covers every requirement the order gives the capabilities the
+    plan maps that route under; a capability the order gives no requirement has
+    no target, and a route under it covers none. The test of a route that
+    refuses the sample person shows the refusal only, so it covers none."""
+    asked = {cap.id: len(cap.requirements) for cap in order.capabilities}
+    caps_of: Dict[str, List[str]] = {}
+    for cap in plan.capabilities:
+        for key in cap.routes:
+            caps_of.setdefault(key, []).append(cap.capability_id)
+    entries: List[Dict[str, Any]] = []
+    for route in plan.routes:
+        covers = [
+            {"capability_id": c, "requirement": index}
+            for c in ([] if route.refuses_sample_person else caps_of.get(route.key(), []))
+            for index in range(asked.get(c, 0))
+        ]
+        entries.append({"id": _test_name(route.key()), "covers": covers})
+    entries.append({"id": "test_capability_count_within_the_level_limit", "covers": []})
+    entries.append({"id": "test_the_app_boots", "covers": []})
+    return entries
+
+
+# ---- the generated pytest module -------------------------------------------
+
+_PREAMBLE = '''\
+"""Generated by the Factory QA Tester generator (qa_gen). Do not edit.
+
+Chains run in-process against the built product, whichever way its web app is
+called (ASGI or WSGI). The SPEC below is the only
+product-specific data; the test bodies are general. Each route test makes what
+the route needs first (the routes the plan says come first, the sign-in, the
+records whose ids it carries), calls the route with the plan's sample request
+and checks it for real. A route the plan marks as refusing the sample person
+is checked for that refusal only.
+"""
+import inspect
+import json
+import os
+import sys
+
+import httpx
+import pytest
+from starlette.testclient import TestClient
+
+SPEC = json.loads(__SPEC__)
+ROUTES = {route["key"]: route for route in SPEC["routes"]}
+
+
+class _NotReady(Exception):
+    """Something the route needs first did not succeed; the route was not run."""
+
+
+def _load_app(data_dir):
+    os.environ[SPEC["data_dir_setting"]] = str(data_dir)
+    module_name, _, attr = SPEC["app_entry"].partition(":")
+    import importlib
+
+    return getattr(importlib.import_module(module_name), attr)
+
+
+def _client_for(app):
+    """A client that calls the app in this process. How the app is called is
+    read from the app itself: one whose call is a coroutine takes the ASGI
+    client; any other is called the WSGI way. Both clients send and answer
+    alike."""
+    call = app if inspect.isfunction(app) else getattr(type(app), "__call__", None)
+    if inspect.iscoroutinefunction(call):
+        return TestClient(app, raise_server_exceptions=False)
+    return httpx.Client(
+        transport=httpx.WSGITransport(app=app, raise_app_exceptions=False), base_url="http://testserver"
+    )
+
+
+@pytest.fixture()
+def client(tmp_path):
+    folder = tmp_path / "qa_data"
+    folder.mkdir()
+    with _client_for(_load_app(folder)) as running:
+        yield running
+
+
+def _payload(reply):
+    try:
+        return reply.json()
+    except ValueError:
+        return None
+
+
+def _fill(path, ids):
+    for name, value in ids.items():
+        path = path.replace("{" + name + "}", str(value))
+    return path
+
+
+def _body(route, ids):
+    """The plan's sample request, with each id the route carries filled in. A
+    field that is a parameter of the route's own path travels in the path, so
+    it is no part of what is sent beside it."""
+    out = {name: value for name, value in route["sample"].items() if name not in route["in_path"]}
+    for field in route["id_sources"]:
+        if field in route["request"] and field not in route["in_path"]:
+            out[field] = ids[field]
+    return out
+
+
+def _send(client, route, ids, body, headers):
+    kwargs = {"headers": headers}
+    if body:
+        how = route["sent_as"]
+        if how == "json":
+            kwargs["json"] = body
+        elif how == "query":
+            kwargs["params"] = body
+        elif how == "form":
+            kwargs["data"] = body
+        else:
+            files = {
+                f: (body[f]["filename"], body[f]["content"].encode("utf-8"))
+                for f in route["file_fields"] if f in body
+            }
+            if files:
+                kwargs["files"] = files
+            data = {f: v for f, v in body.items() if f not in route["file_fields"]}
+            if data:
+                kwargs["data"] = data
+    return client.request(route["method"], _fill(route["path"], ids), **kwargs)
+
+
+def _headers_for(client, route, chain):
+    """The headers a request to ``route`` carries: none for an open route or the
+    sign-in itself; else the sign-in, made once per test. A sign-in that is a
+    cookie is kept by the test client; a token is carried as the plan declares."""
+    if route["open"] or route["is_sign_in"] or not SPEC["sign_in_route"]:
+        return {}
+    if "headers" not in chain:
+        signed = _made(client, SPEC["sign_in_route"], chain)
+        credential = SPEC["credential"]
+        headers = {}
+        if credential:
+            token = signed.get(credential["reply_field"]) if isinstance(signed, dict) else None
+            if not isinstance(token, str) or not token:
+                raise _NotReady(
+                    "the sign-in reply carries no " + repr(credential["reply_field"]) + " to sign requests with"
+                )
+            scheme = credential["scheme"]
+            headers = {credential["header"]: (scheme + " " + token) if scheme else token}
+        chain["headers"] = headers
+    return chain["headers"]
+
+
+def _ids_for(client, key, chain):
+    """Call what ``key`` needs first, and return the ids it carries, each taken
+    from the reply of the route the plan says makes that record."""
+    route = ROUTES[key]
+    for first in route["needs_first"]:
+        _made(client, first, chain)
+    ids = {}
+    for name, source in route["id_sources"].items():
+        made = _made(client, source["from_route"], chain)
+        value = made.get(source["field"]) if isinstance(made, dict) else None
+        if value is None:
+            raise _NotReady(source["from_route"] + " returned no " + repr(source["field"]) + " to carry")
+        ids[name] = value
+    return ids
+
+
+def _made(client, key, chain):
+    """Call ``key`` once in this test, after what it needs, and return its reply."""
+    if key in chain["made"]:
+        return chain["made"][key]
+    route = ROUTES[key]
+    headers = _headers_for(client, route, chain)
+    ids = _ids_for(client, key, chain)
+    reply = _send(client, route, ids, _body(route, ids), headers)
+    if reply.status_code >= 400:
+        raise _NotReady(key + ", which must come first, answered " + str(reply.status_code))
+    chain["made"][key] = _payload(reply)
+    return chain["made"][key]
+
+
+def _type_ok(value, type_name):
+    if value is None:
+        return True
+    if type_name == "whole_number":
+        return isinstance(value, int) and not isinstance(value, bool)
+    if type_name == "number":
+        return isinstance(value, (int, float)) and not isinstance(value, bool)
+    if type_name == "boolean":
+        return isinstance(value, bool)
+    if type_name in ("text", "date", "datetime"):
+        return isinstance(value, str)
+    if type_name == "id_ref":
+        return isinstance(value, (str, int)) and not isinstance(value, bool)
+    if type_name == "list":
+        return isinstance(value, list)
+    if type_name == "object":
+        return isinstance(value, dict)
+    return True
+
+
+def _check_reply(key, route, payload):
+    records = payload if isinstance(payload, list) else [payload]
+    for record in records:
+        if not isinstance(record, dict):
+            continue
+        for field, type_name in route["reply_types"].items():
+            assert field in record, f"{key} reply does not carry the declared field {field!r}"
+            assert _type_ok(record[field], type_name), f"{key} reply field {field!r} is not {type_name}"
+
+
+def _check_read_back(client, key, route, ids, body, payload, chain):
+    read = SPEC["read_of"].get(key)
+    if not read or not route["id_field"] or not isinstance(payload, dict):
+        return
+    new_id = payload.get(route["id_field"])
+    assert new_id is not None, f"{key} returned no {route['id_field']!r} for the record it made"
+    reader = ROUTES[read["route"]]
+    chain["made"][key] = payload
+    reader_ids = _ids_for(client, read["route"], chain)
+    reply = _send(client, reader, reader_ids, {}, _headers_for(client, reader, chain))
+    assert reply.status_code == 200, f"{key}'s record could not be read back ({reply.status_code})"
+    stored = _payload(reply)
+    if not isinstance(stored, dict):
+        return
+    for field, value in body.items():
+        if field in route["file_fields"] or field not in reader["reply"] or field not in stored:
+            continue
+        assert stored[field] == value, f"{key}: the {field!r} that was sent was not read back"
+
+
+def _exercise(client, key):
+    """Make what the route needs, call it, and check it."""
+    route = ROUTES[key]
+    chain = {"made": {}}
+    try:
+        headers = _headers_for(client, route, chain)
+        ids = _ids_for(client, key, chain)
+    except _NotReady as exc:
+        pytest.skip(f"not run: {exc}")
+    body = _body(route, ids)
+    reply = _send(client, route, ids, body, headers)
+    if route["refuses_sample_person"]:
+        assert reply.status_code in SPEC["refusal_statuses"], (
+            f"{key} did not refuse the signed-in sample person ({reply.status_code})"
+        )
+        client.cookies.clear()
+        no_auth = _send(client, route, ids, body, {})
+        assert no_auth.status_code in SPEC["refusal_statuses"], (
+            f"{key} did not refuse a request with no sign-in ({no_auth.status_code})"
+        )
+        return
+    assert reply.status_code < 400, f"{key} answered {reply.status_code} to the plan's sample request"
+    payload = _payload(reply)
+    _check_reply(key, route, payload)
+    _check_read_back(client, key, route, ids, body, payload, chain)
+
+    for required in route["required"]:
+        if required not in body:
+            continue
+        short = {k: v for k, v in body.items() if k != required}
+        refused = _send(client, route, ids, short, headers)
+        assert 400 <= refused.status_code < 500, (
+            f"{key}: a request missing the required {required!r} was not refused ({refused.status_code})"
+        )
+
+    for field, allowed in route["fixed_set"].items():
+        if field not in body:
+            continue
+        outside = "qa-not-in-the-set"
+        while outside in allowed:
+            outside += "-x"
+        refused = _send(client, route, ids, {**body, field: outside}, headers)
+        assert 400 <= refused.status_code < 500, (
+            f"{key}: a {field!r} outside its fixed set was not refused ({refused.status_code})"
+        )
+
+    if not route["open"] and not route["is_sign_in"]:
+        client.cookies.clear()
+        no_auth = _send(client, route, ids, body, {})
+        assert no_auth.status_code in SPEC["refusal_statuses"], (
+            f"{key} did not refuse a request with no sign-in ({no_auth.status_code})"
+        )
+
+
+def test_capability_count_within_the_level_limit():
+    assert SPEC["capability_count"] <= SPEC["max_capabilities"], (
+        f"the plan maps {SPEC['capability_count']} capabilities, over the level limit of {SPEC['max_capabilities']}"
+    )
+
+
+def test_the_app_boots(client):
+    assert client is not None
+'''
+
+
+def _module_text(spec: Dict[str, Any]) -> str:
+    preamble = _PREAMBLE.replace("__SPEC__", repr(json.dumps(spec, sort_keys=True)))
+    tests = [
+        f"\n\ndef {_test_name(route['key'])}(client):\n    _exercise(client, {route['key']!r})\n"
+        for route in spec["routes"]
+    ]
+    return preamble + "".join(tests)
+
+
+# ---- the entry -------------------------------------------------------------
+
+
+def generate_testing(
+    plan: WorkPlan,
+    order: architect_order.ArchitectOrder,
+    level_id: str,
+    seed: str,
+) -> GeneratedTests:
+    """The code-written Testing List for ``plan`` at ``level_id``. Refuses and
+    holds (``QaGenRefused``) when the plan lacks what the generator needs."""
+    if level_id not in levels.level_ids():
+        raise QaGenError(f"unknown build level {level_id!r}")
+    reasons = _missing(plan)
+    if reasons:
+        raise QaGenRefused("the approved plan cannot drive the QA generator: " + "; ".join(reasons))
+    spec = _spec(plan, order, level_id, seed)
+    return GeneratedTests(module_text=_module_text(spec), manifest=_manifest(plan, order, level_id))
+
+
+def generated_fingerprint(module_text: str, manifest: List[Dict[str, Any]]) -> str:
+    """A stable sha256 of the generated module and manifest, folded into the QA
+    brief's fingerprint so the seal covers the code-written tests too."""
+    body = json.dumps({"module": module_text, "manifest": manifest}, sort_keys=True)
+    return hashlib.sha256(body.encode("utf-8")).hexdigest()

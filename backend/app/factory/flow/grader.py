@@ -25,7 +25,7 @@ from typing import Any, Callable, Dict, List, Mapping, Sequence
 from app.factory.flow import levels
 from app.factory.flow.qa_brief import GradingItem
 from app.factory.flow.qa_receipts import GraderReceipt, ItemVerdict, write_grader_receipt
-from app.factory.flow.tester import BuiltProduct, require_build_ended
+from app.factory.flow.qa_ground import BuiltProduct, require_build_ended
 
 Messages = List[Dict[str, str]]
 LlmCall = Callable[[Messages], Any]

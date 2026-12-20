@@ -80,7 +80,21 @@ Return ONLY a JSON object with this shape:
               "request": ["<each field name the route takes>"],
               "reply": ["<each field name the route answers with>"],
               "required": ["<each request field the route refuses the call without>"],
-              "fixed_set": {"<a request field>": ["<each value it accepts>"]}}],
+              "fixed_set": {"<a request field>": ["<each value it accepts>"]},
+              "request_types": {"<each request field>": "<its type>"},
+              "reply_types": {"<each reply field>": "<its type>"},
+              "id_sources": {"<a path parameter or request field that holds a record's id>":
+                             {"from_route": "<METHOD /path of the route that makes that record>",
+                              "field": "<the reply field of that route that carries the id>"}},
+              "sample": {"<a request field>": <a value the route accepts>},
+              "sent_as": "json | form | query | multipart",
+              "needs_first": ["<METHOD /path of a route that must be called before this one>"],
+              "refuses_sample_person": <true only on a route that must refuse the person the tests sign in>}],
+  "data_dir_setting": "<the name of the one setting that holds the folder the product keeps its data in>",
+  "app_entry": "<module:attribute the web app is imported by>",
+  "credential": {"reply_field": "<the sign-in reply field that holds the token>",
+                 "header": "<the request header that carries it>",
+                 "scheme": "<the one word before the token in that header, or empty>"},
   "capabilities": [{"capability_id": "<an id from the brief>",
                     "files": ["<paths from files>"],
                     "routes": ["<METHOD /path from routes>"],
@@ -103,7 +117,7 @@ Map every capability in the brief exactly once. Give every pulled block and \
 every Build from Scratch block (a line named by a block id) exactly one \
 decision.
 For each route, give its request fields and its reply fields by name: the \
-probes and the code are both written to the names the plan gives. In \
+tests and the code are both written to the names the plan gives. In \
 "required" name the request fields the route refuses the call without; in \
 "fixed_set" give, for each request field that takes a closed set of values, \
 the exact values it accepts. Every name in "required" or "fixed_set" must be \
@@ -115,6 +129,60 @@ fixed-set check sends each "fixed_set" field a value outside its set and the \
 route must refuse that too. A route that marks neither is not input-checked, \
 so mark every field the route truly refuses the call without, and every field \
 that takes only a closed set of values.
+THE TESTS ARE WRITTEN BY CODE FROM THIS PLAN, before any product code exists, \
+and they are run against what you build. Code does not guess: what the plan \
+does not say, the tests cannot do, and a plan that leaves one of these out \
+comes back to you.
+- Types. In "request_types" and "reply_types" give every field the route \
+names a type from this closed list: text, whole_number, number, boolean, date, \
+datetime, list, object, id_ref, file. id_ref is a value that is a record's id; \
+a route that makes a record types the reply field that carries the new \
+record's id as id_ref. file is an uploaded file. A route's reply carries every \
+field you name in "reply", as a key, on the record it answers with or on each \
+record of a list it answers with.
+- Where an id comes from. For every {parameter} in a route's path, and every \
+request field that holds another record's id, give in "id_sources" the route \
+that makes that record and the reply field it returns the id in. The test \
+calls that route first, takes the id from its reply and puts it in the address \
+or the request. A record under a parent names both.
+- A sample request. For every route that takes request fields, give in \
+"sample" one whole request the route accepts: a value for each field it needs, \
+of the field's type, inside its fixed set where it has one, and passing every \
+check your code will make on it (a format, a length, a range, two fields that \
+must agree). Leave out a field whose id comes from "id_sources": the test \
+fills it. A file field's sample is {"filename": "<name>", "content": "<text>"}. \
+Your code must accept the sample exactly as written; the tests send it. Where \
+two routes must agree (the route that makes a user and the route that signs \
+that user in), give them samples that agree.
+- How the fields are sent. Leave "sent_as" out when a route that writes takes \
+its fields as JSON and any other route takes them as query values; otherwise \
+say json, form, query or multipart. A route that takes a file is multipart.
+- What must come first. In "needs_first" name each route that must have been \
+called, in order, before this one can succeed and that gives it no id: the \
+route that makes a user comes before the route that signs that user in, and a \
+route that prepares a record comes before the route that shows what was \
+prepared. Every \
+test starts on an empty data folder, so nothing exists that the plan does not \
+say how to make.
+- Who the tests sign in. One person: the one your sign-in route's sample signs \
+in, made by the routes its "needs_first" names. Every record a test needs is \
+made by that person, so choose a person who may make them. Where a route must \
+refuse that person (it is for another role, or a rule keeps the person who \
+made a record from acting on it), write "refuses_sample_person": true on that \
+route. Its test then checks that the route refuses that person and refuses a \
+request with no sign-in; that the route works for the people who may call it \
+is judged by the Grader. No other route may need such a route first or take \
+an id from it.
+- The sign-in. When a signed-in request carries a token in a header, give \
+"credential": the sign-in route's reply field that holds the token, the \
+header, and in "scheme" the one word that stands before the token. The tests \
+send the header as "<scheme> <token>" with one space between them, or the \
+token alone when "scheme" is empty. Leave "credential" out when the sign-in is a \
+cookie the sign-in route sets, or the product has no sign-in.
+- The data folder and the app. "data_dir_setting" is the name of the one \
+setting your code reads, each time the app is loaded, for the folder it keeps \
+all its stored data in; the tests point it at a fresh empty folder before they \
+load the app. "app_entry" is how the web app is imported, as module:attribute.
 Plan the files the brief's Environment readiness list needs: the product \
 ships with all of it. In "readiness" give, for each item under READINESS \
 ITEMS that your product has, what in your own plan provides it: for a file \

@@ -96,7 +96,6 @@ def _drive(product, qa, binding):
         timeout_s=60,
         evidence_max_bytes=10_000_000,
         boot_timeout_s=5,
-        http_timeout_s=5,
         env=role_env(),
         post=RolePost(grader=_grader(qa)),
         tenant_store=binding,
@@ -255,7 +254,7 @@ def test_a_stop_written_before_the_driver_runs_ends_the_run_at_the_next_step_wit
 
     record = run_flow.drive(
         {}, product, qa, product.parent / "store", session_id="sess", timeout_s=60,
-        evidence_max_bytes=10_000_000, boot_timeout_s=5, http_timeout_s=5, env=role_env(),
+        evidence_max_bytes=10_000_000, boot_timeout_s=5, env=role_env(),
         post=Never("a model call"), tenant_store=binding,
     )
 
@@ -333,7 +332,7 @@ def _quiet_drive(product, qa, tmp_path, post):
     binding = TenantStoreBinding(tenant_key="key_pkgs", store_dir=tmp_path / "tenant", bound_at=0.0)
     return run_flow.drive(
         {}, product, qa, product.parent / "store", session_id="sess", timeout_s=60,
-        evidence_max_bytes=10_000_000, boot_timeout_s=5, http_timeout_s=5, env=role_env(),
+        evidence_max_bytes=10_000_000, boot_timeout_s=5, env=role_env(),
         post=post, tenant_store=binding,
     )
 
@@ -392,7 +391,7 @@ def test_try_again_at_step8_installs_the_requirements_before_the_tester_starts(t
     binding = TenantStoreBinding(tenant_key="key_resume8", store_dir=tmp_path / "tenant", bound_at=0.0)
     record = run_flow.drive(
         {}, product, qa, product.parent / "store", session_id="sess", timeout_s=timeout_s,
-        evidence_max_bytes=10_000_000, boot_timeout_s=5, http_timeout_s=5, env=role_env(),
+        evidence_max_bytes=10_000_000, boot_timeout_s=5, env=role_env(),
         post=Never("a model call"), tenant_store=binding,
     )
 

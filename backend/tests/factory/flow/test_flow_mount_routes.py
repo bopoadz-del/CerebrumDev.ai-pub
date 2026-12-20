@@ -166,7 +166,7 @@ def test_run_flow_build_success(
     monkeypatch.setattr(
         flow_build_router,
         "flow_config_defaults",
-        lambda: {"timeout_s": 1.0, "evidence_max_bytes": 1, "boot_timeout_s": 1.0, "http_timeout_s": 1.0},
+        lambda: {"timeout_s": 1.0, "evidence_max_bytes": 1, "boot_timeout_s": 1.0},
     )
     flow_build_router._run_flow_build(
         {"level": "prototype", "text": text}, tmp_path, tmp_path / "store", "s1", _state()

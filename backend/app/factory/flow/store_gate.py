@@ -37,7 +37,13 @@ from app.factory.flow.collector import (
     copy_rule_drops,
     tree_sha256,
 )
-from app.factory.flow.qa_brief import BOOT_RECEIPT_PROOF, cover_key, environment_key, load_qa_brief
+from app.factory.flow.qa_brief import (
+    BOOT_RECEIPT_PROOF,
+    cover_key,
+    environment_key,
+    load_qa_brief,
+    load_testing_manifest,
+)
 from app.factory.flow.qa_receipts import ReceiptMalformed, ReceiptMissing, load_receipts
 from app.factory.flow.store import read_blocks, read_packs
 
@@ -121,6 +127,13 @@ def _failed_ids(receipt: Any) -> List[str]:
     return ids
 
 
+def _listed_name(item_id: str) -> str:
+    """The name to match against the brief's listed ids: a Tester result carries
+    a pytest node id (``file::func[param]``), reduced to its function; a Grader
+    id has no ``::`` and is returned as-is."""
+    return item_id.rsplit("::", 1)[-1].split("[")[0]
+
+
 def check_qa_receipts(qa_root: Path) -> CheckResult:
     """Both receipts PASS, and each carries this build's id and fingerprint.
     A failed item the brief never listed is advisory, unless the receipt
@@ -130,7 +143,10 @@ def check_qa_receipts(qa_root: Path) -> CheckResult:
         tester, grader = load_receipts(qa_root)
     except (ReceiptMissing, ReceiptMalformed) as exc:
         return CheckResult("qa_receipts", FAILED, [f"the receipts cannot be read: {exc}"])
-    listed = {item.id for item in brief.testing} | {item.id for item in brief.grading}
+    # The Testing List is the code-generated pytest module; its "listed" ids are
+    # the manifest's test names (the Grading List is the Architect's). A failed
+    # Tester result carries a pytest node id, so it is matched on its function.
+    listed = {entry["id"] for entry in load_testing_manifest(qa_root)} | {item.id for item in brief.grading}
     result = CheckResult("qa_receipts", PASSED)
     for role, receipt in (("tester", tester), ("grader", grader)):
         if receipt.build_id != brief.build_id:
@@ -139,8 +155,10 @@ def check_qa_receipts(qa_root: Path) -> CheckResult:
             result.reasons.append(f"{role} receipt carries a different fingerprint from the QA brief")
         if receipt.status != "PASS":
             failed = _failed_ids(receipt)
-            named = [i for i in failed if i in listed]
-            result.advisory += [f"{role} failed {i}, which the QA brief never listed" for i in failed if i not in listed]
+            named = [i for i in failed if _listed_name(i) in listed]
+            result.advisory += [
+                f"{role} failed {i}, which the QA brief never listed" for i in failed if _listed_name(i) not in listed
+            ]
             breaches = list(getattr(receipt, "level_breaches", []))
             if named or breaches or not failed:
                 reason = f"{role} receipt status is {receipt.status}"

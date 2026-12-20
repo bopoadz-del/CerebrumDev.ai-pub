@@ -25,6 +25,7 @@ from app.factory.flow.prompt import (
     two_fails_alert,
 )
 
+from . import test_flow_run_step8_9 as step8_9
 from .build_root import make_root
 
 BRIEF_A = "# BUILD BRIEF: product one\n\nBuild capability cap_a.\n"
@@ -53,16 +54,11 @@ def _product(tmp_path, level="prototype", ran=(2, 3, 4, 5, 6)):
 
 
 def _seal(qa, criterion):
-    testing = [qa_brief.TestingItem(id="t1", covers=[{"level_item": 0}],
-                                    probe={"kind": "http", "method": "GET", "path": "/svc_a"},
-                                    expect={"status": 200})]
-    grading = [qa_brief.GradingItem(id="g1", covers=[{"level_item": 0}], criterion=criterion,
-                                    evidence="the product's files")]
-    brief = qa_brief.QaBrief(schema=qa_brief.QA_BRIEF_SCHEMA, build_id="b" * 32, level="prototype",
-                             seed="s", approved_plan_sha256="p",
-                             fingerprint=qa_brief.fingerprint(testing, grading),
-                             testing=testing, grading=grading)
-    (qa / qa_brief.QA_BRIEF_NAME).write_text(brief.model_dump_json(by_alias=True), encoding="utf-8")
+    """A grading-only brief (code writes the Testing List). The grading criterion
+    is the text a blind-leak test plants in the prompt."""
+    grading = [qa_brief.GradingItem(id="g1", covers=[qa_brief.Cover(level_item=0)],
+                                    criterion=criterion, evidence="the product's files")]
+    step8_9.seal_brief(qa, level="prototype", build_id="b" * 32, grading=grading)
 
 
 def _requirements(level):

@@ -1,10 +1,15 @@
 """Step 6 of the new flow: the QA brief.
 
-The Architect LLM writes the Testing List and the Grading List. Code gives it
-facts (the approved plan, the order, the level's not-at-this-level items, the
-seed, the coverage targets) and checks the reply. A reply that fails a check
-goes back to the LLM with the reason, at most ``reply_returns`` times. Code
-never picks, adds, cuts or fills an item; with no LLM nothing is written.
+The Architect LLM writes the Grading List and the start settings only. Code
+writes the Testing List from the approved plan (``qa_gen``), seals it beside
+this brief, and gives the Architect the facts (the approved plan, the order,
+the level's not-at-this-level items, the seed, the coverage targets, and which
+targets the generated tests already cover) and checks the reply: every target
+is covered by a generated test or a Grading item, as it was when the Architect
+wrote both lists. A reply that
+fails a check goes back to the LLM with the reason, at most ``reply_returns``
+times. Code never picks, adds, cuts or fills a grading item; with no LLM
+nothing is written.
 
 Output: ``<qa_root>/QA_BRIEF.json`` (``qa_brief.v1``). ``qa_root`` lies outside
 the product root, so the Writer cannot read it (the Blind Rule as access
@@ -17,20 +22,18 @@ import hashlib
 import json
 import re
 from pathlib import Path
-from typing import Annotated, Any, Callable, Literal, Union
+from typing import Any, Callable, Literal
 
 import bcrypt
 from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
-    SerializerFunctionWrapHandler,
     ValidationError,
-    model_serializer,
     model_validator,
 )
 
-from app.factory.flow import architect_order, levels, plan_review
+from app.factory.flow import architect_order, levels, plan_review, qa_gen, work_plan
 from app.factory.flow.brief_compiler import BLIND_SENTENCE
 from app.factory.flow.build_selftest import PASSTHROUGH, SET_BY_START
 from app.factory.flow.llm import NoJsonObject, extract_json
@@ -129,105 +132,11 @@ class Target(_Strict):
     text: str
 
 
-class JsonPathEquals(_Strict):
-    path: list[str | int] = Field(min_length=1)
-    value: Any
-
-
-class Expect(_Strict):
-    status: int | None = None
-    body_contains: str | None = None
-    json_path_equals: JsonPathEquals | None = None
-    exit_code: int | None = None
-
-
-class Carry(_Strict):
-    """One value an http probe takes from the reply of an earlier probe, named by that
-    probe's id: a reply JSON path or a reply header, sent as a header or a cookie whose
-    name the probe gives. The Tester resolves only what is declared here."""
-
-    from_probe: str = Field(min_length=1)
-    reply_json_path: list[str | int] | None = Field(default=None, min_length=1)
-    reply_header: str | None = Field(default=None, min_length=1)
-    into: Literal["header", "cookie"]
-    name: str = Field(min_length=1)
-    prefix: str = ""
-
-    @model_validator(mode="after")
-    def _one_source(self) -> "Carry":
-        if (self.reply_json_path is None) == (self.reply_header is None):
-            raise ValueError("a carry takes exactly one of reply_json_path or reply_header")
-        return self
-
-
-class Upload(_Strict):
-    """One file an http probe sends as a multipart/form-data request: the form field
-    it goes in, the file name and content type the part states, and its text. The
-    names and the type go into the part's headers, so they hold no quote and no line
-    break."""
-
-    field_name: str = Field(pattern=r'^[^"\r\n]+$')
-    file_name: str = Field(pattern=r'^[^"\r\n]+$')
-    content_type: str = Field(pattern=r"^[^\r\n]+$")
-    content: str
-
-
-class HttpProbe(_Strict):
-    kind: Literal["http"]
-    method: Literal["GET", "POST", "PUT", "PATCH", "DELETE"]
-    path: str = Field(pattern=r"^/")
-    body: Any = None
-    upload: Upload | None = None
-    carry: list[Carry] = Field(default_factory=list)
-
-    @model_validator(mode="after")
-    def _body_or_upload(self) -> "HttpProbe":
-        if self.body is not None and self.upload is not None:
-            raise ValueError("an http probe sends a body or an upload, not both")
-        return self
-
-    @model_serializer(mode="wrap")
-    def _no_upload_no_key(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
-        """A probe without an upload dumps as it did before uploads existed, so a brief
-        sealed then keeps its fingerprint."""
-        dumped = handler(self)
-        if self.upload is None:
-            dumped.pop("upload", None)
-        return dumped
-
-
-class CommandProbe(_Strict):
-    kind: Literal["command"]
-    argv: list[str] = Field(min_length=1)
-    timeout_s: int = Field(gt=0)
-
-
-Probe = Annotated[Union[HttpProbe, CommandProbe], Field(discriminator="kind")]
-
-_HTTP_EXPECTS = ("status", "body_contains", "json_path_equals")
-_COMMAND_EXPECTS = ("exit_code",)
-
-
-class TestingItem(_Strict):
-    __test__ = False  # not a pytest class
-
-    id: str = Field(min_length=1)
-    covers: list[Cover] = Field(min_length=1)
-    probe: Probe
-    expect: Expect
-
-    @model_validator(mode="after")
-    def _expect_fits_probe(self) -> "TestingItem":
-        given = {name for name, value in self.expect.model_dump().items() if value is not None}
-        if not given:
-            raise ValueError(f"item {self.id}: a probe needs at least one expectation")
-        allowed = _HTTP_EXPECTS if self.probe.kind == "http" else _COMMAND_EXPECTS
-        wrong = sorted(given - set(allowed))
-        if wrong:
-            raise ValueError(
-                f"item {self.id}: a {self.probe.kind} probe takes {list(allowed)}, not {wrong}"
-            )
-        return self
+# The Architect no longer writes a Testing List, so the probe-DSL models
+# (TestingItem, HttpProbe, CommandProbe, Carry, Upload, Expect, JsonPathEquals)
+# are gone with the probe path. Code generates the Testing List as a pytest
+# module from the approved plan (``qa_gen``); step 8's Tester (``qa_tester``)
+# runs it in-process.
 
 
 class GradingItem(_Strict):
@@ -299,9 +208,10 @@ class StartSetting(_Strict):
 
 
 class QaReply(_Strict):
-    """``qa_reply.v1``: what the LLM writes. The header is added by code."""
+    """``qa_reply.v1``: what the Architect LLM writes — the Grading List and the
+    start settings only. The Testing List is written by code (``qa_gen``) from
+    the approved plan, not by the LLM. The header is added by code."""
 
-    testing: list[TestingItem] = Field(min_length=1)
     grading: list[GradingItem] = Field(min_length=1)
     settings: list[StartSetting] = Field(default_factory=list)
 
@@ -317,24 +227,10 @@ class QaReply(_Strict):
     @model_validator(mode="after")
     def _unique_ids(self) -> "QaReply":
         seen: set[str] = set()
-        for item in [*self.testing, *self.grading]:
+        for item in self.grading:
             if item.id in seen:
                 raise ValueError(f"item id {item.id!r} is used twice")
             seen.add(item.id)
-        return self
-
-    @model_validator(mode="after")
-    def _carries_point_back(self) -> "QaReply":
-        earlier: set[str] = set()
-        for item in self.testing:
-            for carry in getattr(item.probe, "carry", []):
-                if carry.from_probe not in earlier:
-                    raise ValueError(
-                        f"item {item.id}: a carry comes from an earlier http probe of this list;"
-                        f" {carry.from_probe!r} is not one"
-                    )
-            if isinstance(item.probe, HttpProbe):
-                earlier.add(item.id)
         return self
 
 
@@ -344,6 +240,9 @@ class QaBrief(QaReply):
     level: str = Field(min_length=1)
     seed: str = Field(min_length=1)
     approved_plan_sha256: str = Field(min_length=1)
+    #: The sha256 of the code-generated Testing List (``qa_gen`` module +
+    #: manifest), sealed beside this brief. It is folded into ``fingerprint``.
+    testing_sha256: str = Field(min_length=1)
     fingerprint: str = Field(min_length=1)
 
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
@@ -413,77 +312,72 @@ def coverage_targets(order: architect_order.ArchitectOrder, level_id: str) -> li
     return targets
 
 
-def uncovered(reply: QaReply, targets: list[Target]) -> list[Target]:
-    """The targets that no item's ``covers`` names."""
-    named = {cover_key(c) for item in [*reply.testing, *reply.grading] for c in item.covers}
+def uncovered(reply: QaReply, targets: list[Target], covered_by_tests: frozenset[str] = frozenset()) -> list[Target]:
+    """The targets that neither a Grading item's ``covers`` nor the generated
+    tests (``covered_by_tests``) name: the rule the two lists always had, a
+    target is covered by an item of either list."""
+    named = {cover_key(c) for item in reply.grading for c in item.covers} | set(covered_by_tests)
     return [t for t in targets if t.key not in named]
 
 
 def fingerprint(
-    testing: list[TestingItem], grading: list[GradingItem], settings: list[StartSetting] | tuple = ()
+    grading: list[GradingItem],
+    settings: list[StartSetting] | tuple = (),
+    testing_sha256: str = "",
 ) -> str:
-    """sha256 of the canonical JSON of both lists with the ids left out, and of
-    the start settings when the brief has any (a brief with none keeps the
-    fingerprint of its two lists)."""
+    """sha256 of the canonical JSON of the Grading List (ids left out), the
+    start settings when the brief has any, and the sha256 of the code-generated
+    Testing List. The seal therefore covers the grading list, the settings and
+    the generated tests together."""
     body: dict[str, Any] = {
-        "testing": [item.model_dump(mode="json", exclude={"id"}) for item in testing],
         "grading": [item.model_dump(mode="json", exclude={"id"}) for item in grading],
     }
     if settings:
         body["settings"] = [setting.model_dump(mode="json", exclude_none=True) for setting in settings]
+    if testing_sha256:
+        body["testing_sha256"] = testing_sha256
     canonical = json.dumps(body, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 # ---- the prompt and the reply check ----------------------------------------
 
-#: The Writer builds without seeing the probes: a probe can only expect what he was given.
-STATED_VALUES_RULE = """- A probe expects only what the user's own lines or the WORK_PLAN state, or what your own request and
-  settings fix (a value you sent in comes back; a setting holds the value you gave it). Where the plan names a
-  reply field and gives no value for it, expect the field (its name in the reply, with "body_contains") and not
-  a value of your choosing: its spelling, letter case and format are the Writer's, who cannot see your probes."""
+_TEACHING = """You are the Architect. The plan is approved. Write the Grading List and the start settings.
 
-_TEACHING = """You are the Architect. The plan is approved. Write the QA brief: the Testing List and the Grading List.
+The Testing List is NOT yours to write: code generates it from the approved plan. Its tests run the built
+product: each route is called with the sample request the plan gives for it, after the routes the plan says come
+first and the sign-in, and is checked for its reply fields, for reading back what it stored, for refusing a
+missing required field and a value outside a fixed set, and for refusing a request with no sign-in. The tests
+sign in one person; a route the plan marks "Refuses the sample person" is tested for that refusal only, so that
+it works for the people who may call it is yours to put on the Grading List. Each target below that those tests
+already cover is marked. Do not write probes.
 
-- Testing List: black-box probes a program runs against the built product exactly as written. A probe is
-  {"kind": "http", "method", "path", "body"} or {"kind": "command", "argv", "timeout_s"}. An http probe expects
-  "status", "body_contains" and/or "json_path_equals" ({"path": [key or index, ...], "value": ...}); a command
-  probe expects "exit_code". "body" is the request's JSON itself, written as a JSON object or list and
-  never as text inside quotes; the Tester sends it as JSON. An http probe may add "carry": a list of {"from_probe": <id of an earlier http
-  probe>, "reply_json_path": [key or index, ...] or "reply_header": <name>, "into": "header" | "cookie",
-  "name": <header or cookie name>, "prefix": <text put before the value, may be "">}; the value is taken from
-  that earlier probe's reply and sent with this probe's request. A sign-in that answers with a cookie is
-  carried as {"reply_header": "Set-Cookie", "into": "cookie", "name": <that cookie's name>}: the Tester reads
-  that one cookie from every Set-Cookie the reply sent and sends "Cookie: <name>=<value>", without attributes.
-- Each capability's own result is probed at least once past the sign-in; carry the sign-in reply into the
-  probes that need it.
-- Two probes never repeat the same request and expect.
-- An absence probe must fail when the thing is present.
-- Grading List: what a probe cannot show (screens, roles, a level breach, no stubs and no placeholders). Each
-  item has a "criterion" and the "evidence" the Grader looks at.
+- Grading List: what a test cannot show (screens and pages, roles, a level breach, and that every manifest file
+  does real work with no stubs or placeholders). Each item has a "criterion" and the "evidence" the Grader looks
+  at.
 - Every item carries "covers": the targets it covers, written as {"capability_id", "requirement"},
-  {"unassigned"}, {"level_item"} with the index shown on the target's line, or {"environment"} with the id
-  shown on the target's line (an environment item is judged from the product's files: a Grading item).
-- MANDATORY: every target listed below is covered by at least one item.
-- Probe the routes with the fields the plan gives: where the WORK_PLAN names a route's request or reply fields,
-  use those names; where it names none, a probe asks only what the route's line states (its method, its path, a
-  status) and leaves the field names to a Grading item.
-""" + STATED_VALUES_RULE + """
+  {"unassigned"}, {"level_item"} with the index shown on the target's line, or {"environment"} with the id shown
+  on the target's line (an environment item is judged from the product's files: a Grading item).
+- MANDATORY: every target listed below that the generated tests do not already cover is covered by at least one
+  Grading item. A target the generated tests cover is graded too where a test cannot show the whole of it.
 - An unassigned line that asks for nothing to build (a go-ahead, or who will try the product) is covered by one
   Grading item that says so.
 - A block-unchanged check (a fetched block against the Store's copy) is the Store gate's, not a Grading item.
-- Beyond the mandatory coverage, add supplemental probes, chosen with the seed below so that they differ build to
-  build. The seed is a fact; you choose.
-- The product is started for your probes with the deploy settings you list in "settings", each
-  {"name", "value"}, and with no other. Where the WORK_PLAN says the product reads a setting from the deploy
-  environment and a probe of yours stands on it (what a sign-in checks a person against, what it signs with,
-  where the product keeps its store), give that setting under the name the plan gives it, with the value your
-  probes use. You cannot work out a salted hash or any other computed value by hand: where the plan's setting
-  holds one (a password hash a sign-in checks the sent password against), give {"name", "from_value": <the
-  plain value your probe sends>, "method": <how the plan says it is made>} in place of "value", and the Tester
-  computes it. Leave out a setting no probe stands on; when none does, the list is empty.
-- Reply with one JSON object {"settings": [...], "testing": [...], "grading": [...]} and nothing else. Each
-  item has a unique "id"."""
+- A criterion says what the product does, as its requirement asks. Neither the criterion nor the evidence asks
+  that a Store block, a package or one way of building be used: a product that does the thing with code of its
+  own meets the requirement as much as one that does it with a block.
+- The product is started for the tests with the deploy settings you list in "settings", each {"name", "value"},
+  and with no other. Where the WORK_PLAN says the product reads a setting from the deploy environment that a
+  test stands on (what a sign-in checks a person against, what it signs with, where the product keeps its
+  store), give that setting under the name the plan gives it, with the value the tests use. You cannot work out
+  a salted hash or any other computed value by hand: where the plan's setting holds one (a password hash a
+  sign-in checks the sent password against), give {"name", "from_value": <the plain value>, "method": <how the
+  plan says it is made>} in place of "value", and the Tester computes it. The tests send each route's "sample"
+  from the plan as it is written, so a setting a sign-in checks a person against is made from the values the
+  plan's sign-in sample sends. The data-folder setting is set by the Tester to a fresh folder; do not list it. Leave out a setting no test stands on; when none does, the list is
+  empty.
+- Reply with one JSON object {"settings": [...], "grading": [...]} and nothing else. Each item has a unique
+  "id"."""
 
 
 def qa_messages(
@@ -492,8 +386,10 @@ def qa_messages(
     level_id: str,
     seed: str,
     targets: list[Target],
+    covered_by_tests: frozenset[str] = frozenset(),
 ) -> Messages:
-    """The Architect's prompt. Code writes no item."""
+    """The Architect's prompt. Code writes no grading item; it only states which
+    targets the generated tests already cover, so the Architect grades the rest."""
     system = "\n\n".join(
         [
             _TEACHING,
@@ -506,19 +402,26 @@ def qa_messages(
         for cap in order.capabilities
         for index in range(len(cap.requirements))
     }
-    target_lines = "\n".join(f"- [{t.key}] {statement.get(t.key, '')}{t.text}" for t in targets)
+    marks = {key: " [the generated tests already cover this]" for key in covered_by_tests}
+    target_lines = "\n".join(f"- [{t.key}] {statement.get(t.key, '')}{t.text}{marks.get(t.key, '')}" for t in targets)
     schema = json.dumps(QaReply.model_json_schema(), sort_keys=True)
     user = (
         f"Product: {order.product_name}\n\nSeed: {seed}\n\n"
-        f"Targets (each must be covered):\n{target_lines}\n\n"
+        f"Targets (cover every one the generated tests do not):\n{target_lines}\n\n"
         f"WORK_PLAN.md:\n{work_plan_text}\n\nReply schema:\n{schema}"
     )
     return [{"role": "system", "content": system}, {"role": "user", "content": user}]
 
 
-def check_qa_reply(raw: Any, targets: list[Target], plan_text: str | None = None) -> QaReply:
-    """Facts only: the shape, each cover pointing at a real target, no target left uncovered,
-    and (given the approved plan's text) each start setting named as the plan names it.
+def check_qa_reply(
+    raw: Any,
+    targets: list[Target],
+    plan_text: str | None = None,
+    covered_by_tests: frozenset[str] = frozenset(),
+) -> QaReply:
+    """Facts only: the shape, each cover pointing at a real target, every target
+    the generated tests do not cover covered by a Grading item, and (given the
+    approved plan's text) each start setting named as the plan names it.
 
     Every fault the checks find is named in one refusal, numbered; a reply that is
     not in the shape is refused on its own, as nothing else can be read."""
@@ -532,7 +435,7 @@ def check_qa_reply(raw: Any, targets: list[Target], plan_text: str | None = None
     real = {t.key for t in targets}
     wrong = [
         f"item {item.id}: covers {cover_key(cover)}, which is not a target"
-        for item in [*reply.testing, *reply.grading]
+        for item in reply.grading
         for cover in item.covers
         if cover_key(cover) not in real
     ]
@@ -543,7 +446,7 @@ def check_qa_reply(raw: Any, targets: list[Target], plan_text: str | None = None
             if not re.search(rf"(?<![A-Za-z0-9_]){re.escape(setting.name)}(?![A-Za-z0-9_])", plan_text)
         ]
     faults = list(wrong)
-    gaps = uncovered(reply, targets)
+    gaps = uncovered(reply, targets, covered_by_tests)
     if gaps:
         faults.append("not covered: " + "; ".join(f"[{t.key}] {t.text}" for t in gaps))
     graded = {cover_key(c) for item in reply.grading for c in item.covers}
@@ -576,7 +479,12 @@ def write_qa_brief(
     build_id: str,
     reply_returns: int,
 ) -> Path:
-    """Gate, order, plan, seed, targets, the LLM's lists, the checks; then the one file."""
+    """Gate, order, plan, seed, targets; the code-generated Testing List; the
+    Architect's Grading List and settings; the checks; then the sealed files.
+
+    Code generates the Testing List from the approved plan first. When the plan
+    cannot drive the generator, ``qa_gen`` refuses and this raises it (a QA
+    fault, held): the Architect is never asked, and no file is written."""
     review = plan_review.require_approved(product_root)
     qa = sealed_root(product_root, qa_root)
     if review.build_id != build_id:
@@ -585,9 +493,12 @@ def write_qa_brief(
         raise QaUnavailable("no LLM is configured; the QA brief is not picked by code")
     order = architect_order.load_order(product_root)
     plan_text = (Path(product_root) / WORK_PLAN_RELPATH).read_text(encoding="utf-8")
+    plan = work_plan.parse_plan((Path(product_root) / work_plan.PLAN_JSON_RELPATH).read_bytes())
     seed = qa_seed(build_id, review.approved_plan_sha256)
+    generated = qa_gen.generate_testing(plan, order, order.level, seed)
     targets = coverage_targets(order, order.level)
-    messages = qa_messages(order, plan_text, order.level, seed, targets)
+    covered = frozenset(cover_key(Cover(**cover)) for entry in generated.manifest for cover in entry["covers"])
+    messages = qa_messages(order, plan_text, order.level, seed, targets, covered)
     attempts = reply_returns + 1
     reason = ""
     reply: QaReply | None = None
@@ -605,7 +516,7 @@ def write_qa_brief(
             ]
             continue
         try:
-            reply = check_qa_reply(raw, targets, plan_text)
+            reply = check_qa_reply(raw, targets, plan_text, covered)
             break
         except QaError as exc:
             reason = str(exc)
@@ -616,25 +527,32 @@ def write_qa_brief(
             ]
     if reply is None:
         raise QaRefused(attempts, reason)
+    testing_sha = qa_gen.generated_fingerprint(generated.module_text, generated.manifest)
     brief = QaBrief(
         schema=QA_BRIEF_SCHEMA,
         build_id=build_id,
         level=order.level,
         seed=seed,
         approved_plan_sha256=review.approved_plan_sha256,
-        fingerprint=fingerprint(reply.testing, reply.grading, reply.settings),
-        testing=reply.testing,
+        testing_sha256=testing_sha,
+        fingerprint=fingerprint(reply.grading, reply.settings, testing_sha),
         grading=reply.grading,
         settings=reply.settings,
     )
     qa.mkdir(parents=True, exist_ok=True)
+    (qa / qa_gen.QA_TESTING_MODULE_NAME).write_text(generated.module_text, encoding="utf-8")
+    (qa / qa_gen.QA_TESTING_MANIFEST_NAME).write_text(
+        json.dumps(generated.manifest_document(build_id=build_id, level=order.level, seed=seed), indent=2) + "\n",
+        encoding="utf-8",
+    )
     path = qa / QA_BRIEF_NAME
     path.write_text(brief.model_dump_json(by_alias=True, indent=2) + "\n", encoding="utf-8")
     return path
 
 
 def load_qa_brief(qa_root: str | Path) -> QaBrief:
-    """Read and validate ``QA_BRIEF.json``; the fingerprint must match the lists."""
+    """Read and validate ``QA_BRIEF.json``; the fingerprint must match the
+    grading list, the settings and the sealed generated tests."""
     path = Path(qa_root) / QA_BRIEF_NAME
     if not path.is_file():
         raise QaBriefNotFound(str(path))
@@ -642,13 +560,33 @@ def load_qa_brief(qa_root: str | Path) -> QaBrief:
         brief = QaBrief.model_validate_json(path.read_text(encoding="utf-8"))
     except ValidationError as exc:
         raise QaError(f"{path.name} does not match {QA_BRIEF_SCHEMA}: {exc}") from exc
-    if brief.fingerprint != fingerprint(brief.testing, brief.grading, brief.settings):
-        raise QaError(f"{path.name}: the fingerprint does not match the lists")
+    if brief.fingerprint != fingerprint(brief.grading, brief.settings, brief.testing_sha256):
+        raise QaError(f"{path.name}: the fingerprint does not match the grading list, settings and tests")
     return brief
 
 
-def load_testing_list(qa_root: str | Path) -> list[TestingItem]:
-    return load_qa_brief(qa_root).testing
+def load_testing_module(qa_root: str | Path) -> str:
+    """The code-generated Testing List (the pytest module), checked against the
+    brief's ``testing_sha256`` so a changed module is caught."""
+    qa = Path(qa_root)
+    brief = load_qa_brief(qa)
+    module_path = qa / qa_gen.QA_TESTING_MODULE_NAME
+    manifest_path = qa / qa_gen.QA_TESTING_MANIFEST_NAME
+    if not module_path.is_file() or not manifest_path.is_file():
+        raise QaError(f"the sealed Testing List is missing from {qa}")
+    module_text = module_path.read_text(encoding="utf-8")
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8")).get("tests", [])
+    if qa_gen.generated_fingerprint(module_text, manifest) != brief.testing_sha256:
+        raise QaError(f"{qa_gen.QA_TESTING_MODULE_NAME}: the generated tests do not match the brief's seal")
+    return module_text
+
+
+def load_testing_manifest(qa_root: str | Path) -> list[dict]:
+    """The coverage manifest of the sealed generated tests."""
+    manifest_path = Path(qa_root) / qa_gen.QA_TESTING_MANIFEST_NAME
+    if not manifest_path.is_file():
+        raise QaError(f"the sealed testing manifest is missing from {qa_root}")
+    return json.loads(manifest_path.read_text(encoding="utf-8")).get("tests", [])
 
 
 def load_grading_list(qa_root: str | Path) -> list[GradingItem]:
@@ -671,15 +609,6 @@ def blind_leaks(writer_prompt: str, qa_root: str | Path, order_text: str = "") -
         leaks.append("the blind sentence is missing")
     brief = load_qa_brief(qa_root)
     pieces: list[tuple[str, str]] = []
-    for item in brief.testing:
-        if isinstance(item.probe, HttpProbe):
-            pieces.append((f"{item.id}: path", item.probe.path))
-            if item.probe.upload is not None:
-                pieces.append((f"{item.id}: upload content", item.probe.upload.content))
-        else:
-            pieces.append((f"{item.id}: argv", " ".join(item.probe.argv)))
-        if item.expect.body_contains:
-            pieces.append((f"{item.id}: body_contains", item.expect.body_contains))
     for graded in brief.grading:
         pieces.append((f"{graded.id}: criterion", graded.criterion))
         pieces.append((f"{graded.id}: evidence", graded.evidence))

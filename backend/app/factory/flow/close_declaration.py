@@ -133,6 +133,18 @@ def selftest_instruction() -> str:
     return f'On "test_command": {clean_process_fact()} Declare the command that passes when it is run that way.'
 
 
+def start_instruction() -> str:
+    """What the Writer is told about "start": the Store gate compares its argv
+    with the command the product's Dockerfile runs, so he writes the two alike
+    (a good build was held at step 9 on ``python -m <server>`` against
+    ``<server>``: whole-run seat test, 21 Dec 2026)."""
+    return (
+        'On "start": when the product has a Dockerfile, "argv" is word for word the command that '
+        "Dockerfile runs: its ENTRYPOINT followed by its CMD, each written in the Dockerfile as a JSON list. "
+        "The two are compared as written, and a build whose start differs from its Dockerfile is held."
+    )
+
+
 def declaration_instructions(level_id: str) -> list[str]:
     """The lines the step-7 prompt carries so the Writer knows where and what to
     write (the prompt says where and what; code validates it). Factory text
@@ -143,6 +155,7 @@ def declaration_instructions(level_id: str) -> list[str]:
         '"start" {"argv": [...], "port": <int>, "health": "/<path>"}, '
         '"environment" [{"id": "<item>", "paths": ["<repo-relative file>", ...]}, ...], '
         'and "test_command" [<argv of the self-test to run once>].',
+        start_instruction(),
         environment_instruction(level_id),
         selftest_instruction(),
         "The build is closed from that file; a missing or malformed declaration "

@@ -15,6 +15,7 @@ from app.factory.flow import architect_order, brief_compiler, build_run, collect
 from app.factory.flow.architect_order import OrderBlock, Usage
 from app.factory.flow.brief_compiler import BLIND_SENTENCE
 
+from . import test_flow_run_step8_9 as step8_9
 from .plan_review_fixtures import BRIEF, Reviser, Scripted, plan_text, verdict, write_inputs
 
 PLANNED_ONLY = "/cap_b"  # a route the Writer planned in WORK_PLAN.md; not in BUILD_BRIEF.md
@@ -48,24 +49,18 @@ def _approved_product(tmp_path):
     return product, qa, record["build_id"]
 
 
-def _seal(qa, build_id, path, criterion):
-    testing = [qa_brief.TestingItem(id="t1", covers=[{"unassigned": 0}],
-                                    probe={"kind": "http", "method": "GET", "path": path},
-                                    expect={"status": 200})]
-    grading = [qa_brief.GradingItem(id="g1", covers=[{"level_item": 0}], criterion=criterion,
-                                    evidence="the listing screen")]
-    brief = qa_brief.QaBrief(schema=qa_brief.QA_BRIEF_SCHEMA, build_id=build_id, level="prototype",
-                             seed="s", approved_plan_sha256="p",
-                             fingerprint=qa_brief.fingerprint(testing, grading),
-                             testing=testing, grading=grading)
-    qa.mkdir(parents=True, exist_ok=True)
-    (qa / qa_brief.QA_BRIEF_NAME).write_text(brief.model_dump_json(by_alias=True), encoding="utf-8")
+def _seal(qa, build_id, criterion):
+    """A grading-only brief (code writes the Testing List). The grading
+    criterion is the text a leak test plants in the prompt."""
+    grading = [qa_brief.GradingItem(id="g1", covers=[qa_brief.Cover(level_item=0)],
+                                    criterion=criterion, evidence="the listing screen")]
+    step8_9.seal_brief(qa, build_id=build_id, level="prototype", grading=grading)
 
 
 @pytest.mark.parametrize("planned", [PLANNED_ONLY, "/cap_a"])
 def test_a_route_the_writer_planned_is_not_a_leak(tmp_path, planned):
     product, qa, build_id = _approved_product(tmp_path)
-    _seal(qa, build_id, planned, HIDDEN)
+    _seal(qa, build_id, HIDDEN)
     assert planned in (product / "docs" / "WORK_PLAN.md").read_text(encoding="utf-8")
     assert planned not in BRIEF
     fact = f"GET {planned} did not answer"
@@ -76,21 +71,14 @@ def test_a_route_the_writer_planned_is_not_a_leak(tmp_path, planned):
 
 def test_a_criterion_in_no_writer_input_is_a_leak_and_the_prompt_is_refused(tmp_path):
     product, qa, build_id = _approved_product(tmp_path)
-    _seal(qa, build_id, PLANNED_ONLY, HIDDEN)
+    _seal(qa, build_id, HIDDEN)
     with pytest.raises(flow_run.BlindRuleBroken, match="g1: criterion appears in the Writer prompt"):
         flow_run.execution_handoff(product, qa, facts=[HIDDEN])
 
 
-def test_a_probe_path_the_writer_never_planned_is_a_leak(tmp_path):
-    product, qa, build_id = _approved_product(tmp_path)
-    _seal(qa, build_id, "/never_planned", HIDDEN)
-    with pytest.raises(flow_run.BlindRuleBroken, match="t1: path appears in the Writer prompt"):
-        flow_run.execution_handoff(product, qa, facts=["GET /never_planned did not answer"])
-
-
 def test_a_prompt_without_the_blind_sentence_is_refused(tmp_path):
     product, qa, build_id = _approved_product(tmp_path)
-    _seal(qa, build_id, PLANNED_ONLY, HIDDEN)
+    _seal(qa, build_id, HIDDEN)
     dropped = build_run.execution_handoff(product, facts=[]).replace(BLIND_SENTENCE, "")
     with pytest.raises(flow_run.BlindRuleBroken, match="the blind sentence is missing"):
         flow_run.check_blind(dropped, qa, product)

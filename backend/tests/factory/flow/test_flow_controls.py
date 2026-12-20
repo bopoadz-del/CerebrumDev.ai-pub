@@ -231,7 +231,7 @@ def test_the_driver_records_a_raising_step_as_refused_and_raises_it_unchanged(tm
     monkeypatch.setattr(flow_run, "run_step5", raise_it)
     with pytest.raises(type(error)):
         run_flow.drive({}, tmp_path, tmp_path / "qa", tmp_path / "store", session_id="s", timeout_s=1,
-                       evidence_max_bytes=1, boot_timeout_s=1, http_timeout_s=1,
+                       evidence_max_bytes=1, boot_timeout_s=1,
                        env=role_env())
     assert Ledger(tmp_path).read()[-1]["detail"] == type(error).__name__
     assert flow_run.load_flow_run(tmp_path)["outcome"] == "running"
@@ -384,7 +384,7 @@ def test_the_driver_refuses_a_step_that_ran_and_recorded_nothing(tmp_path, monke
     monkeypatch.setattr(flow_run, step_fn, lambda *a, **k: None)
     with pytest.raises(flow_run.StepOutOfTurn, match="recorded nothing"):
         run_flow.drive({}, tmp_path, tmp_path / "qa", tmp_path / "store", session_id="s", timeout_s=1,
-                       evidence_max_bytes=1, boot_timeout_s=1, http_timeout_s=1,
+                       evidence_max_bytes=1, boot_timeout_s=1,
                        env=role_env())
     assert [e["step"] for e in flow_run.load_flow_run(tmp_path)["steps"]] == [s if isinstance(s, int) else s[0] for s in ran]
 
@@ -412,7 +412,7 @@ def test_the_driver_ends_when_no_step_comes_next(tmp_path, monkeypatch, ran, pat
     for name, fn in patch.items():
         monkeypatch.setattr(flow_run, name, fn)
     record = run_flow.drive({}, tmp_path, tmp_path / "qa", tmp_path / "store", session_id="s", timeout_s=1,
-                            evidence_max_bytes=1, boot_timeout_s=1, http_timeout_s=1, env=role_env())
+                            evidence_max_bytes=1, boot_timeout_s=1, env=role_env())
     assert (record["outcome"], record["steps"][-1]["step"]) == expected
     assert Ledger(tmp_path).read()[-1]["event"] == "STEP_DONE"
 

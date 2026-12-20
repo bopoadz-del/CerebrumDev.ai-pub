@@ -38,7 +38,6 @@ from typing import Any, Dict, List, Optional, Tuple
 from app.factory.flow import architect_order, build_facts, build_receipt, build_run, grader, plan_review, qa_brief
 from app.factory.flow import brief_compiler, qa_receipts, qa_round, store_gate, work_plan
 from app.factory.flow.build_receipt import NOT_BUILT
-from app.factory.flow.product_host import HostBoot
 from app.factory.flow.prompt import WriterPrompt
 
 FLOW_RUN_RELPATH = Path("docs") / "FLOW_RUN.json"
@@ -408,8 +407,6 @@ def run_step8(
     llm: Any,
     evidence_max_bytes: int,
     boot_timeout_s: float,
-    http_timeout_s: float,
-    host_boot: Optional[HostBoot] = None,
 ) -> Tuple[Dict[str, Any], qa_round.RoundOutcome]:
     """Run one step-8 round under this run's build id: the Tester and the
     Grader on the SAME lists step 6 sealed, against the product step 7 built.
@@ -426,9 +423,9 @@ def run_step8(
     BUILT, the evidence is too large, the Grader refused), its error goes up
     and the record is left as it was.
 
-    ``host_boot`` (``product_host.HostBoot``) is where the Tester boots the
-    product; with none it starts as a plain process. The round's
-    ``BOOT_RECEIPT.json`` names which."""
+    Step 8 runs the code-generated Tester in-process against a clean copy of the
+    product (no server, no port); the round's ``BOOT_RECEIPT.json`` records that
+    in-process boot for the Store gate's environment check."""
     root, qa = Path(product_root), Path(qa_root)
     record = load_flow_run(root)
     require_next(record, 8, max_rounds=MAX_ROUNDS)
@@ -442,7 +439,8 @@ def run_step8(
         _rounds(record) + 1,
         root,
         qa,
-        qa_brief.load_testing_list(qa),
+        qa_brief.load_testing_module(qa),
+        qa_brief.load_testing_manifest(qa),
         qa_brief.load_grading_list(qa),
         grader.collect_evidence(root, max_bytes=evidence_max_bytes),
         order=order,
@@ -452,8 +450,6 @@ def run_step8(
         reply_returns=REPLY_RETURNS,
         max_rounds=MAX_ROUNDS,
         boot_timeout_s=boot_timeout_s,
-        http_timeout_s=http_timeout_s,
-        host_boot=host_boot,
         settings=qa_brief.load_start_settings(qa),
     )
     keep_round(qa, _rounds(record) + 1)
@@ -495,7 +491,7 @@ def retry_outcome(product_root: Path, qa_root: Path) -> Optional[qa_round.RoundO
         round_,
         tester,
         grader_receipt,
-        qa_brief.load_testing_list(qa),
+        qa_brief.load_testing_manifest(qa),
         qa_brief.load_grading_list(qa),
         booted=boot.booted,
         targets={t.key: t.text for t in qa_brief.coverage_targets(order, order.level)},
