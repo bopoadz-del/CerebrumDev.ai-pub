@@ -590,7 +590,7 @@ _TOLD_PEOPLE = {
          "reply": ["visit_id", "day"], "reply_types": {"visit_id": "id_ref", "day": "date"}},
     ],
     "readiness": {"sign_in_route": "POST /login", "open_routes": ["POST /people", "POST /login"]},
-    "credential": {"reply_field": "token", "header": "Authorization", "prefix": "Bearer "},
+    "credential": {"reply_field": "token", "header": "Authorization", "scheme": "Bearer"},
 }
 _TOLD_UPLOADS = {
     "routes": [

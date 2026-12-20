@@ -127,12 +127,14 @@ class ReplyId(_Strict):
 class Credential(_Strict):
     """How a signed-in request carries the sign-in, where it is not a cookie the
     sign-in sets: the sign-in route's reply field that holds the token, the
-    request header that carries it, and the text before the token in that
-    header (may be empty). A product whose sign-in is a cookie declares none."""
+    request header that carries it, and the scheme word that stands before the
+    token in that header. The header carries ``<scheme> <token>``, one space
+    between them, or the token alone when ``scheme`` is empty. A product whose
+    sign-in is a cookie declares none."""
 
     reply_field: str = Field(min_length=1)
     header: str = Field(min_length=1)
-    prefix: str = ""
+    scheme: str = ""
 
 
 class PlannedFile(_Strict):
@@ -611,6 +613,11 @@ def _check_credential(plan: WorkPlan) -> Iterator[str]:
     """A declared credential names a reply field of the plan's sign-in route."""
     if plan.credential is None:
         return
+    if plan.credential.scheme != "".join(plan.credential.scheme.split()):
+        yield (
+            f"the credential's scheme {plan.credential.scheme!r} is not one word: give the word alone "
+            "(the header carries '<scheme> <token>')"
+        )
     sign_in = plan.readiness.get("sign_in_route")
     route = next((r for r in plan.routes if r.key() == sign_in), None)
     if route is None:
@@ -842,7 +849,8 @@ def _test_fact_lines(plan: WorkPlan) -> List[str]:
     if plan.credential:
         lines.append(
             f"- Sign-in carried in header `{_one_line(plan.credential.header)}` as "
-            f"`{plan.credential.prefix}<token>`, the token from the sign-in reply field "
+            f"`{(plan.credential.scheme + ' ') if plan.credential.scheme else ''}<token>`, "
+            f"the token from the sign-in reply field "
             f"`{_one_line(plan.credential.reply_field)}`"
         )
     return lines

@@ -102,7 +102,7 @@ def _sites_plan() -> WorkPlan:
         readiness={"sign_in_route": "POST /login", "health_route": "GET /health",
                    "open_routes": ["GET /health", "POST /users", "POST /login"]},
         data_dir_setting="SITES_HOME", app_entry="main:app",
-        credential=Credential(reply_field="token", header="X-Key", prefix="key "),
+        credential=Credential(reply_field="token", header="X-Key", scheme="key"),
     )
 
 
@@ -536,6 +536,8 @@ _PLAN_FAULTS = [
     ("tides", lambda p: _by_key(p, "POST /readings").needs_first.append("GET /search"), "must come before itself"),
     ("sites", lambda p: setattr(p.credential, "reply_field", "ticket"), "is not a reply field of the sign-in route"),
     ("sites", lambda p: p.readiness.pop("sign_in_route"), "declares a credential but no sign_in_route"),
+    ("sites", lambda p: setattr(p.credential, "scheme", "key "), "is not one word"),
+    ("sites", lambda p: setattr(p.credential, "scheme", "my key"), "is not one word"),
     ("sites", lambda p: setattr(p, "data_dir_setting", None), "names no data-folder setting"),
     ("shelf", lambda p: setattr(p, "app_entry", "shelf"), "is not of the form 'module:attr'"),
     ("tides", lambda p: _by_key(p, "GET /readings/{reading_id}").id_sources.clear(), "names no id source for it"),

@@ -93,7 +93,7 @@ Return ONLY a JSON object with this shape:
   "app_entry": "<module:attribute the web app is imported by>",
   "credential": {"reply_field": "<the sign-in reply field that holds the token>",
                  "header": "<the request header that carries it>",
-                 "prefix": "<the text before the token in that header, or empty>"},
+                 "scheme": "<the one word before the token in that header, or empty>"},
   "capabilities": [{"capability_id": "<an id from the brief>",
                     "files": ["<paths from files>"],
                     "routes": ["<METHOD /path from routes>"],
@@ -162,8 +162,10 @@ route that makes a user comes before the route that signs that user in. Every \
 test starts on an empty data folder, so nothing exists that the plan does not \
 say how to make.
 - The sign-in. When a signed-in request carries a token in a header, give \
-"credential": the sign-in route's reply field that holds the token, the header \
-and the text before the token. Leave "credential" out when the sign-in is a \
+"credential": the sign-in route's reply field that holds the token, the \
+header, and in "scheme" the one word that stands before the token. The tests \
+send the header as "<scheme> <token>" with one space between them, or the \
+token alone when "scheme" is empty. Leave "credential" out when the sign-in is a \
 cookie the sign-in route sets, or the product has no sign-in.
 - The data folder and the app. "data_dir_setting" is the name of the one \
 setting your code reads, each time the app is loaded, for the folder it keeps \

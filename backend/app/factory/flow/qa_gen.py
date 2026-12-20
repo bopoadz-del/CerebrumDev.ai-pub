@@ -190,7 +190,7 @@ def _spec(plan: WorkPlan, order: architect_order.ArchitectOrder, level_id: str, 
         "app_entry": plan.app_entry,
         "sign_in_route": sign_in,
         "credential": (
-            {"reply_field": credential.reply_field, "header": credential.header, "prefix": credential.prefix}
+            {"reply_field": credential.reply_field, "header": credential.header, "scheme": credential.scheme}
             if credential
             else None
         ),
@@ -334,7 +334,8 @@ def _headers_for(client, route, chain):
                 raise _NotReady(
                     "the sign-in reply carries no " + repr(credential["reply_field"]) + " to sign requests with"
                 )
-            headers = {credential["header"]: credential["prefix"] + token}
+            scheme = credential["scheme"]
+            headers = {credential["header"]: (scheme + " " + token) if scheme else token}
         chain["headers"] = headers
     return chain["headers"]
 
