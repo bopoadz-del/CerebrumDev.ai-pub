@@ -28,16 +28,16 @@ at generation time (the Blind Rule). What the generated tests can and cannot
 hold is stated where the tests are built, not worked around:
 
 - Can: every declared route answers; a route that is not open refuses a request
-  with no sign-in; the sign-in route answers; an open route's reply carries its
-  declared reply fields; what a create route stores is read back and is still
-  there in a second app instance on the same data folder when the sign-in can
-  be carried; the capability count does not pass the level's limit.
+  with no sign-in; signed-in routes are reached with the sign-in carried (the
+  test client keeps any cookie the sign-in sets; a token reply field is sent as
+  a bearer token); an open route's reply carries its declared reply fields; the
+  capability count does not pass the level's limit; the app boots in-process.
 - Cannot: a figure's value (code cannot know the right number — that stays with
-  the Grader's list); and, where the product signs in with a bearer token whose
-  header the plan does not declare (that header is a step-7 fact), the signed-in
-  flow is carried only when the sign-in sets a cookie or replies with a single
-  token field, and is otherwise left to the Grader. No expected value is
-  invented.
+  the Grader's list); and a signed-in route carrying a record id in its path,
+  which is left to its create-and-read coverage. No expected value is invented.
+  The one assumption of the signed-in check is that the sign-in accepts a sample
+  sign-in (cookie or token); a product needing a separate registration the plan
+  does not declare is the residual gap, stated in the PR body.
 """
 
 from __future__ import annotations
@@ -176,6 +176,15 @@ def _spec(plan: WorkPlan, order: architect_order.ArchitectOrder, level_id: str, 
     by_key = _by_key(plan)
     open_routes = _routes_item(plan, "open_routes")
     sign_in = _route_item(plan, "sign_in_route")
+    sign_in_route = by_key.get(sign_in) if sign_in else None
+    # The sign-in reply field a test carries as a bearer token: the first reply
+    # field typed text or id_ref. Cookies the sign-in sets are carried by the
+    # test client on their own, so a cookie sign-in needs no token field.
+    token_field = next(
+        (f for f in (sign_in_route.reply if sign_in_route else [])
+         if sign_in_route.reply_types.get(f) in ("text", "id_ref")),
+        None,
+    )
     routes = []
     for route in plan.routes:
         routes.append(
@@ -197,6 +206,7 @@ def _spec(plan: WorkPlan, order: architect_order.ArchitectOrder, level_id: str, 
         "data_dir_setting": plan.data_dir_setting,
         "app_entry": plan.app_entry,
         "sign_in_route": sign_in,
+        "sign_in_token_field": token_field,
         "open_routes": open_routes,
         "create_route": _route_item(plan, "create_route"),
         "read_route": _route_item(plan, "read_route"),
@@ -229,6 +239,8 @@ def _manifest(plan: WorkPlan, order: architect_order.ArchitectOrder, level_id: s
         {"id": "test_protected_routes_refuse_without_sign_in",
          "covers": [{"capability_id": c, "requirement": 0} for c in covered_caps]},
         {"id": "test_open_routes_reply_with_their_declared_fields",
+         "covers": [{"capability_id": c, "requirement": 0} for c in covered_caps]},
+        {"id": "test_signed_in_routes_are_reachable",
          "covers": [{"capability_id": c, "requirement": 0} for c in covered_caps]},
         {"id": "test_capability_count_within_the_level_limit", "covers": []},
         {"id": "test_the_app_boots", "covers": []},
@@ -291,6 +303,49 @@ def test_the_app_boots(client):
     """The product's declared app imports and serves in-process on a fresh data
     folder. The Tester reads this test's result as the round's boot fact."""
     assert client is not None
+
+
+def _sign_in_headers(running):
+    """Sign in through the sign-in route and return the headers a signed-in
+    request carries. Cookies the sign-in sets are kept by the test client on its
+    own; a token reply field is sent as a bearer token. None when the sign-in
+    route did not accept the sample sign-in."""
+    route = next((r for r in SPEC["routes"] if r["is_sign_in"]), None)
+    if route is None:
+        return None
+    reply = _call(running, route)
+    if reply.status_code >= 400:
+        return None
+    headers = {}
+    field = SPEC.get("sign_in_token_field")
+    if field:
+        try:
+            value = reply.json().get(field)
+        except ValueError:
+            value = None
+        if isinstance(value, str) and value:
+            headers["Authorization"] = "Bearer " + value
+    return headers
+
+
+def test_signed_in_routes_are_reachable(client):
+    """Sign in through the sign-in route and reach every protected route (one
+    without a path parameter) with the sign-in carried: each answers, not a
+    refusal. A record-by-id route is left to its create-and-read coverage."""
+    protected = [r for r in SPEC["routes"] if not r["open"] and not r["is_sign_in"] and "{" not in r["path"]]
+    if SPEC["sign_in_route"] is None or not protected:
+        pytest.skip("the plan declares no sign-in route or no protected route without a path parameter")
+    headers = _sign_in_headers(client)
+    assert headers is not None, "the sign-in route did not accept the sample sign-in"
+    for route in protected:
+        kwargs = {"headers": headers}
+        if route["has_body"]:
+            kwargs["json"] = route["sample_body"]
+        reply = client.request(route["method"], route["path"], **kwargs)
+        assert reply.status_code < 500, f"{route['key']} returned a server error when signed in"
+        assert reply.status_code not in SPEC["refusal_statuses"], (
+            f"{route['key']} refused the signed-in request ({reply.status_code})"
+        )
 
 
 def test_every_declared_route_answers(client):

@@ -438,15 +438,28 @@ def numbered(faults: List[str]) -> str:
 
 
 def _check_field_facts(plan: WorkPlan) -> Iterator[str]:
-    """When a route declares the QA generator's facts, they are consistent: a
-    typed field is one the route takes, its type is one of ``FIELD_TYPES``, and
-    a reply id names a real earlier route and a reply field of it. Presence is
-    not required here (an older plan declares none); the generator refuses and
-    holds when a route it must test declares none."""
+    """The QA generator's facts are required (owner's 6:43 PM ruling) and
+    consistent. A plan that declares routes names the data-folder setting and
+    the app entry; every request and reply field a route takes carries a type
+    from ``FIELD_TYPES``; and a reply id names a real earlier route and a reply
+    field of it. The code-generated QA Tester (step 6) reads exactly these."""
+    if plan.routes:
+        if not plan.data_dir_setting:
+            yield "the plan declares routes but names no data-folder setting (data_dir_setting)"
+        if not plan.app_entry:
+            yield "the plan declares routes but names no app entry (app_entry)"
+        elif ":" not in plan.app_entry:
+            yield f"the app entry {plan.app_entry!r} is not of the form 'module:attr'"
     keys = {r.key() for r in plan.routes}
     reply_of = {r.key(): set(r.reply) for r in plan.routes}
     for route in plan.routes:
         request, reply = set(route.request), set(route.reply)
+        missing_request = [f for f in route.request if f not in route.request_types]
+        missing_reply = [f for f in route.reply if f not in route.reply_types]
+        if missing_request:
+            yield f"route {route.key()!r} declares no type for request field(s): {', '.join(missing_request)}"
+        if missing_reply:
+            yield f"route {route.key()!r} declares no type for reply field(s): {', '.join(missing_reply)}"
         for side, types, names in (
             ("request", route.request_types, request),
             ("reply", route.reply_types, reply),
