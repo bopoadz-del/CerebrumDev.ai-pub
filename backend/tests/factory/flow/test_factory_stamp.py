@@ -18,6 +18,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -144,6 +145,20 @@ def test_money_files_come_from_the_named_level_up(tmp_path, level_id, money):
     ws = _collect(tmp_path, level_id, {"block.py": "A = 1\n"})
     assert (ws / factory_stamp.STAMPED_RELPATH / factory_stamp.MONEY_NAME).is_file() is money
     assert any("MoneySettingMissing" in line for line in factory_stamp.writer_lines(ws)) is money
+
+
+@pytest.mark.parametrize("level_id,money", [("prototype", False), ("pilot", True), ("production", True)])
+def test_the_writer_is_told_the_name_of_every_setting_the_money_file_reads(tmp_path, level_id, money):
+    """Seat run, pilot: the plan named no money setting, so the product was started
+    without one and a report route answered 503. Every setting name written in the
+    stamped file is in what the Writer is told, and only where the file is stamped."""
+    source = Path(money_settings.__file__).read_text(encoding="utf-8")
+    read = set(re.findall(r'"(PLATFORM_[A-Z_]+)', source))
+    assert {"PLATFORM_COUNTRY", "PLATFORM_CURRENCY", "PLATFORM_TAX_RATE", "PLATFORM_RATE_"} <= read
+    ws = _collect(tmp_path, level_id, {"block.py": "A = 1\n"})
+    told = " ".join(factory_stamp.writer_lines(ws))
+    assert all((name in told) is money for name in read)
+    assert ("the settings the plan names and with no other" in told) is money
 
 
 @pytest.mark.parametrize("country,currency", [("ae", "aed"), ("KE", "KES")])

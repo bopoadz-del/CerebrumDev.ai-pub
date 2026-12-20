@@ -485,6 +485,8 @@ def test_qa_messages_teach_fields_go_ahead_and_store_gate_and_show_each_capabili
     assert "asks for nothing to build (a go-ahead, or who will try the product)" in system
     assert "A block-unchanged check (a fetched block against the Store's copy) is the Store gate's, not a Grading item" in system
     assert "Neither the criterion nor the evidence asks\n  that a Store block, a package or one way of building be used" in system
+    assert "the country, the currency or a rate a route works a figure out with" in system
+    assert "a country and a currency are the ones the user stated" in system
     for cap in caps:
         for index, text in enumerate(cap.requirements):
             assert f"- [{qa_brief.requirement_key(cap.id, index)}] ({cap.id}: statement of {cap.id}) {text}" in user

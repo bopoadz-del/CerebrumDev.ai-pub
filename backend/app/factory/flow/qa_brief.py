@@ -369,7 +369,9 @@ already cover is marked. Do not write probes.
 - The product is started for the tests with the deploy settings you list in "settings", each {"name", "value"},
   and with no other. Where the WORK_PLAN says the product reads a setting from the deploy environment that a
   test stands on (what a sign-in checks a person against, what it signs with, where the product keeps its
-  store), give that setting under the name the plan gives it, with the value the tests use. You cannot work out
+  store, the country, the currency or a rate a route works a figure out with), give that setting under the name
+  the plan gives it, with the value the tests use: a country and a currency are the ones the user stated, in
+  the form the plan gives for that setting. You cannot work out
   a salted hash or any other computed value by hand: where the plan's setting holds one (a password hash a
   sign-in checks the sent password against), give {"name", "from_value": <the plain value>, "method": <how the
   plan says it is made>} in place of "value", and the Tester computes it. The tests send each route's "sample"
