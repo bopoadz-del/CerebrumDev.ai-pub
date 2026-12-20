@@ -27,22 +27,21 @@ def _approved(tmp_path, level="prototype"):
 
 
 def _reply(product):
-    """A whole QA reply built from the order on disk: one probe per user line,
-    one grading item per not-at-this-level item and per environment item the
-    boot receipt does not prove."""
+    """A grading-only QA reply built from the order on disk (code now writes the
+    Testing List). The generated route tests cover the capability requirements, so
+    the grading covers the rest: each unassigned line, each not-at-this-level item
+    and each environment item the boot receipt does not prove."""
     order = architect_order.load_order(product)
-    covers = [{"capability_id": c.id, "requirement": i} for c in order.capabilities for i in range(len(c.requirements))]
-    covers += [{"unassigned": i} for i in range(len(order.unassigned_requirements))]
-    testing = [{"id": f"t{n}", "covers": [k], "probe": {"kind": "http", "method": "GET", "path": f"/probe_{n}"},
-                "expect": {"status": 200}} for n, k in enumerate(covers)]
-    level_items = range(len(levels.not_at_this_level(order.level)))
-    grading = [{"id": f"g{n}", "covers": [{"level_item": n}], "criterion": f"sealed criterion {n}",
-                "evidence": f"sealed evidence {n}"} for n in level_items]
-    graded = [i["id"] for i in levels.environment_items(order.level) if i.get("proof") != qa_brief.BOOT_RECEIPT_PROOF]
-    grading += [{"id": f"e{n}", "covers": [{"environment": item}], "criterion": f"sealed environment criterion {n}",
-                 "evidence": f"sealed environment evidence {n}"} for n, item in enumerate(graded)]
-    return {"testing": testing, "grading": grading or [
-        {"id": "g0", "covers": covers[:1], "criterion": "sealed criterion 0", "evidence": "sealed evidence 0"}]}
+    covers = [{"unassigned": i} for i in range(len(order.unassigned_requirements))]
+    covers += [{"level_item": n} for n in range(len(levels.not_at_this_level(order.level)))]
+    covers += [{"environment": i["id"]} for i in levels.environment_items(order.level)
+               if i.get("proof") != qa_brief.BOOT_RECEIPT_PROOF]
+    grading = [{"id": f"g{n}", "covers": [k], "criterion": f"sealed criterion {n}",
+                "evidence": f"sealed evidence {n}"} for n, k in enumerate(covers)]
+    if not grading:
+        grading = [{"id": "g0", "covers": [{"unassigned": 0}],
+                    "criterion": "sealed criterion 0", "evidence": "sealed evidence 0"}]
+    return {"grading": grading, "settings": []}
 
 
 @pytest.mark.parametrize("level", ["prototype", "pilot"])
@@ -60,7 +59,7 @@ def test_step6_seals_the_brief_under_the_run_build_id(tmp_path, level):
     assert brief.build_id == record["build_id"] and brief.level == level
     assert brief.seed == qa_brief.qa_seed(record["build_id"], review.approved_plan_sha256)
     run_text = (product / flow_run.FLOW_RUN_RELPATH).read_text(encoding="utf-8")
-    hidden = [brief.seed, str(qa)] + [g.criterion for g in brief.grading] + [t.probe.path for t in brief.testing]
+    hidden = [brief.seed, str(qa)] + [g.criterion for g in brief.grading] + [g.evidence for g in brief.grading]
     assert [h for h in hidden if h in run_text] == []
     assert not (product / qa_brief.QA_BRIEF_NAME).exists()
 

@@ -93,11 +93,11 @@ def test_run_step9_runs_only_after_a_passing_step8(tmp_path, last):
 # --- step 8 as a chain: a real product, the generated Tester in-process, the record out ---
 
 #: The product under test: a FastAPI app with an open ``/health`` (a declared
-#: boolean) and a protected-free items capability that reads records back. Sound,
-#: ``/health`` replies the declared boolean; faulty, it replies a string, so only
-#: ``/health``'s generated route test fails. ``server:app`` is the app entry the
-#: plan declares and the Tester imports in-process.
-SERVER = '''
+#: boolean) and an items capability that reads records back. ``SERVER`` is sound
+#: (``/health`` replies the declared boolean) and importable as ``server:app``;
+#: ``SERVER_FAULTY`` replies a string there, so only ``/health``'s generated
+#: route test fails. Consumers write ``SERVER`` verbatim as the product's app.
+_APP = '''
 from fastapi import FastAPI
 from pydantic import BaseModel
 app = FastAPI()
@@ -115,6 +115,8 @@ def make(item: Item):
 def listing():
     return {"items": list(_DATA)}
 '''
+SERVER = _APP.replace("__OK__", "True")
+SERVER_FAULTY = _APP.replace("__OK__", '"yes"')
 
 LEVEL = "prototype"
 REQUIREMENT = "the first requirement in the user's own words"
@@ -124,11 +126,14 @@ CRIT = "GRADING-CRITERION-XYZZY"
 EVID = "GRADING-EVIDENCE-PLUGH"
 
 
-def _plan() -> WorkPlan:
-    """The approved plan the generator reads: the items capability over every
-    route, with the QA facts (field types, app entry, data-folder setting)."""
+def plan_for(*, cap_id="items", extra_files=()) -> WorkPlan:
+    """The approved route plan the generator reads: the items capability over the
+    three routes ``SERVER`` serves, with the QA facts (field types, app entry,
+    data-folder setting). ``extra_files`` are non-route product files a build adds."""
+    files = [PlannedFile(path="server.py", purpose="app")]
+    files += [PlannedFile(path=p, purpose="x") for p in extra_files]
     return WorkPlan(
-        files=[PlannedFile(path="server.py", purpose="app")],
+        files=files,
         routes=[
             PlannedRoute(method="GET", path="/health", file="server.py", purpose="health",
                          reply=["ok"], reply_types={"ok": "boolean"}),
@@ -139,16 +144,16 @@ def _plan() -> WorkPlan:
                          reply=["items"], reply_types={"items": "list"}),
         ],
         capabilities=[CapabilityPlan(
-            capability_id="items", routes=["GET /health", "POST /items", "GET /items"], approach="x")],
+            capability_id=cap_id, routes=["GET /health", "POST /items", "GET /items"], approach="x")],
         readiness={"health_route": "GET /health",
                    "open_routes": ["GET /health", "POST /items", "GET /items"]},
         data_dir_setting="ITEMS_DIR", app_entry="server:app",
     )
 
 
-def _order() -> ArchitectOrder:
-    return ArchitectOrder(level=LEVEL, product_name="unit", capabilities=[
-        OrderCapability(id="items", description="items", requirements=[REQUIREMENT], origin="user", blocks=[])])
+def order_for(*, cap_id="items", req=REQUIREMENT, level=LEVEL, product_name="unit") -> ArchitectOrder:
+    return ArchitectOrder(level=level, product_name=product_name, capabilities=[
+        OrderCapability(id=cap_id, description="items", requirements=[req], origin="user", blocks=[])])
 
 
 def _port():
@@ -157,13 +162,17 @@ def _port():
         return s.getsockname()[1]
 
 
-def _seal_brief(qa, *, build_id=BUILD_ID, level=LEVEL):
+def seal_brief(qa, *, plan=None, order=None, level=LEVEL, build_id=BUILD_ID, grading=None):
     """Seal the grading-only brief and the code-generated Testing List, the way
-    step 6 does, so step 8 reads real sealed files."""
-    generated = qa_gen.generate_testing(_plan(), _order(), level, seed="7" * 64)
+    step 6 does, so step 8 reads real sealed files. The generated module comes
+    from ``plan``/``order`` (a route plan); it is not the on-disk WORK_PLAN."""
+    plan = plan if plan is not None else plan_for()
+    order = order if order is not None else order_for(level=level)
+    generated = qa_gen.generate_testing(plan, order, level, seed="7" * 64)
     testing_sha = qa_gen.generated_fingerprint(generated.module_text, generated.manifest)
-    grading = [qa_brief.GradingItem(id="g1", covers=[qa_brief.Cover(capability_id="items", requirement=0)],
-                                    criterion=CRIT, evidence=EVID)]
+    if grading is None:
+        grading = [qa_brief.GradingItem(id="g1", covers=[qa_brief.Cover(capability_id=order.capabilities[0].id, requirement=0)],
+                                        criterion=CRIT, evidence=EVID)]
     brief = qa_brief.QaBrief(
         schema=qa_brief.QA_BRIEF_SCHEMA, build_id=build_id, level=level, seed="s",
         approved_plan_sha256="h", testing_sha256=testing_sha,
@@ -181,11 +190,11 @@ def _world(tmp_path, sound, ran):
     grading-only brief with the generated tests, and a run record at ``ran``."""
     product, qa = tmp_path / "product", tmp_path / "qa"
     product.mkdir()
-    (product / "server.py").write_text(SERVER.replace("__OK__", "True" if sound else '"yes"'), encoding="utf-8")
+    (product / "server.py").write_text(SERVER if sound else SERVER_FAULTY, encoding="utf-8")
     (product / "docs").mkdir()
     (product / "docs" / "BUILD_BRIEF.md").write_text(f"# Brief\n\n{REQUIREMENT}\n", encoding="utf-8")
     (product / "docs" / "WORK_PLAN.md").write_text("# Work plan\n\nserver.py serves /health.\n", encoding="utf-8")
-    write_order(product, _order())
+    write_order(product, order_for())
     port = _port()
     receipt = BuildReceipt(
         build_id=BUILD_ID, round=sum(s == 8 for s, _ in ran) + 1, status="BUILT", level=LEVEL,
@@ -194,7 +203,7 @@ def _world(tmp_path, sound, ran):
         start={"argv": [sys.executable, "server.py", str(port)], "port": port, "health": "/health"},
     )
     (product / RECEIPT_RELPATH).write_text(json.dumps(receipt.model_dump(by_alias=True)), encoding="utf-8")
-    _seal_brief(qa)
+    seal_brief(qa)
     _run(product, ran)
     return product, qa
 

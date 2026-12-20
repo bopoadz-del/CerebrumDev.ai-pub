@@ -85,6 +85,10 @@ PLAN = {
     ],
     "blocks": [{"block_id": "neutral_alpha", "decision": "use_whole", "how": "call run()"},
                {"block_id": "pdf_writer", "decision": "build_new", "how": "write app/pdf.py"}],
+    # The QA generator's facts, required for a route-ful plan (owner's 6:43 PM
+    # ruling). These routes take no request/reply fields, so only these two.
+    "data_dir_setting": "VISITS_DIR",
+    "app_entry": "app.main:app",
 }
 
 

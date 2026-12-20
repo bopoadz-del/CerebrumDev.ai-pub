@@ -25,15 +25,15 @@ writes, as the spec's workflow says:
 The cap on rounds belongs to the record (``flow_run.require_next``) and to
 the round (``qa_round``), not to this loop.
 
-A run needs no host. Without ``host_boot`` every step-8 round boots the
-product as a plain process, and the caller gives ``boot_timeout_s`` and
-``http_timeout_s``. With a ``host_boot`` (``product_host.HostBoot``) every
-round boots on it under its own limits (``host_boot.limits``), and the caller
-gives no timeout. Each round's ``BOOT_RECEIPT.json`` names where it booted.
+A run needs no host. Step 8 runs the code-generated Tester in-process against
+a clean copy of the product (no server, no port); the caller gives one
+``boot_timeout_s`` for that test run. Each round's ``BOOT_RECEIPT.json`` records
+the in-process boot for the Store gate's environment check.
 """
 
 from __future__ import annotations
 
+import math
 from functools import partial
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional
@@ -46,7 +46,12 @@ from app.factory.flow.step_events import StepEvents
 def _step8_boot_timeout(boot_timeout_s: Optional[float]) -> float:
     """Step 8 runs the code-generated Tester in-process; it needs one positive
     timeout for the test run. Checked before any step runs."""
-    if not isinstance(boot_timeout_s, (int, float)) or isinstance(boot_timeout_s, bool) or boot_timeout_s <= 0:
+    if (
+        not isinstance(boot_timeout_s, (int, float))
+        or isinstance(boot_timeout_s, bool)
+        or not math.isfinite(boot_timeout_s)
+        or boot_timeout_s <= 0
+    ):
         raise ValueError(f"boot_timeout_s must be a positive number, got {boot_timeout_s!r}: no step ran")
     return float(boot_timeout_s)
 

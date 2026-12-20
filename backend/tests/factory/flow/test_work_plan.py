@@ -65,6 +65,10 @@ def plan(**change):
             {"block_id": "alpha", "decision": "use_part", "how": "wrap it"},
             {"block_id": "ghost", "decision": "build_new", "how": "write it"},
         ],
+        # The QA generator's facts, required for a route-ful plan (owner's 6:43 PM
+        # ruling). The base route takes no request/reply fields, so only these two.
+        "data_dir_setting": "DATA_DIR",
+        "app_entry": "app.main:app",
     }
     base.update(change)
     return base
@@ -404,6 +408,10 @@ def test_an_error_after_reasks_carries_each_of_them(last, error):
 def _route(**over):
     base = {"method": "GET", "path": "/visits", "file": "app/visits.py", "purpose": "list"}
     base.update(over)
+    # Every request and reply field needs a declared type (owner's 6:43 PM ruling);
+    # default each to "text" unless the case gives its own types.
+    base.setdefault("request_types", {f: "text" for f in base.get("request", [])})
+    base.setdefault("reply_types", {f: "text" for f in base.get("reply", [])})
     return base
 
 
@@ -460,6 +468,37 @@ def test_marks_and_readiness_pass_and_round_trip(routes, readiness, shown):
     text = wp.render_plan(parsed, RENDER_ORDER)
     for part in shown:
         assert part in text
+
+
+@pytest.mark.parametrize("change, reason", [
+    ({"data_dir_setting": None}, "names no data-folder setting"),
+    ({"app_entry": None}, "names no app entry"),
+    ({"app_entry": "notcolon"}, "is not of the form 'module:attr'"),
+    ({"routes": [_route(request=["a"], request_types={})]}, "declares no type for request field.s.: a"),
+    ({"routes": [_route(request=["a"], request_types={"a": "weird"})]}, "not one of"),
+    ({"routes": [_route(path="/visits/{vid}")]}, "has path parameter 'vid' but names no id source"),
+])
+def test_a_route_ful_plan_without_the_qa_facts_is_refused(change, reason):
+    """The QA generator's facts are required for any route-ful plan (owner's
+    6:43 PM ruling): the data-folder setting, the app entry, a type per field,
+    and an id source per path parameter."""
+    with pytest.raises(wp.PlanError, match=reason):
+        wp.check_plan(wp.parse_plan(plan(**change)), ORDER, COLLECTION)
+
+
+def test_an_id_source_must_name_a_real_id_ref_reply_of_a_real_route():
+    maker = _route(method="POST", path="/visits", file="app/visits.py", reply=["visit_id"],
+                   reply_types={"visit_id": "id_ref"})
+    caps = [{"capability_id": "c1", "files": ["app/visits.py"],
+             "routes": ["POST /visits", "GET /visits/{vid}"], "approach": "a"},
+            {"capability_id": "c2", "files": ["app/main.py"], "routes": [], "approach": "b"}]
+    good = _route(method="GET", path="/visits/{vid}", file="app/visits.py",
+                  id_sources={"vid": {"from_route": "POST /visits", "field": "visit_id"}})
+    wp.check_plan(wp.parse_plan(plan(routes=[maker, good], capabilities=caps)), ORDER, COLLECTION)  # no raise
+    bad = _route(method="GET", path="/visits/{vid}", file="app/visits.py",
+                 id_sources={"vid": {"from_route": "POST /visits", "field": "nope"}})
+    with pytest.raises(wp.PlanError, match="which that route does not return as an id"):
+        wp.check_plan(wp.parse_plan(plan(routes=[maker, bad], capabilities=caps)), ORDER, COLLECTION)
 
 
 @pytest.mark.parametrize(

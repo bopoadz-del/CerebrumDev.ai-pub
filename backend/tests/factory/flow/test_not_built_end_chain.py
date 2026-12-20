@@ -34,33 +34,25 @@ from app.factory.flow import build_receipt, qa_brief, qa_receipts
 from app.factory.flow.build_receipt import BUILT, NOT_BUILT, RECEIPT_RELPATH, BuildReceipt
 from app.factory.flow.build_selftest import SelfTestResult
 from app.factory.flow_adapter import flow_build_status
+from tests.factory.flow import test_flow_run_step8_9 as step8_9
 from tests.factory.flow.test_build_round_chain import FakeCodeWhale
 from tests.factory.flow.test_flow_run_step8_9 import SERVER, _met, _port
 from tests.factory.flow.test_run_flow_chain import _roles_env
-from tests.factory.flow.test_steps_7_to_9_adapter_receipt_chain import BUILD, CASES, _world
+from tests.factory.flow.test_steps_7_to_9_adapter_receipt_chain import BUILD, CASES, _order, _world
 
 GREEN = [sys.executable, "-c", "print('ok')"]
 CRITERION = "the grading criterion text that only the sealed grading list holds"
 PROBE_PATH = "/health"
 
 
-def _seal(qa):
-    """The sealed lists step 8 runs, with a criterion no Writer text holds."""
-    testing = [
-        qa_brief.TestingItem(
-            id="t1",
-            covers=[{"level_item": 0}],
-            probe={"kind": "http", "method": "GET", "path": PROBE_PATH},
-            expect={"status": 200},
-        )
-    ]
-    grading = [qa_brief.GradingItem(id="g1", covers=[{"level_item": 0}], criterion=CRITERION, evidence="e")]
-    brief = qa_brief.QaBrief(
-        schema=qa_brief.QA_BRIEF_SCHEMA, build_id=BUILD, level="prototype", seed="s",
-        approved_plan_sha256="p", fingerprint=qa_brief.fingerprint(testing, grading),
-        testing=testing, grading=grading,
-    )
-    (qa / qa_brief.QA_BRIEF_NAME).write_text(brief.model_dump_json(by_alias=True), encoding="utf-8")
+def _seal(qa, case):
+    """The sealed grading-only brief and code-generated Testing List step 8 runs,
+    with a grading criterion no Writer text holds (the Blind Rule control)."""
+    grading = [qa_brief.GradingItem(id="g1", covers=[qa_brief.Cover(level_item=0)],
+                                    criterion=CRITERION, evidence="def health")]
+    step8_9.seal_brief(
+        qa, plan=step8_9.plan_for(cap_id=case["cap"]), order=_order(case),
+        level="prototype", build_id=BUILD, grading=grading)
 
 
 def _writes(case, port, *, with_plan_file=True):
@@ -92,7 +84,7 @@ class Rounds:
 def _run(tmp_path, monkeypatch, case, writers, *, timeout_s=30.0):
     """The real ``run_flow`` on a product whose steps 2 to 6 are recorded."""
     product, qa, store = _world(tmp_path, case)
-    _seal(qa)
+    _seal(qa, case)
     worker = Rounds(writers)
     monkeypatch.setattr(br, "run_worker_job", worker)
     monkeypatch.setattr(flow_run, "run_step5", lambda root, **k: flow_run.load_flow_run(root))
@@ -107,7 +99,7 @@ def _run(tmp_path, monkeypatch, case, writers, *, timeout_s=30.0):
     monkeypatch.setattr(flow_run, "run_step8", step8)
     record = run_flow.run_flow(
         product, qa, store, timeout_s=timeout_s, evidence_max_bytes=100_000,
-        boot_timeout_s=20, http_timeout_s=5, env=_roles_env(),
+        boot_timeout_s=120, env=_roles_env(),
     )
     return SimpleNamespace(product=product, qa=qa, record=record, worker=worker, eights=eights)
 

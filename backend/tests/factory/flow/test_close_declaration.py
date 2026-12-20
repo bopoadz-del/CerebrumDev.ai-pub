@@ -208,13 +208,12 @@ def test_the_clean_process_finds_the_products_own_packages_from_the_root(tmp_pat
     """A whole run with the real coder closed NOT_BUILT: the declared command
     ran in a folder below the root and could not import the product's own
     package, which the Writer's shell and the product's image both find. The
-    self-test and the product the Tester starts now find it; a package that is
-    not under the root is still not found."""
-    import socket
+    self-test now finds it; a package that is not under the root is still not
+    found. (Step 8 no longer starts the product as its own process; its boot is
+    the generated Tester's in-process import, proven in test_qa_tester.)"""
     import sys
 
     from app.factory.flow.build_selftest import run_selftest
-    from app.factory.flow.probe_run import start_product, stop_product
 
     monkeypatch.delenv("PYTHONPATH", raising=False)
     (tmp_path / package).mkdir()
@@ -225,26 +224,3 @@ def test_the_clean_process_finds_the_products_own_packages_from_the_root(tmp_pat
     assert run_selftest(tmp_path, [sys.executable, script], 60).exit_code == 0
     missing = run_selftest(tmp_path, [sys.executable, "-c", f"import not_{package}"], 60)
     assert missing.exit_code == 1 and f"not_{package}" in missing.output_tail
-
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
-    server = tmp_path / "bin" / "serve.py"
-    server.parent.mkdir()
-    server.write_text(
-        f"import {package}, sys\n"
-        "from http.server import BaseHTTPRequestHandler, HTTPServer\n"
-        "class H(BaseHTTPRequestHandler):\n"
-        "    def log_message(self, *a): pass\n"
-        "    def do_GET(self):\n"
-        "        self.send_response(200); self.send_header('Content-Length', '2'); self.end_headers()\n"
-        "        self.wfile.write(b'{}')\n"
-        "HTTPServer(('127.0.0.1', int(sys.argv[1])), H).serve_forever()\n",
-        encoding="utf-8",
-    )
-    start = {"argv": [sys.executable, "bin/serve.py", str(port)], "port": port, "health": "/health"}
-    running = start_product(tmp_path, tmp_path.parent / "qa", start, "b1", boot_timeout_s=30, http_timeout_s=5)
-    try:
-        assert running.receipt.booted is True
-    finally:
-        stop_product(running)

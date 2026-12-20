@@ -331,6 +331,9 @@ def plan(**change):
         ],
         "blocks": [{"block_id": "alpha", "decision": "use_part", "how": "wrap it"},
                    {"block_id": "ghost", "decision": "build_new", "how": "write it"}],
+        # QA generator facts, required for a route-ful plan (owner's 6:43 PM ruling).
+        "data_dir_setting": "DATA_DIR",
+        "app_entry": "app.main:app",
     }
     base.update(change)
     return base

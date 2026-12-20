@@ -35,12 +35,12 @@ def test_run_flow_builds_every_roles_call_from_the_process_environment_alone(
 ):
     """The whole run with ``env=None``: no CEREBRUM_* and no LLM_* key. Each
     LLM step gets the call of its own role, with its own role's model."""
-    from tests.factory.flow.test_run_flow_chain import _docker_host, _run, _wire
+    from tests.factory.flow.test_run_flow_chain import _run, _wire
 
     _only_flow_env(monkeypatch, tag)
     assert not [k for k in os.environ if k.startswith(("CEREBRUM_", "LLM_"))]
     calls = _wire(monkeypatch)
-    record = _run(tmp_path, _docker_host("1g"), env=None)
+    record = _run(tmp_path, env=None)
     assert record == {"outcome": "store_green"}
     by_step = {c[0]: c for c in calls}
     assert by_step[5][1].role == "architect" and by_step[6][1].role == "architect"
@@ -53,7 +53,7 @@ def test_run_flow_builds_every_roles_call_from_the_process_environment_alone(
 def test_run_flow_with_one_role_missing_from_the_process_environment_runs_no_step(
     tmp_path, monkeypatch, drop
 ):
-    from tests.factory.flow.test_run_flow_chain import _docker_host, _run, _wire
+    from tests.factory.flow.test_run_flow_chain import _run, _wire
 
     _only_flow_env(monkeypatch, "gone")
     for key in list(os.environ):
@@ -61,5 +61,5 @@ def test_run_flow_with_one_role_missing_from_the_process_environment_runs_no_ste
             monkeypatch.delenv(key)
     calls = _wire(monkeypatch)
     with pytest.raises(roles.RoleNotConfigured, match=f"role {drop}"):
-        _run(tmp_path, _docker_host("1g"), env=None)
+        _run(tmp_path, env=None)
     assert calls == []

@@ -38,6 +38,7 @@ from app.factory.flow.codewhale_worker import WorkerReceipt
 from app.factory.flow.plan_review import sha256_of
 from app.factory.flow.qa_receipts import GraderReceipt, TesterReceipt
 from app.factory.flow.qa_round import RoundOutcome
+from tests.factory.flow import test_flow_run_step8_9 as step8_9
 from tests.factory.flow.build_root import make_root
 
 BUILD = "b" * 32
@@ -126,31 +127,15 @@ def _product(tmp_path, level, steps, paths=("svc/a.py",)):
         {"step": n, "status": s, "files": [{"file": "f", "sha256": "0" * 64}]} for n, s in steps
     ]
     flow_run.write_flow_run(product, {"build_id": BUILD, "outcome": "running", "steps": entries})
-    testing = [
-        qa_brief.TestingItem(
-            id="t1",
-            covers=[{"level_item": 0}],
-            probe={"kind": "http", "method": "GET", "path": "/svc_a"},
-            expect={"status": 200},
-        )
-    ]
+    # Grading-only brief plus the code-generated Testing List, sealed the way
+    # step 6 does. The generated module is not run here (the step-8 gate test
+    # doubles the Tester); step 7's blind check only loads the brief.
     grading = [
         qa_brief.GradingItem(
             id="g1", covers=[{"level_item": 0}], criterion=CRITERION, evidence="the product's files"
         )
     ]
-    brief = qa_brief.QaBrief(
-        schema=qa_brief.QA_BRIEF_SCHEMA,
-        build_id=BUILD,
-        level=level,
-        seed="s",
-        approved_plan_sha256="p",
-        fingerprint=qa_brief.fingerprint(testing, grading),
-        testing=testing,
-        grading=grading,
-    )
-    qa.mkdir()
-    (qa / qa_brief.QA_BRIEF_NAME).write_text(brief.model_dump_json(by_alias=True), encoding="utf-8")
+    step8_9.seal_brief(qa, level=level, build_id=BUILD, grading=grading)
     return product, qa
 
 
@@ -373,7 +358,7 @@ def test_the_tester_runs_only_after_the_round_recorded_step_7(tmp_path, monkeypa
         raise _TesterRan()
 
     monkeypatch.setattr(flow_run.qa_round, "run_qa_round", tester)
-    step8 = dict(llm=object(), evidence_max_bytes=100_000, boot_timeout_s=20, http_timeout_s=5)
+    step8 = dict(llm=object(), evidence_max_bytes=100_000, boot_timeout_s=20)
     before = flow_run.load_flow_run(product)
     with pytest.raises(flow_run.FlowRunInvalid, match="step 8 cannot follow step"):
         flow_run.run_step8(product, qa, **step8)

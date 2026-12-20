@@ -1,6 +1,7 @@
-"""Chain test of ``run_flow.run_flow``: steps 5 to 9 driven under one run, with
-the host passed into every step-8 round. Each step is replaced by a recorder,
-so the test sees which steps ran, in what order, and with what."""
+"""Chain test of ``run_flow.run_flow``: steps 5 to 9 driven under one run. Each
+step is replaced by a recorder, so the test sees which steps ran, in what order,
+and with what. Step 8 runs the code-generated Tester in-process (no host, no
+port); the run gives one ``boot_timeout_s`` for that test run."""
 
 from __future__ import annotations
 
@@ -9,7 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 import app.factory.flow.run_flow as run_flow
-from app.factory.flow import build_round, flow_run, product_host, roles, runner
+from app.factory.flow import build_round, flow_run, roles, runner
 
 
 def _roles_env(tag="a", drop=()):
@@ -26,15 +27,6 @@ def _roles_env(tag="a", drop=()):
         ):
             env[roles.setting_key(role, name)] = value
     return env
-
-
-def _docker_host(memory, limits=(30, 20, 5, 5)):
-    host = product_host.DockerHost(
-        "docker", memory=memory, cpus="1", runner=lambda *a, **k: None, tail_chars=200
-    )
-    return product_host.HostBoot(
-        host, product_host.HostLimits(*limits), poll_s=0.05, tail_chars=200
-    )
 
 
 def _wire(monkeypatch, *, plan="approved", rounds=("PASS",)):
@@ -54,9 +46,9 @@ def _wire(monkeypatch, *, plan="approved", rounds=("PASS",)):
         calls.append((7, retry, timeout_s, tenant_store, product_id))
         return {"outcome": "running"}, None
 
-    def step8(root, qa, *, llm, evidence_max_bytes, boot_timeout_s, http_timeout_s, host_boot):
+    def step8(root, qa, *, llm, evidence_max_bytes, boot_timeout_s):
         status = statuses.pop(0)
-        calls.append((8, llm, host_boot, evidence_max_bytes, boot_timeout_s, http_timeout_s))
+        calls.append((8, llm, evidence_max_bytes, boot_timeout_s))
         outcome = SimpleNamespace(status=status, round=len([c for c in calls if c[0] == 8]))
         return {
             "outcome": "held_qa" if status == "HOLD" else "running",
@@ -75,9 +67,9 @@ def _wire(monkeypatch, *, plan="approved", rounds=("PASS",)):
     return calls
 
 
-def _run(tmp_path, host_boot, **over):
+def _run(tmp_path, **over):
     kwargs = dict(
-        host_boot=host_boot,
+        boot_timeout_s=20.0,
         timeout_s=40.0,
         evidence_max_bytes=4096,
         env=_roles_env(),
@@ -87,54 +79,21 @@ def _run(tmp_path, host_boot, **over):
     return run_flow.run_flow(tmp_path / "product", tmp_path / "qa", tmp_path / "store", **kwargs)
 
 
-@pytest.mark.parametrize("memory", ["512m", "2g"])
-def test_every_step8_round_boots_on_the_host_the_run_was_given(tmp_path, monkeypatch, memory):
+@pytest.mark.parametrize("boot_s", [20.0, 90.0])
+def test_every_step8_round_gets_the_runs_boot_timeout(tmp_path, monkeypatch, boot_s):
     calls = _wire(monkeypatch, rounds=("RETRY", "PASS"))
-    boot = _docker_host(memory)
-    record = _run(tmp_path, boot)
+    record = _run(tmp_path, boot_timeout_s=boot_s)
     rounds = [c for c in calls if c[0] == 8]
     assert len(rounds) == 2
-    assert all(c[2] is boot for c in rounds)
+    assert [c[3] for c in rounds] == [boot_s, boot_s]
     assert record == {"outcome": "store_green"}
 
 
-@pytest.mark.parametrize("boot_s, http_s", [(30, 5), (90.0, 12.5)])
-def test_a_run_with_no_host_boots_every_round_as_a_plain_process(tmp_path, monkeypatch, boot_s, http_s):
-    calls = _wire(monkeypatch, rounds=("RETRY", "PASS"))
-    record = _run(tmp_path, None, boot_timeout_s=boot_s, http_timeout_s=http_s)
-    rounds = [c for c in calls if c[0] == 8]
-    assert [(c[2], c[4], c[5]) for c in rounds] == [(None, boot_s, http_s)] * 2
-    assert record == {"outcome": "store_green"}
-
-
-@pytest.mark.parametrize("timeouts, named", [
-    ({}, "boot_timeout_s"),
-    ({"boot_timeout_s": 30}, "http_timeout_s"),
-    ({"boot_timeout_s": 0, "http_timeout_s": 5}, "boot_timeout_s"),
-    ({"boot_timeout_s": 30, "http_timeout_s": float("nan")}, "http_timeout_s"),
-])
-def test_a_run_with_no_host_and_an_unusable_timeout_is_refused_before_any_step(tmp_path, monkeypatch, timeouts, named):
+@pytest.mark.parametrize("boot_s", [None, 0, -1, float("nan")])
+def test_an_unusable_boot_timeout_is_refused_before_any_step(tmp_path, monkeypatch, boot_s):
     calls = _wire(monkeypatch)
-    with pytest.raises(ValueError, match=f"{named} must be a positive number"):
-        _run(tmp_path, None, **timeouts)
-    assert calls == []
-
-
-@pytest.mark.parametrize("timeouts", [{"boot_timeout_s": 30}, {"http_timeout_s": 5}])
-def test_a_timeout_beside_a_host_is_refused_before_any_step(tmp_path, monkeypatch, timeouts):
-    calls = _wire(monkeypatch)
-    with pytest.raises(ValueError, match="the host's limits set the step-8 timeouts"):
-        _run(tmp_path, _docker_host("1g"), **timeouts)
-    assert calls == []
-
-
-@pytest.mark.parametrize("bad", [product_host.HostLimits(1, 1, 1, 1), "docker"])
-def test_a_host_boot_of_another_type_is_refused_before_any_step(tmp_path, monkeypatch, bad):
-    calls = _wire(monkeypatch)
-    with pytest.raises(
-        ValueError, match=f"host_boot must be a HostBoot, got a {type(bad).__name__}: no step ran"
-    ):
-        _run(tmp_path, bad)
+    with pytest.raises(ValueError, match="boot_timeout_s must be a positive number"):
+        _run(tmp_path, boot_timeout_s=boot_s)
     assert calls == []
 
 
@@ -149,7 +108,7 @@ def test_a_host_boot_of_another_type_is_refused_before_any_step(tmp_path, monkey
 )
 def test_the_run_follows_each_rounds_typed_outcome(tmp_path, monkeypatch, rounds, steps, outcome):
     calls = _wire(monkeypatch, rounds=rounds)
-    record = _run(tmp_path, _docker_host("1g"))
+    record = _run(tmp_path)
     assert [c[0] for c in calls] == steps
     assert record["outcome"] == outcome
 
@@ -157,42 +116,39 @@ def test_the_run_follows_each_rounds_typed_outcome(tmp_path, monkeypatch, rounds
 @pytest.mark.parametrize("rounds", [("RETRY", "PASS"), ("RETRY", "HOLD")])
 def test_a_retry_hands_the_rounds_own_outcome_to_the_next_step7(tmp_path, monkeypatch, rounds):
     calls = _wire(monkeypatch, rounds=rounds)
-    _run(tmp_path, _docker_host("512m"))
+    _run(tmp_path)
     retries = [c[1] for c in calls if c[0] == 7]
     assert retries[0] is None
     assert retries[1].status == "RETRY" and retries[1].round == 1
 
 
 @pytest.mark.parametrize(
-    "over, limits",
+    "over",
     [
-        ({}, (30, 20, 5, 5)),
-        (
-            {"timeout_s": 9.0, "env": _roles_env("b"), "post": "p2", "tenant_store": "a-store", "product_id": "p-9"},
-            (40, 17, 3, 8),
-        ),
+        {},
+        {"timeout_s": 9.0, "env": _roles_env("b"), "post": "p2", "tenant_store": "a-store", "product_id": "p-9"},
     ],
 )
-def test_each_step_gets_its_own_inputs(tmp_path, monkeypatch, over, limits):
-    """Step 8's boot and http timeouts are the host's own limits, from no other
-    place. Step 7 gets the round's retry, the run's timeout, and the owner's
-    tenant store and product id the run was given -- the moved Writer reads its
-    own role settings, so the run passes it no env/post."""
+def test_each_step_gets_its_own_inputs(tmp_path, monkeypatch, over):
+    """Step 8 gets the run's evidence budget and its one boot timeout. Step 7
+    gets the round's retry, the run's timeout, and the owner's tenant store and
+    product id the run was given -- the moved Writer reads its own role settings,
+    so the run passes it no env/post."""
     calls = _wire(monkeypatch)
-    _run(tmp_path, _docker_host("1g", limits), **over)
-    want = dict(timeout_s=40.0, env=_roles_env(), post="the-post", tenant_store=None, product_id="")
+    _run(tmp_path, **over)
+    want = dict(timeout_s=40.0, boot_timeout_s=20.0, tenant_store=None, product_id="")
     want.update(over)
     by_step = {c[0]: c for c in calls}
     assert by_step[5][1].role == by_step[6][1].role == "architect"
     assert by_step[7][1:] == (None, want["timeout_s"], want["tenant_store"], want["product_id"])
-    assert by_step[8][1].role == "grader" and by_step[8][3:] == (4096, limits[1], limits[2])
+    assert by_step[8][1].role == "grader" and by_step[8][2:] == (4096, want["boot_timeout_s"])
     assert by_step[9][1] == tmp_path / "store"
 
 
 @pytest.mark.parametrize("plan", ["plan_blocked", "off_track"])
 def test_a_plan_not_approved_ends_the_run_after_step5(tmp_path, monkeypatch, plan):
     calls = _wire(monkeypatch, plan=plan)
-    record = _run(tmp_path, _docker_host("512m"))
+    record = _run(tmp_path)
     assert [c[0] for c in calls] == [5]
     assert record["outcome"] == plan
 
@@ -201,7 +157,7 @@ def test_a_plan_not_approved_ends_the_run_after_step5(tmp_path, monkeypatch, pla
 def test_each_llm_step_gets_its_own_roles_call_built_by_the_run(tmp_path, monkeypatch, tag, post):
     """Step 5 review and step 6 lists: architect. Step 8 Grader: grader. The caller passes env and post only."""
     calls = _wire(monkeypatch)
-    _run(tmp_path, _docker_host("1g"), env=_roles_env(tag), post=post)
+    _run(tmp_path, env=_roles_env(tag), post=post)
     by_step = {c[0]: c for c in calls}
     reviewer, qa_llm, grader_llm = by_step[5][1], by_step[6][1], by_step[8][1]
     assert (reviewer.role, qa_llm.role, grader_llm.role) == ("architect", "architect", "grader")
@@ -217,7 +173,7 @@ def test_the_step5_revise_calls_the_writers_own_role(tmp_path, monkeypatch, tag)
     calls = _wire(monkeypatch)
     seen = []
     monkeypatch.setattr(runner, "revise", lambda workspace, feedback, *, writer_llm: seen.append((workspace, feedback, writer_llm)))
-    _run(tmp_path, _docker_host("1g"), env=_roles_env(tag))
+    _run(tmp_path, env=_roles_env(tag))
     writer_revise = {c[0]: c for c in calls}[5][2]
     writer_revise(f"feedback-{tag}")
     assert [(workspace, feedback) for workspace, feedback, _ in seen] == [(tmp_path / "product", f"feedback-{tag}")]
@@ -229,7 +185,7 @@ def test_the_step5_revise_calls_the_writers_own_role(tmp_path, monkeypatch, tag)
 def test_an_unset_role_is_refused_by_name_before_any_step(tmp_path, monkeypatch, role):
     calls = _wire(monkeypatch)
     with pytest.raises(roles.RoleNotConfigured, match=f"for role {role}: FLOW_{role.upper()}_LLM_PROVIDER"):
-        _run(tmp_path, _docker_host("1g"), env=_roles_env(drop=(role,)))
+        _run(tmp_path, env=_roles_env(drop=(role,)))
     assert calls == []
 
 
@@ -237,7 +193,7 @@ def test_an_unset_role_is_refused_by_name_before_any_step(tmp_path, monkeypatch,
 def test_the_caller_cannot_choose_a_model(tmp_path, monkeypatch, caller_model):
     _wire(monkeypatch)
     with pytest.raises(TypeError, match=caller_model):
-        _run(tmp_path, _docker_host("1g"), **{caller_model: "a-model"})
+        _run(tmp_path, **{caller_model: "a-model"})
 
 
 @pytest.mark.parametrize(
@@ -268,8 +224,8 @@ def test_what_step_7_installed_is_there_for_step_8_and_gone_when_the_rounds_end(
     monkeypatch.setattr(flow_run, "run_step8", watching_step8)
     if raises:
         with pytest.raises(IndexError):
-            _run(tmp_path, None, boot_timeout_s=5.0, http_timeout_s=5.0)
+            _run(tmp_path)
     else:
-        _run(tmp_path, None, boot_timeout_s=5.0, http_timeout_s=5.0)
+        _run(tmp_path)
     assert seen == [True] * (len(rounds) + (1 if raises else 0))
     assert not packages.exists()

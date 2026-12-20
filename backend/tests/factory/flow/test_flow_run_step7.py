@@ -15,6 +15,7 @@ import app.factory.flow.qa_brief as qa_brief
 from app.factory.flow import architect_order, brief_compiler, build_run, collector
 from app.factory.flow.brief_compiler import BLIND_SENTENCE
 
+from . import test_flow_run_step8_9 as step8_9
 from .build_root import make_root
 
 ORDER_ONLY = "a line of the user's order that the brief never repeats"
@@ -41,17 +42,11 @@ def _product(tmp_path, level, ran):
 
 
 def _seal(qa, level, criterion):
-    testing = [qa_brief.TestingItem(id="t1", covers=[{"level_item": 0}],
-                                    probe={"kind": "http", "method": "GET", "path": "/svc_a"},
-                                    expect={"status": 200})]
-    grading = [qa_brief.GradingItem(id="g1", covers=[{"level_item": 0}], criterion=criterion,
-                                    evidence="the product's files")]
-    brief = qa_brief.QaBrief(schema=qa_brief.QA_BRIEF_SCHEMA, build_id="b" * 32, level=level,
-                             seed="s", approved_plan_sha256="p",
-                             fingerprint=qa_brief.fingerprint(testing, grading),
-                             testing=testing, grading=grading)
-    qa.mkdir(parents=True, exist_ok=True)
-    (qa / qa_brief.QA_BRIEF_NAME).write_text(brief.model_dump_json(by_alias=True), encoding="utf-8")
+    """A grading-only brief (code writes the Testing List). The grading criterion
+    is the text a blind-leak test plants in the prompt."""
+    grading = [qa_brief.GradingItem(id="g1", covers=[qa_brief.Cover(level_item=0)],
+                                    criterion=criterion, evidence="the product's files")]
+    step8_9.seal_brief(qa, level=level, build_id="b" * 32, grading=grading)
 
 
 def _target_texts(product):

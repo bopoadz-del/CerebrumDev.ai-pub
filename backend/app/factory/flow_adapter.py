@@ -343,7 +343,6 @@ def flow_config_defaults() -> Dict[str, Any]:
         "timeout_s": _num("FACTORY_FLOW_TIMEOUT_S", 3600.0),
         "evidence_max_bytes": int(_num("FACTORY_FLOW_EVIDENCE_MAX_BYTES", 1_000_000)),
         "boot_timeout_s": _num("FACTORY_FLOW_BOOT_TIMEOUT_S", 300.0),
-        "http_timeout_s": _num("FACTORY_FLOW_HTTP_TIMEOUT_S", 60.0),
     }
 
 
@@ -474,7 +473,6 @@ def run_new_engine(
     timeout_s: float,
     evidence_max_bytes: int,
     boot_timeout_s: Optional[float] = None,
-    http_timeout_s: Optional[float] = None,
     env: Optional[Mapping[str, str]] = None,
     run_started: bool = False,
     tenant_store: Any = None,

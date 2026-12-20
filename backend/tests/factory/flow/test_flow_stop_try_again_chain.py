@@ -60,7 +60,6 @@ def _drive(root, store, post, session="sess"):
         timeout_s=30,
         evidence_max_bytes=10_000,
         boot_timeout_s=5,
-        http_timeout_s=5,
         env=role_env(),
         post=post,
     )

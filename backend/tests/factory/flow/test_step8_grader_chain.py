@@ -14,7 +14,7 @@ import pytest
 import app.factory.flow.grader as grader
 import app.factory.flow.levels as levels
 import app.factory.flow.qa_receipts as qa_receipts
-from app.factory.flow.qa_brief import Cover, GradingItem, QaReply, TestingItem
+from app.factory.flow.qa_brief import Cover, GradingItem, QaReply
 from pydantic import ValidationError
 
 LEVEL = levels.level_ids()[0]
@@ -134,9 +134,6 @@ def test_run_grading_refuses_an_empty_grading_list(tmp_path, build_id):
     assert not (tmp_path / "qa").exists()
 
 
-_PROBE = {"kind": "command", "argv": ["x"], "timeout_s": 1}
-
-
 @pytest.mark.parametrize(
     "grading",
     [
@@ -150,11 +147,11 @@ _PROBE = {"kind": "command", "argv": ["x"], "timeout_s": 1}
     ],
 )
 def test_run_grading_never_sees_a_grading_list_step_6_refuses(grading):
-    """The id and duplicate checks step 8 dropped are step 6's: NQA's QaReply refuses these."""
-    testing = [{"id": "t1", "covers": [{"unassigned": 0}], "probe": _PROBE, "expect": {"exit_code": 0}}]
+    """The id and duplicate checks step 8 dropped are step 6's: the grading-only
+    QaReply refuses these (a missing evidence, an empty id, a wrong key, a
+    duplicate id)."""
     with pytest.raises(ValidationError):
-        QaReply.model_validate({"testing": testing, "grading": grading})
-    assert TestingItem.model_validate(testing[0]).id == "t1"
+        QaReply.model_validate({"grading": grading})
 
 
 @pytest.mark.parametrize("index", [0, 1])
