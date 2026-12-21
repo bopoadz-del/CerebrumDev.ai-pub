@@ -130,6 +130,14 @@ def writer_lines(workspace: Path) -> List[str]:
             "(0.15 is 15 per cent). When it raises "
             "MoneySettingMissing, answer the request with an error naming the setting, never with a figure."
         )
+        lines.append(
+            "Each of those is a deploy setting the operator sets: country() reads PLATFORM_COUNTRY (a two-letter "
+            "country code), currency() reads PLATFORM_CURRENCY (a three-letter currency code), tax_rate() reads "
+            "PLATFORM_TAX_RATE, and rate(name) reads PLATFORM_RATE_ followed by the name in capitals (a number, 0 "
+            "or more). The work plan names every one of these settings the product reads, by this exact name, in "
+            "the purpose of the file that reads it: the product is started for its tests with the settings the "
+            "plan names and with no other, so a setting the plan does not name is not set."
+        )
     if lines:
         lines.append(f"Copy {STAMPED_RELPATH.as_posix()}/ into the product image.")
     return lines
