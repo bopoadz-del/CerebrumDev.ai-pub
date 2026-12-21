@@ -19,6 +19,11 @@ The Blind Rule on the feedback: a failed item is told to the Writer as the
 texts of what it COVERS in the user's own order and level (a requirement, an
 unassigned line, a not-at-this-level item), which the Writer already holds.
 No probe, expectation, criterion or evidence of the lists is ever sent.
+After those texts comes what was found wrong in the product: what a failed
+generated test saw, and what the Grader found (the ``why`` of its verdict). The
+order's text says what was asked, not what is wrong, and a Writer told only
+what was asked has nothing to fix. A finding of the Grader that carries a text
+of the sealed lists is left out, so the lists still never reach the Writer.
 """
 
 from __future__ import annotations
@@ -35,6 +40,8 @@ from app.factory.flow.qa_receipts import GraderReceipt, TesterReceipt, load_boot
 from app.factory.flow.qa_ground import BuiltProduct
 
 BOOT_FAILURE_BEHAVIOUR = "the product does not start with its declared start command"
+#: What stands before a finding of the Grader in the Writer's feedback.
+FOUND_LEAD = "Found in the product: "
 
 
 class MaxRoundsInvalid(ValueError):
@@ -81,8 +88,13 @@ def _failed_behaviour(
     grading_items: Sequence[GradingItem],
     booted: bool,
     targets: Mapping[str, str],
+    withheld: Sequence[str] = (),
 ) -> List[str]:
     by_grade = {item.id: item for item in grading_items}
+    # The lists' own texts: every grading item's criterion and evidence, and
+    # what the caller names beside them (``withheld``: the sealed start values
+    # the Writer does not hold).
+    sealed = [text for item in grading_items for text in (item.criterion, item.evidence)] + list(withheld)
     covers_of_test = {entry["id"]: entry.get("covers", []) for entry in testing_manifest}
     lines: List[str] = []
     if not booted:
@@ -101,6 +113,12 @@ def _failed_behaviour(
     for verdict in grader.verdicts:
         if verdict.verdict != "met":
             lines += _texts_for_covers(by_grade[verdict.item_id].covers, targets, f"grading item {verdict.item_id!r}")
+            # What the Grader found, in its own words, on one line. Seat run
+            # (pilot): three items came back as their requirement lines alone
+            # and all three were still not met after the Writer's second pass.
+            found = " ".join(verdict.why.split())
+            if found and not any(text and text in found for text in sealed):
+                lines.append(FOUND_LEAD + found)
     lines += list(grader.level_breaches)
     return list(dict.fromkeys(lines))
 
@@ -136,6 +154,7 @@ def run_qa_round(
     max_rounds: int,
     boot_timeout_s: float,
     settings: Optional[Mapping[str, str]] = None,
+    withheld: Sequence[str] = (),
 ) -> RoundOutcome:
     """Run the Grader, then the code-generated Tester in-process, on the built
     product and decide the round. ``testing_module`` is the sealed pytest module
@@ -178,6 +197,7 @@ def run_qa_round(
         booted=load_boot_receipt(qa_root).booted,
         targets=targets,
         max_rounds=max_rounds,
+        withheld=withheld,
     )
 
 
@@ -191,6 +211,7 @@ def decide_round(
     booted: bool,
     targets: Mapping[str, str],
     max_rounds: int,
+    withheld: Sequence[str] = (),
 ) -> RoundOutcome:
     """The round's outcome from its two receipts, decided by the code alone:
     PASS when both passed, HOLD once ``max_rounds`` rounds ran, RETRY with the
@@ -199,7 +220,7 @@ def decide_round(
     if tester.status == "PASS" and grader.status == "PASS":
         return RoundOutcome("PASS", round_, tester, grader)
     feedback = _failed_behaviour(
-        tester, grader, testing_manifest, grading_items, booted, targets
+        tester, grader, testing_manifest, grading_items, booted, targets, withheld
     )
     if round_ >= max_rounds:
         return RoundOutcome("HOLD", round_, tester, grader, feedback, hold_reasons(tester, grader))

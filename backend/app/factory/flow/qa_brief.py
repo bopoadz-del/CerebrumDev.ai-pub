@@ -601,14 +601,9 @@ def load_start_settings(qa_root: str | Path) -> dict[str, str]:
     return {setting.name: setting.start_value() for setting in load_qa_brief(qa_root).settings}
 
 
-def blind_leaks(writer_prompt: str, qa_root: str | Path, order_text: str = "") -> list[str]:
-    """Facts about a compiled Writer prompt: the blind sentence missing, or list text inside it.
-
-    Text that is already in `order_text` (the user's own order, the Writer's input) is not a leak.
-    """
-    leaks: list[str] = []
-    if BLIND_SENTENCE not in writer_prompt:
-        leaks.append("the blind sentence is missing")
+def sealed_pieces(qa_root: str | Path) -> list[tuple[str, str]]:
+    """Every text of the sealed brief that is the lists' own, each with where it
+    is from: a grading item's criterion and evidence, a start setting's value."""
     brief = load_qa_brief(qa_root)
     pieces: list[tuple[str, str]] = []
     for graded in brief.grading:
@@ -619,5 +614,20 @@ def blind_leaks(writer_prompt: str, qa_root: str | Path, order_text: str = "") -
             pieces.append((f"setting {setting.name}: value", setting.value))
         else:
             pieces.append((f"setting {setting.name}: from_value", setting.from_value))
-    leaks += [f"{where} appears in the Writer prompt" for where, text in pieces if text and text in writer_prompt and text not in order_text]
+    return [(where, text) for where, text in pieces if text]
+
+
+def blind_leaks(writer_prompt: str, qa_root: str | Path, order_text: str = "") -> list[str]:
+    """Facts about a compiled Writer prompt: the blind sentence missing, or list text inside it.
+
+    Text that is already in `order_text` (the user's own order, the Writer's input) is not a leak.
+    """
+    leaks: list[str] = []
+    if BLIND_SENTENCE not in writer_prompt:
+        leaks.append("the blind sentence is missing")
+    leaks += [
+        f"{where} appears in the Writer prompt"
+        for where, text in sealed_pieces(qa_root)
+        if text in writer_prompt and text not in order_text
+    ]
     return leaks

@@ -451,6 +451,7 @@ def run_step8(
         max_rounds=MAX_ROUNDS,
         boot_timeout_s=boot_timeout_s,
         settings=qa_brief.load_start_settings(qa),
+        withheld=withheld_texts(root, qa),
     )
     keep_round(qa, _rounds(record) + 1)
     entry = {
@@ -496,6 +497,7 @@ def retry_outcome(product_root: Path, qa_root: Path) -> Optional[qa_round.RoundO
         booted=boot.booted,
         targets={t.key: t.text for t in qa_brief.coverage_targets(order, order.level)},
         max_rounds=MAX_ROUNDS,
+        withheld=withheld_texts(root, qa),
     )
 
 
@@ -551,6 +553,15 @@ def held_text(product_root: Path) -> str:
     ]
     texts += [target.text for target in qa_brief.coverage_targets(order, order.level)]
     return "\n".join(texts)
+
+
+def withheld_texts(product_root: Path, qa_root: Path) -> List[str]:
+    """The sealed brief's own texts that the Writer does not already hold: the
+    ones ``check_blind`` refuses a prompt for. Step 8 leaves out a finding of
+    the Grader that carries one, so a retry's prompt is never refused for it."""
+    root = Path(product_root)
+    held = held_text(root)
+    return [text for _, text in qa_brief.sealed_pieces(qa_brief.sealed_root(root, Path(qa_root))) if text not in held]
 
 
 def check_blind(prompt: str, qa_root: Path, product_root: Path) -> str:

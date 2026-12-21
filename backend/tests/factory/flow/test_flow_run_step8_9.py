@@ -20,7 +20,9 @@ import pytest
 import app.factory.flow.flow_run as flow_run
 import app.factory.flow.qa_brief as qa_brief
 import app.factory.flow.qa_gen as qa_gen
+import app.factory.flow.qa_round as qa_round
 from app.factory.flow.architect_order import ArchitectOrder, OrderCapability, write_order
+from app.factory.flow.brief_compiler import BLIND_SENTENCE
 from app.factory.flow.build_receipt import RECEIPT_RELPATH, BuildReceipt
 from app.factory.flow.build_selftest import SelfTestResult
 from app.factory.flow.qa_receipts import BOOT_FILE, GRADER_FILE, PLAIN_PROCESS, TESTER_FILE, load_boot_receipt
@@ -243,6 +245,29 @@ def test_run_step8_records_the_round_on_the_sealed_lists(tmp_path, sound, ran, s
         flow_run.check_blind(on_disk, qa, product)
     with pytest.raises(flow_run.BlindRuleBroken, match=r"g1: criterion appears in the Writer prompt"):
         flow_run.check_blind(on_disk + CRIT, qa, product)
+
+
+@pytest.mark.parametrize(
+    "why,sent",
+    [("server.py has no page that lists the items", True), (f"it must do this: {CRIT}", False), (f"look at {EVID}", False)],
+)
+def test_what_the_grader_found_reaches_the_retry_and_is_the_same_from_the_kept_receipts(tmp_path, why, sent):
+    """The Tester passes and the Grader does not: the Writer gets the requirement
+    and what the Grader found. A finding that quotes the sealed list is left
+    out, so the retry's prompt is not refused by the Blind Rule check. A run
+    picked up again from the kept receipts gives the same lines."""
+    product, qa = _world(tmp_path, True, [(5, "approved"), (6, "written"), (7, "BUILT")])
+
+    def not_met(messages):
+        return {"verdicts": [{"item_id": "g1", "verdict": "not_met", "evidence": "", "why": why}]}
+
+    _, round_ = flow_run.run_step8(product, qa, llm=not_met, evidence_max_bytes=100_000, boot_timeout_s=120)
+    assert round_.status == "RETRY" and round_.tester.status == "PASS"
+    assert round_.feedback == [REQUIREMENT] + ([qa_round.FOUND_LEAD + why] if sent else [])
+    assert flow_run.retry_outcome(product, qa).feedback == round_.feedback
+    prompt = "\n".join(round_.feedback) + "\n" + BLIND_SENTENCE
+    assert qa_brief.blind_leaks(prompt, qa, flow_run.held_text(product)) == []
+    assert flow_run.withheld_texts(product, qa) == [CRIT, EVID]
 
 
 @pytest.mark.parametrize("fixed,second_status", [(False, "HOLD"), (True, "PASS")])
