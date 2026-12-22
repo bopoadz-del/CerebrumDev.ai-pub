@@ -158,6 +158,14 @@ describe('flowToBuild: ended', () => {
     expect(download.href ?? null).toBe(link)
   })
 
+  it.each([false, true])('the download is live once the server lists it, access paused: %s', (accessPaused) => {
+    const green = storeGreen(null)
+    const status = { ...green, actions: ['check_again', 'download_platform', 'start_over'] }
+    const plan = flowActions({ status, presses: new Set<ActionId>(['download_platform', 'start_over']), accessPaused })
+    expect(plan.bar.map((a) => [a.id, a.disabled, a.href ?? null])).toEqual([['download_platform', null, null]])
+    expect(plan.more[0].disabled).toBe(accessPaused ? W.action_busy.paused : null)
+  })
+
   it.each([NOT_STARTED, null])('nothing started (%j) is not a build in flight', (status) => {
     expect(flowRunning(status)).toBe(false)
     expect(flowToBuild(status)?.state ?? null).toBe(status ? 'not_started' : null)

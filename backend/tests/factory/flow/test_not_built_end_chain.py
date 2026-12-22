@@ -86,7 +86,7 @@ def _run(tmp_path, monkeypatch, case, writers, *, timeout_s=30.0):
     product, qa, store = _world(tmp_path, case)
     _seal(qa, case)
     worker = Rounds(writers)
-    monkeypatch.setattr(br, "run_worker_job", worker)
+    monkeypatch.setattr(br, "run_worker_job_with_stall_retry", worker)
     monkeypatch.setattr(flow_run, "run_step5", lambda root, **k: flow_run.load_flow_run(root))
     monkeypatch.setattr(flow_run, "run_step6", lambda root, qa_root, **k: flow_run.load_flow_run(root))
     real_step8 = flow_run.run_step8

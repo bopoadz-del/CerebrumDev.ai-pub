@@ -18,7 +18,7 @@ import logging
 import time
 import zipfile
 from pathlib import Path
-from typing import Any, Dict, Literal, Optional, Sequence
+from typing import Any, Callable, Dict, Literal, Optional, Sequence
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Response, UploadFile
 from fastapi.responses import FileResponse
@@ -378,7 +378,11 @@ def _succeeded_build_actions(ledger: Any) -> list:
 
 
 def zip_generated_product(
-    out: Path, archive_base: Path, *, extra: Optional[Dict[str, bytes]] = None
+    out: Path,
+    archive_base: Path,
+    *,
+    extra: Optional[Dict[str, bytes]] = None,
+    ships: Optional[Callable[[Path], bool]] = None,
 ) -> Path:
     """Zip ``out`` to ``{archive_base}.zip``, omitting TESTER caches.
 
@@ -390,18 +394,23 @@ def zip_generated_product(
     ``extra`` is paperwork that belongs to THIS zip and not to the tree
     (``{name in the zip: bytes}``): it is written into the zip only, and a
     file of the same name in the tree is left out. The tree is not touched.
+
+    ``ships`` says which workspace-relative paths go in, for a build of the
+    new engine (``flow_package.ships``); the old engine's marker, which reads
+    its ledger, is not written then.
     """
     import time as _time
 
     extra = dict(extra or {})
     zip_path = Path(str(archive_base) + ".zip")
     with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        _maybe_write_prototype_marker(zf, out)
+        if ships is None:
+            _maybe_write_prototype_marker(zf, out)
         for name in sorted(extra):
             zf.writestr(name, extra[name])
         for path in sorted(out.rglob("*")):
             rel = path.relative_to(out)
-            if not is_exported(rel) or rel.as_posix() in extra:
+            if not (ships or is_exported)(rel) or rel.as_posix() in extra:
                 continue
             if not path.is_file():
                 continue
@@ -507,6 +516,24 @@ def _tag_certified_release(state: Any, status: Dict[str, Any]) -> Optional[tuple
         return None
 
 
+def _flow_package(generation: Dict[str, Any], principal: Principal) -> FileResponse:
+    """The finished platform of the new engine as a zip. Only a store-green run
+    is served; anything else is refused by its own outcome, as-is copies too.
+    The export is counted once there is something to hand over."""
+    from app.factory import flow_package
+
+    out = Path(str(generation.get("output_dir") or ""))
+    if not generation.get("output_dir") or not out.is_dir():
+        raise HTTPException(status_code=404, detail="generated product not found on disk — build again")
+    try:
+        name = flow_package.require_store_green(out)
+    except flow_package.NotStoreGreen as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    _enforce_export_quota(principal.account_id)
+    archive = zip_generated_product(out, out.parent / f"{out.name}-export", ships=flow_package.ships(out))
+    return FileResponse(archive, filename=f"{name}.zip", media_type="application/zip")
+
+
 @router.get("/{session_id}/product/package")
 def download_product_package(
     session_id: str,
@@ -515,6 +542,8 @@ def download_product_package(
 ) -> FileResponse:
     """Export the generated platform as a zip — the factory's deliverable."""
     state = _require_session(session_id, principal)
+    if (state.product_design.generation or {}).get("engine") == "flow":
+        return _flow_package(state.product_design.generation, principal)
     _enforce_export_quota(principal.account_id)
     gen = state.product_design.generation
     if not gen or not gen.get("output_dir"):

@@ -16,7 +16,7 @@ import pytest
 
 import app.factory.flow.qa_brief as qa_brief
 import app.factory.flow.qa_gen as qa_gen
-from app.factory.flow import architect_order, levels, plan_review, roles
+from app.factory.flow import architect_order, build_run, level_checks, levels, plan_review, roles
 
 PLAN = "# WORK_PLAN\n## File manifest\n- `a.py`: x. Capability: cap_1\n"
 
@@ -121,6 +121,27 @@ def test_chain_writes_the_brief_the_loaders_read(tmp_path, level, n_caps, n_line
     for item in levels.not_at_this_level(level):
         assert item in llm.seen[0][1]["content"]
     assert len(llm.seen) == 1
+
+
+@pytest.mark.parametrize("level,n_caps,n_lines,build_id", CASES)
+def test_the_architect_is_shown_what_the_writer_was_told_the_product_must_meet(tmp_path, level, n_caps, n_lines, build_id):
+    """The level's requirements went to the Writer only, so nothing asked whether
+    the product met them. The Architect's own request at step 6 carries every
+    one the approved plan brings in at this level, with the line that says how
+    to use them, and none of a higher level. They add no target."""
+    product, qa, order, _ = _make(tmp_path, level, n_caps, n_lines, build_id)
+    llm = Scripted([json.dumps(_full_reply(order, level))])
+    qa_brief.write_qa_brief(product, qa, llm, build_id=build_id, reply_returns=0)
+    system, user = (m["content"] for m in llm.seen[0])
+    owed = build_run.level_check_lines(product, level)
+    assert owed and all(f"- {line}" in system.splitlines() for line in owed)
+    assert "They are not targets and need no item of their own." in system
+    ids = levels.level_ids()
+    above = [c.requirement for c in level_checks.load_checks() if ids.index(c.level) > ids.index(level)]
+    assert above and not any(text in system for text in above)
+    assert not any(line in user for line in owed)
+    bare = qa_brief.qa_messages(order, PLAN, level, "s", qa_brief.coverage_targets(order, level))[0]["content"]
+    assert qa_brief.KERNEL_HEADER in system and qa_brief.KERNEL_HEADER not in bare
 
 
 @pytest.mark.parametrize("level,n_caps,n_lines,build_id", CASES)

@@ -163,7 +163,7 @@ def test_a_stop_while_the_writer_runs_ends_its_process_group_and_try_again_runs_
             build_receipt.request_stop(root, by=by)
         return receipt
 
-    monkeypatch.setattr(build_round, "run_worker_job", writer)
+    monkeypatch.setattr(build_round, "run_worker_job_with_stall_retry", writer)
     resumed = _drive(product, qa, binding)
     assert resumed["build_id"] == before["build_id"]
     assert [(e["step"], e["status"]) for e in resumed["steps"][5:]] == [(7, "BUILT"), (8, "RETRY"), (7, "BUILT")]
@@ -248,7 +248,7 @@ def test_a_stop_written_before_the_driver_runs_ends_the_run_at_the_next_step_wit
     before = flow_run.load_flow_run(product)
     assert flow_run.next_step(before) == next_step
     build_receipt.request_stop(product, by="owner", at=3000.0 + next_step)
-    monkeypatch.setattr(build_round, "run_worker_job", Never("the Writer"))
+    monkeypatch.setattr(build_round, "run_worker_job_with_stall_retry", Never("the Writer"))
     monkeypatch.setattr(subprocess, "Popen", Never("a process"))
     binding = TenantStoreBinding(tenant_key="key_early", store_dir=tmp_path / "tenant", bound_at=0.0)
 
@@ -298,7 +298,7 @@ def test_a_retry_refuses_a_kept_round_receipt_that_is_not_the_one_the_run_record
         build_receipt.request_stop(product, by="owner")
         return result
 
-    monkeypatch.setattr(build_round, "run_worker_job", writer)
+    monkeypatch.setattr(build_round, "run_worker_job_with_stall_retry", writer)
     monkeypatch.setattr(flow_run, "run_step8", step8_then_stop)
     binding = TenantStoreBinding(tenant_key="key_kept", store_dir=tmp_path / "tenant", bound_at=0.0)
     stopped = _drive(product, qa, binding)
@@ -352,7 +352,7 @@ def test_what_step7_installed_is_taken_away_however_the_driver_ends(tmp_path, mo
             raise RuntimeError("the Tester's host went away")
 
         monkeypatch.setattr(flow_run, "run_step8", step8_fails)
-    monkeypatch.setattr(build_round, "run_worker_job", Never("the Writer"))
+    monkeypatch.setattr(build_round, "run_worker_job_with_stall_retry", Never("the Writer"))
 
     if ending == "raise":
         with pytest.raises(RuntimeError):

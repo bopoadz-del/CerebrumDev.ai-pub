@@ -30,7 +30,9 @@ from app.factory.flow import store_gate
 from app.factory.flow.build_receipt import NOT_BUILT, RECEIPT_RELPATH, BuildReceipt
 from app.factory.flow.build_selftest import SelfTestResult
 from app.factory.flow.ledger import Ledger, StepEvent
-from app.factory.flow_adapter import flow_build_status, qa_root_for
+from app.factory.flow import chat as flow_chat
+from app.factory.flow.chat_session import BuildState, ChatSession
+from app.factory.flow_adapter import flow_build_status, flow_chat_turn, qa_root_for, read_build_state
 
 REPO = Path(__file__).resolve().parents[4]
 FLOW_NAMES = REPO / "frontend" / "src" / "flowStepNames.json"
@@ -426,7 +428,7 @@ def test_store_green_has_no_stop_and_every_step_done(tmp_path: Path, outcome: st
     status = flow_build_status(ws, qa_root_for(ws))
     assert status["stop"] is None
     assert status["steps_done"] == expected - (outcome == "running")
-    assert status["actions"] == (["check_again", "start_over"] if outcome == "store_green" else ["check_again", "stop"])
+    assert status["actions"] == (["check_again", "download_platform", "start_over"] if outcome == "store_green" else ["check_again", "stop"])
 
 
 @pytest.mark.parametrize("ran,over,said,retries", NOT_BUILT_RUNS, ids=["red_selftest", "files_missing"])
@@ -493,6 +495,51 @@ def test_stop_record_kinds_are_the_closed_set(outcome, error, expected) -> None:
 )
 def test_server_actions_list_only_routes_that_exist(in_flight, brief, kind, expected) -> None:
     assert facts.server_actions(in_flight, brief, kind) == expected
+
+
+BUILD_FACTS = [
+    ("running", PLANNED, False, "Build: running (step 5 of 9)."),
+    ("running", PLANNED + [(5, "approved"), (6, "written")], False, "Build: running (step 7 of 9)."),
+    ("running", PLANNED, True, "Build: failed (step 5 of 9)."),
+    ("held_qa", PLANNED + [(5, "approved"), (6, "written"), (7, "BUILT"), (8, "HOLD")], False, "Build: failed (step 8 of 9)."),
+    ("store_green", PLANNED + [(5, "approved"), (6, "written"), (7, "BUILT"), (8, "PASS"), (9, "STORE_GREEN")], False,
+     "Build: finished (step 9 of 9)."),
+]
+
+
+@pytest.mark.parametrize("outcome,ran,errored,line", BUILD_FACTS)
+def test_the_chat_is_told_where_the_build_stands_on_every_turn(tmp_path: Path, monkeypatch, outcome, ran, errored, line) -> None:
+    """The chat was told "Build: none." while a build ran: nothing set the fact.
+    The model's own request, for the turn the user just said, carries the state
+    the run record holds; a session with no flow build still reads none."""
+    monkeypatch.setattr(flow_chat, "chat_enabled", lambda: True)
+    ws = _workspace(tmp_path)
+    _record(ws, outcome, ran)
+    if errored:
+        (ws / "docs" / "FLOW_ERROR.json").write_text(json.dumps({"error": "X", "message": "raised"}), encoding="utf-8")
+    seen: list = []
+
+    def model(messages):
+        seen.append(messages[1]["content"])
+        return {"action": "reply", "message": "ok"}
+
+    for generation, said in (
+        ({"engine": "flow", "output_dir": str(ws)}, line),
+        ({"engine": "runner", "output_dir": str(ws)}, "Build: none."),
+        ({"engine": "flow", "output_dir": str(tmp_path / "gone")}, "Build: none."),
+        (None, "Build: none."),
+    ):
+        state = SimpleNamespace(chat_history=[], product_design=SimpleNamespace(build_level=None, generation=generation))
+        assert flow_chat_turn(state, ChatSession(), "how is my build?", model).message == "ok"
+        assert said in seen[-1].splitlines()
+
+
+@pytest.mark.parametrize("text", ["not json", '{"build_id": "b", "outcome": "no such outcome", "steps": []}'])
+def test_a_run_record_that_cannot_be_read_does_not_stop_the_chat(tmp_path: Path, text: str) -> None:
+    ws = _workspace(tmp_path)
+    (ws / flow_run.FLOW_RUN_RELPATH).write_text(text, encoding="utf-8")
+    state = SimpleNamespace(product_design=SimpleNamespace(generation={"engine": "flow", "output_dir": str(ws)}))
+    assert read_build_state(state) == (BuildState.none, "")
 
 
 # ---- what the screen reads ---------------------------------------------------

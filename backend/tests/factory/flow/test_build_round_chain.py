@@ -31,7 +31,7 @@ import app.factory.flow.build_round as br
 import app.factory.flow.flow_run as flow_run
 import app.factory.flow.plan_review as plan_review
 import app.factory.flow.qa_brief as qa_brief
-from app.factory.flow import architect_order, brief_compiler, close_declaration, collector, factory_stamp
+from app.factory.flow import architect_order, brief_compiler, close_declaration, codewhale_worker, collector, factory_stamp
 from app.factory.flow.brief_compiler import BLIND_SENTENCE
 from app.factory.flow.build_receipt import RECEIPT_RELPATH
 from app.factory.flow.codewhale_worker import WorkerReceipt
@@ -453,7 +453,7 @@ def test_step7_from_roles_runs_the_moved_worker_and_closes_from_its_declaration(
 ):
     product, qa = _product(tmp_path, "prototype", FIRST, paths=tuple(paths))
     worker, seen = _fake_worker_writing(paths)
-    monkeypatch.setattr(br, "run_worker_job", worker)
+    monkeypatch.setattr(br, "run_worker_job_with_stall_retry", worker)
     record, receipt = br.run_step7_from_roles(
         product, qa, retry=None, timeout_s=30, tenant_store=tenant, product_id=pid
     )
@@ -465,10 +465,36 @@ def test_step7_from_roles_runs_the_moved_worker_and_closes_from_its_declaration(
     assert seen["tenant_store"] == tenant and seen["product_id"] == pid
 
 
+@pytest.mark.parametrize("stalls,paths", [(1, ["svc/a.py"]), (1, ["pkg/x.py", "pkg/y.py"]), (2, ["svc/a.py"])])
+def test_step7_from_roles_starts_a_silent_coder_once_more_on_the_same_files(tmp_path, monkeypatch, stalls, paths):
+    """A pass that goes silent is stopped and started again once, with the same
+    brief and folder; a second silence ends the step by its own name."""
+    product, qa = _product(tmp_path, "prototype", FIRST, paths=tuple(paths))
+    worker, _seen = _fake_worker_writing(paths)
+    calls, waited = [], []
+
+    def silent_first(prompt, checkout_dir, **k):
+        calls.append((prompt, checkout_dir, k["timeout_s"]))
+        if len(calls) <= stalls:
+            raise codewhale_worker._WorkerStall(480.0, 3, 1)
+        return worker(prompt, checkout_dir, **k)
+
+    monkeypatch.setattr(codewhale_worker, "run_worker_job", silent_first)
+    monkeypatch.setattr(codewhale_worker, "_stall_retry_backoff", waited.append)
+    if stalls == 1:
+        record, receipt = br.run_step7_from_roles(product, qa, retry=None, timeout_s=30)
+        assert receipt.status == "BUILT" and record["steps"][-1]["step"] == 7
+    else:
+        with pytest.raises(codewhale_worker.WorkerError, match=codewhale_worker.WORKER_STALLED):
+            br.run_step7_from_roles(product, qa, retry=None, timeout_s=30)
+    assert len(calls) == 2 and calls[0] == calls[1] and calls[0][1:] == (product, 30)
+    assert waited == [codewhale_worker.STALL_RETRY_BACKOFF_S]
+
+
 def test_step7_from_roles_does_not_close_a_pass_that_did_not_end_well(tmp_path, monkeypatch):
     product, qa = _product(tmp_path, "prototype", FIRST)
     worker, _seen = _fake_worker_writing(["svc/a.py"], status="error", error="the CLI crashed")
-    monkeypatch.setattr(br, "run_worker_job", worker)
+    monkeypatch.setattr(br, "run_worker_job_with_stall_retry", worker)
     with pytest.raises(br.WorkerPassNotBuilt, match="did not end well"):
         br.run_step7_from_roles(product, qa, retry=None, timeout_s=30)
     assert not (product / RECEIPT_RELPATH).exists()
@@ -487,7 +513,7 @@ def test_step7_from_roles_returns_a_missing_or_bad_declaration_as_a_named_fact(
 ):
     product, qa = _product(tmp_path, "prototype", FIRST)
     worker, _seen = _fake_worker_writing(["svc/a.py"], declaration=declaration)
-    monkeypatch.setattr(br, "run_worker_job", worker)
+    monkeypatch.setattr(br, "run_worker_job_with_stall_retry", worker)
     with pytest.raises(br.WorkerPassNotBuilt, match=match):
         br.run_step7_from_roles(product, qa, retry=None, timeout_s=30)
     assert not (product / RECEIPT_RELPATH).exists()

@@ -23,6 +23,7 @@ const getMock = vi.fn()
 const flowStatusMock = vi.fn()
 const sessionStateMock = vi.fn()
 const getHealthMock = vi.fn()
+const downloadMock = vi.fn()
 
 vi.mock('../api/factory', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../api/factory')>()
@@ -31,6 +32,7 @@ vi.mock('../api/factory', async (importOriginal) => {
     chatStream: (...args: unknown[]) => chatStreamMock(...args),
     watchBuildStatus: (...args: unknown[]) => watchBuildMock(...args),
     getHealth: (...args: unknown[]) => getHealthMock(...args),
+    downloadProductPackage: (...args: unknown[]) => downloadMock(...args),
     product: {
       ...actual.product,
       get: (...args: unknown[]) => getMock(...args),
@@ -243,6 +245,22 @@ describe('a failed status read (the server restarting) is made again', () => {
 })
 
 describe('Your Platforms with a flow build', () => {
+  it.each([
+    [null, FLOW_WORDS.action_results.download_platform],
+    [new Error('x'), FLOW_WORDS.action_results.download_failed],
+  ])('a store-green build downloads from its card and says how it went (%s)', async (refused, line) => {
+    downloadMock.mockReset()
+    if (refused) downloadMock.mockRejectedValue(refused)
+    else downloadMock.mockResolvedValue(undefined)
+    const green = { ...storeGreen(null), actions: ['check_again', 'download_platform', 'start_over'] }
+    flowStatusMock.mockResolvedValue(green)
+    render(<FlowPlatformCard sessionId="sess_dl" seed={green} fallbackTitle="x" />)
+    fireEvent.click(await screen.findByTestId('platforms-flow-download'))
+    expect(await screen.findByTestId('platforms-flow-download-said')).toHaveTextContent(line)
+    expect(downloadMock.mock.calls).toEqual([['sess_dl']])
+    expect(screen.queryByTestId('platforms-flow-download-reason')).toBeNull()
+  })
+
   it.each([
     [storeGreen(null), FLOW_WORDS.platforms.ready, FLOW_WORDS.actions.download_platform.disabled_reason],
     [planBlocked('round2_fail'), FLOW_WORDS.platforms.stopped, null],

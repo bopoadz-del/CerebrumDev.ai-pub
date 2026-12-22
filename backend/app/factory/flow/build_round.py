@@ -1,6 +1,7 @@
 """Step 7 as one round of the run: the moved CodeWhale Writer under the run record.
 
-``run_step7_round`` runs the moved Writer (``codewhale_worker.run_worker_job``)
+``run_step7_round`` runs the moved Writer (``codewhale_worker.run_worker_job_with_stall_retry``:
+a pass that goes silent is stopped and started once more on the same files)
 behind the approved plan (``build_run.execution_handoff`` holds the one gate,
 ``plan_review.require_approved``). The Writer writes the product files and, at
 the end of its pass, its close declaration (``close_declaration``: the start
@@ -37,7 +38,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from app.factory.flow import build_run, close_declaration, factory_owned, flow_run
 from app.factory.flow.architect_order import load_order
 from app.factory.flow.build_receipt import RECEIPT_RELPATH, BuildReceipt
-from app.factory.flow.codewhale_worker import WorkerReceipt, run_worker_job
+from app.factory.flow.codewhale_worker import WorkerReceipt, run_worker_job_with_stall_retry
 from app.factory.flow.qa_round import RoundOutcome
 
 RETRY_FACTS_PATH = Path(__file__).resolve().parent / "standards" / "retry_facts.json"
@@ -263,7 +264,7 @@ def run_step7_from_roles(
     coder sub-agent."""
 
     def writer_job(prompt: str, root: Path) -> WorkerReceipt:
-        return run_worker_job(
+        return run_worker_job_with_stall_retry(
             prompt,
             root,
             tenant_store=tenant_store,

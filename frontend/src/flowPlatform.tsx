@@ -4,14 +4,16 @@
  * through the same record mapping the Floor uses (``flowToBuild``).
  *
  * It shows the product name, the state word, the level, the Store gate's
- * result and the download, which stays disabled with its reason until the
- * server sends an artifact link. The runner's level-grade strip and
+ * result and the download, which is live once the server lists it (the run is
+ * store green) and says its reason until then. The runner's level-grade strip and
  * suggested checks are not drawn: the flow has a level and a gate with its
  * own checks, not the runner's three gates, and no foreman. Every word comes
  * from flowStepNames.json.
  */
 import { useEffect, useState } from 'react'
-import { product, type FlowStatus } from './api/factory'
+import { downloadProductPackage, product, type FlowStatus } from './api/factory'
+import { humanError } from './actionResult'
+import { BUSY_LABEL } from './buildActions'
 import { buildFace } from './buildCard'
 import { levelWord } from './stepNames'
 import { FLOW_NAMES, flowActions, flowEnded, flowToBuild } from './flowRecord'
@@ -33,6 +35,20 @@ export function FlowPlatformCard({
   words?: FlowWords
 }) {
   const [status, setStatus] = useState<FlowStatus | null>(seed ?? null)
+  const [packing, setPacking] = useState(false)
+  const [said, setSaid] = useState<string | null>(null)
+  const takeDownload = async () => {
+    setPacking(true)
+    setSaid(null)
+    try {
+      await downloadProductPackage(sessionId)
+      setSaid(words.action_results.download_platform)
+    } catch (e) {
+      setSaid(humanError(e, words.action_results.download_failed))
+    } finally {
+      setPacking(false)
+    }
+  }
   useEffect(() => {
     let stopped = false
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -96,9 +112,20 @@ export function FlowPlatformCard({
           </a>
         ) : (
           <>
-            <button type="button" disabled aria-disabled data-testid="platforms-flow-download">
-              {download.label}
+            <button
+              type="button"
+              disabled={Boolean(download.disabled) || packing}
+              aria-disabled={Boolean(download.disabled) || packing}
+              onClick={() => void takeDownload()}
+              data-testid="platforms-flow-download"
+            >
+              {packing ? BUSY_LABEL.download_platform : download.label}
             </button>
+            {said ? (
+              <p className="dim" role="status" data-testid="platforms-flow-download-said">
+                {said}
+              </p>
+            ) : null}
             {download.disabled ? (
               <p className="dim" data-testid="platforms-flow-download-reason">
                 {download.disabled}

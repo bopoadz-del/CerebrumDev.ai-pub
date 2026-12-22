@@ -81,6 +81,7 @@ CHECK_AGAIN = "check_again"  # GET flow-status
 START_OVER = "start_over"  # POST flow/start with the stored chat brief
 STOP = "stop"  # POST coder-control {action: stop}: the flow's run-record stop
 TRY_AGAIN = "try_again"  # POST flow/try-again: flow_adapter.try_again_flow
+DOWNLOAD = "download_platform"  # GET product/package: flow_package, only for a store-green run
 
 #: The stops Try again picks up (``flow_run.reopen``): the owner's Stop, an
 #: interrupted server, and a step that raised. A step's own verdict
@@ -331,11 +332,15 @@ def stop_record(
 
 
 def server_actions(
-    in_flight: bool, chat_brief: Optional[Dict[str, Any]], stop_kind: Optional[str] = None
+    in_flight: bool,
+    chat_brief: Optional[Dict[str, Any]],
+    stop_kind: Optional[str] = None,
+    store_green: bool = False,
 ) -> List[str]:
     """The actions the server accepts now, by the routes that exist: a status
     read always; Stop while the run is in flight; Try again on a stop that
-    ``flow_run.reopen`` picks up (``REOPENABLE_KINDS``); a fresh start from the
+    ``flow_run.reopen`` picks up (``REOPENABLE_KINDS``); the download once the
+    run is store green; a fresh start from the
     stored chat brief once no run is in flight (``flow/start`` refuses one
     while a run is in flight)."""
     actions = [CHECK_AGAIN]
@@ -343,6 +348,8 @@ def server_actions(
         actions.append(STOP)
     elif stop_kind in REOPENABLE_KINDS:
         actions.append(TRY_AGAIN)
+    elif store_green:
+        actions.append(DOWNLOAD)
     if not in_flight and chat_brief is not None:
         actions.append(START_OVER)
     return actions
@@ -444,7 +451,12 @@ def status_facts(
         "chat_brief": chat_brief,
         "product_name": order.product_name if order is not None else None,
         "level": level or (order.level if order is not None else None) or (chat_brief or {}).get("level"),
-        "actions": server_actions(running, chat_brief, stop["kind"] if stop is not None else None),
+        "actions": server_actions(
+            running,
+            chat_brief,
+            stop["kind"] if stop is not None else None,
+            store_green=record["outcome"] == "store_green",
+        ),
         # The owner's Stop or an interrupted server: the step it stopped in,
         # who stopped it and when (``docs/FLOW_STOP.json``), else None.
         "stopped": stopped,
