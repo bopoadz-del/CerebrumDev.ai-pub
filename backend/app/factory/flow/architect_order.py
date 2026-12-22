@@ -68,12 +68,22 @@ class DraftCapability(BaseModel):
     blocks: list[OrderBlock] = Field(default_factory=list)
 
 
+class Locale(BaseModel):
+    """The country and the currency the user stated, as their standard codes."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    country: str = Field(pattern=r"^[A-Z]{2}$")
+    currency: str = Field(pattern=r"^[A-Z]{3}$")
+
+
 class ArchitectDraft(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     level: str = Field(min_length=1)
     product_name: str = Field(min_length=1)
     summary: str = ""
+    locale: Locale | None = None
     capabilities: list[DraftCapability]
 
 
@@ -93,6 +103,7 @@ class ArchitectOrder(BaseModel):
     level: str = Field(min_length=1)
     product_name: str = Field(min_length=1)
     summary: str = ""
+    locale: Locale | None = None
     capabilities: list[OrderCapability]
     unassigned_requirements: list[str] = Field(default_factory=list)
     out_of_scope: list[str] = Field(default_factory=list)
@@ -216,6 +227,7 @@ def attach_requirements(draft: ArchitectDraft, user_lines: list[str]) -> Archite
         level=draft.level,
         product_name=draft.product_name,
         summary=draft.summary,
+        locale=draft.locale,
         capabilities=caps,
         unassigned_requirements=[
             line for n, line in enumerate(user_lines, start=1) if n not in cited

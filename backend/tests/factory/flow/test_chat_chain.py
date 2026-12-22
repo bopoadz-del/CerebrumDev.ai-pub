@@ -11,6 +11,7 @@ of tests/factory/flow/test_architect_draft.py's kind. No model is called.
 from __future__ import annotations
 
 import re
+from types import SimpleNamespace
 
 import pytest
 
@@ -20,6 +21,8 @@ import app.factory.flow.chat_session as cs
 import app.factory.flow.levels as levels
 from app.core import llm_config
 from app.factory.flow.architect_order import ArchitectOrder
+from app.factory.flow_adapter import flow_chat_turn
+from app.factory.platform_chat_flow import uploaded_docs_digest
 
 LEVELS = levels.level_ids()
 
@@ -124,3 +127,55 @@ def test_a_fresh_session_runs_to_a_brief_the_architect_accepts(configured, level
     assert order.unassigned_requirements == []
     assert f"1. {answers[0]}" in architect.seen[0][1]["content"]
     assert "I run a yard" not in architect.seen[0][1]["content"]
+
+
+UPLOADS = [
+    ({"manual.pdf": ["Torque every bolt to 40 Nm."]}, "document:manual.pdf:"),
+    ({"prices.xlsx": ["Oak door 310"], "rules.docx": ["No work without", "a permit"]}, "document:rules.docx:"),
+]
+
+
+@pytest.mark.parametrize("files,label", UPLOADS)
+@pytest.mark.parametrize("level_id", LEVELS)
+def test_uploaded_documents_reach_the_chat_and_the_architect_at_the_level_that_reads_them(
+    configured, level_id, files, label
+):
+    """The "+" stored the documents on the session and nothing handed them to
+    the new engine: the chat and the Architect worked as if there were none.
+    From the first message to the Architect's request, through the app's own
+    session; at a level whose chat reads no uploads neither seat is shown them,
+    and a session with no upload reads exactly as before."""
+    model = _Interviewer()
+    seen = []
+
+    def chat_model(messages):
+        seen.append(messages[1]["content"])
+        return model(messages)
+
+    def draft_with(state):
+        model.__init__()
+        seen.clear()
+        session = cs.ChatSession()
+        said = ["hello", level_id] + [f"answer {i}" for i in range(40)]
+        for message in said:
+            flow_chat_turn(state, session, message, chat_model)
+            if session.chat_brief is not None:
+                return session.chat_brief
+        raise AssertionError("no brief was drafted")
+
+    chunks = [text for body in files.values() for text in body]
+    names = [name for name, body in files.items() for _ in body]
+    product = SimpleNamespace(build_level=None, generation=None)
+    state = SimpleNamespace(chat_history=[], product_design=product, chunks=chunks, source_files=names)
+    brief = draft_with(state)
+    request = architect_draft.draft_messages(brief, level_id, [])[1]["content"]
+    digest = uploaded_docs_digest(state)
+    read = levels.chat_uploads(level_id)
+    assert label in digest and all(text in digest for text in chunks)
+    assert (digest in seen[-1]) is read and (digest in request) is read
+    assert not any(text in user for user in (seen[-1], request) for text in chunks) or read
+
+    none = SimpleNamespace(chat_history=[], product_design=product, chunks=[], source_files=[])
+    plain = draft_with(none)
+    assert "Uploaded project documents" not in plain["text"] and "UPLOADED DOCUMENTS" not in seen[-1]
+    assert brief["text"] == plain["text"] + (digest if read else "")

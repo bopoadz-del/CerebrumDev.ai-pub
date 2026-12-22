@@ -378,7 +378,7 @@ def brief_of(session: ChatSession, decision: Decision) -> Dict[str, Any]:
         raise ChatBriefError(
             f'no build level is saved; the only question to ask is "{levels.level_question()}"'
         )
-    return build_chat_brief(
+    brief = build_chat_brief(
         session.level,
         user_texts(session),
         session.level_start,
@@ -386,6 +386,10 @@ def brief_of(session: ChatSession, decision: Decision) -> Dict[str, Any]:
         decision.features,
         decision.out_of_scope,
     )
+    # What the uploaded documents say goes on with the brief to the Architect,
+    # at a level whose chat reads them (``uploads_digest``).
+    brief["text"] += uploads_digest(session)
+    return brief
 
 
 def _check_draft(session: ChatSession, decision: Decision) -> List[str]:
