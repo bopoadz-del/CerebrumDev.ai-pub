@@ -108,13 +108,13 @@ def _grading(cover):
     return {"id": "g1", "covers": [cover], "criterion": CRITERION, "evidence": EVIDENCE}
 
 
-def _seal_for_blind(qa: Path, grading):
+def _seal_for_blind(qa: Path, grading, settings=()):
     """Seal a grading-only brief so ``blind_leaks`` can read the grading list
     (the round takes its lists as arguments; this is only for the blind check)."""
     sha = "t" * 64
     brief = qa_brief.QaBrief(
         schema=qa_brief.QA_BRIEF_SCHEMA, build_id="b1", level=LEVEL, seed="s", approved_plan_sha256="h",
-        testing_sha256=sha, fingerprint=qa_brief.fingerprint(grading, [], sha), grading=grading, settings=[])
+        testing_sha256=sha, fingerprint=qa_brief.fingerprint(grading, list(settings), sha), grading=grading, settings=list(settings))
     (qa / qa_brief.QA_BRIEF_NAME).write_text(brief.model_dump_json(by_alias=True, indent=2), encoding="utf-8")
 
 
@@ -140,14 +140,14 @@ def _world(tmp_path: Path, round_=1, broken=False):
     return Build("b1", round_, "BUILT", Start([sys.executable, "server.py"], 0, "/health")), product, tmp_path / "qa"
 
 
-def _llm(verdict="met"):
+def _llm(verdict="met", why="absent"):
     evidence = "alpha" if verdict == "met" else ""
     return lambda messages: {
-        "verdicts": [{"item_id": "g1", "verdict": verdict, "evidence": evidence, "why": "absent"}]
+        "verdicts": [{"item_id": "g1", "verdict": verdict, "evidence": evidence, "why": why}]
     }
 
 
-def _round(tmp_path, specs, llm, round_=1, max_rounds=2, grading_cover=None, broken=False):
+def _round(tmp_path, specs, llm, round_=1, max_rounds=2, grading_cover=None, broken=False, withheld=()):
     build, product, qa = _world(tmp_path, round_, broken=broken)
     qa.mkdir(parents=True, exist_ok=True)
     grading = [qa_brief.GradingItem(**_grading(grading_cover or {"unassigned": 0}))]
@@ -155,7 +155,7 @@ def _round(tmp_path, specs, llm, round_=1, max_rounds=2, grading_cover=None, bro
     out = qa_round.run_qa_round(
         build, round_, product, qa, _module(specs), _manifest(specs), grading, {"f.txt": "alpha"},
         order=_order(), fingerprint="fp1", level_id=LEVEL, llm=llm, reply_returns=1,
-        max_rounds=max_rounds, boot_timeout_s=60,
+        max_rounds=max_rounds, boot_timeout_s=60, withheld=withheld,
     )
     return out, qa
 
@@ -182,7 +182,58 @@ def test_failed_behaviour_sends_the_covered_order_text_and_never_list_text(tmp_p
     assert (REQUIREMENTS[0] in out.feedback) == (probe_path == "/missing")
     assert REQUIREMENTS[1] not in out.feedback
     assert (LOOSE in out.feedback) == (verdict == "not_met")
+    # What the Grader found follows the text it covers; a met item sends nothing.
+    assert (qa_round.FOUND_LEAD + "absent" in out.feedback) == (verdict == "not_met")
     assert qa_brief.blind_leaks(sent + "\n" + BLIND_SENTENCE, qa) == []
+
+
+START_VALUE = "a start value only the sealed brief holds"
+
+
+@pytest.mark.parametrize(
+    ("why", "withheld", "sent"),
+    [
+        ("the listing page shows\n  no owner column", (), "the listing page shows no owner column"),
+        ("no page does it", (START_VALUE,), "no page does it"),
+        (f"it does not hold: {CRITERION}", (), None),
+        (f"nothing to look at ({EVIDENCE})", (), None),
+        (f"the page prints {START_VALUE}", (START_VALUE,), None),
+    ],
+)
+def test_what_the_grader_found_is_sent_unless_it_carries_text_of_the_sealed_lists(tmp_path, why, withheld, sent):
+    """Seat run (pilot): the Writer got a not-met item's requirement line alone,
+    with nothing of what was wrong, and left it not met. The finding is sent on
+    one line after the covered text. A finding that carries a criterion, an
+    evidence text or a withheld start value is left out; the covered text still goes."""
+    specs = [_probe("p1", "/ping", REQ0), _probe("p2", "/ping", REQ1)]
+    out, qa = _round(tmp_path, specs, _llm("not_met", why), grading_cover={"unassigned": 0}, withheld=withheld)
+    assert out.status == "RETRY"
+    assert out.feedback == [LOOSE] + ([qa_round.FOUND_LEAD + sent] if sent else [])
+    assert all(text not in "\n".join(out.feedback) for text in (CRITERION, EVIDENCE, START_VALUE))
+    assert qa_brief.blind_leaks("\n".join(out.feedback) + "\n" + BLIND_SENTENCE, qa) == []
+
+
+@pytest.mark.parametrize(
+    ("stated", "where", "text"),
+    [
+        ({"value": "a plain start value"}, "value", "a plain start value"),
+        ({"from_value": "a value to hash", "method": "bcrypt"}, "from_value", "a value to hash"),
+    ],
+)
+def test_a_sealed_start_value_is_withheld_whichever_way_the_architect_states_it(tmp_path, stated, where, text):
+    """A start setting gives its value plainly or as the value a method computes
+    from. Either text is the sealed brief's own: it is listed, a prompt that
+    holds it is a leak naming the setting, and one that does not is clean."""
+    grading = [qa_brief.GradingItem(**_grading({"unassigned": 0}))]
+    settings = [qa_brief.StartSetting(name="FIRST", value="another value"), qa_brief.StartSetting(name="SECOND", **stated)]
+    _seal_for_blind(tmp_path, grading, settings)
+    named = f"setting SECOND: {where}"
+    assert qa_brief.sealed_pieces(tmp_path) == [
+        ("g1: criterion", CRITERION), ("g1: evidence", EVIDENCE), ("setting FIRST: value", "another value"), (named, text)]
+    prompt = f"{BLIND_SENTENCE}\nthe page prints {text}"
+    assert qa_brief.blind_leaks(prompt, tmp_path) == [f"{named} appears in the Writer prompt"]
+    assert qa_brief.blind_leaks(prompt, tmp_path, order_text=text) == []
+    assert qa_brief.blind_leaks(f"{BLIND_SENTENCE}\nthe page prints nothing", tmp_path) == []
 
 
 @pytest.mark.parametrize(
