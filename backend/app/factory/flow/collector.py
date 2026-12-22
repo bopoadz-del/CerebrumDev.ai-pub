@@ -20,7 +20,8 @@ pulled block or pack the collection also records, as facts, what its Python
 files import from outside its folder.
 
 After the pulls the Factory's own files are stamped into the workspace
-(``factory_stamp.stamp``), at the order's level.
+(``factory_stamp.stamp``), at the order's level and with the country and
+currency the order carries.
 """
 
 from __future__ import annotations
@@ -309,7 +310,7 @@ def collect(order: ArchitectOrder, store_root: Path, workspace: Path) -> Collect
             continue
         if use.block_id not in collection.from_scratch:
             collection.from_scratch.append(use.block_id)
-    stamp(Path(workspace), order.level)
+    stamp(Path(workspace), order.level, locale=order.locale.model_dump() if order.locale else None)
     path = Path(workspace) / COLLECTION_RELPATH
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(collection.as_json(), indent=2, sort_keys=True) + "\n", encoding="utf-8")

@@ -146,9 +146,15 @@ def flow_chat_turn(state: Any, flow_session: Any, message: str, llm: Any) -> Any
     ``chat_history`` and ``build_level`` are its durable mirror, so the
     frontend's existing chat-history read and the level gate keep working.
     The build's state is read off its run record before each turn, so the
-    chat answers about the build from the fact.
+    chat answers about the build from the fact. The digest of the uploaded
+    documents is read off the session the same way.
     Returns the flow ``ChatReply``.
     """
+    # The old chat's own digest of the session's uploads; the level decides
+    # whether the chat may read it (``chat_session.uploads_digest``).
+    from app.factory.platform_chat_flow import uploaded_docs_digest
+
+    flow_session.uploaded_digest = uploaded_docs_digest(state)
     flow_session.build, flow_session.build_at = read_build_state(state)
     reply = flow_chat.chat_turn(flow_session, message, llm)
     state.chat_history = turns_to_history(flow_session.conversation)

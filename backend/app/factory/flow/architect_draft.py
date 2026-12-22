@@ -36,6 +36,7 @@ Return ONLY a JSON object with this shape:
   "level": "<the build level id given below>",
   "product_name": "<the name the user gave, or their own words for it>",
   "summary": "<one paragraph: what the product does and who it serves>",
+  "locale": {"country": "<two-letter country code>", "currency": "<three-letter currency code>"} | null,
   "capabilities": [
     {
       "id": "<snake_case capability id, unique>",
@@ -60,6 +61,12 @@ How to fill it:
 - A USER LINE that only asks to start or to go on needs no capability.
 - requirement_refs are numbers from the USER LINES list. Do not copy or
   retype the user's words: the Factory attaches them from the numbers.
+- locale is the country and the currency the USER LINES state, as their
+  standard codes in capitals. The product is shipped with them. It is null
+  when the user did not state both, or when the level has no money.
+- Documents the user uploaded, when there are any, stand at the end of the
+  BRIEF. Draft from what they say too, and name the document in the
+  description of a capability that comes from one.
 - usage "whole": the block does the job as it is. "partial": the Writer wraps
   or configures it in its own code; the block's source is never edited.
   "none": you looked at the block and it does not serve this capability.

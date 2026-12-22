@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 
 import pytest
 
 import app.factory.flow.architect_draft as architect_draft
 import app.factory.flow.levels as levels
-from app.factory.flow.architect_order import DraftOverLimit, InvalidRequirementRef
+from app.factory.flow import collector, factory_stamp
+from app.factory.flow.architect_order import DraftOverLimit, InvalidRequirementRef, load_order, write_order
 from app.factory.flow.architect_draft import MAX_RETRIES
+from app.factory.flow.store import REGISTRY
 
 
 def _brief(lines):
@@ -49,6 +52,43 @@ class _Llm:
     def __call__(self, messages):
         self.seen.append(messages)
         return self.replies.pop(0)
+
+
+LOCALES = [{"country": "AE", "currency": "AED"}, {"country": "KE", "currency": "KES"}, None]
+
+
+@pytest.mark.parametrize("locale", LOCALES)
+def test_the_country_and_currency_the_user_stated_reach_the_product(tmp_path, monkeypatch, locale):
+    """The stamp was ready and nothing gave it the pair, so a delivered product
+    answered an error on money until an operator set two settings. The
+    Architect's reply, through the order on disk and the Collector, to the
+    settings the product itself reads; with none stated, it still refuses."""
+    for name in ("PLATFORM_COUNTRY", "PLATFORM_CURRENCY"):
+        monkeypatch.delenv(name, raising=False)
+    (tmp_path / "store" / REGISTRY).mkdir(parents=True)
+    llm = _Llm([{**_draft("pilot", 1), "locale": locale}])
+    order = architect_draft.draft_order(_brief(BRIEFS[1]), "pilot", [], llm)
+    write_order(tmp_path, order)
+    collector.collect(load_order(tmp_path), tmp_path / "store", tmp_path)
+    stamped = tmp_path / factory_stamp.STAMPED_RELPATH
+    assert (stamped / factory_stamp.LOCALE_NAME).is_file() is (locale is not None)
+    spec = importlib.util.spec_from_file_location("stamped_money", stamped / factory_stamp.MONEY_NAME)
+    settings = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(settings)
+    if locale is None:
+        with pytest.raises(settings.MoneySettingMissing, match="PLATFORM_COUNTRY"):
+            settings.country()
+    else:
+        assert {"country": settings.country(), "currency": settings.currency()} == locale
+    assert '"locale": {"country"' in llm.seen[0][0]["content"]
+
+
+@pytest.mark.parametrize("bad", [{"country": "Kenya", "currency": "KES"}, {"country": "KE", "currency": "kes"}, {"country": "KE"}])
+def test_a_pair_that_is_not_the_two_codes_goes_back_to_the_architect(bad):
+    llm = _Llm([{**_draft("pilot", 1), "locale": bad}, {**_draft("pilot", 1), "locale": LOCALES[1]}])
+    order = architect_draft.draft_order(_brief(BRIEFS[1]), "pilot", [], llm)
+    assert order.locale.model_dump() == LOCALES[1] and len(llm.seen) == 2
+    assert "locale" in llm.seen[1][-1]["content"]
 
 
 @pytest.mark.parametrize("level_id", ["prototype", "production"])

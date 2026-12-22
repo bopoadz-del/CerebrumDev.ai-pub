@@ -1,5 +1,27 @@
 {
   "$defs": {
+    "Locale": {
+      "additionalProperties": false,
+      "description": "The country and the currency the user stated, as their standard codes.",
+      "properties": {
+        "country": {
+          "pattern": "^[A-Z]{2}$",
+          "title": "Country",
+          "type": "string"
+        },
+        "currency": {
+          "pattern": "^[A-Z]{3}$",
+          "title": "Currency",
+          "type": "string"
+        }
+      },
+      "required": [
+        "country",
+        "currency"
+      ],
+      "title": "Locale",
+      "type": "object"
+    },
     "OrderBlock": {
       "additionalProperties": false,
       "properties": {
@@ -95,6 +117,17 @@
       "minLength": 1,
       "title": "Level",
       "type": "string"
+    },
+    "locale": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Locale"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     },
     "out_of_scope": {
       "items": {
