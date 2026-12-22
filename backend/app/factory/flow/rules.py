@@ -161,7 +161,9 @@ say json, form, query or multipart. A route that takes a file is multipart.
 called, in order, before this one can succeed and that gives it no id: the \
 route that makes a user comes before the route that signs that user in, and a \
 route that prepares a record comes before the route that shows what was \
-prepared. Every \
+prepared. A route that only works on a record in a certain state comes after \
+the route that puts the record in that state: a closed record is reopened, so \
+the route that closes it comes first. Every \
 test starts on an empty data folder, so nothing exists that the plan does not \
 say how to make.
 - Who the tests sign in. One person: the one your sign-in route's sample signs \
