@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 import subprocess
 import sys
 from datetime import date, timedelta
@@ -129,6 +130,7 @@ ADJUDICATED = {
         "2026-12-11",
         ["PYSEC-2026-4403", "PYSEC-2026-4404", "PYSEC-2026-4405", "PYSEC-2026-4406"],
     ),
+    "pillow": ("2026-12-22", ["CVE-2026-137940"]),
 }
 
 
@@ -145,9 +147,9 @@ def _rows_by_package(rows: list[dict] | None = None) -> dict[str, list]:
     return by_pkg
 
 
-_ROGUE_PILLOW_ROW = {
+_ROGUE_ROW = {
     "id": "PYSEC-0000-0",
-    "package": "pillow",
+    "package": "requests",
     "date": "2026-12-11",
     "decision": "accept_risk",
 }
@@ -155,8 +157,8 @@ _ROGUE_PILLOW_ROW = {
 
 @pytest.mark.parametrize(
     "extra_rows, rogue",
-    [([], []), ([_ROGUE_PILLOW_ROW], ["pillow"])],
-    ids=["registry", "registry_plus_rogue_pillow_row"],
+    [([], []), ([_ROGUE_ROW], ["requests"])],
+    ids=["registry", "registry_plus_rogue_row"],
 )
 def test_registry_lists_exactly_the_adjudicated_packages(extra_rows, rogue):
     # Exactly these packages remain adjudicated; any other row is a rogue
@@ -165,18 +167,16 @@ def test_registry_lists_exactly_the_adjudicated_packages(extra_rows, rogue):
     # no unaffected release chromadb accepts). The pillow accept_risk from
     # ORDERS_0400Z is GONE: fastembed 0.9.1 relaxes the transitive constraint
     # to pillow<14, so pillow==13.0.0 ships and clears the 37 image-codec CVEs
-    # on merit. Its fix-on-merit is guarded by the probe-determinism test, not
-    # an adjudication. The picomatch row (2026-11-17) was removed on
+    # on merit (guarded by the probe-determinism test). pillow = the one
+    # 2026-12-22 id only (no fixed version, every release affected, and no
+    # Factory path calls ImageMath). The picomatch row (2026-11-17) was removed on
     # 2026-12-02: its advisory was withdrawn at the source (note
     # 2026-12-02-picomatch-withdrawn.md).
     # Two inputs: the registry file as it stands (no rogue package), and the
-    # same rows plus one rogue pillow row, which the check must name.
+    # same rows plus one rogue row, which the check must name.
     by_pkg = _rows_by_package(_registry_rows() + extra_rows)
     assert sorted(set(by_pkg) - set(ADJUDICATED)) == rogue, sorted(by_pkg)
     assert set(ADJUDICATED) <= set(by_pkg), sorted(by_pkg)
-    assert ("pillow" in by_pkg) == ("pillow" in rogue), (
-        "pillow must be fixed on merit, not adjudicated"
-    )
 
 
 @pytest.mark.parametrize("package", sorted(ADJUDICATED))
@@ -255,6 +255,42 @@ def test_chromadb_pin_is_the_published_latest_and_embedded_only():
     assert "PersistentClient" in joined
     assert "HttpClient" not in joined
     assert "trust_remote_code" not in joined
+
+
+# -- pillow 13.0.0: no fixed release; transformers: dropped, nothing used it ---
+
+
+@pytest.mark.parametrize("module", ["PIL", "transformers", "regex", "safetensors"])
+def test_the_factory_backend_imports_none_of_them(module):
+    """The exposure claim of the pillow note, and why the transformers pin and
+    the two packages only it brought could go."""
+    statement = re.compile(rf"^\s*(?:import|from)\s+{module}\b", re.MULTILINE)
+    users = [
+        path.relative_to(REPO_ROOT).as_posix()
+        for path in sorted((REPO_ROOT / "backend" / "app").rglob("*.py"))
+        if statement.search(path.read_text(encoding="utf-8-sig"))
+    ]
+    assert users == []
+
+
+@pytest.mark.parametrize("package,pin", [("pillow", "13.0.0"), ("transformers", None), ("regex", None), ("safetensors", None)])
+def test_the_lock_holds_the_adjudicated_pillow_and_no_transformers(package, pin):
+    lines = LOCK.read_text(encoding="utf-8").splitlines()
+    assert [ln.split("==")[1] for ln in lines if ln.startswith(f"{package}==")] == ([pin] if pin else [])
+
+
+@pytest.mark.parametrize("fixes,refused", [((), False), (("13.0.1",), True)])
+def test_the_pillow_row_holds_only_while_no_fixed_release_is_known(audit, fixes, refused):
+    """The row clears the finding as it stands today; the day a fixed release is
+    published the same row is a red check."""
+    row = _rows_by_package()["pillow"][0]
+    note = (REPO_ROOT / row["note"]).read_text(encoding="utf-8")
+    assert all(name in note for name in (row["id"], *row["aliases"], "accept until a fixed pillow exists"))
+    finding = audit.Finding(
+        ecosystem="pip", package="pillow", version="13.0.0", vuln_id=row["id"], aliases=row["aliases"], fix_versions=fixes
+    )
+    errors = audit.evaluate([finding], {"adjudications": [row]})
+    assert bool(errors) is refused and all("stale adjudication" in e for e in errors)
 
 
 # -- orjson 3.13.0: no fixed release, no unaffected release installable ------
@@ -572,6 +608,8 @@ def test_npm_lockfile_clears_the_three_dev_advisories():
     assert Version(baseline) >= Version("2.11.0")
     assert Version(braces) >= Version("5.0.9")
     assert Version(browsers) >= Version("4.28.7")
+    # 2026-12-22: GHSA-wp8c-jm64-5g84 is fixed in 8.1.1.
+    assert Version(packages["node_modules/parse5"]["version"]) >= Version("8.1.1")
 
 
 

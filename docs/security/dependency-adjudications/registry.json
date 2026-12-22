@@ -146,6 +146,23 @@
         "declared_by": "chromadb 1.5.9 Requires-Dist orjson>=3.9.12",
         "factory_client": "chromadb.PersistentClient"
       }
+    },
+    {
+      "id": "CVE-2026-137940",
+      "aliases": [
+        "GHSA-rr9w-vmjp-9cg9"
+      ],
+      "package": "pillow",
+      "date": "2026-12-22",
+      "note": "docs/security/dependency-adjudications/2026-12-22-pillow.md",
+      "decision": "accept_until_fix",
+      "evidence": {
+        "kind": "no_fixed_version",
+        "installed_pin": "13.0.0",
+        "latest_published": "13.0.0",
+        "declared_by": "fastembed 0.9.1 Requires-Dist pillow<14.0,>=10.3.0",
+        "factory_client": "fastembed.TextEmbedding"
+      }
     }
   ]
 }
