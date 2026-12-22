@@ -108,13 +108,13 @@ def _grading(cover):
     return {"id": "g1", "covers": [cover], "criterion": CRITERION, "evidence": EVIDENCE}
 
 
-def _seal_for_blind(qa: Path, grading):
+def _seal_for_blind(qa: Path, grading, settings=()):
     """Seal a grading-only brief so ``blind_leaks`` can read the grading list
     (the round takes its lists as arguments; this is only for the blind check)."""
     sha = "t" * 64
     brief = qa_brief.QaBrief(
         schema=qa_brief.QA_BRIEF_SCHEMA, build_id="b1", level=LEVEL, seed="s", approved_plan_sha256="h",
-        testing_sha256=sha, fingerprint=qa_brief.fingerprint(grading, [], sha), grading=grading, settings=[])
+        testing_sha256=sha, fingerprint=qa_brief.fingerprint(grading, list(settings), sha), grading=grading, settings=list(settings))
     (qa / qa_brief.QA_BRIEF_NAME).write_text(brief.model_dump_json(by_alias=True, indent=2), encoding="utf-8")
 
 
@@ -211,6 +211,29 @@ def test_what_the_grader_found_is_sent_unless_it_carries_text_of_the_sealed_list
     assert out.feedback == [LOOSE] + ([qa_round.FOUND_LEAD + sent] if sent else [])
     assert all(text not in "\n".join(out.feedback) for text in (CRITERION, EVIDENCE, START_VALUE))
     assert qa_brief.blind_leaks("\n".join(out.feedback) + "\n" + BLIND_SENTENCE, qa) == []
+
+
+@pytest.mark.parametrize(
+    ("stated", "where", "text"),
+    [
+        ({"value": "a plain start value"}, "value", "a plain start value"),
+        ({"from_value": "a value to hash", "method": "bcrypt"}, "from_value", "a value to hash"),
+    ],
+)
+def test_a_sealed_start_value_is_withheld_whichever_way_the_architect_states_it(tmp_path, stated, where, text):
+    """A start setting gives its value plainly or as the value a method computes
+    from. Either text is the sealed brief's own: it is listed, a prompt that
+    holds it is a leak naming the setting, and one that does not is clean."""
+    grading = [qa_brief.GradingItem(**_grading({"unassigned": 0}))]
+    settings = [qa_brief.StartSetting(name="FIRST", value="another value"), qa_brief.StartSetting(name="SECOND", **stated)]
+    _seal_for_blind(tmp_path, grading, settings)
+    named = f"setting SECOND: {where}"
+    assert qa_brief.sealed_pieces(tmp_path) == [
+        ("g1: criterion", CRITERION), ("g1: evidence", EVIDENCE), ("setting FIRST: value", "another value"), (named, text)]
+    prompt = f"{BLIND_SENTENCE}\nthe page prints {text}"
+    assert qa_brief.blind_leaks(prompt, tmp_path) == [f"{named} appears in the Writer prompt"]
+    assert qa_brief.blind_leaks(prompt, tmp_path, order_text=text) == []
+    assert qa_brief.blind_leaks(f"{BLIND_SENTENCE}\nthe page prints nothing", tmp_path) == []
 
 
 @pytest.mark.parametrize(
