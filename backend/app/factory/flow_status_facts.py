@@ -50,6 +50,7 @@ FACT_KEYS = (
     "qa_budget",
     "plan_review",
     "build_receipt",
+    "saved",
     "boot",
     "activity_log",
     "order",
@@ -91,6 +92,7 @@ REOPENABLE_KINDS = (*flow_run.STOPPED_OUTCOMES, RUN_ERROR)
 CHAT_BRIEF_RELPATH = Path("docs") / "CHAT_BRIEF.json"  # written by routers.flow_build.start_flow_core
 CONTROL_RELPATH = Path("docs") / "coder_control.json"  # written by routers.session_product.set_coder_control
 FLOW_ERROR_RELPATH = Path("docs") / "FLOW_ERROR.json"  # written by routers.flow_build._run_flow_build
+SAVED_RELPATH = Path("docs") / "SAVED.json"  # written by flow_package.save_to_builds
 WRITER_PROGRESS_RELPATH = Path("docs") / "writer_progress.jsonl"  # flow.codewhale_worker, step 7
 ACTIVITY_TAIL = 30
 
@@ -229,7 +231,8 @@ def activity_lines(workspace: Path, events: List[Dict[str, Any]], unreadable: Li
 
 def qa_findings(tester: qa_receipts.TesterReceipt, grader: qa_receipts.GraderReceipt) -> Dict[str, Any]:
     """One row per failure the round's receipts name: each unmet probe
-    expectation, each item judged not met, each level breach."""
+    expectation, each item judged not met, each level breach. ``notes`` is what
+    the Grader saw beside his list: it fails nothing and is only shown."""
     rows: List[Dict[str, Any]] = []
     for result in tester.results:
         for unmet in result.unmet:
@@ -243,11 +246,13 @@ def qa_findings(tester: qa_receipts.TesterReceipt, grader: qa_receipts.GraderRec
         "tester": {"status": tester.status, "reason": tester.reason},
         "grader": {"status": grader.status, "reason": grader.reason},
         "rows": rows,
+        "notes": list(grader.advisory),
     }
 
 
 def plan_review_facts(review: plan_review.PlanReview) -> Dict[str, Any]:
-    """The plan review's decision, its rounds against the budget and every finding."""
+    """The plan review's decision, its rounds against the budget, every finding
+    and the Architect's advice on the coder, for the user."""
     return {
         "decision": review.decision,
         "blocked_reason": review.blocked_reason,
@@ -259,6 +264,7 @@ def plan_review_facts(review: plan_review.PlanReview) -> Dict[str, Any]:
             for r in review.rounds
             for f in r.verdict.findings
         ],
+        "advice": [r.verdict.advice_on_coder for r in review.rounds if r.verdict.advice_on_coder],
     }
 
 
@@ -406,10 +412,13 @@ def status_facts(
     step_start = step_started_at(record, events, at, workspace) if running else None
     deadline = None
     if running_step == BUILD_STEP and step_start is not None:
+        # Each pass of the Writer has the whole limit; a further pass is a
+        # step 7 start of its own in the ledger.
+        starts = [e["at"] for e in events if e.get("step") == BUILD_STEP and e.get("event") == StepEvent.started.value]
         deadline = {
             "anchor": "STEP_STARTED",
             "ceiling_s": step_timeout_s,
-            "deadline_in_s": max(0.0, step_timeout_s - (clock - step_start)),
+            "deadline_in_s": max(0.0, step_timeout_s - (clock - max([step_start, *starts]))),
         }
     started_at = _mtime(workspace / CHAT_BRIEF_RELPATH) if started else None
     if started and started_at is None and events:
@@ -446,6 +455,8 @@ def status_facts(
             if boot is not None
             else None
         ),
+        # Where a finished product was saved, or why it was not (``flow_package``).
+        "saved": _read_json(workspace / SAVED_RELPATH, unreadable),
         "activity_log": activity_lines(workspace, events, unreadable),
         "order": order.model_dump(mode="json") if order is not None else None,
         "chat_brief": chat_brief,

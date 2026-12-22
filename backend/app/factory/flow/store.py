@@ -134,12 +134,18 @@ def read_blocks(store_root: Path) -> Dict[str, Tuple[Path, Dict[str, Any]]]:
     return out
 
 
+def _needs(manifest: Dict[str, Any]) -> str:
+    """The blocks a block says it cannot work without, or nothing."""
+    names = _plain_names(manifest.get("requires"))
+    return f" | requires: {_names_line(names)}" if names else ""
+
+
 def block_lines(store_root: Path) -> List[str]:
-    """Every Store block as its index line, ordered by block id, then every
-    pack as its index line, ordered by pack id."""
+    """Every Store block as its index line and the blocks it requires, ordered
+    by block id, then every pack as its index line, ordered by pack id."""
     manifests = read_manifests(store_root)
     packs = read_packs(store_root)
     refuse_shared_ids(manifests, packs)
-    return [index_line(bid, manifests[bid]) for bid in sorted(manifests)] + [
+    return [index_line(bid, manifests[bid]) + _needs(manifests[bid]) for bid in sorted(manifests)] + [
         pack_index_line(pid, packs[pid][1]) for pid in sorted(packs)
     ]

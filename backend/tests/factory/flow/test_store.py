@@ -6,6 +6,7 @@ import json
 
 import pytest
 
+import app.factory.flow.architect_draft as architect_draft
 import app.factory.flow.store as store
 
 
@@ -113,6 +114,17 @@ def test_the_pack_id_is_read_from_the_manifest_not_the_folder(tmp_path, folder, 
     read = store.read_packs(root)
     assert sorted(read) == [pack_id]
     assert read[pack_id][0] == root / store.PACKS / folder
+
+
+@pytest.mark.parametrize("requires,said", [(["vector_search"], " | requires: vector_search"), (["a", " b "], " | requires: a, b"), ([], ""), (None, "")])
+def test_the_architect_reads_which_blocks_a_block_cannot_work_without(tmp_path, requires, said):
+    """Seat run, pilot: a block was suggested whole and could not be used, as it
+    requires another that was never pulled; its line did not say so."""
+    manifest = {"id": "b", "description": "d", "requires": requires}
+    lines = store.block_lines(_store(tmp_path, {"b": manifest}))
+    assert lines == [store.index_line("b", manifest) + said]
+    system = architect_draft.draft_messages({"user_turns": [], "text": ""}, "pilot", lines)[0]["content"]
+    assert lines[0] in system.splitlines() and '"requires" on a block\'s line names the blocks it cannot work without.' in system
 
 
 @pytest.mark.parametrize("shared", ["floor", "console"])

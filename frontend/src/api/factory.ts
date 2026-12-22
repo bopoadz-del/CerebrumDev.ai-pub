@@ -534,7 +534,11 @@ export interface FlowStatus {
     tester: { status: string; reason: string }
     grader: { status: string; reason: string }
     rows: FlowQaRow[]
+    /** What the Grader saw beside his list: shown, fails nothing. */
+    notes?: string[]
   } | null
+  /** Where the finished product was saved on GitHub, or why it was not. */
+  saved?: { saved: boolean; url?: string; why?: string } | null
   qa_budget?: number
   plan_review?: {
     decision: string
@@ -543,6 +547,8 @@ export interface FlowStatus {
     budget: number
     feedback_rounds: number
     findings: { round: number; check: string; section: string; says: string }[]
+    /** The Architect's advice on the coder, for the user. */
+    advice?: string[]
   } | null
   build_receipt?: {
     status: string

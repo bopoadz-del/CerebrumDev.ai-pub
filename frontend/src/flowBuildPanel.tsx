@@ -58,20 +58,26 @@ export function flowFaceWords(words: FlowWords = FLOW_WORDS): FaceWords {
 export function FlowDetail({ status, words = FLOW_WORDS }: { status: FlowStatus; words?: FlowWords }) {
   const d = words.detail
   const findings = status.plan_review?.findings ?? []
+  const advice = status.plan_review?.advice ?? []
   const hold = status.hold_reasons ?? []
+  const notes = status.qa_findings?.notes ?? []
   const built = status.build_reasons ?? []
   const checks = status.gate?.checks ?? []
   const receipt = status.build_receipt
+  const saved = status.saved
   const boot = status.boot
   const unreadable = status.unreadable ?? []
   const codes = status.stop?.technical?.reason_chain ?? []
   if (
     !codes.length &&
     !findings.length &&
+    !advice.length &&
     !hold.length &&
+    !notes.length &&
     !built.length &&
     !checks.length &&
     !receipt &&
+    !saved &&
     !boot &&
     !unreadable.length
   ) {
@@ -96,11 +102,31 @@ export function FlowDetail({ status, words = FLOW_WORDS }: { status: FlowStatus;
           </ol>
         </>
       )}
+      {advice.length > 0 && (
+        <>
+          <p className="tech-label">{d.plan_advice}</p>
+          <ol className="tech-list" data-testid="flow-plan-advice">
+            {advice.map((r, i) => (
+              <li key={i}>{r}</li>
+            ))}
+          </ol>
+        </>
+      )}
       {hold.length > 0 && (
         <>
           <p className="tech-label">{d.hold_reasons}</p>
           <ol className="tech-list" data-testid="flow-hold-reasons">
             {hold.map((r, i) => (
+              <li key={i}>{r}</li>
+            ))}
+          </ol>
+        </>
+      )}
+      {notes.length > 0 && (
+        <>
+          <p className="tech-label">{d.grader_notes}</p>
+          <ol className="tech-list" data-testid="flow-grader-notes">
+            {notes.map((r, i) => (
               <li key={i}>{r}</li>
             ))}
           </ol>
@@ -128,6 +154,11 @@ export function FlowDetail({ status, words = FLOW_WORDS }: { status: FlowStatus;
             ))}
           </ol>
         </>
+      )}
+      {saved && (
+        <p className="tech-line" data-testid="flow-saved">
+          {saved.saved ? d.saved : d.not_saved}: {saved.saved ? saved.url : saved.why}
+        </p>
       )}
       {receipt && (
         <p className="tech-line" data-testid="flow-build-receipt">

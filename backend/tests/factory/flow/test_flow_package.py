@@ -5,12 +5,15 @@ stayed on the server's disk. Here a real product folder (a real order, plan and
 run record, with the coder's home, caches and the Factory's own records beside
 the product) goes through ``GET /product/package``. Functions named here:
 ``flow_package.require_store_green``, ``flow_package.ships``,
-``session_product._flow_package``, ``zip_generated_product``.
+``session_product._flow_package``, ``zip_generated_product``,
+``flow_package.product_files``, ``flow_package.save_to_builds``.
 """
 
 from __future__ import annotations
 
 import io
+import json
+import subprocess
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -21,6 +24,8 @@ from fastapi.testclient import TestClient
 
 from app.core.auth import Principal, require_api_key
 from app.factory import flow_package
+from app.factory.build import platform_branch
+from app.factory.build.platform_identity import branch_of_record, mint_platform_id
 from app.factory.flow import flow_run, work_plan
 from app.factory.flow.architect_order import write_order
 from app.routers import session_product
@@ -100,3 +105,93 @@ def test_a_product_that_is_not_on_disk_is_named_as_missing(tmp_path, monkeypatch
     root = tmp_path / missing if missing else ""
     reply = _client(monkeypatch, root, []).get("/v1/sessions/s1/product/package")
     assert reply.status_code == 404
+
+
+# ---- the builds repository ---------------------------------------------------
+
+TOKEN = "builds-token-for-tests-only"
+
+
+def _git(cwd: Path, *args: str) -> str:
+    done = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, check=True)
+    return done.stdout
+
+
+@pytest.fixture
+def builds(tmp_path, monkeypatch):
+    """A bare builds repository with the gate on ``main``, reached through the
+    very address the server would use (git rewrites it to the local folder)."""
+    bare, seed = tmp_path / "builds.git", tmp_path / "seed"
+    _git(tmp_path, "init", "-q", "--bare", "-b", "main", str(bare))
+    _git(tmp_path, "clone", "-q", str(bare), str(seed))
+    (seed / ".github" / "workflows").mkdir(parents=True)
+    (seed / ".github" / "workflows" / "store-gate.yml").write_text("gate\n", encoding="utf-8")
+    (seed / "left_on_main.txt").write_text("another product\n", encoding="utf-8")
+    _git(seed, "checkout", "-q", "-B", "main")
+    _git(seed, "add", "-A")
+    _git(seed, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "main")
+    _git(seed, "push", "-q", "origin", "main")
+    monkeypatch.chdir(tmp_path)  # git is asked from a plain folder, as on the server
+    monkeypatch.setenv("CEREBRUM_BUILDS_GITHUB_TOKEN", TOKEN)
+    monkeypatch.setenv("CEREBRUM_BUILDS_REPO", "o/builds")
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "2")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", f"url.{bare.as_posix()}.insteadOf")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", f"https://x-access-token:{TOKEN}@github.com/o/builds.git")
+    monkeypatch.setenv("GIT_CONFIG_KEY_1", "core.autocrlf")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_1", "false")
+    return bare
+
+
+def _held(bare: Path, ref: str) -> set:
+    return set(_git(bare, "ls-tree", "-r", "--name-only", ref).split("\n")) - {""}
+
+
+@pytest.mark.parametrize("name,planned", [("Bakery Orders", ("app/main.py",)), ("Yard Book", ("app/a.py", "docs/GUIDE.md"))])
+def test_a_finished_product_is_saved_on_its_platforms_branch_and_nothing_else_is(tmp_path, builds, name, planned):
+    """A finished build lived on the server's disk alone. The repository can be
+    read by anyone: the branch holds the product and the gate, no record of the
+    Factory's, none of the coder's sessions, and nothing another build left."""
+    root, pid = _finished(tmp_path, name, planned), mint_platform_id()
+    said = flow_package.save_to_builds(root, pid)
+    branch = branch_of_record(pid)
+    assert _held(builds, branch) == {"server.py", *planned, *BUILT, ".github/workflows/store-gate.yml"}
+    assert said == {"saved": True, "url": f"https://github.com/o/builds/tree/{branch}", "sha": _git(builds, "rev-parse", branch).strip()}
+    assert json.loads((root / flow_package.SAVED_RELPATH).read_text(encoding="utf-8")) == said
+    assert TOKEN not in json.dumps(said)
+    # The platform's next build replaces the branch whole; the first one stays under a tag.
+    (root / "server.py").unlink()
+    (root / "README.md").write_text("second\n", encoding="utf-8")
+    again = flow_package.save_to_builds(root, pid)
+    assert again["saved"] and "server.py" not in _held(builds, branch)
+    tag, sha = platform_branch.latest_archive_tag(builds.as_posix(), pid)
+    assert sha == said["sha"] and "server.py" in _held(builds, tag)
+
+
+@pytest.mark.parametrize("setting,secret,saved", [
+    ("SOME_API_KEY", "sk-live-0123456789abcdef", False), ("DATABASE_URL", "postgres://u:p@host/db1", False),
+    ("SOME_API_KEY", "short", True), ("PLAIN_SETTING", "sk-live-0123456789abcdef", True),
+])
+def test_a_product_that_holds_a_secret_of_the_server_is_not_saved(tmp_path, builds, monkeypatch, setting, secret, saved):
+    monkeypatch.setenv(setting, secret)
+    root, pid = _finished(tmp_path, "Yard Book", ("app/main.py",)), mint_platform_id()
+    (root / "app" / "main.py").write_text(f"KEY = {secret!r}\n", encoding="utf-8")
+    said = flow_package.save_to_builds(root, pid)
+    assert said["saved"] is saved and secret not in json.dumps(said)
+    assert (branch_of_record(pid) in _git(builds, "branch", "--format=%(refname:short)").split()) is saved
+    assert saved or said["why"] == "app/main.py holds a secret of the server"
+
+
+@pytest.mark.parametrize("fault,why", [
+    ("no_token", "no builds repository is set up on this server"), ("not_green", "NotStoreGreen"),
+    ("no_repository", "PlatformBranchError"), ("no_platform", "PlatformIdentityError"),
+])
+def test_a_save_that_cannot_be_made_is_said_and_never_raises(tmp_path, builds, monkeypatch, fault, why):
+    root = _finished(tmp_path, "Yard Book", ("app/main.py",), "held_qa" if fault == "not_green" else "store_green")
+    if fault == "no_token":
+        monkeypatch.delenv("CEREBRUM_BUILDS_GITHUB_TOKEN")
+    if fault == "no_repository":
+        monkeypatch.setenv("GIT_CONFIG_KEY_0", f"url.{(tmp_path / 'gone.git').as_posix()}.insteadOf")
+    said = flow_package.save_to_builds(root, "" if fault == "no_platform" else mint_platform_id())
+    assert said == {"saved": False, "why": why}
+    assert _git(builds, "branch", "--format=%(refname:short)").split() == ["main"]
+
