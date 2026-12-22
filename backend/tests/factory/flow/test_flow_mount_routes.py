@@ -191,6 +191,35 @@ def test_only_a_store_green_build_is_saved_and_on_its_own_platforms_branch(tmp_p
     assert not (workspace / "docs" / "FLOW_ERROR.json").exists()
 
 
+@pytest.mark.parametrize("held", [None, "plt_0123456789abcdef"])
+def test_try_again_core_picks_the_build_up_on_its_platforms_one_branch(tmp_path, monkeypatch, held):
+    """A build started before products were saved has no platform id: picked up
+    again it gets one, and one it has is kept."""
+    from app.factory.build import coder_session_status
+
+    saved, controls = [], []
+    monkeypatch.setattr(flow_build_router, "try_again_flow", lambda ws: {"build_id": "b1", "step": 7})
+    monkeypatch.setattr(coder_session_status, "write_control", lambda ws, action, by: controls.append((ws, action, by)))
+    monkeypatch.setattr(flow_build_router, "update_session", lambda sid, st: saved.append(st.product_design.platform_id))
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "CHAT_BRIEF.json").write_text('{"level": "pilot"}', encoding="utf-8")
+    state = _state(output_dir=tmp_path)
+    state.product_design.platform_id = held
+    state.product_design.last_error = "stopped"
+    picked = flow_build_router.try_again_core("s1", state, by="me")
+    assert picked == {"chat_brief": {"level": "pilot"}, "workspace": tmp_path, "build_id": "b1", "step": 7}
+    pid = state.product_design.platform_id
+    assert pid == held if held else pid.startswith("plt_")
+    assert (saved, state.product_design.last_error, controls) == ([pid], None, [(tmp_path, "run", "me")])
+
+
+@pytest.mark.parametrize("missing", ["generation", "brief"])
+def test_try_again_core_refuses_a_session_with_nothing_to_pick_up(tmp_path, missing):
+    state = _state(output_dir=tmp_path if missing == "brief" else None)
+    with pytest.raises(FileNotFoundError):
+        flow_build_router.try_again_core("s1", state, by="me")
+
+
 @pytest.mark.parametrize("exc", [RuntimeError("boom"), ValueError("bad")])
 def test_run_flow_build_failure_writes_marker(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, exc: Exception
