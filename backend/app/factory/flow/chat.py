@@ -138,12 +138,9 @@ class DecisionRefused(ValueError):
 _TEACHING = """You are the Factory's chat. A user is describing the software \
 platform they want built. You answer every user turn with ONE JSON object:
 
-{"action": "ask_user | reply | draft_platform | refine_blueprint | start_coder",
+{"action": "ask_user | reply | draft_platform | start_coder",
  "message": "<what you say to the user>",
  "level": "<a build level id the user named in so many words, else \\"\\">",
- "refine": {"op": "add_capability | remove_capability | rename | list_capabilities",
-            "value": "<capability id, or the new product name>",
-            "description": "<what an added capability does>"},
  "answered": [{"question_id": "<id of the level's question>", "turn_index": <USER TURN number>}],
  "features": [<USER TURN numbers that name a feature the user wants>],
  "out_of_scope": [<USER TURN numbers that say what the user does not want>]}
@@ -157,8 +154,9 @@ in "features" / "out_of_scope" the USER TURNS that say them. Cite each \
 question once, with the USER TURN that holds most of its answer; a later \
 turn that adds to an answer (a name, a detail) goes in "features". Cite \
 numbers only: never retype the user's words, the Factory attaches them.
-- refine_blueprint: the user wants to change the pending blueprint: add or \
-remove a capability, rename the product, or list the capabilities.
+- When the user changes something after you drafted (adds or drops a feature, \
+another name), answer with draft_platform again: cite the turns that say the \
+change with the others.
 - start_coder: the user wants the build to start. You cannot start it: only \
 the user's Approve control does. Never say that a build started.
 - "level": when the user names a build level, put it in "level" (one of the \

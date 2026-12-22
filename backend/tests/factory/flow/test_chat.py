@@ -132,6 +132,27 @@ def test_with_no_level_no_turn_is_numbered_for_citation(lines):
     assert ("(this is the first message)" in user) == (len(lines) == 1)
 
 
+@pytest.mark.parametrize("level_id", [None, *LEVELS])
+def test_the_chat_is_not_offered_a_change_it_cannot_make(level_id):
+    """The kernel offered refine_blueprint and nothing ever sets the blueprint it
+    needs, so every such answer was refused. A change is another draft."""
+    kernel = chat.render_kernel(level_id)
+    assert "refine" not in kernel and "add_capability" not in kernel
+    assert "answer with draft_platform again" in kernel
+
+
+@pytest.mark.parametrize("first,second", [([1], [1, 2]), ([1, 2], [2])])
+def test_a_change_after_the_draft_is_a_new_draft(first, second):
+    session = _session(LEVELS[1], "keep a list", "and print it")
+    base = session.level_start
+    for cited in (first, second):
+        decision = chat.Decision(chat.Action.draft_platform, message="ok", features=[base + n - 1 for n in cited])
+        assert chat.decision_refusals(session, decision) == []
+        chat.apply_decision(session, "x", decision)
+    said = ["keep a list", "and print it"]
+    assert [f["text"] for f in session.chat_brief["features"]] == [said[n - 1] for n in second]
+
+
 @pytest.mark.parametrize("level_id", LEVELS)
 def test_the_uploads_digest_is_shown_only_at_a_level_that_allows_uploads(level_id):
     session = _session(level_id, "what does my manual say?")

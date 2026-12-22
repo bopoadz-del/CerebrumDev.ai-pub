@@ -23,7 +23,10 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import os
 import sys
+import time
+from datetime import datetime, timezone
 
 import pytest
 
@@ -31,10 +34,11 @@ import app.factory.flow.build_round as br
 import app.factory.flow.flow_run as flow_run
 import app.factory.flow.plan_review as plan_review
 import app.factory.flow.qa_brief as qa_brief
-from app.factory.flow import architect_order, brief_compiler, close_declaration, codewhale_worker, collector, factory_stamp
+from app.factory.flow import architect_order, brief_compiler, close_declaration, codewhale_worker, collector, factory_stamp, writer_continuation
 from app.factory.flow.brief_compiler import BLIND_SENTENCE
 from app.factory.flow.build_receipt import RECEIPT_RELPATH
 from app.factory.flow.codewhale_worker import WorkerReceipt
+from app.factory.flow.ledger import Ledger
 from app.factory.flow.plan_review import sha256_of
 from app.factory.flow.qa_receipts import GraderReceipt, TesterReceipt
 from app.factory.flow.qa_round import RoundOutcome
@@ -489,6 +493,73 @@ def test_step7_from_roles_starts_a_silent_coder_once_more_on_the_same_files(tmp_
             br.run_step7_from_roles(product, qa, retry=None, timeout_s=30)
     assert len(calls) == 2 and calls[0] == calls[1] and calls[0][1:] == (product, 30)
     assert waited == [codewhale_worker.STALL_RETRY_BACKOFF_S]
+
+
+def _cut_coder(monkeypatch, worker, cuts, works):
+    """The worker, cut by its time limit ``cuts`` times; while it ``works`` the
+    pass leaves a tool call in its progress record and a file, as the real one does."""
+    prompts = []
+
+    def cut_first(prompt, checkout_dir, **k):
+        prompts.append(prompt)
+        if len(prompts) > cuts:
+            return worker(prompt, checkout_dir, **k)
+        if works:
+            log = checkout_dir / writer_continuation.PROGRESS_RELPATH
+            stamp = datetime.now(timezone.utc).isoformat()
+            log.write_text(json.dumps({"ts": stamp, "tool": "write"}) + "\nnot a record\n", encoding="utf-8")
+            (checkout_dir / f"half_{len(prompts)}.py").write_text("A = 1\n", encoding="utf-8")
+        raise codewhale_worker.WorkerWallTimeout("cut")
+
+    monkeypatch.setattr(br, "run_worker_job_with_stall_retry", cut_first)
+    return prompts
+
+
+@pytest.mark.parametrize("cuts,paths", [(1, ["svc/a.py"]), (2, ["pkg/x.py", "pkg/y.py"])])
+def test_a_coder_cut_by_the_clock_while_working_goes_on_and_the_build_closes(tmp_path, monkeypatch, cuts, paths):
+    """A pass that reached its hour ended the build, however much it had done.
+    It goes on in a fresh pass on the same files, behind the list of what is
+    done; each further pass has its line in the ledger and its own full limit."""
+    product, qa = _product(tmp_path, "prototype", FIRST, paths=tuple(paths))
+    worker, _seen = _fake_worker_writing(paths)
+    prompts = _cut_coder(monkeypatch, worker, cuts, works=True)
+    record, receipt = br.run_step7_from_roles(product, qa, retry=None, timeout_s=30)
+    assert receipt.status == "BUILT" and record["steps"][-1]["step"] == 7
+    assert len(prompts) == cuts + 1 and "ALREADY DONE" not in prompts[0]
+    for n, prompt in enumerate(prompts[1:], 2):
+        assert prompt.startswith("ALREADY DONE") and prompt.endswith(prompts[0])
+        assert f"This is pass {n} of {writer_continuation.DEFAULT_MAX_PASSES}." in prompt
+        assert f"  half_{n - 1}.py" in prompt.splitlines()
+    lines = [e["detail"] for e in Ledger(product).read() if e["step"] == 7 and e["event"] == "STEP_STARTED"]
+    assert [d.split(":")[0] for d in lines] == [f"pass {n} of 3" for n in range(2, cuts + 2)]
+
+
+@pytest.mark.parametrize("works,limit,ran", [(False, "3", 1), (True, "3", 3), (True, "1", 1)])
+def test_a_cut_coder_that_was_not_working_or_has_used_his_passes_ends_the_step(tmp_path, monkeypatch, works, limit, ran):
+    monkeypatch.setenv("FACTORY_WRITER_MAX_PASSES", limit)
+    product, qa = _product(tmp_path, "prototype", FIRST)
+    worker, _seen = _fake_worker_writing(["svc/a.py"])
+    old = time.time() - 7200
+    for path in product.rglob("*"):
+        os.utime(path, (old, old))
+    prompts = _cut_coder(monkeypatch, worker, 9, works)
+    with pytest.raises(codewhale_worker.WorkerWallTimeout):
+        br.run_step7_from_roles(product, qa, retry=None, timeout_s=30)
+    assert len(prompts) == ran and not (product / RECEIPT_RELPATH).exists()
+
+
+@pytest.mark.parametrize("ago,steps,files", [(30, 1, 1), (900, 0, 0), (-60, 0, 0)])
+def test_progress_counts_only_what_the_window_holds(tmp_path, ago, steps, files):
+    now = time.time()
+    (tmp_path / "docs").mkdir()
+    stamp = datetime.fromtimestamp(now - ago, tz=timezone.utc).isoformat()
+    (tmp_path / writer_continuation.PROGRESS_RELPATH).write_text(
+        json.dumps({"ts": stamp, "tool": "bash"}) + "\n" + json.dumps({"ts": stamp, "line": "said"}) + "\n[]\n{}\n", encoding="utf-8")
+    (tmp_path / "app.py").write_text("A = 1\n", encoding="utf-8")
+    os.utime(tmp_path / "app.py", (now - ago, now - ago))
+    got = writer_continuation.progress_on_disk(tmp_path, now=now, window_s=600.0)
+    assert got == {"steps": steps, "files_grown": files}
+    assert writer_continuation.progress_on_disk(tmp_path / "gone", now=now, window_s=600.0) == {"steps": 0, "files_grown": 0}
 
 
 def test_step7_from_roles_does_not_close_a_pass_that_did_not_end_well(tmp_path, monkeypatch):

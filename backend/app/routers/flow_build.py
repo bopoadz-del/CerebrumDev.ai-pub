@@ -37,7 +37,9 @@ from app.core.auth import Principal, require_api_key
 from app.core.billing import require_entitled
 from app.core.session_guard import owned_session_or_404
 from app.core.session_store import update_session
+from app.factory import flow_package
 from app.factory.blocks_source import resolve_blocks_root
+from app.factory.build.platform_identity import ensure_platform_id, platform_id_of
 from app.factory.flow import flow_run as flow_run_mod
 from app.factory.flow_adapter import (
     FlowBuildInFlight,
@@ -149,7 +151,7 @@ def _run_flow_build(
         # This thread is the run's worker while it runs: Try again and the
         # restart sweep read that, so a live run is never picked up twice.
         with live_run(workspace):
-            run_new_engine(
+            record = run_new_engine(
                 chat_brief,
                 workspace=workspace,
                 store_root=store_root,
@@ -160,6 +162,8 @@ def _run_flow_build(
                 session_id=session_id,
                 **flow_config_defaults(),
             )
+            if record.get("outcome") == flow_package.STORE_GREEN:
+                flow_package.save_to_builds(workspace, platform_id_of(getattr(state, "product_design", None)) or "")
     except Exception as exc:  # noqa: BLE001 — a build failure is a product fact, not a crash
         (workspace / "docs").mkdir(parents=True, exist_ok=True)
         (workspace / "docs" / "FLOW_ERROR.json").write_text(
@@ -214,6 +218,7 @@ def start_flow_core(session_id: str, state: Any, chat_brief: Dict[str, Any], sto
     build_id = record["build_id"]
 
     if pd is not None:
+        ensure_platform_id(pd)  # the builds repository keeps one branch for each platform
         pd.generation = {
             "engine": "flow",
             "output_dir": str(workspace),
@@ -302,6 +307,7 @@ def try_again_core(session_id: str, state: Any, *, by: str) -> Dict[str, Any]:
     picked = try_again_flow(workspace)
     write_control(workspace, "run", by=by)
     if pd is not None:
+        ensure_platform_id(pd)
         pd.last_error = None
         update_session(session_id, state)
     return {"chat_brief": chat_brief, "workspace": workspace, **picked}

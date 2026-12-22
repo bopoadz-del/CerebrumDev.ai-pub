@@ -1,5 +1,9 @@
 """F-S2a: the writer's tool policy for pytest -- a mechanism, not a prompt line.
 
+NOT IN USE since 22 Dec 2026: the worker does not stamp it. It judged a run by
+a script the new engine never puts in the product, so it would have refused
+every test run of a Writer who is told to test what he builds.
+
 The writer prompt already says "run only the targeted tests"; live passes
 still spent their wall on full-suite runs (F-S1 ``suite_runs=``). A prompt
 line is not a mechanism. This module stamps a pytest plugin into the

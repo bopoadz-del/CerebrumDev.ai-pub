@@ -9,9 +9,11 @@ event stream stay with that build.
 
 from __future__ import annotations
 
+import json
 import math
 import os
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
@@ -27,6 +29,9 @@ DEFAULT_PROGRESS_WINDOW_S = 600.0
 #: The least time a continuation pass must have under the ceiling; less than
 #: this and the pass could not do anything, so the build stops as today.
 DEFAULT_MIN_PASS_S = 600.0
+
+#: The worker's record of a pass, one JSON object a line (``codewhale_worker``).
+PROGRESS_RELPATH = Path("docs") / "writer_progress.jsonl"
 
 #: How many file paths the continue section lists before it summarises.
 FILES_LISTED = 200
@@ -125,6 +130,27 @@ def decide(
     return _out(True, "the writer was still working when its time ran out")
 
 
+def progress_on_disk(checkout: Path, *, now: float, window_s: float) -> Dict[str, int]:
+    """What the cut pass visibly did in the ``window_s`` before ``now``, for
+    ``decide``: ``steps`` are the tool calls its own progress record holds in
+    the window, ``files_grown`` the authored files written in it."""
+    start = now - float(window_s)
+    steps = 0
+    try:
+        lines = (Path(checkout) / PROGRESS_RELPATH).read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        lines = []
+    for line in lines:
+        try:
+            record = json.loads(line)
+            at = datetime.fromisoformat(record["ts"]).timestamp()
+        except (KeyError, TypeError, ValueError):
+            continue
+        steps += "tool" in record and start <= at <= now
+    written = [(Path(checkout) / rel).stat().st_mtime for rel in done_files(checkout)]
+    return {"steps": steps, "files_grown": sum(start <= at <= now for at in written)}
+
+
 def done_steps(checkout: Path) -> Tuple[str, ...]:
     """The lines of the writer's own progress log, in the order it wrote
     them, an exact repeat listed once. The log is the writer's own report of
@@ -168,8 +194,6 @@ def failing_tests(checkout: Path) -> Tuple[str, ...]:
     Records under vendored blocks or installed packages are not the
     product's. Each record is read relative to the directory it sits in.
     Empty when pytest never ran or left no failure."""
-    import json
-
     base = Path(checkout)
     failing: List[str] = []
     for dirpath, dirnames, _files in os.walk(base):

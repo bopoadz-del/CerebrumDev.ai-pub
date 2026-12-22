@@ -63,6 +63,8 @@ How to fill it:
 - usage "whole": the block does the job as it is. "partial": the Writer wraps
   or configures it in its own code; the block's source is never edited.
   "none": you looked at the block and it does not serve this capability.
+- "requires" on a block's line names the blocks it cannot work without.
+  Suggest it with them, or say in the suggestion what stands in their place.
 - A capability with no block is normal ("blocks": []). Never invent a
   capability so that a block is used.
 - A block whose purpose reads "(not declared)": judge it from its inputs and

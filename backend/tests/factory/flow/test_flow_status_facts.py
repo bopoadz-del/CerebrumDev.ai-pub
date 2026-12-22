@@ -587,6 +587,51 @@ def test_qa_findings_rows_skip_what_was_met(tmp_path: Path, unmet: list, not_met
     assert "fine" not in [r["text"] for r in found["rows"]]
 
 
+@pytest.mark.parametrize("notes", [[], ["an address any user can point anywhere"], ["one", "two"]])
+def test_what_the_grader_saw_beside_his_list_is_shown_and_fails_nothing(tmp_path: Path, notes: list) -> None:
+    """Real warnings were written to the receipt and nobody saw them."""
+    ws, qa = _workspace(tmp_path), qa_root_for(tmp_path / "flow_ws")
+    _receipts(qa, [], [])
+    receipt = json.loads((qa / qa_receipts.GRADER_FILE).read_text(encoding="utf-8"))
+    (qa / qa_receipts.GRADER_FILE).write_text(json.dumps({**receipt, "advisory": notes}), encoding="utf-8")
+    _record(ws, "store_green", PLANNED + [(5, "approved"), (6, "written"), (7, "BUILT"), (8, "PASS"), (9, "STORE_GREEN")])
+    status = flow_build_status(ws, qa)
+    assert status["qa_findings"]["notes"] == notes
+    assert (status["qa_findings"]["rows"], status["hold_reasons"], status["stop"]) == ([], [], None)
+
+
+@pytest.mark.parametrize("said", [None, {"saved": True, "url": "https://x/tree/build/p"}, {"saved": False, "why": "BuildsPushError"}])
+def test_the_screen_is_told_where_the_product_was_saved(tmp_path: Path, said) -> None:
+    ws = _workspace(tmp_path)
+    _record(ws, "store_green", PLANNED)
+    if said is not None:
+        (ws / facts.SAVED_RELPATH).write_text(json.dumps(said), encoding="utf-8")
+    assert flow_build_status(ws, qa_root_for(ws))["saved"] == said
+
+
+@pytest.mark.parametrize("said", [[None, "keep the adapters thin"], [None, None], ["", "b"]])
+def test_the_architects_advice_on_the_coder_reaches_the_user(tmp_path: Path, said: list) -> None:
+    ws = _workspace(tmp_path)
+    _review(ws, "approved", None, [("feedback", "a"), ("pass", "b")])
+    review = plan_review.load_review(ws)
+    for entry, advice in zip(review.rounds, said):
+        entry.verdict.advice_on_coder = advice
+    assert facts.plan_review_facts(review)["advice"] == [a for a in said if a]
+
+
+@pytest.mark.parametrize("pass_age", [10.0, 200.0])
+def test_a_further_pass_of_the_coder_has_its_own_full_limit(tmp_path: Path, pass_age: float) -> None:
+    ws = _workspace(tmp_path)
+    record = _record(ws, "running", PLANNED + [(5, "approved"), (6, "written")])
+    start = (ws / flow_run.FLOW_RUN_RELPATH).stat().st_mtime
+    now = start + 5000.0
+    before = facts.status_facts(ws, None, record, level=None, step_timeout_s=3600.0, now=now)
+    Ledger(ws, clock=lambda: now - pass_age).append(7, StepEvent.started, "pass 2 of 3: still working")
+    after = facts.status_facts(ws, None, record, level=None, step_timeout_s=3600.0, now=now)
+    assert before["deadline"]["deadline_in_s"] == 0.0
+    assert after["deadline"]["deadline_in_s"] == pytest.approx(3600.0 - pass_age)
+
+
 @pytest.mark.parametrize("rounds,feedback", [([("feedback", "a"), ("pass", "b")], 1), ([("off_track", "c")], 0)])
 def test_plan_review_facts_counts_rounds(tmp_path: Path, rounds, feedback: int) -> None:
     ws = _workspace(tmp_path)

@@ -174,6 +174,23 @@ def test_run_flow_build_success(
     assert calls and calls[0][1]["run_started"] is True
 
 
+@pytest.mark.parametrize("outcome,saves", [("store_green", 1), ("held_qa", 0), ("owner_stopped", 0)])
+def test_only_a_store_green_build_is_saved_and_on_its_own_platforms_branch(tmp_path, monkeypatch, outcome, saves):
+    seen = []
+    monkeypatch.setattr(flow_build_router, "run_new_engine", lambda *a, **k: {"outcome": outcome})
+    monkeypatch.setattr(flow_build_router, "flow_config_defaults", lambda: {})
+    monkeypatch.setattr(flow_build_router.flow_package, "save_to_builds", lambda ws, pid: seen.append((ws, pid)))
+    monkeypatch.setattr(flow_build_router, "update_session", lambda sid, st: None)
+    monkeypatch.setattr(flow_build_router, "factory_outputs_root", lambda: tmp_path)
+    state = _state()
+    brief, workspace, _, _ = flow_build_router.start_flow_core("s1", state, {"level": "prototype"}, tmp_path)
+    pid = state.product_design.platform_id
+    assert pid.startswith("plt_")
+    flow_build_router._run_flow_build(brief, workspace, tmp_path, "s1", state)
+    assert seen == [(workspace, pid)] * saves
+    assert not (workspace / "docs" / "FLOW_ERROR.json").exists()
+
+
 @pytest.mark.parametrize("exc", [RuntimeError("boom"), ValueError("bad")])
 def test_run_flow_build_failure_writes_marker(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, exc: Exception

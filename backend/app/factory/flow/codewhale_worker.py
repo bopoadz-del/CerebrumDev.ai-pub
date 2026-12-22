@@ -2181,19 +2181,6 @@ def run_worker_job(
                 pass
         turn_secs = cli_turn_wall_secs(timeout, turn_wall_s)
         child_env[CLI_TURN_WALL_ENV] = str(turn_secs)
-        # F-S2a: the pytest tool policy rides the WRITER's env only (the
-        # Factory's gate and TESTER runs never carry it). Stamped per pass;
-        # an unwritable policy dir fails the dispatch like an unwritable
-        # brief -- a writer without the policy is not the writer ordered.
-        from app.factory.flow.pytest_policy import read_denials, stamp_policy
-
-        try:
-            child_env.update(stamp_policy(cli_home, cwd))
-        except OSError as exc:
-            drop_scratch(scratch)
-            raise WorkerError(
-                f"worker_policy_unwritable: could not stamp the pytest policy: {exc}"
-            ) from exc
         # Advisor 14:42Z: measure DNS from INSIDE the confinement before the
         # writer CLI starts, so a deterministic resolver failure is attributed
         # (a typed ledger NOTE), not assumed. Telemetry only -- it never
@@ -2594,7 +2581,9 @@ def run_worker_job(
                 rounds={
                     **writer_round_stats(stream_state["timed"], session_end_t),
                     "suite_runs": stream_state["suite_runs"],
-                    "suite_denied": suite_denied_count(read_denials(cli_home)),
+                    # The Writer runs his own tests as he needs (rules.BUILD_PASS_RULES):
+                    # nothing refuses one, so there is no count to report.
+                    "suite_denied": None,
                 },
             )
         if rss_state["peak"] is not None:

@@ -158,6 +158,35 @@ describe('FlowBuildPanel: the card face per state', () => {
   })
 })
 
+describe('What was written and nobody saw', () => {
+  it.each([
+    [{ saved: true, url: 'https://github.com/o/r/tree/build/p' }, `${W.detail.saved}: https://github.com/o/r/tree/build/p`],
+    [{ saved: false, why: 'BuildsPushError' }, `${W.detail.not_saved}: BuildsPushError`],
+  ])('where the product was saved, or why not (%j)', async (saved, line) => {
+    const card = await mount({ ...storeGreen(null), saved })
+    expect(within(card).getByTestId('flow-saved')).toHaveTextContent(line)
+  })
+
+  it.each([
+    [['an address any user can point anywhere'], ['keep the adapters thin']],
+    [['first warning', 'second warning'], []],
+    [[], ['only advice']],
+  ])('the Grader\'s notes %j and the Architect\'s advice %j are in Technical detail, never on the face', async (notes, advice) => {
+    const base = storeGreen(null)
+    const card = await mount({
+      ...base,
+      qa_findings: { tester: { status: 'PASS', reason: '' }, grader: { status: 'PASS', reason: '' }, rows: [], notes },
+      plan_review: { decision: 'approved', rounds: 2, budget: 2, feedback_rounds: 1, findings: [], advice },
+    })
+    const detail = within(card).getByTestId('floor-tech-detail')
+    const items = (id: string) => Array.from(within(detail).queryByTestId(id)?.querySelectorAll('li') ?? []).map((li) => li.textContent)
+    expect(items('flow-grader-notes')).toEqual(notes)
+    expect(items('flow-plan-advice')).toEqual(advice)
+    if (notes.length) expect(detail).toHaveTextContent(W.detail.grader_notes)
+    for (const text of [...notes, ...advice]) expect(faceText(card)).not.toContain(text)
+  })
+})
+
 describe('FlowBuildPanel: the action bar', () => {
   it.each([
     [null, W.action_results.download_platform],

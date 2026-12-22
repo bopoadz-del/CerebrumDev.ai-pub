@@ -32,16 +32,20 @@ sub-agent role -- CodeWhale directs its own helpers.
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from app.factory.flow import build_run, close_declaration, factory_owned, flow_run
+from app.factory.flow import build_run, close_declaration, factory_owned, flow_run, writer_continuation
 from app.factory.flow.architect_order import load_order
 from app.factory.flow.build_receipt import RECEIPT_RELPATH, BuildReceipt
-from app.factory.flow.codewhale_worker import WorkerReceipt, run_worker_job_with_stall_retry
+from app.factory.flow.codewhale_worker import WorkerReceipt, WorkerWallTimeout, run_worker_job_with_stall_retry
+from app.factory.flow.ledger import Ledger, StepEvent
+from app.factory.flow.prompt import WriterPrompt
 from app.factory.flow.qa_round import RoundOutcome
 
 RETRY_FACTS_PATH = Path(__file__).resolve().parent / "standards" / "retry_facts.json"
+BUILD_STEP = 7
 QA_STEP = 8
 #: Passes the Writer has to close one step-7 round: a pass that is not closed
 #: as built is returned to him once, with the facts, before the round ends.
@@ -200,6 +204,48 @@ def _close_pass(
     return receipt
 
 
+def _continued(prompt: WriterPrompt, root: Path, label: str) -> WriterPrompt:
+    """The same brief behind the list of what the cut pass already did. The
+    list is the Writer's own files and test record, so he holds it."""
+    done = writer_continuation.render_done_section(
+        writer_continuation.done_steps(root),
+        writer_continuation.done_files(root),
+        pass_label=label,
+        failing=writer_continuation.failing_tests(root),
+    )
+    more = WriterPrompt(done + prompt)
+    more.held = done + prompt.held
+    return more
+
+
+def _coder_pass(writer_job: WriterJob, prompt: WriterPrompt, root: Path, qa: Path) -> WorkerReceipt:
+    """One pass of the Writer; a pass cut by its time limit while it was still
+    working goes on in a fresh one on the same files, at most
+    ``writer_continuation.max_writer_passes`` in all. A cut pass that was not
+    working, or the last one allowed, ends the step as before. Each further
+    pass is a step 7 start in the ledger, with which pass it is and why."""
+    limit = writer_continuation.max_writer_passes()
+    brief, passes = prompt, 1
+    while True:
+        try:
+            return writer_job(prompt, root)
+        except WorkerWallTimeout:
+            decision = writer_continuation.decide(
+                passes_done=passes,
+                max_passes=limit,
+                progress=writer_continuation.progress_on_disk(
+                    root, now=time.time(), window_s=writer_continuation.progress_window_s()
+                ),
+                staging_kept=root.is_dir(),
+            )
+            if not decision.go:
+                raise
+            passes = decision.pass_next
+            label = f"pass {passes} of {limit}"
+            Ledger(root).append(BUILD_STEP, StepEvent.started, f"{label}: {decision.reason}")
+            prompt = flow_run.check_blind(_continued(brief, root, label), qa, root)
+
+
 def run_step7_round(
     product_root: Path | str,
     qa_root: Path | str,
@@ -232,7 +278,7 @@ def run_step7_round(
         # files taken back, so a run picked up again starts from the
         # Factory's copies; a pass that returns is checked in ``_close_pass``.
         try:
-            receipt_w = writer_job(prompt, root)
+            receipt_w = _coder_pass(writer_job, prompt, root, qa)
         except BaseException:
             factory_owned.refuse_changes(root, owned, kept)
             raise
