@@ -117,7 +117,7 @@ def test_a_brief_runs_steps_1_to_7_as_one_chain_each_reading_the_prior(tmp_path,
     # its declaration. The prompt is built from the brief + the approved plan +
     # the sealed QA brief (through check_blind), so the Writer sees the Blind Rule.
     seen = {}
-    monkeypatch.setattr(build_round, "run_worker_job", _fake_codewhale(seen, ids))
+    monkeypatch.setattr(build_round, "run_worker_job_with_stall_retry", _fake_codewhale(seen, ids))
     record, receipt = build_round.run_step7_from_roles(product, qa, retry=None, timeout_s=30)
     assert receipt.status == "BUILT"
     assert BLIND_SENTENCE in seen["prompt"]

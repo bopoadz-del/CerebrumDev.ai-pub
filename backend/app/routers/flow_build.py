@@ -17,9 +17,10 @@ A step 2-4 failure (before the run record is minted) writes ``docs/FLOW_ERROR.js
 the status endpoint surfaces it under ``error`` so the build never reads as
 ``not_started`` while it has actually failed.
 
-``artifact_link`` is ``null`` for now: the existing ``/product/package`` route
-reads the OLD build ledger, not the flow run record, so a flow-aware download
-route is a separate slice (surfaced as a contract gap rather than reused).
+The download is an action, not a link: ``actions`` lists ``download_platform``
+once the run is store green, and ``GET /product/package`` serves it (the screen
+asks for it signed in, which a bare link cannot do). ``artifact_link`` stays
+``null``.
 """
 
 from __future__ import annotations
@@ -115,8 +116,7 @@ def get_flow_status(
         "qa_round": status["qa_round"],
         "gate": status["gate"],
         "receipts": status["receipts"],
-        # The old /product/package reads the old ledger; a flow-aware download
-        # route is the next slice (see the module docstring).
+        # The download is the ``download_platform`` action (see the module docstring).
         "artifact_link": None,
     }
     # The run's steps and the build screen's facts (flow_status_facts.FACT_KEYS).

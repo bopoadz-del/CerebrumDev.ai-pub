@@ -211,7 +211,8 @@ export function flowActions(input: FlowActionInput, words: FlowWords = FLOW_WORD
     const live = local.has(id) || (server.has(id) && input.presses.has(id))
     let disabled: string | null = live ? null : w.disabled_reason
     if (disabled === null && !local.has(id) && id !== 'check_again') {
-      if (input.accessPaused) disabled = words.action_busy.paused
+      // Paused access stops new work, never the download of a finished platform.
+      if (input.accessPaused && id !== 'download_platform') disabled = words.action_busy.paused
       else if (input.busy) disabled = words.action_busy.wait
     }
     if (disabled === null && id === 'check_again' && input.busy) disabled = words.action_busy.wait
@@ -223,7 +224,7 @@ export function flowActions(input: FlowActionInput, words: FlowWords = FLOW_WORD
     const link = status.artifact_link && /^https?:\/\//.test(status.artifact_link) ? status.artifact_link : null
     const download = link
       ? { ...make('download_platform', 'primary'), disabled: null, href: link }
-      : { ...make('download_platform', 'primary'), disabled: table.download_platform.disabled_reason }
+      : make('download_platform', 'primary')
     bar = [download]
     more = [make('start_over', 'danger', { confirm: START_OVER_CONFIRM }), make('check_again', 'quiet')]
   } else if (status?.stop) {

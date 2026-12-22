@@ -21,12 +21,14 @@ const flowStartMock = vi.fn()
 const chatStreamMock = vi.fn()
 const coderControlMock = vi.fn()
 const flowTryAgainMock = vi.fn()
+const downloadMock = vi.fn()
 
 vi.mock('../api/factory', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../api/factory')>()
   return {
     ...actual,
     chatStream: (...args: unknown[]) => chatStreamMock(...args),
+    downloadProductPackage: (...args: unknown[]) => downloadMock(...args),
     product: {
       ...actual.product,
       flowStatus: (...args: unknown[]) => flowStatusMock(...args),
@@ -45,6 +47,7 @@ beforeEach(() => {
   chatStreamMock.mockReset()
   coderControlMock.mockReset()
   flowTryAgainMock.mockReset()
+  downloadMock.mockReset()
   flowStartMock.mockResolvedValue({ ok: true, status: 'queued', build_id: 'b2' })
 })
 
@@ -156,6 +159,18 @@ describe('FlowBuildPanel: the card face per state', () => {
 })
 
 describe('FlowBuildPanel: the action bar', () => {
+  it.each([
+    [null, W.action_results.download_platform],
+    [new Error('x'), W.action_results.download_failed],
+  ])('store green: the press asks the server for the zip and says how it went (%s)', async (refused, line) => {
+    if (refused) downloadMock.mockRejectedValue(refused)
+    else downloadMock.mockResolvedValue(undefined)
+    const card = await mount({ ...storeGreen(null), actions: ['check_again', 'download_platform', 'start_over'] })
+    fireEvent.click(within(card).getByText(W.actions.download_platform.label))
+    expect(await screen.findByText(line)).toBeInTheDocument()
+    expect(downloadMock.mock.calls).toEqual([['sess_flow']])
+  })
+
   it.each([
     [running(4), 'floor-coder-stop', W.actions.stop.disabled_reason],
     [planBlocked('round2_fail'), 'floor-try-again', W.actions.try_again.disabled_reason],

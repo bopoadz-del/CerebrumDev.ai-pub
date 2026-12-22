@@ -140,6 +140,8 @@
     "check_again": "Checked again.",
     "stop": "Stop asked. The build stops at its next step or model call.",
     "try_again": "Picked up again at the step that stopped.",
+    "download_platform": "Download started.",
+    "download_failed": "The download could not be made. Try again.",
     "copy_report": "Copied.",
     "copy_failed": "Could not copy. Open Technical detail and select the text instead.",
     "failed": "Could not reach the Factory. Try again."

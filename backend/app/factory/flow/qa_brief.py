@@ -34,7 +34,7 @@ from pydantic import (
 )
 
 from app.factory.flow import architect_order, levels, plan_review, qa_gen, work_plan
-from app.factory.flow.brief_compiler import BLIND_SENTENCE
+from app.factory.flow.brief_compiler import BLIND_SENTENCE, KERNEL_HEADER
 from app.factory.flow.build_selftest import PASSTHROUGH, SET_BY_START
 from app.factory.flow.llm import NoJsonObject, extract_json
 
@@ -366,6 +366,10 @@ already cover is marked. Do not write probes.
 - A criterion says what the product does, as its requirement asks. Neither the criterion nor the evidence asks
   that a Store block, a package or one way of building be used: a product that does the thing with code of its
   own meets the requirement as much as one that does it with a block.
+- The lines under WHAT THE PRODUCT MUST MEET are what the Writer was told the finished product does at this
+  level. They are not targets and need no item of their own. Where one of them says what a target below has to
+  mean in the finished product, and the generated tests do not show it, the Grading item that covers that
+  target asks for it.
 - The product is started for the tests with the deploy settings you list in "settings", each {"name", "value"},
   and with no other. Where the WORK_PLAN says the product reads a setting from the deploy environment that a
   test stands on (what a sign-in checks a person against, what it signs with, where the product keeps its
@@ -389,14 +393,17 @@ def qa_messages(
     seed: str,
     targets: list[Target],
     covered_by_tests: frozenset[str] = frozenset(),
+    must_meet: list[str] | tuple = (),
 ) -> Messages:
     """The Architect's prompt. Code writes no grading item; it only states which
-    targets the generated tests already cover, so the Architect grades the rest."""
+    targets the generated tests already cover, so the Architect grades the rest,
+    and shows the level requirements the Writer builds to (``must_meet``)."""
     system = "\n\n".join(
         [
             _TEACHING,
             "Golden rules:\n" + "\n".join(f"- {rule}" for rule in levels.golden_rules()),
             f"Build level: {level_id}\n{levels.specs_text(level_id)}",
+            *(["\n".join([KERNEL_HEADER, *(f"- {line}" for line in must_meet)])] if must_meet else []),
         ]
     )
     statement = {
@@ -500,7 +507,11 @@ def write_qa_brief(
     generated = qa_gen.generate_testing(plan, order, order.level, seed)
     targets = coverage_targets(order, order.level)
     covered = frozenset(cover_key(Cover(**cover)) for entry in generated.manifest for cover in entry["covers"])
-    messages = qa_messages(order, plan_text, order.level, seed, targets, covered)
+    # deferred: build_run reads this module through build_receipt
+    from app.factory.flow.build_run import level_check_lines
+
+    must_meet = level_check_lines(Path(product_root), order.level)
+    messages = qa_messages(order, plan_text, order.level, seed, targets, covered, must_meet)
     attempts = reply_returns + 1
     reason = ""
     reply: QaReply | None = None

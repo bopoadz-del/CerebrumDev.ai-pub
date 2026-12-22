@@ -76,7 +76,7 @@ def _start(tmp_path, session_id, owner):
 @pytest.mark.parametrize("owner,session_id", [("acct-one", "sess-a"), ("acct-two", "sess-b")])
 def test_the_session_owners_tenant_store_reaches_the_writer_worker(wired, monkeypatch, owner, session_id):
     seen = []
-    monkeypatch.setattr(build_round, "run_worker_job", lambda prompt, root, **k: seen.append((prompt, root, k)))
+    monkeypatch.setattr(build_round, "run_worker_job_with_stall_retry", lambda prompt, root, **k: seen.append((prompt, root, k)))
     assert _start(wired, session_id, owner) is None
     assert len(seen) == 1
     prompt, root, given = seen[0]

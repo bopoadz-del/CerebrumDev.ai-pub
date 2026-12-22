@@ -65,6 +65,8 @@ class ChatSession:
     #: Set by the typed Approve control: the level and the brief are frozen.
     blueprint_approved: bool = False
     build: BuildState = BuildState.none
+    #: Where the build is, or where it ended, in the run record's own count ("step 7 of 9").
+    build_at: str = ""
     #: The digest of the user's uploaded documents (made by the upload path).
     uploaded_digest: str = ""
     #: The step-1 output (``chat_brief.v1``) once the chat has drafted it.
@@ -158,13 +160,14 @@ def uploads_digest(session: ChatSession) -> str:
 
 def session_facts(session: ChatSession) -> str:
     """Short typed facts about the session, one per line."""
+    at = f" ({session.build_at})" if session.build_at else ""
     lines = [
         f"Build level saved: {session.level or 'none'}.",
         f"Build level proposed, waiting for the user's Save: {session.proposed_level or 'none'}.",
         f"Questions asked at this level: {session.questions_asked} of {question_limit(session)}.",
         f"Blueprint pending: {'yes' if blueprint_pending(session) else 'no'}.",
         f"Blueprint approved (level and brief frozen): {'yes' if frozen(session) else 'no'}.",
-        f"Build: {session.build.value}.",
+        f"Build: {session.build.value}{at}.",
     ]
     return "\n".join(lines)
 

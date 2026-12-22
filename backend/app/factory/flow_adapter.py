@@ -34,13 +34,13 @@ import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Mapping, Optional
+from typing import Any, Dict, Iterator, List, Mapping, Optional, Tuple
 
 from app.core import llm_config
 from app.factory.flow import chat as flow_chat
 from app.factory.flow import build_receipt, build_round, build_selftest, flow_run, levels, roles, run_flow
 from app.factory.flow.step_events import StepEvents
-from app.factory.flow.chat_session import ChatSession, Role, record_turn, set_level
+from app.factory.flow.chat_session import BuildState, ChatSession, Role, record_turn, set_level
 from app.factory import flow_status_facts
 
 logger = logging.getLogger("cerebrumdev.factory.flow")
@@ -111,14 +111,45 @@ def turns_to_history(turns: Any) -> List[Dict[str, str]]:
     return [history_entry(turn.role, turn.text) for turn in turns]
 
 
+def read_build_state(state: Any) -> Tuple[BuildState, str]:
+    """Where the session's flow build stands and at which step, read off its
+    run record: running, finished (store green), or failed for every other end
+    (a step's verdict, an error, the owner's Stop). ``none`` with no build."""
+    nothing = (BuildState.none, "")
+    generation = getattr(getattr(state, "product_design", None), "generation", None)
+    if not isinstance(generation, dict) or generation.get("engine") != FLOW or not generation.get("output_dir"):
+        return nothing
+    workspace = Path(str(generation["output_dir"]))
+    if not workspace.is_dir():
+        return nothing
+    try:
+        status = flow_build_status(workspace, qa_root_for(workspace))
+    except (OSError, ValueError) as exc:
+        # A record that cannot be read is no fact: the chat goes on without it.
+        logger.warning("flow chat unreadable_record error=%s", type(exc).__name__)
+        return nothing
+    if status["outcome"] == "not_started":
+        return nothing
+    if status["outcome"] == "store_green":
+        state_now, step = BuildState.finished, status["steps_total"]
+    elif status["stop"] is not None:
+        state_now, step = BuildState.failed, status["stop"]["step_index"]
+    else:
+        state_now, step = BuildState.running, status["running_step"]
+    return state_now, f"step {step} of {status['steps_total']}"
+
+
 def flow_chat_turn(state: Any, flow_session: Any, message: str, llm: Any) -> Any:
     """One flow chat turn (step 1), written through to the app's session state.
 
     The flow's in-memory ``ChatSession`` is the working store; the app's
     ``chat_history`` and ``build_level`` are its durable mirror, so the
     frontend's existing chat-history read and the level gate keep working.
+    The build's state is read off its run record before each turn, so the
+    chat answers about the build from the fact.
     Returns the flow ``ChatReply``.
     """
+    flow_session.build, flow_session.build_at = read_build_state(state)
     reply = flow_chat.chat_turn(flow_session, message, llm)
     state.chat_history = turns_to_history(flow_session.conversation)
     pd = getattr(state, "product_design", None)

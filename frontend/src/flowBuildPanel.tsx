@@ -10,13 +10,14 @@
  * sentences come from flowStepNames.json.
  *
  * Presses go only to routes the flow has: a fresh start from the stored chat
- * brief (``POST flow/start``), one status read, and the local error report.
+ * brief (``POST flow/start``), one status read, the finished platform's zip
+ * (``GET product/package``), and the local error report.
  * An action whose route does not exist yet is drawn disabled with its reason;
  * no old typed chat action is ever sent for a flow build.
  */
 import { useCallback, useEffect, useRef, useState, type Ref } from 'react'
 import { createPortal } from 'react-dom'
-import { product } from './api/factory'
+import { downloadProductPackage, product } from './api/factory'
 import type { BuildStatus, FlowStatus } from './api/factory'
 import { ActionBar } from './actionBar'
 import type { ActionId } from './buildActions'
@@ -30,7 +31,14 @@ import { FLOW_NAMES, flowActions, flowEnded, flowToBuild } from './flowRecord'
 import { FLOW_REVIEW_STEP, FLOW_WORDS, type FlowWords } from './flowStepNames'
 
 /** The actions this page carries out for a flow build: each has a flow route (or is local). */
-export const FLOW_PRESSES: ReadonlySet<ActionId> = new Set<ActionId>(['start_over', 'check_again', 'copy_report', 'stop', 'try_again'])
+export const FLOW_PRESSES: ReadonlySet<ActionId> = new Set<ActionId>([
+  'start_over',
+  'check_again',
+  'copy_report',
+  'stop',
+  'try_again',
+  'download_platform',
+])
 
 const POLL_MS = 3000
 /** How long after a failed read (the server restarting) the same read is made again. */
@@ -249,6 +257,14 @@ export function FlowBuildPanel({
           return { tone: 'done', text: results.check_again, next: null }
         } catch (e) {
           return { tone: 'error', text: humanError(e, results.failed), next: null }
+        }
+      }
+      if (id === 'download_platform') {
+        try {
+          await downloadProductPackage(sessionId)
+          return { tone: 'done', text: results.download_platform, next: null }
+        } catch (e) {
+          return { tone: 'error', text: humanError(e, results.download_failed), next: null }
         }
       }
       if (id === 'copy_report') {
