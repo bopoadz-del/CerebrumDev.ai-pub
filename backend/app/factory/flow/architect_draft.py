@@ -72,6 +72,8 @@ How to fill it:
   "none": you looked at the block and it does not serve this capability.
 - "requires" on a block's line names the blocks it cannot work without.
   Suggest it with them, or say in the suggestion what stands in their place.
+- A pack that says it is loaded into a block does nothing without that block:
+  suggest the two together, and the pack whose field is the user's.
 - A capability with no block is normal ("blocks": []). Never invent a
   capability so that a block is used.
 - A block whose purpose reads "(not declared)": judge it from its inputs and

@@ -416,6 +416,8 @@ already cover is marked. Do not write a test of one route: the stories below are
     "same_as" or "differs_from": {"step", "field"} of an earlier step; "count": the number of records in a list.
     Compare only a field the plan gives that route's reply. Expect a figure only when it follows from the user's
     words, the level and the values the story sends; never the product's own wording, numbering or dates.
+- The tests have no AI model and no key for one, and no setting may hold one. Never expect an answer that only a
+  model can give; expect what the plan says the product answers when none is connected.
 - The product is started for the tests with the deploy settings you list in "settings", each {"name", "value"},
   and with no other. Where the WORK_PLAN says the product reads a setting from the deploy environment that a
   test stands on (what a sign-in checks a person against, what it signs with, where the product keeps its

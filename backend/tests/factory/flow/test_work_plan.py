@@ -236,8 +236,8 @@ def _kernel_lines(system):
 
 @pytest.mark.parametrize("level, groups, count, carried, absent", [
     ("prototype", ["prototype:"], 7, "is served by the running product with HTTP 200", "One outbound notification is really delivered"),
-    ("pilot", ["prototype:", "pilot:"], 23, "One outbound notification is really delivered", "found again when a question is asked"),
-    ("production", ["prototype:", "pilot:", "production:"], 28, "found again when a question is asked", None),
+    ("pilot", ["prototype:", "pilot:"], 23, "One outbound notification is really delivered", "found again by what it says"),
+    ("production", ["prototype:", "pilot:", "production:"], 29, "found again by what it says", None),
 ])
 def test_the_plan_pass_carries_the_level_kernel_of_its_level_and_every_level_below(level, groups, count, carried, absent):
     """The Writer draws the plan knowing what the level demands: one kernel
@@ -261,7 +261,7 @@ def test_the_plan_kernel_is_the_same_text_the_build_step_reads(level):
 
 
 @pytest.mark.parametrize("fragment, condition", [
-    ("found again when a question is asked", "(only if the product has: documents)"),
+    ("found again by what it says", "(only if the product has: documents)"),
     ("A field with a fixed set of values", "(only if the product has: request fields, fixed set fields)"),
 ])
 def test_a_kernel_line_names_the_condition_it_turns_on_and_decides_nothing(fragment, condition):
