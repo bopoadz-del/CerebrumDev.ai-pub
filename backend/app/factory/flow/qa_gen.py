@@ -281,6 +281,8 @@ ROUTES = {route["key"]: route for route in SPEC["routes"]}
 class _NotReady(Exception):
     """Something the route needs first did not succeed; the route was not run."""
 
+    refused = False
+
 
 def _load_app(data_dir):
     os.environ[SPEC["data_dir_setting"]] = str(data_dir)
@@ -405,7 +407,9 @@ def _made(client, key, chain):
     ids = _ids_for(client, key, chain)
     reply = _send(client, route, ids, _body(route, ids), headers)
     if reply.status_code >= 400:
-        raise _NotReady(key + ", which must come first, answered " + str(reply.status_code))
+        not_ready = _NotReady(key + ", which must come first, answered " + str(reply.status_code))
+        not_ready.refused = reply.status_code < 500
+        raise not_ready
     chain["made"][key] = _payload(reply)
     return chain["made"][key]
 
@@ -572,15 +576,22 @@ class _People:
         self._keep(name, headers)
 
 
-def _story_ids(client, route, step, chain, replies):
+def _story_ids(client, route, step, chain, replies, walked):
     """The ids a story's step carries: those it names, from an earlier reply;
     any other from the last reply of the route the plan says makes the record.
     A route the plan says must come first, or that makes such a record, and
     that no step has called yet, is called once by the sample person. Before a
     step that must be refused only the records it carries are made: what is
-    missing may be the very reason it must be refused."""
+    missing may be the very reason it must be refused. A route that must come
+    first and is refused stops nothing: the story's own steps may have done its
+    work another way, and the step itself then shows whether they did."""
     for first in route["needs_first"] if step["outcome"] == "works" else ():
-        _made(client, first, chain)
+        try:
+            _made(client, first, chain)
+        except _NotReady as exc:
+            if not exc.refused:
+                raise
+            walked.append(str(exc))
     ids = {name: replies[ref["step"]].get(ref["field"]) for name, ref in step["ids"].items()}
     for name, source in route["id_sources"].items():
         if name not in ids:
@@ -605,7 +616,7 @@ def _tell(client, story):
         route, who = ROUTES[step["call"]], step.get("person")
         people.headers(None, route)
         try:
-            ids = _story_ids(client, route, step, chain, replies)
+            ids = _story_ids(client, route, step, chain, replies, walked)
         except _NotReady as exc:
             pytest.skip(f"not run: {exc}")
         body = {**_body(route, ids), **{n: v for n, v in ids.items() if n not in route["in_path"]}, **step["send"]}
