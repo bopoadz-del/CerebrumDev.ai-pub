@@ -489,7 +489,7 @@ _STDLIB = frozenset(_sys.stdlib_module_names) | {"__future__"}
 #: what they cost is one feature, which is not a requirements.txt matter.
 _LOCAL_ROOTS = frozenset(
     {"app", "vendor", "kits", "tests", "scripts", "alembic",
-     "block", "block_store", "level"}
+     "block", "block_store", "level", "kharness"}
 )
 
 #: import name -> PyPI distribution, for every third-party import present in
@@ -558,6 +558,7 @@ DISTRIBUTIONS: Dict[str, str] = {
     "mlflow": "mlflow",
     "psutil": "psutil",
     "redis": "redis",
+    "regex": "regex",
     "requests": "requests",
     "sentry_sdk": "sentry-sdk",
     "specklepy": "specklepy",
