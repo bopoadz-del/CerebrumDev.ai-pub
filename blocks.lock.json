@@ -1,7 +1,7 @@
 {
   "blocks": {
     "adaptive_router": {
-      "content_hash": "sha256:183f61d95bcf91b0b1cac32dbbcff48b66c8c6d903522c0239fe779f50957bc1",
+      "content_hash": "sha256:5d21d7239325d5ca3762ea1d3125849e31b1df4ca1de4a450a4aa435e5d44072",
       "id": "adaptive_router",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
@@ -13,31 +13,31 @@
       "version": "1.0.0"
     },
     "agency_commission_engine": {
-      "content_hash": "sha256:623ea2c37fc641b9d5b1cc97883ab5a46dd188e53bdf975bfa3685b0388f5463",
+      "content_hash": "sha256:5ad253ca37dfd4fab1196bb9e71a5050a314fdf31730f68e617174065507ed91",
       "id": "agency_commission_engine",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "agency_hierarchy": {
-      "content_hash": "sha256:217076ee18df875e7477a24858551982dc779fe8e02edddf1ae1b15981d74fb0",
+      "content_hash": "sha256:e91b607739fc6944a58e5d110ac792b2dfc2c22f07926281bc7ddfbc05351070",
       "id": "agency_hierarchy",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "agent_state_sync": {
-      "content_hash": "sha256:d3e95dc3afa45c4f4d64927f25495a44698d9fb88e28f6db3e8f9bf31d0c5a7a",
+      "content_hash": "sha256:c1fcce7e24b75daa551614d78858493b9db9ceeb08cd3435b5a68b72aa443bfd",
       "id": "agent_state_sync",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "agent_swarm": {
-      "content_hash": "sha256:d854ceb5c1f4778ac9a5c9ffb30c857b272b6208bfab1f0f9a8b8940ec323986",
+      "content_hash": "sha256:422e02c2261fea81f164326916ba612abffc5b5ce261fd80887dd902049fa52a",
       "id": "agent_swarm",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "agriculture_v2": {
-      "content_hash": "sha256:8b190f8b6dd478f5268c0d59c0e27cf0e33408786b6a06dcd81bfba12a00b4e7",
+      "content_hash": "sha256:f3bef681c5ef2bc5de2c69a3e8b8917ff8e9462770df5e1a8a0fe74cdaaf000b",
       "id": "agriculture_v2",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
@@ -49,7 +49,7 @@
       "version": "1.0.0"
     },
     "analytics": {
-      "content_hash": "sha256:995ebf8bb362231915ebdd3a044fe4827437bbd3f043013b005496d0de9dd76d",
+      "content_hash": "sha256:7b1c279ff4e836a5a69987688923e62cc201fc122ee60f8b56e7576056d16700",
       "id": "analytics",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
@@ -61,13 +61,13 @@
       "version": "1.0"
     },
     "answer_quality_scorer": {
-      "content_hash": "sha256:f26fcdf6c78fa2c542a7b549238606429cc885e7bb387e130c5afb1acc66bf6f",
+      "content_hash": "sha256:2f1288fc38db467aa7fa0654fc9084778a4335e72863420b912ce21498d5e438",
       "id": "answer_quality_scorer",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "approval_rules": {
-      "content_hash": "sha256:f77205ab29c0bdad192a86621af181994b170269f1f4197bd9f192a97824f063",
+      "content_hash": "sha256:38a27d561428d43f5cedea12e4d8b666a6fd51ad59aa4f4e6f236ad75839dca2",
       "id": "approval_rules",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
@@ -79,13 +79,13 @@
       "version": "1.0.0"
     },
     "async_processor": {
-      "content_hash": "sha256:7cf2392d7b96eb075a9e4d139573e50b7ce6c711bbfdf86676c6964a91726d16",
+      "content_hash": "sha256:0f886f3267fab17b4cf2c73ed015a8e3fea665ff4d96232ea346e99bde5209ab",
       "id": "async_processor",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "attrition_scorer": {
-      "content_hash": "sha256:d81915688237a598f2291633166ec0dde0e32107e0cc61bdacb2f39298949143",
+      "content_hash": "sha256:e93a2ac0f5828f28b256d12635f4881954beb394c204efe92ceb7ba3e4451e81",
       "id": "attrition_scorer",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
@@ -97,55 +97,55 @@
       "version": "1.0.0"
     },
     "audit_chain": {
-      "content_hash": "sha256:a6b9774cd6d58aba6f27f17cf491f0e7bd228956ce2e4cdb306b1bb7c26376fc",
+      "content_hash": "sha256:ae1fe3ac36b1520ea63d51990f13eb9cc582acc84981382a5ae7f7ea9f4103e4",
       "id": "audit_chain",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "audit_fail_closed": {
-      "content_hash": "sha256:38a9fa0ffbf59c82214cbc8bbdd70326c74c6c0949fddcd80390f072cb08e48a",
+      "content_hash": "sha256:df62eb11e91b663b08e08a3755c3ad76ca6cbd724ab8f29362ff02046542aac1",
       "id": "audit_fail_closed",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "auth": {
-      "content_hash": "sha256:8c7ef69471565c66c03b9022b53047fbf6ce7c4f38148856326ebe58837ee5d0",
+      "content_hash": "sha256:5e4c81a91322a2fe2368b0700470bc96c462985a50cf166420e7e77794882981",
       "id": "auth",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "automotive_v2": {
-      "content_hash": "sha256:f46c6ff1d38fa652d25241eb1e009142101d6e18863a67f0eded39bcbade1ba8",
+      "content_hash": "sha256:c106211c2e0aaf991c9afd1f6c30f6a8d975183ea5d94a82d0d633e841a2af71",
       "id": "automotive_v2",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "aviation_cargo_kit": {
-      "content_hash": "sha256:9dbe1be21bf5ace6da73ea8a33122fb3c6bde9455a8ea071d21332914e4c23ef",
+      "content_hash": "sha256:19590842619933e308808f5467d9e5eb4275f68d9b1ab2bc89d81f8cd661c337",
       "id": "aviation_cargo_kit",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "aviation_chat_server": {
-      "content_hash": "sha256:392f109dc2e97170b44d1a140e2102e5f5bc46cce85f7e835e133c2f8fee4a6f",
+      "content_hash": "sha256:277945bcdd6222bd99b464977443d6f6fe77d79920b21aa4a062f01c2847417a",
       "id": "aviation_chat_server",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "aviation_cx_kit": {
-      "content_hash": "sha256:fa87e782296ab6dcdaa48fc050355e985e7e47d21ae5b59ef7aeae11ed7419be",
+      "content_hash": "sha256:553fd76888ebcf4ad8bce2ba63d4ef4352f4ad82cb9b86ca7004ad589375f9c5",
       "id": "aviation_cx_kit",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "aviation_grounding_gate": {
-      "content_hash": "sha256:273aaef6911872565ba53c1092f239fb7c9053c53d1ca36d4abf37f90b682132",
+      "content_hash": "sha256:4994e439f0f54602bcf2db68dcc01e5ca420343583332452f0c4464e6a947ef7",
       "id": "aviation_grounding_gate",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "aviation_loyalty_kit": {
-      "content_hash": "sha256:e78205541e11df0bf34344a4b60683cbc7d3739708a96a17356f50df7ba8c952",
+      "content_hash": "sha256:63b3e9652d9a8fb1e964fff5d1dc5599f680d5555d756087240c91de98618103",
       "id": "aviation_loyalty_kit",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
@@ -157,22 +157,22 @@
       "version": "1.0.0"
     },
     "aviation_pss_kit": {
-      "content_hash": "sha256:a6e6db0af094a83a6fdfe2284c4129e04612f6e58625f62c9cde4a4eaf19210a",
+      "content_hash": "sha256:f6f33cfc18b3269439cb552afe021e4a7e547e0f48af9c0f809f70963aaa6985",
       "id": "aviation_pss_kit",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "aviation_revenue_kit": {
-      "content_hash": "sha256:aff58425d03f53b6019546d6e2b7af37bbf066422edcf7ce6f265962bb044d09",
+      "content_hash": "sha256:69b88572be8613118493f825cb91bcfaa6b282fdc227cf5579367c5a9305a402",
       "id": "aviation_revenue_kit",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "aviation_v2": {
-      "content_hash": "sha256:20f5f90fb62a0d8919b965401a389cc4467ef62e09d725d340bc6f1e1240f675",
+      "content_hash": "sha256:448ddc511cb5006f632565c44986f9f4b7282cf95a9847f9baeac6f0c744ab99",
       "id": "aviation_v2",
       "source": "cerebrum-blocks",
-      "version": "1.0.0"
+      "version": "2.0"
     },
     "bcf_export": {
       "content_hash": "sha256:ff885b378662edc01180d7adc6c847591a06fd42dd23297bfa3d9a9dc241dfdc",
@@ -199,37 +199,37 @@
       "version": "1.0.0"
     },
     "boq_processor": {
-      "content_hash": "sha256:f6a025b0e4c67eeb19b75cc9903f407d22cf6e4e9d0ae676f6bdf0007b5e31a8",
+      "content_hash": "sha256:6ffc35114ef49485bcf7aa76a65cb2cfc1be89c75572dac22eff87246248bf2e",
       "id": "boq_processor",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "bordereaux_ingest": {
-      "content_hash": "sha256:1794407e8c76470a63c89f140b1e1cb82198d482e5273fc79cb99b452f3f62ed",
+      "content_hash": "sha256:ecd13e09a596b649a2e6635c0362be6a563027d54e2a23f0a1eed7b1bc240ce4",
       "id": "bordereaux_ingest",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "cache_manager": {
-      "content_hash": "sha256:e168659e6d0cedb64c0c22cd68b2d8d310aa872c189e0ad0a75778bf563bcc64",
+      "content_hash": "sha256:3a98e9b13c392a936b7a595f684440661b5805ab20aeb394b1d1d2adb3265307",
       "id": "cache_manager",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "capture": {
-      "content_hash": "sha256:03d211c8dd93bca8cd98290dac64082e60bb8b06793f2096bf4443ca395e9e9a",
+      "content_hash": "sha256:883a33ffc23ae134613ee4dc626df6b8feae2a12e8ff28fbc2ff049c2e1e5499",
       "id": "capture",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "cerebrum_self_healing": {
-      "content_hash": "sha256:5a868a1bd7d32c7d89af64398b9884f601e58769692efa6c25782ae37e600e1f",
+      "content_hash": "sha256:29a7c931106d3e17e783ae28ca20ff537cb1535024ab15dd4de3d468e99957d9",
       "id": "cerebrum_self_healing",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "channel_router": {
-      "content_hash": "sha256:aeb1de3c6c01a75faf4e04d8b5bcb8fee0006ad021da52188305f0254ff4b8f0",
+      "content_hash": "sha256:73ac8cc08e2c5f7aa6f53fed92c4906f21a6e081f9612a88f451a9b143b7bf60",
       "id": "channel_router",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
@@ -253,25 +253,25 @@
       "version": "1.0.0"
     },
     "code": {
-      "content_hash": "sha256:bda076632c36ad8e0388cdb5aa61d730a06776b5d9c21ed4712ed011ef1388ad",
+      "content_hash": "sha256:9388a71b6598c49ab2ead94e0d603caeefb85c78b35dcc36d7b5fbbbe2d16ad9",
       "id": "code",
       "source": "cerebrum-blocks",
       "version": "2.0"
     },
     "config": {
-      "content_hash": "sha256:8b80dbf0cd5db912645648a2195d95594db4fde483866a474e54c6e5c57b5aa9",
+      "content_hash": "sha256:9ac124fe8c7d796dbf99925219fcdbf5465b65b28ed8b17d5550d5bc1facf882",
       "id": "config",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "construction": {
-      "content_hash": "sha256:88b8a2f6269ae208173b533cf887d38878438800f81b862c7f10134533b6cf29",
+      "content_hash": "sha256:d7431e0d6c57a3bed7f9ffd25b63209d0f5f6f601ae3a5ba781ca040d4bc6647",
       "id": "construction",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "construction_advisor": {
-      "content_hash": "sha256:baeab888ddd30e6d4389f3ac0ec2da0d8e4c8d3a08e8c75e08cdc5c27173eefc",
+      "content_hash": "sha256:8c09897bb621cdf76c078aa2a5dd3d7baab7e0bd2caa5044b950e59790569ef0",
       "id": "construction_advisor",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
@@ -283,13 +283,13 @@
       "version": "2.0"
     },
     "context_broker": {
-      "content_hash": "sha256:a55a4340792291ce43044a236de1ee6a1187b975313e791fecd67c53ba8e037a",
+      "content_hash": "sha256:6b3edadffa4528ff2531eb4fb584ba77cc439400a9c35dec61ec5a7dce181093",
       "id": "context_broker",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "contract_retrieval": {
-      "content_hash": "sha256:e410515881c7d15956311bc001b72a3b3f0a9a1623a49e7ae4821ff994e3554c",
+      "content_hash": "sha256:a81d27bd95194139416cb06c14c39e92bd6610947257133b43891fa48a962f67",
       "id": "contract_retrieval",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
@@ -301,7 +301,7 @@
       "version": "1.0.0"
     },
     "dashboard": {
-      "content_hash": "sha256:1751dc275728d2a175fc9118263d4b3d543ca1232527cc3b260020cb52bfda27",
+      "content_hash": "sha256:03d334cd6a5a645e092e14b3b2f73705b3f19a4ee03e1767b7be65a185d18b01",
       "id": "dashboard",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
@@ -331,43 +331,43 @@
       "version": "1.0.0"
     },
     "discovery": {
-      "content_hash": "sha256:ba84425a35af5ff615cd795f57e450440d5ba3f11d09fc2ffbb46384cfdf84f4",
+      "content_hash": "sha256:0792a29ad85d4aa2395bcf5ec06fe33dfdd4e841f892151333b04073cfcc964f",
       "id": "discovery",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "dispatch_matching": {
-      "content_hash": "sha256:5c0e0578320fc8b52a7203f76bc5d584636fd6bae41527ce56aa19677998b813",
+      "content_hash": "sha256:945535320e0f27e05c4371c9ac6d811e458406bbe271352e42b3cfd64062f93f",
       "id": "dispatch_matching",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "dispute_resolution": {
-      "content_hash": "sha256:7bac6c384e2e5d9ec3a0b219549cd0ce38437889586fcd07752496d7d11a8f8a",
+      "content_hash": "sha256:a4e2cbe8ae8d3a0f5d67e642f0f3a753301a77b5fb1783232c1514bf3027db7a",
       "id": "dispute_resolution",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "distribution_analytics": {
-      "content_hash": "sha256:a7ca5323d54c2b338b21206cbb00f283e01e77894aa2acc4b071d31331f9f11e",
+      "content_hash": "sha256:7b209a5e44e0a219672abe4de4e68b0d25138316e70b55684a0776206f43e319",
       "id": "distribution_analytics",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "document_engine": {
-      "content_hash": "sha256:07d4146895438f4b6c2a9bb4abb9ea991fdcbf6dd0176bbbe85a67735ba410cc",
+      "content_hash": "sha256:8df374517a0eb0182ea98dd3108bddc03488bd2640c615700df4c13c48eadef8",
       "id": "document_engine",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "documentation": {
-      "content_hash": "sha256:f3d68133f2fbc5ecc471a1fa8f1da2c542003b2e35cc0d9a40ed3c580a1fa89e",
+      "content_hash": "sha256:1febbf8d18094e1222f1fa007a331001150ca575146b194f2d0d6b5a2ae00666",
       "id": "documentation",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "domain_kit_compiler": {
-      "content_hash": "sha256:4ae38407f750e55521b344bbcf90d2ae474b18327f61882100a82e46be949d6b",
+      "content_hash": "sha256:d29da53ed489dfc1f8b8383c7b55f05cb3253f4857930b28a737ca8cd042c7ee",
       "id": "domain_kit_compiler",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
@@ -379,103 +379,103 @@
       "version": "1.0.0"
     },
     "education_v2": {
-      "content_hash": "sha256:3bef424f35eb01996d1c84ad737fb6352a5c252e98d76457573e86dbc7f5b9cb",
+      "content_hash": "sha256:26ddff03fe42c4ff15cfa712bdd0982c3ea9df5812f60d1f960c4daf6a101dbc",
       "id": "education_v2",
       "source": "cerebrum-blocks",
-      "version": "1.0.0"
+      "version": "2.0"
     },
     "email": {
-      "content_hash": "sha256:35786b755e7ea168f73315140446be4fb8f04268a0722b7db47847eb37f0f674",
+      "content_hash": "sha256:b9c13ddbd9f7984f7754dfe0c681b4efd0819d706bfb3a20fb7b2e0f7327eba8",
       "id": "email",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "error_tracking": {
-      "content_hash": "sha256:3d5e741f11e10608d0f1c634bb5502fae14658f0d13200da205dd7c3c0245844",
+      "content_hash": "sha256:d61f65a03842b694f5a80429f72a14d7ccea7c49126c4afc214ca997bf8597e1",
       "id": "error_tracking",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "estate_bearer_auth": {
-      "content_hash": "sha256:300d954e3373e13b120065d1d0237bc9f0de5b0e95d58b9e8d50dff2f2ab1a6d",
+      "content_hash": "sha256:dd1eaa54218a2f6164ebeb9910f3ce4140ef8baa38a5928ca634588121414940",
       "id": "estate_bearer_auth",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "estate_maintenance": {
-      "content_hash": "sha256:fbc2e12be452882e8a1bab92cd7e9175c3a7056ea9bf03b478cb7c94f4831b95",
+      "content_hash": "sha256:f78b44004f2116e9d8f606c1d6402c400c9617f3e61d4d490ca294cec18cdf9e",
       "id": "estate_maintenance",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "estate_registry": {
-      "content_hash": "sha256:28f29e84373803c8cb95455ccadca9e962f11adf3f361b1d19ad40c8ce39070e",
+      "content_hash": "sha256:7192fffd91f86c1ff0db144dacd6c7d224515f7c4cbbb3f84e5b85f7753afbaf",
       "id": "estate_registry",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "event_bus": {
-      "content_hash": "sha256:919a6f543fcb7228ecc1f74bf0edb086a60b90a1ee22307d45a3e45abec7f175",
+      "content_hash": "sha256:e7bfbd20550f142354dc561bd213aeafad12ce30b8ce45bd630529b45e099e3a",
       "id": "event_bus",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "evidence_chain": {
-      "content_hash": "sha256:fa5a715c0c0c9de98a8775e90899cc0f84015743fce66a27c576a61bea02e3f9",
+      "content_hash": "sha256:fd7c14f0e05978d9a340bb75a92471e4e78de507a34651b8b23e1d02d98f1c37",
       "id": "evidence_chain",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "evidence_classifier": {
-      "content_hash": "sha256:2f75c0f5ec9fe99fc42963393b502d9af801ceeb2ca334a0f5ac90e61d2600d2",
+      "content_hash": "sha256:812b9b9ff9441f5df398d2ecf33d361fe5107de5e043ad2f5a25f8d066f8e87b",
       "id": "evidence_classifier",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "evidence_or_refuse": {
-      "content_hash": "sha256:d01b9fea74197dc8acdbf02fe705b61e4b4345866589d434978abf5ef91f88db",
+      "content_hash": "sha256:d21ed657afd1163a9cf5da60e074ae5fec2b5f49fb51b7ffaea77278a4be0438",
       "id": "evidence_or_refuse",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "evidence_verifier": {
-      "content_hash": "sha256:7dd40d0f3807b70093f9c3272e7559c77710965d376810016586df2dcb5d2101",
+      "content_hash": "sha256:29b2a3936af99e15a9233169be9d6999d06ed24e1c795f5b6b7f41915a1b37c5",
       "id": "evidence_verifier",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "failover": {
-      "content_hash": "sha256:34e4b52ed74f500163de8e4139cd8cb81a3dd41fd992006c05a1f986d5f81504",
+      "content_hash": "sha256:f0356701976833622d197a54b6ebe95478d6ced64070d526fb1a4b4ac7b9d0f9",
       "id": "failover",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "file_hasher": {
-      "content_hash": "sha256:a3047fcc4bd4a125ff5dddb13303de6d4a0cf13eacf7bafb871843588c7c14df",
+      "content_hash": "sha256:6d6f68ba54540cf694bad6703b26fe8c0f79d53c80b3dd03c44412de67a0442b",
       "id": "file_hasher",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "finance_canonical_model": {
-      "content_hash": "sha256:4d56336f859db1813bd3bfae39d402fea479516ecd53cb713e6a474815835cc4",
+      "content_hash": "sha256:1d8b6a78418f13e0c23735f810a24c61278380cfe5473c20cea6fe321fd6a636",
       "id": "finance_canonical_model",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "finance_coa_governance": {
-      "content_hash": "sha256:bcc028028f77ccfeef7c8813ccdf3b89dfd35331510636fb3cb37597bb24e0c1",
+      "content_hash": "sha256:84b73651453722dced8cce583a23bb59f0ca60e0e277ab1ce666717b8c6436d7",
       "id": "finance_coa_governance",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "finance_data_quality": {
-      "content_hash": "sha256:298a96b0f46d25eed4e9a3acbbe993b6acbbe3d26363eb8f03f20e266ac7014e",
+      "content_hash": "sha256:364b6f9976675af8c50f552aaee646e6b1a8b332bbce5bfa9e7bc224aeae7e93",
       "id": "finance_data_quality",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "finance_import": {
-      "content_hash": "sha256:93ae2166378f51f3e28a4c67d787227d8ba1f8179aac24680d4ed1c3e698bfe6",
+      "content_hash": "sha256:73300d183ff2fa0fed2f882dc1c9baba22d893c0addc2698910aa1d5f96a0947",
       "id": "finance_import",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
@@ -487,7 +487,7 @@
       "version": "1.0.0"
     },
     "finance_reconciliation": {
-      "content_hash": "sha256:1f67d61b86d6f952315fe8e3ab78168770140c8b7287ec38b162c97c61d2d228",
+      "content_hash": "sha256:e3e1fdf1942d9fadb6eceecbdad08cda3450dfb4cd005cf0ab0573e32be5c05d",
       "id": "finance_reconciliation",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
@@ -499,16 +499,16 @@
       "version": "1.0.0"
     },
     "finance_saas_metrics": {
-      "content_hash": "sha256:a89042251cd173048fb123af34a6ee51cd495ea669c2107df60c3794ce780df6",
+      "content_hash": "sha256:66506505db98b36cfbfa336381bc14e8dd110bf28a857abe3561a4d780b6b7f1",
       "id": "finance_saas_metrics",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "finance_v2": {
-      "content_hash": "sha256:c83ae82aca18a9c8fa451becf74f87b8661855a0a54b2d6630a00ae301609ab4",
+      "content_hash": "sha256:bafc3aa8825a6343f62d53403b0ff93bd4a1622a317b2634f270b8f125c1e302",
       "id": "finance_v2",
       "source": "cerebrum-blocks",
-      "version": "2.0.0"
+      "version": "2.0"
     },
     "fire_protection_kit": {
       "content_hash": "sha256:87b0dd4cf71b844295231e7dcdaf7fdf201ffc3858d4c7eb420d83d4f894cd3d",
@@ -535,7 +535,7 @@
       "version": "1.0.0"
     },
     "geolocation_tracking": {
-      "content_hash": "sha256:51a17cdbdd41f4d33a4da182d9e627e6a8f6377f6036d5a9334d72580b7544df",
+      "content_hash": "sha256:3b3f2b743dd8f4f4bd027983b547576396913ab5f5115c97dc4638e4b80228a3",
       "id": "geolocation_tracking",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
@@ -547,37 +547,37 @@
       "version": "1.0.0"
     },
     "google_drive": {
-      "content_hash": "sha256:409b76228915e9ca7e29a4aa210ae66f78caf373aac5c73c4013d64ae808965f",
+      "content_hash": "sha256:458bc6d5800ed432938b9d3f98413e3044c46a0d00fb1bafeae9660b00841a40",
       "id": "google_drive",
       "source": "cerebrum-blocks",
       "version": "2.0"
     },
     "governance_gate": {
-      "content_hash": "sha256:e8675fdc55f41b3cce5627495d373c72c0521ad23a645aba7a22e4c2f11c2d5a",
+      "content_hash": "sha256:fe5be18da7e68255b34ac01457fa20d26a6a9ff94116f2a16fe769ffe066943e",
       "id": "governance_gate",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "guest_rfm_segmentation": {
-      "content_hash": "sha256:bec0b99fef030b9cc7bbed32631ea8f713873c60597641d37ef25ce6bc4acc21",
+      "content_hash": "sha256:571406aed84668d0b9cf795b23cb75f013d62e25544db8d6eaeb232b041f3426",
       "id": "guest_rfm_segmentation",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "hat_framework": {
-      "content_hash": "sha256:973dad1ec170fa8ba6fcf4abd3a8e52f81140926a7353f3af781a1c423949f90",
+      "content_hash": "sha256:33784c43cb6ab1e3566129b314fd62db8699da1f8dc8bc2e35849e18d3b6252d",
       "id": "hat_framework",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "heal_approval": {
-      "content_hash": "sha256:29e188dc2ebed597abd474d2022d089e0289d58abd22f5537de9baae677f16e0",
+      "content_hash": "sha256:d8ee20f2d1c3e09e21cb55ad638f4cadeeba8a041bb939b305f3bd0065ed1fc2",
       "id": "heal_approval",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "health_check": {
-      "content_hash": "sha256:d822c177cfa6a9a2bd38c9e0e14517f171b1073c7c5485c42577ed9ab74cf0f9",
+      "content_hash": "sha256:43bef780ea5e24cc2fda4cab5f60a4501d2ab5eb126134fbf66ca8407675ca7d",
       "id": "health_check",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
@@ -595,91 +595,97 @@
       "version": "1.1"
     },
     "hkia_gn16_rules": {
-      "content_hash": "sha256:83202a0354d270ee7c8fcf1cc9ce081313f23f46efd07afa5b26094184d3474e",
+      "content_hash": "sha256:df40745f0cb16fc0bf7045933ab44c58739b3e1b87f3fd276a2956c1be63950e",
       "id": "hkia_gn16_rules",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "hmac_webhook_receiver": {
-      "content_hash": "sha256:9588e30c45fd9eb52fea1f751ba0aa54d55abd8c6a79a5a8913cb803c926c6d6",
+      "content_hash": "sha256:92a72b7536058a5057106f2eb4f9e4268c95f266bc3b668b36df99212770a739",
       "id": "hmac_webhook_receiver",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "hospitality_connectors": {
-      "content_hash": "sha256:df57d87156b4b864690a43dab601210f44671203aa8fffee8bccf3bd26664638",
+      "content_hash": "sha256:b1b2b81730562d442a4c00cca4d7c5b017bb682331ea7ddfb3aec88ae9b11911",
       "id": "hospitality_connectors",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "hotel_v2": {
-      "content_hash": "sha256:b08e7b5afd638e2830638427dca79e5e95dbfeea5c2f18738f483009942dec30",
+      "content_hash": "sha256:cc6f4e0befd1432a124a17cf989ef41897914185044fb832424bffe7d07d3350",
       "id": "hotel_v2",
       "source": "cerebrum-blocks",
-      "version": "1.0.0"
+      "version": "2.0"
     },
     "hr_v2": {
-      "content_hash": "sha256:282e3971bef7e8a2effc8aa0b6354ae5ddc68b08d27c0bea05dc605aff260295",
+      "content_hash": "sha256:30b25ed5a463b6c57b810fe6a397899ef709aab905decc3c9abec350b7b22986",
       "id": "hr_v2",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "ibm_maximo_connector": {
-      "content_hash": "sha256:03bbe86f35f4da39994606cb22a8e05ffabf260408765a0dcab3beb59a1778f1",
+      "content_hash": "sha256:539a82bf1d252cfe1bac0d688066449e72e19308ee3082159203f232346219fe",
       "id": "ibm_maximo_connector",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "image": {
-      "content_hash": "sha256:6559e832b302e3c8f446506e19177c9e370bc5372d81549a7c0ee92a2cbe5912",
+      "content_hash": "sha256:07dd3000406e43920b1cc36e7ce3acd2703b424f46d4cf312e70af356ea348bf",
       "id": "image",
       "source": "cerebrum-blocks",
       "version": "3.0"
     },
     "inbound_webhook": {
-      "content_hash": "sha256:bb6c83ea09faf37f800acc2bf8aec0c074bad2a3152534e0d6c2354f2f7c5b61",
+      "content_hash": "sha256:defaa96d1125d4c632cfaca8fa42e2e32028539395666d18486f3a87dcc7f52b",
       "id": "inbound_webhook",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "incentive_targeting": {
-      "content_hash": "sha256:e6a57a35e11533d348c3aa23573bc70b746062475715a8c9c37b27143b88806f",
+      "content_hash": "sha256:81daae245a57213ffdd815e4120e4593c4a575c51ec4f8b340c83fb9bd72cc1e",
       "id": "incentive_targeting",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "ingestion_provenance": {
-      "content_hash": "sha256:ec62c1966bf70e6166bcf658de321a0b3647bd781a8109a8f43c6ba95c19dd5e",
+      "content_hash": "sha256:b82839a766c436fc2557d3a59c3f47525ab6f00d77bd17dd2c670f97499101b5",
       "id": "ingestion_provenance",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "insurance": {
-      "content_hash": "sha256:5d5fc54a8d7815a8d56b5d755df379d896af11b9c021f6e3399e3d3c640755ce",
+      "content_hash": "sha256:940da321dfb550969a850ef47fbf5eb3b1d0028cb910c6718761620b4cadb662",
       "id": "insurance",
       "source": "cerebrum-blocks",
       "version": "2.0.0"
     },
     "insurance_compliance": {
-      "content_hash": "sha256:5cb75cc2cacb09fb856afb9785a9841ebc038e34cecc94b76a8d9f3cc9e25373",
+      "content_hash": "sha256:27f3e328654835b1ba968f5730676ed72e9b992c2ed82eb42824a624fb31c5e8",
       "id": "insurance_compliance",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "insurance_v2": {
-      "content_hash": "sha256:61f6e867528c703c476c5c83989008edaeb1795c74f39cbc82cb36ae8e69c207",
+      "content_hash": "sha256:74c019f18b950336d8b33c3dc10752b483c3d3f2779880faf98785991e3e08ff",
       "id": "insurance_v2",
       "source": "cerebrum-blocks",
       "version": "2.0"
     },
     "jetson_gateway": {
-      "content_hash": "sha256:483739933dfe3a2778e01fe86c4a95ea5a199d61ea95d1472f8bf443435ef3bd",
+      "content_hash": "sha256:c6bdcd6ca5bad0e2d03ae33c0c0bb18b070c2caf497c4bc66fade73571d55d98",
       "id": "jetson_gateway",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
+    "kernel_harness": {
+      "content_hash": "sha256:fbc661df2429e30316794426590e0dc21fe8be7d432c58a54d9939f99a0184f3",
+      "id": "kernel_harness",
+      "source": "cerebrum-blocks",
+      "version": "1.0.0"
+    },
     "knowledge": {
-      "content_hash": "sha256:a63d129278834d835e9db9b3d9921aa0d6781bf29c839d11f6e501bc063578db",
+      "content_hash": "sha256:50058cd1ce692c29906e5d6f4dd57bc64330441147f6b694c59cfda6d1de4c64",
       "id": "knowledge",
       "source": "cerebrum-blocks",
       "version": "2.0.0"
@@ -691,49 +697,49 @@
       "version": "1.0.0"
     },
     "legal_v2": {
-      "content_hash": "sha256:ccf090356085346457d245e4ccba774d9ce6f7a07713f482c6cbd6862f21c12e",
+      "content_hash": "sha256:91ed4f8376e5b8a9106b4621519ee82268045a32f642a4ec1c5b6defb09cf812",
       "id": "legal_v2",
       "source": "cerebrum-blocks",
-      "version": "2.0.0"
+      "version": "2.0"
     },
     "level_certifier": {
-      "content_hash": "sha256:4f2e1021ce3fdf4981e5c05f9136a9fa113f53f29f1cf6bcaf941434288c5c88",
+      "content_hash": "sha256:2b70207e6ae6e41ca8f7b896f482ad7fec55513199aa64f8524fc735cbc025e5",
       "id": "level_certifier",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "library_container": {
-      "content_hash": "sha256:3057d783baa5d846e400a3c2c3a0aef857f2daa9bc1e78e4ca33a4ecf2693930",
+      "content_hash": "sha256:59013888d208c002b8646ca38256d506adb9597c9f1ffb472c60649cd8fa7473",
       "id": "library_container",
       "source": "cerebrum-blocks",
       "version": "1.0"
     },
     "llm_enhancer": {
-      "content_hash": "sha256:a1a0ea29e3028611b1f005d56ce2209980e6b3ec24a122930f53f3b56f9f1f3e",
+      "content_hash": "sha256:ccc0377419e04579409c8d0867351bee16de8027c99b4d5397ec3cf4c1964aa9",
       "id": "llm_enhancer",
       "source": "cerebrum-blocks",
       "version": "1.0"
     },
     "local_drive": {
-      "content_hash": "sha256:797eb37d0efe0ac9ba40fb8aa3b25dec2e4a374a2b73ace79d912dc97ca33f04",
+      "content_hash": "sha256:b8c32f7e2c86dbf34bc6ac5dba4e9d7e1bf3af1c247af8759f742a9e152fb34a",
       "id": "local_drive",
       "source": "cerebrum-blocks",
       "version": "1.1"
     },
     "loyalty_referrals": {
-      "content_hash": "sha256:d730dae5aa5d9b29a577458a43153422d378c766aa97b3cc67091469b6bac41e",
+      "content_hash": "sha256:a6123ee0fae518e256a8a5fd8c0af4c0c793fd86acee18ac510edd2c59144186",
       "id": "loyalty_referrals",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "manufacturing_v2": {
-      "content_hash": "sha256:5a59eec10ae440f1994935f22777519ac63f84b045b106624e021d3108d2d862",
+      "content_hash": "sha256:cb44ca9a2f269bd2078de60b39c7b976d65e643d9c6dd7cbd2dbfe3e4a120098",
       "id": "manufacturing_v2",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "marker": {
-      "content_hash": "sha256:c3e189e44567541fd374f09dc9982da45ebdc9fedd2aae514bbbc8866eb8713e",
+      "content_hash": "sha256:2280b0b74c4faa90477a3de2f155912f8ec26317dcaaa61b376b82c1f27ca078",
       "id": "marker",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
@@ -745,25 +751,25 @@
       "version": "1.0.0"
     },
     "mcp_adapter": {
-      "content_hash": "sha256:e477be802b4c28f12a137f801be71d5504b28e87f5a793feae81efe5847dc6e3",
+      "content_hash": "sha256:e6988698f0e8dea9b6a5cdee61ea993bab164a569556979225824a4a235dd486",
       "id": "mcp_adapter",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "medical_ehr_connector": {
-      "content_hash": "sha256:fcb9e03a6f3eb264a90ee92777966ca3a06ae4410771bed6e49d7a6d0b717e9e",
+      "content_hash": "sha256:31b7436ab97747ec176f13894ff4ba246f432e4cb9f7fe0346134531b48db9e9",
       "id": "medical_ehr_connector",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "medical_v2": {
-      "content_hash": "sha256:75551b97139db2d4da5c7e56ec04752678cee14de6ca2f7e383262fbc8e5db19",
+      "content_hash": "sha256:a28aa63962d66aef42d0cbaf8906064049c1c2944ae34661ca4b10866d3cff19",
       "id": "medical_v2",
       "source": "cerebrum-blocks",
-      "version": "1.0.0"
+      "version": "2.0"
     },
     "memory": {
-      "content_hash": "sha256:b1b5d0d9443a91a3498baa41bf201bac3e0d145d4d784c0c87b4b5d5f90ae67e",
+      "content_hash": "sha256:56572831f984cd9e37e74ff55318df653843225c65167930e9826e8e7444d2af",
       "id": "memory",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
@@ -781,7 +787,7 @@
       "version": "1.0.0"
     },
     "microsoft_365": {
-      "content_hash": "sha256:dcb7b25bf45c7246209606e12cceb0b4f45a545b04d2e606ebc8092a8051bd9a",
+      "content_hash": "sha256:30bf424c3a05c42ecf42b25a8865a7692b7c78c32513f86a402c3cd87dab6fa7",
       "id": "microsoft_365",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
@@ -793,7 +799,7 @@
       "version": "1.0.0"
     },
     "mock_connector_bus": {
-      "content_hash": "sha256:ed11e4b7996d6c1e5a216b4c881e7e3e4e13f699cb7f61722cbb6937a7b42a1d",
+      "content_hash": "sha256:3bad4d3dfb502080e2e75074830f0a44c71ed2c3f069039c009a4a011e95216e",
       "id": "mock_connector_bus",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
@@ -805,43 +811,43 @@
       "version": "1.0.0"
     },
     "model_governance": {
-      "content_hash": "sha256:b4330a90319c940158f420d9788390a06670376d4b1443e5d7d6fd9771641ffb",
+      "content_hash": "sha256:5818bb93c2e971129aea08563880e71f1eb457da021869ac79c0da643b6648fa",
       "id": "model_governance",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "monitoring": {
-      "content_hash": "sha256:8c5ce15f0d8087b63d12599dff2b17de4311e4b5cca10a8c37160d3c7b25d679",
+      "content_hash": "sha256:7c44cec94c19083aa1d7e617f39a66c3a373ae3f2f9e5fdd6db0e8ddb8813730",
       "id": "monitoring",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "multi_tenant_rbac": {
-      "content_hash": "sha256:fc835fd50ba3c57f2a2fb6af97799f9c90550272943c0e410a325787c10839fc",
+      "content_hash": "sha256:84af5916bd8530eeb9e956363621891f92d39d4619dcbb2c02484be8d93a1da6",
       "id": "multi_tenant_rbac",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "notification": {
-      "content_hash": "sha256:18d21659ae1e7f9f17f82dde1175a703bae2d16cb172151111d4b12dd5595041",
+      "content_hash": "sha256:89988cef73c5752f91ba7d4aa503520236eff18efeb75b55b827fc5e404fc6ee",
       "id": "notification",
       "source": "cerebrum-blocks",
-      "version": "1.0.0"
+      "version": "1.1.0"
     },
     "ocr": {
-      "content_hash": "sha256:5f929e4d143bb0230097fd912f3a900f07f3b56f68cfe6743226f81100f6017d",
+      "content_hash": "sha256:c400ba05a11f3af2caac9fc0c8bdbbd2f0fc2ae9bb4bc5c76cc1962f4e54ab4a",
       "id": "ocr",
       "source": "cerebrum-blocks",
       "version": "2.0.0"
     },
     "ocr_v2": {
-      "content_hash": "sha256:0d6558c44ade475b13db79a1779a4916cfa2a10afeb9562275ac173f35bb7364",
+      "content_hash": "sha256:858c77f44ede479be6293380ffb179a18dcfe5d9e2e6be388f526c175fae5b86",
       "id": "ocr_v2",
       "source": "cerebrum-blocks",
       "version": "2.0"
     },
     "offer_bidding": {
-      "content_hash": "sha256:ba1cca1d7b8807c1ca388853f02acbfd0ea4950aebaddf84220d30a9fc655349",
+      "content_hash": "sha256:97767a2853366d06f0f0e79c0625eac0ae35bf76caad9dc17ebeb40824655b46",
       "id": "offer_bidding",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
@@ -865,13 +871,13 @@
       "version": "1.0.0"
     },
     "oil_gas_v2": {
-      "content_hash": "sha256:430c4166f6da94a536d8aa5ab32eabf2f7b590919b26c183b6ffeed3933050ad",
+      "content_hash": "sha256:9fa14c42ca3687f655dbac7bf903c69b682bfd23b4ecbc68b3cf05d2d4b560db",
       "id": "oil_gas_v2",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "onedrive": {
-      "content_hash": "sha256:5f2f32a4e452187244f4cefe1ef9943fce3023e1f66627b3d26386f49b23b957",
+      "content_hash": "sha256:c3195052a868afb517d1cfb3939a499ee03ea9b419ff43a2d6d6f3f4831bb4ad",
       "id": "onedrive",
       "source": "cerebrum-blocks",
       "version": "2.0"
@@ -883,7 +889,7 @@
       "version": "1.0.0"
     },
     "orchestrator": {
-      "content_hash": "sha256:1c092b27ee1fccaddfdabcc096d87e7990996d6b26c14222c1ddfd1b2e37f0e3",
+      "content_hash": "sha256:9d140be678693c11212f4238ed5abff3459ae60847674ab633d2009de52b4bfa",
       "id": "orchestrator",
       "source": "cerebrum-blocks",
       "version": "2.0.0"
@@ -901,22 +907,22 @@
       "version": "1.0.0"
     },
     "pdf": {
-      "content_hash": "sha256:b1fee081791c36c4b72c9f9eb34d0b839422bade3a2245d648c7e2a713d0bbf1",
+      "content_hash": "sha256:150e6baaaeb07e1de16511828bc918451e2f291828e8a0e4576c9e77bf7cd1bc",
       "id": "pdf",
       "source": "cerebrum-blocks",
       "version": "2.0.0"
     },
     "pdf_v2": {
-      "content_hash": "sha256:3ec9ba5f555b45089db5fa6b1a102d28cc1cd50cf68eaf09848847b8a28ec622",
+      "content_hash": "sha256:624bcaa1b8896d5389697f0b81c3a4823b70cf61219978c72dbc236866175366",
       "id": "pdf_v2",
       "source": "cerebrum-blocks",
       "version": "2.0"
     },
     "pharma_v2": {
-      "content_hash": "sha256:ce19a7987a0087006ac1a68838fdffcfb392226a0fc41e1346811bbf5ddec7c7",
+      "content_hash": "sha256:02dff2bac3dbd3af136311bd51953f41e7c751865e212b4e5bd860d9a684d7d4",
       "id": "pharma_v2",
       "source": "cerebrum-blocks",
-      "version": "1.0.0"
+      "version": "2.0"
     },
     "pint_validation": {
       "content_hash": "sha256:01129f91b6a056d72707e82fa275c342efda14d952d527b255c57fe199644457",
@@ -931,7 +937,7 @@
       "version": "1.0.0"
     },
     "portfolio_rollup": {
-      "content_hash": "sha256:c485bc463cf81db5d06c75477d1e3e91f142961577a38cc22b4d25a350bc5f73",
+      "content_hash": "sha256:9a4ba9c5668846f92455d1a6020a8cb9572840dab23c4fba04ef325be69de002",
       "id": "portfolio_rollup",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
@@ -943,7 +949,7 @@
       "version": "1.0.0"
     },
     "power_bi_connector": {
-      "content_hash": "sha256:57a9e659b948e480ecfced36e9ef5dd1323818f8054fb001a47df56d2fbba4a9",
+      "content_hash": "sha256:f5c8acbf6d3162192730f8b43203397da9b4d615ee67b5e922da8a106b964c05",
       "id": "power_bi_connector",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
@@ -955,7 +961,7 @@
       "version": "1.0.0"
     },
     "prediction_accuracy_tracker": {
-      "content_hash": "sha256:920ad89dced483759b5967f246c5a0f3ff78abccc7bbaeb6bebc446d8de6c2b0",
+      "content_hash": "sha256:87159040d7c077995e30623955566c490a1c2857028262f320711a3c902555b3",
       "id": "prediction_accuracy_tracker",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
@@ -979,19 +985,25 @@
       "version": "1.0.0"
     },
     "procore_cde_client": {
-      "content_hash": "sha256:8d23e3c6f37f890ebee5cc7d1f6d902b83b75d5b9d59e47cab1934dbbd1d1da6",
+      "content_hash": "sha256:093b5046981705a3483cb0cd43c480f96ec789faf4e47221b35b098757a29fb3",
       "id": "procore_cde_client",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "producer_record": {
-      "content_hash": "sha256:cc04f4739e02034dad702a0636058642722f4ea7d99643e13a6beb9520a3851b",
+      "content_hash": "sha256:599272314f0b499bba8e41daae91d905a671d1b32a269e07998238c8956741b0",
       "id": "producer_record",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
+    "program_engine": {
+      "content_hash": "sha256:7d7c81b0cee44d6cb89a095b56e72da87b17aece5ba1cad102887873eaedf3ad",
+      "id": "program_engine",
+      "source": "cerebrum-blocks",
+      "version": "1.0.0"
+    },
     "project_reasoner": {
-      "content_hash": "sha256:a42293df480c00e4e69d26ae4e96cae40a26f3f6a9a25cacc21c6d9f5070f493",
+      "content_hash": "sha256:e850e0060e1c4b7ab44674694035309e72d44e59d6f837145fa93d796692c0af",
       "id": "project_reasoner",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
@@ -1003,13 +1015,13 @@
       "version": "1.0.0"
     },
     "queue": {
-      "content_hash": "sha256:35088d9c49b137057eda21e79046fd9459beb749052397b0bafc827c5e355400",
+      "content_hash": "sha256:1754882806cecbaeea0f824c1c527fb2663c67560ff2eb38372623abfd252f69",
       "id": "queue",
       "source": "cerebrum-blocks",
-      "version": "1.0.0"
+      "version": "1.1.0"
     },
     "rag_tenant_isolation": {
-      "content_hash": "sha256:c4f51bd28d7884ebadfb71e09de960349b2f21f36d6558f0fbf1ca60163f516b",
+      "content_hash": "sha256:acb83e73edb6ea090581775c67ea32da2c1f4434591d36082f385178245a64d6",
       "id": "rag_tenant_isolation",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
@@ -1021,19 +1033,19 @@
       "version": "1.0.0"
     },
     "rate_limiter": {
-      "content_hash": "sha256:1d08c05098848a9ddb428fc61043d4e4f9a61bbb3a77ed96a3289c4a2e86e049",
+      "content_hash": "sha256:2178e21cfc327781f9d4a12bf417a0b5f72785870be93fdd0b8ddae1869421ec",
       "id": "rate_limiter",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "readiness_engine": {
-      "content_hash": "sha256:1b3d658a6cbe2a1309d67968ad6b733e256d7e3f83d1f30ee3ecc587fa7aafb6",
+      "content_hash": "sha256:91884d50983fa8c5b02c4a845ae26642f0851240114b2add0dc8c9031cb55f27",
       "id": "readiness_engine",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "real_estate_v2": {
-      "content_hash": "sha256:967ad2d3c773ecdfec09980d84a7ea2698178b444d24f761182a81d6af1928c6",
+      "content_hash": "sha256:7398cf170c1884920068f5a996ea1c6cca3e8f05294614bf459e34fb8b5cc536",
       "id": "real_estate_v2",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
@@ -1045,43 +1057,43 @@
       "version": "1.0.0"
     },
     "reference_corpus": {
-      "content_hash": "sha256:3c8663800ff4136efefc6610bc33b3452edbbc9226f3c4e9efc773444fc94fac",
+      "content_hash": "sha256:0d55a8461d403cf47073c4596f6691348728905c46f506846aa35a273eb21568",
       "id": "reference_corpus",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "regulatory_chunker": {
-      "content_hash": "sha256:8f369da008f8b05d126209a48888ea805882182775b62cb9d21f56105740cc9f",
+      "content_hash": "sha256:441e005e5dec645875305663012c0db659b214426885e124af541cde56be354b",
       "id": "regulatory_chunker",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "retail_connectors": {
-      "content_hash": "sha256:bfd922ca79cb5c6e7c8ac35c5b5a4afae000629c115bdaf672794c645bfba65d",
+      "content_hash": "sha256:ae42e0404bc968eca97c6ae184cdff89e6d5fb80d293f369cacb8d46509cb374",
       "id": "retail_connectors",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "retail_v2": {
-      "content_hash": "sha256:dc1d10121e461ffc960f158f1baf06a98767bc74bec2601f6021c3288fad2fe3",
+      "content_hash": "sha256:45c96baa6beff34bb0520f4a256631a69f92ce73a219921a458212bb9a07e01b",
       "id": "retail_v2",
       "source": "cerebrum-blocks",
       "version": "2.0"
     },
     "review": {
-      "content_hash": "sha256:78d1c865875d3ef862e52a04bec94ddd4bc618404408956fc1c6ef6ba014cb6a",
+      "content_hash": "sha256:3e7b7b66edf94104dcef7eef3a747070cb1edcbf2b25447b171a35e48f0553f8",
       "id": "review",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "review_reputation": {
-      "content_hash": "sha256:92425d2425342aaf488e804d708fd3f3ea376936377123ad26a234c430f303dc",
+      "content_hash": "sha256:64224dc2d9a0c9d3e4ab0a36eb31d8d4dbf09a259154b316f73438d59487bbdb",
       "id": "review_reputation",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "rule_intent_router": {
-      "content_hash": "sha256:6fb07ab6d74da5529fe96dcb51223ec76399c7bcc48b9cc0940bc81d0c3efeaf",
+      "content_hash": "sha256:16809f308a5a72ea16410e0fc8f7fe48171e34259c82f25c8370971741897ea9",
       "id": "rule_intent_router",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
@@ -1093,7 +1105,7 @@
       "version": "1.0.0"
     },
     "sandbox": {
-      "content_hash": "sha256:1ddf7edba4b0fc1ac0381dbb4650afb89bcce3d8d2cd2501630943c0a2214a86",
+      "content_hash": "sha256:8331d7bd8e6a38a1e04102fdca6c5085c0c273720d08807de0aced166a65bb1a",
       "id": "sandbox",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
@@ -1105,31 +1117,31 @@
       "version": "1.0.0"
     },
     "scim_provisioning": {
-      "content_hash": "sha256:a931b5292b8a891da825daac126e1f620994f2f622ca8e9800fa118a19b26ddf",
+      "content_hash": "sha256:ec14ed1e6601c00104bebb994872edbc1c9d9f71449ea25a00af99e8dbd1dcb7",
       "id": "scim_provisioning",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "search": {
-      "content_hash": "sha256:60cbe627246471317d23c363b1df9ad0f7c1da80f64809d8fb643fd8d55ba2b8",
+      "content_hash": "sha256:2ceeb85591dc22221bc19a0d07958acd24ab668afb8fed06e0a38d282830ba6d",
       "id": "search",
       "source": "cerebrum-blocks",
       "version": "2.0"
     },
     "secrets": {
-      "content_hash": "sha256:63dcdf07c128363d04ca384fd18079b58042770a0a999349233ec13b988386ca",
+      "content_hash": "sha256:20be789efd9bef4bd32ee9515fe9e242aedeec34df2fd5fd59a16745483ec48d",
       "id": "secrets",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "skills": {
-      "content_hash": "sha256:39650d8049e4e760b2a972f7e82830f6827fd55174df5ccff0f4868739c8f725",
+      "content_hash": "sha256:4d353ae6f47ce2094351ece608246572aa86ce25163cc21fca07687cea59b19e",
       "id": "skills",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "smart_orchestrator": {
-      "content_hash": "sha256:1d4e3b007f3e87eca89c0d57b11e45c2f754028776f9f7e7ae5eb5930cd13442",
+      "content_hash": "sha256:ab3d8228d115c10e95d34a798813a36cf4226b29bacaa4d3be0095050d1cd4b0",
       "id": "smart_orchestrator",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
@@ -1141,7 +1153,7 @@
       "version": "1.0.0"
     },
     "sso_saml": {
-      "content_hash": "sha256:877237e41fed9747435fb0ea3b61cbd8d0f9f80d623c99075e3149f8ccd0a542",
+      "content_hash": "sha256:2fe8e7b984f928ffe23553dc52f5c45c2d98a41bda2f67320f782bde0910a951",
       "id": "sso_saml",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
@@ -1153,25 +1165,25 @@
       "version": "1.0.0"
     },
     "storage": {
-      "content_hash": "sha256:1643f9bf69ef28e97bd1321698a3d9eecdec30cf488b141fbd7274d1427c4e4c",
+      "content_hash": "sha256:ea04220a9cba3e013c0fc3a7fa9013ad747f4e570684b3b57207d59d7c03461c",
       "id": "storage",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "sub_agent_runtime": {
-      "content_hash": "sha256:5757631ef91effe36933483311bbf2e917601fcd704701c867e9078103f03fdf",
+      "content_hash": "sha256:e5393a9a7b34846368aeeb8194787eb7906641d35e62c1f1ff7a5565e332d2ae",
       "id": "sub_agent_runtime",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "subprocess_env_guard": {
-      "content_hash": "sha256:e89e7d51cd0276f7bbd604c50669feb0b4eebd65774dabfbd7bc252a189058ba",
+      "content_hash": "sha256:8fa6101f4d153e4d57e148f87b05e22ee4d1c69f17668266c6f43816a2694471",
       "id": "subprocess_env_guard",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "supply_chain_v2": {
-      "content_hash": "sha256:209161d81b16eb15021840d0006caf2c89a29115a0d3c23fc142bfca827d51fb",
+      "content_hash": "sha256:0f4f08f938af8e81fa0a796bb81a03507056ce9d5eac265d563928edb4be168c",
       "id": "supply_chain_v2",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
@@ -1183,19 +1195,19 @@
       "version": "1.0.0"
     },
     "task_listing": {
-      "content_hash": "sha256:d7a96609d6d2cf0f5767799adce0d26df3dd88ec34690f28b257932f1ccf6bc1",
+      "content_hash": "sha256:4b4950733ef26ff267ea4ef17f54e0c503133e953e867fce19e45541431a2c63",
       "id": "task_listing",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "task_messaging": {
-      "content_hash": "sha256:d5b47f03b9801051f6bb5a7404e4f4dc9119c4489931dc6eb83824226d0efedb",
+      "content_hash": "sha256:cb87ad395df37e0eb8c7fec5f8b08d06c082c358527b035e33da4f99ba1edbf6",
       "id": "task_messaging",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "team": {
-      "content_hash": "sha256:21429bc5327b739d6a7751b2a98532aa5413603f8a8a8cef3364e339268ddcbf",
+      "content_hash": "sha256:426ad360fbc3bbfab32f4f2ece6707060062ed67743920eff38175f25f257239",
       "id": "team",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
@@ -1207,31 +1219,31 @@
       "version": "1.0.0"
     },
     "traffic_manager": {
-      "content_hash": "sha256:dcdadce6a4c2fc4227c56e7a43c54659cd3854a74aa32da206feb998c6bac291",
+      "content_hash": "sha256:67e942617aeaa540fed15b120eeb5a009fd97ab8dc7e8267dc8f65f145e80302",
       "id": "traffic_manager",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "transaction_state_machine": {
-      "content_hash": "sha256:ab578d50875b1247398d9bd30eaa6bec4e12426ca4e1f53dd19a24ad3e9d34e6",
+      "content_hash": "sha256:8f8d134ef9a2ce67bbb340dee1ace604df10747f673492240f9512b0d5de855d",
       "id": "transaction_state_machine",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "translate": {
-      "content_hash": "sha256:1fec3769da0fcc1e082713019bdb2c3be733a164d784c480575c5cd66169012f",
+      "content_hash": "sha256:5e13eec5a5be8cff26fcb1db14ce40825830d709b5aac09247d52691921d4aae",
       "id": "translate",
       "source": "cerebrum-blocks",
       "version": "2.0"
     },
     "user_auth": {
-      "content_hash": "sha256:ca9c49f867d9e85f2d1fe53b20911997abf07490732b81db7dd4a5698603698d",
+      "content_hash": "sha256:24613afe090d7f1856f30ce359869848026e9ec4a6427333cc63c6cf3d224402",
       "id": "user_auth",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "validation": {
-      "content_hash": "sha256:fcb314d04dc4a1e0f58958a0885379760aa38dbb40cc920392dcb6192204fa68",
+      "content_hash": "sha256:cd1d4d117893bb818f6fae3625925817d299854f661050886e5295354396d575",
       "id": "validation",
       "source": "cerebrum-blocks",
       "version": "1.1.0"
@@ -1243,43 +1255,43 @@
       "version": "1.0.0"
     },
     "vdc_bcf_export": {
-      "content_hash": "sha256:b80252e0738cfa5308cd998f59314b76e19e51684b2052850b7d4fad90f01b6f",
+      "content_hash": "sha256:840c8a01789aada51a54b8c1dc47433213d90880147a876b11e3afeab806df3b",
       "id": "vdc_bcf_export",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "vdc_clash_detection": {
-      "content_hash": "sha256:a93b0369f58e2abc3832e2b510c123e0bd8d7f24c973345dfe429039342944a2",
+      "content_hash": "sha256:219b7db3efc413ca33e79a41071bb8a576ff83de983911dd60f35db13e0b32ca",
       "id": "vdc_clash_detection",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "vector": {
-      "content_hash": "sha256:68e3dd8e0afa5989842329202e189cc970fa929678962442430a6005d1b4ebab",
+      "content_hash": "sha256:8069c6ec183183a72dad1dd486bcf0948e515b8e048023a3a958c4453ea47963",
       "id": "vector",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "vector_search": {
-      "content_hash": "sha256:45c48d44ccf42e6a7fac798c1a27bb2eeb95532c2c47b33aef312a527466f3ac",
+      "content_hash": "sha256:71710f12bed5c585313f8445698ffac5b5a4bed27778f1ae8ac6e8aa465aefcd",
       "id": "vector_search",
       "source": "cerebrum-blocks",
       "version": "2.0"
     },
     "vendor_catalog": {
-      "content_hash": "sha256:3eae999f4bec6161b592fa53784ddfb63ff79bb11be4fd8e1aac0a52b9e01513",
+      "content_hash": "sha256:2ebea900729b4aa56a76a1476b1b5a7d48f2a643927bc035d3b40e6e6ad3b111",
       "id": "vendor_catalog",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "verified_outcome_learning": {
-      "content_hash": "sha256:8829ac2594c9fede759989baf1c7e688d2893e9cf34d07a11c329e9437cbd132",
+      "content_hash": "sha256:fecd1aa31a303a261fb251da26c82849166ff775392910b1c46410a23f11f761",
       "id": "verified_outcome_learning",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "version": {
-      "content_hash": "sha256:55820318858644654b5a03176a84064288819d67aa0679b8d9b458fd2a6cd0a9",
+      "content_hash": "sha256:6f3752a1ff882f39960d5608ea94e2a0b6d6eaaf95dde08310cb1c44b52b17d6",
       "id": "version",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
@@ -1291,19 +1303,19 @@
       "version": "1.0.0"
     },
     "video_anomaly_trigger": {
-      "content_hash": "sha256:cc0f527ffcff6969c46e931825af5ab552e668a1015580ec8cc4bd49123e6602",
+      "content_hash": "sha256:c4be524d6de126ceaee517f4bcd6445acf5f87b6a3ce4fe9c8ba30f8b30c88cc",
       "id": "video_anomaly_trigger",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "video_metadata_ingest": {
-      "content_hash": "sha256:0cf9ff7fab2d5199366d3734acf59501bf732b1a45097af30039f7a38927bcb3",
+      "content_hash": "sha256:2183b2285c9dec131930f0195ee1aa841c04b074ad97cdac24363b75e23ca036",
       "id": "video_metadata_ingest",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "voice": {
-      "content_hash": "sha256:57b212f1b69c14649ff6effdb54ea80d1f7e6b961cc02d47bdfbed3c4eb06bb8",
+      "content_hash": "sha256:e920a69b75f1597775de83d84d79cd584ca503472fd58602b172dd776ac34ef7",
       "id": "voice",
       "source": "cerebrum-blocks",
       "version": "2.0"
@@ -1315,13 +1327,13 @@
       "version": "1.0.0"
     },
     "web": {
-      "content_hash": "sha256:e46c1bb0337d6416a1158bc954ce3c1e81e8b3c7a36e5d70b4792fc2a8f31e3f",
+      "content_hash": "sha256:7237a56ee5a7dc3fc9f5bfceaa4b3ba296f826416f84983d517ad1bee66e3fd6",
       "id": "web",
       "source": "cerebrum-blocks",
       "version": "2.0"
     },
     "webhook": {
-      "content_hash": "sha256:2645334d4f91e42306ec4e0fb00421d7a6aac08576080f8981856cb1cb219470",
+      "content_hash": "sha256:fd3b0d5accaad7b98a19fc74d4c60c5c6e7af80c6d21b5220be8094726dc01f0",
       "id": "webhook",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
@@ -1333,13 +1345,13 @@
       "version": "1.0.0"
     },
     "workbench": {
-      "content_hash": "sha256:90ec5543ba835614b1edc0edfe754f2dfbc538e98b136324fc2303eedc58d6bc",
+      "content_hash": "sha256:4569dc9e62d03cdccd07c2c1596fd9b7e057a9271253505a8df8668ffb0e8964",
       "id": "workbench",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
     },
     "workflow": {
-      "content_hash": "sha256:b1313163da6072d7525a23ac1976d8908dbde4b72bbf667f7342f617f6de98fd",
+      "content_hash": "sha256:ddaf1788302010a35e416eddbe32c5072ec763fc0d5e62348b4d5ed25e394265",
       "id": "workflow",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
@@ -1360,6 +1372,6 @@
   "schema": "factory.blocks.lock.v1",
   "store": {
     "repo": "https://github.com/bopoadz-del/Cerebrum-Blocks-pub",
-    "sha": "e5e34c7b8aaaf1e7c717fdd668679922d4f1ee50"
+    "sha": "ff674638847e9ab4e3b3e8a63645e5ba829959aa"
   }
 }
