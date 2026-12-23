@@ -165,8 +165,16 @@ def check_qa_receipts(qa_root: Path) -> CheckResult:
                 reason += f"; failed items: {', '.join(named)}" if named else ""
                 reason += f"; level breaches: {'; '.join(map(str, breaches))}" if breaches else ""
                 result.reasons.append(reason)
+    result.advisory += later_notes(tester, grader)
     result.state = FAILED if result.reasons else PASSED
     return result
+
+
+def later_notes(tester: Any, grader: Any) -> List[str]:
+    """What step 8 saw that holds no build: the stories that did not hold, then
+    what the Grader saw beside his list. For the user, to fix later."""
+    told = [f"{_listed_name(n.item_id)}: {said}" for n in tester.notes for said in n.unmet]
+    return list(dict.fromkeys(told + list(grader.advisory)))
 
 
 # ---- check 2: block certificate -------------------------------------------

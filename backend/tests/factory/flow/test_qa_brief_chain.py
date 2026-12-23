@@ -137,7 +137,7 @@ def test_the_architect_is_shown_what_the_writer_was_told_the_product_must_meet(t
     system, user = (m["content"] for m in llm.seen[0])
     owed = build_run.level_check_lines(product, level)
     assert owed and all(f"- {line}" in system.splitlines() for line in owed)
-    assert "They are not targets and need no item of their own." in system
+    assert "they are not targets, and no\n  Grading item asks for one of them." in system
     ids = levels.level_ids()
     above = [c.requirement for c in level_checks.load_checks() if ids.index(c.level) > ids.index(level)]
     assert above and not any(text in system for text in above)

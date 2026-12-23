@@ -581,7 +581,7 @@ def _story_ids(client, route, step, chain, replies, walked):
     any other from the last reply of the route the plan says makes the record.
     A route the plan says must come first, or that makes such a record, and
     that no step has called yet, is called once by the sample person. Before a
-    step that must be refused only the records it carries are made: what is
+    step that must or may be refused only the records it carries are made: what is
     missing may be the very reason it must be refused. A route that must come
     first and is refused stops nothing: the story's own steps may have done its
     work another way, and the step itself then shows whether they did."""
@@ -626,6 +626,10 @@ def _tell(client, story):
         if step["outcome"] == "refused":
             assert 400 <= reply.status_code < 500, f"{done} answered {reply.status_code}; it must be refused{after}"
             walked.append(done + ", refused")
+            continue
+        if step["outcome"] == "either":
+            assert reply.status_code < 500, f"{done} answered {reply.status_code}: {reply.text[:200]}{after}"
+            walked.append(f"{done}, answered {reply.status_code}")
             continue
         assert reply.status_code < 400, f"{done} answered {reply.status_code}: {reply.text[:200]}{after}"
         payload = _payload(reply)

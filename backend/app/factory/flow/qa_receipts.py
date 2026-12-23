@@ -53,12 +53,18 @@ class ProbeResult(_Form):
 
 
 class TesterReceipt(_Form):
+    """``results`` are the tests of the product's functions, and they alone
+    decide the status. ``notes`` are the stories that did not hold (owner, 24
+    Dec: a build is held for its code and its features only): each is something
+    to fix later and holds nothing."""
+
     schema_: Literal["qa_receipt.v1"] = Field(SCHEMA, alias="schema")
     role: Literal["tester"] = "tester"
     build_id: str = Field(min_length=1)
     fingerprint: str = Field(min_length=1)
     status: Literal["PASS", "FAIL"]
     results: List[ProbeResult]
+    notes: List[ProbeResult] = Field(default_factory=list)
     reason: str = ""
 
     @model_validator(mode="after")

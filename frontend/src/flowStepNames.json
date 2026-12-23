@@ -149,7 +149,7 @@
   "detail": {
     "plan_findings": "Plan review findings",
     "plan_advice": "The Architect's advice",
-    "grader_notes": "The Grader also noticed (none of this fails the build)",
+    "grader_notes": "To fix later (none of this stops the build)",
     "hold_reasons": "Hold reasons",
     "build_reasons": "Why the build did not close",
     "gate": "Store gate checks",

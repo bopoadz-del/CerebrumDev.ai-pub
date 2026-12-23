@@ -369,11 +369,11 @@ already cover is marked. Do not write a test of one route: the stories below are
 - A criterion says what the product does, as its requirement asks. Neither the criterion nor the evidence asks
   that a Store block, a package or one way of building be used: a product that does the thing with code of its
   own meets the requirement as much as one that does it with a block.
-- The lines under WHAT THE PRODUCT MUST MEET are what the Writer was told the finished product does at this
-  level. They are not targets and need no item of their own. Where one of them says what a target below has to
-  mean in the finished product, and the generated tests do not show it, the Grading item that covers that
-  target asks for it.
-- Stories. Each generated test tries one route, once, as one person. A fault that shows only when work is undone
+- A Grading item asks one thing: is the feature there, in real code, and does it work. A build is held only for
+  that. The lines under WHAT THE PRODUCT MUST MEET are what the Writer was told; they are not targets, and no
+  Grading item asks for one of them. What could be better about a feature that works is not a Grading item.
+- Stories. They hold no build: what one finds is told to the user as something to fix later, so be exact, and
+  never expect what the user's words, the level or the plan do not say. Each generated test tries one route, once, as one person. A fault that shows only when work is undone
   and done again, when a total is changed from two sides, or when somebody else tries the step passes them all.
   A story is one user's piece of work from start to finish, and what must be true along the way. Code runs it on the
   built product. Write as many as the user's rules and the lines under WHAT THE PRODUCT MUST MEET need, one for each
@@ -388,8 +388,11 @@ already cover is marked. Do not write a test of one route: the stories below are
      other work take the room, then bring the undone work itself back, not new work: it must be refused. Use the
      route whose purpose in the plan is to restore, reopen or issue again what was undone; with no such route, leave
      this story out.
-  4. The same thing sent twice, where twice would count double.
-  5. A step only one role may take: refused to another role, then taken by the right one.
+  4. The same thing sent twice, where twice would count double. A right product refuses the second or answers it as
+     already done, so the second step's "outcome" is "either". What must hold is that it counted once: read next the
+     total, or the list, that it would have doubled, and expect it as after the first.
+  5. A step only one role may take: refused to another role, then taken by the right one. Where two sides make a
+     deal, also the side that proposed new terms: refused when it accepts them itself, then accepted by the other.
   6. One customer asking for another's record.
 - A story is {"id", "covers", "steps"}: "covers" as on a Grading item, and the steps in the order they are done.
   A step is {"name", "call", "person", "signs_in", "send", "ids", "outcome", "expect"}; give "name" and "call", and
@@ -399,13 +402,16 @@ already cover is marked. Do not write a test of one route: the stories below are
     be alike.
   - The story starts on an empty product with the plan's sample person made and signed in: do not make or sign in
     that person again. Another person is made by the route that makes users and signed in by a step on the sign-in
-    route with "signs_in": a name you give them; later steps say "person": that name.
+    route with "signs_in": a name you give them; later steps say "person": that name. Each step is done by the
+    person who does it in real use: where the work has two sides, each is another person, never one for both.
   - An id is taken from the last reply of the route the plan says makes that record. Where a step means another
     record, "ids" says which: {"<the id's name>": {"step": "<an earlier step's name>", "field": "<its reply field>"}}.
     A route the plan says must come first and that no step has called is called once for you, by the sample person;
     write the step yourself when another person does it or when it is done for a second record.
-  - "outcome" is "works" (the default) or "refused". Before a step that must be refused, nothing is called for you
-    but what makes the records it carries: write every other step that comes before it.
+  - "outcome" is "works" (the default), "refused", or "either" where a right product may do both. Say "refused" only
+    where the user's words, the level or the plan's purpose of that route says it is refused. Before a step that is
+    or may be refused, nothing is called for you but what makes the records it carries: write every other step that
+    comes before it. It has no "expect", and no later step takes a value from it.
   - "expect" lists what the reply of a step that works must show, each {"field"} with one of "equals": a value;
     "same_as" or "differs_from": {"step", "field"} of an earlier step; "count": the number of records in a list.
     Compare only a field the plan gives that route's reply. Expect a figure only when it follows from the user's

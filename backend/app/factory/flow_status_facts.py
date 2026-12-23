@@ -232,7 +232,8 @@ def activity_lines(workspace: Path, events: List[Dict[str, Any]], unreadable: Li
 def qa_findings(tester: qa_receipts.TesterReceipt, grader: qa_receipts.GraderReceipt) -> Dict[str, Any]:
     """One row per failure the round's receipts name: each unmet probe
     expectation, each item judged not met, each level breach. ``notes`` is what
-    the Grader saw beside his list: it fails nothing and is only shown."""
+    is left to fix later (the stories that did not hold, what the Grader saw
+    beside his list): it fails nothing and is only shown."""
     rows: List[Dict[str, Any]] = []
     for result in tester.results:
         for unmet in result.unmet:
@@ -246,7 +247,7 @@ def qa_findings(tester: qa_receipts.TesterReceipt, grader: qa_receipts.GraderRec
         "tester": {"status": tester.status, "reason": tester.reason},
         "grader": {"status": grader.status, "reason": grader.reason},
         "rows": rows,
-        "notes": list(grader.advisory),
+        "notes": store_gate.later_notes(tester, grader),
     }
 
 
