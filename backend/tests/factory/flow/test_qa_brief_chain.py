@@ -86,7 +86,9 @@ def _full_reply(order, level, drop=()):
         {"id": f"g{n}", "covers": [k], "criterion": f"crit {n}", "evidence": f"ev {n}"}
         for n, k in enumerate(covers)
     ]
-    return {"grading": grading, "settings": []}
+    step = {"call": "GET /health", "expect": [{"field": "ok", "equals": True}]}
+    story = {"id": "asked_twice", "covers": covers[:1], "steps": [{"name": "one", **step}, {"name": "two", **step}]}
+    return {"grading": grading, "settings": [], "stories": [story]}
 
 
 class Scripted:
@@ -502,7 +504,7 @@ def test_qa_messages_teach_fields_go_ahead_and_store_gate_and_show_each_capabili
     order = order.model_copy(update={"capabilities": caps})
     targets = qa_brief.coverage_targets(order, level)
     system, user = (m["content"] for m in qa_brief.qa_messages(order, PLAN, level, "s", targets))
-    assert "code generates it from the approved plan" in system and "Do not write probes" in system
+    assert "code generates it from the approved plan" in system and "Do not write a test of one route" in system
     assert "asks for nothing to build (a go-ahead, or who will try the product)" in system
     assert "A block-unchanged check (a fetched block against the Store's copy) is the Store gate's, not a Grading item" in system
     assert "Neither the criterion nor the evidence asks\n  that a Store block, a package or one way of building be used" in system

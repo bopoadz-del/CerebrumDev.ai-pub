@@ -3,6 +3,8 @@ docs/PLAN_REVIEW.json, the sealed <qa_root>/QA_BRIEF.json and docs/FLOW_RUN.json
 out, the brief read back through NQA's loader."""
 from __future__ import annotations
 
+import json
+
 import pytest
 
 import app.factory.flow.flow_run as flow_run
@@ -43,7 +45,12 @@ def _reply(product):
     if not grading:
         grading = [{"id": "g0", "covers": [{"unassigned": 0}],
                     "criterion": "sealed criterion 0", "evidence": "sealed evidence 0"}]
-    return {"grading": grading, "settings": []}
+    written = product / plan_review.PLAN_JSON_RELPATH  # not there before step 4
+    first = json.loads(written.read_text(encoding="utf-8"))["routes"][0] if written.is_file() else {"method": "GET", "path": "/"}
+    call = f"{first['method']} {first['path']}"
+    story = {"id": "tried_twice", "covers": grading[0]["covers"],
+             "steps": [{"name": "one", "call": call}, {"name": "two", "call": call, "outcome": "refused"}]}
+    return {"grading": grading, "settings": [], "stories": [story]}
 
 
 @pytest.mark.parametrize("level", ["prototype", "pilot"])

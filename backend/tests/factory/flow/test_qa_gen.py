@@ -398,7 +398,8 @@ class _Build:
     start: Optional[_Start]
 
 
-def _run(tmp_path: Path, product: _Product, files: Optional[Dict[str, str]] = None, plan: Optional[WorkPlan] = None):
+def _run(tmp_path: Path, product: _Product, files: Optional[Dict[str, str]] = None, plan: Optional[WorkPlan] = None,
+         stories=()):
     root = tmp_path / "product"
     root.mkdir()
     for name, text in (files or product.files).items():
@@ -408,7 +409,7 @@ def _run(tmp_path: Path, product: _Product, files: Optional[Dict[str, str]] = No
     (root / "pytest.ini").write_text("[pytest]\naddopts = --no-such-option\n", encoding="utf-8")
     qa = tmp_path / "qa"
     qa.mkdir()
-    gen = generate_testing(plan or product.plan(), _order(product.name, product.caps), product.level, seed=SEED)
+    gen = generate_testing(plan or product.plan(), _order(product.name, product.caps), product.level, SEED, stories)
     build = _Build(build_id="b" * 32, round=1, status="BUILT", start=_Start(argv=["x"], port=8000, health="/health"))
     outcome = run_generated_round(build, 1, root, qa, gen.module_text, [e["id"] for e in gen.manifest], fingerprint="f" * 64, tests_timeout_s=300)
     assert outcome.could_not_run is False, outcome.receipt.reason
