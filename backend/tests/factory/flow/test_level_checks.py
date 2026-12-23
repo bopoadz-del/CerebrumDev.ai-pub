@@ -45,7 +45,7 @@ PROTOTYPE = ["no_token_401", "ui_served_200", "health_fail_closed", "no_token_li
 PILOT = ["missing_field_422", "enum_422", "cross_tenant_404", "postgres_boot_200", "one_live_connector"]
 OWED = ["rag_roundtrip_hit", "concurrent_writes_hold", "bench_p95", "audit_clean", "metrics_served"]
 TAUGHT = ["used_from_the_page", "locked_record_corrected", "one_reference_one_record", "own_password", "day_of_the_users",
-          "two_sides_agree", "held_has_a_way_out", "seen_before_decided", "parts_add_up", "messages_of_the_product",
+          "two_sides_agree", "held_has_a_way_out", "seen_before_decided", "tax_on_the_whole_price", "parts_add_up", "messages_of_the_product",
           "limit_on_every_path"]
 CI_TEXT = "jobs:\n  test:\n    steps:\n      - run: |\n          pip install -r requirements.txt\n          python -m pytest -q\n"
 TEST_COMMAND = ["python", "-m", "pytest", "-q"]
@@ -231,7 +231,7 @@ def test_facts_of_reads_the_plan_and_the_intake(plan, intake, expected):
 @pytest.mark.parametrize("index", [0, 18])
 def test_the_file_holds_nineteen_checks_none_universal(index):
     checks = lc.load_checks()
-    assert len(checks) == 27
+    assert len(checks) == 28
     assert checks[index].applies_when != []
     assert all(check.applies_when for check in checks)
 
@@ -268,7 +268,7 @@ def test_a_check_missing_any_required_field_is_refused_naming_it(field):
 def test_a_malformed_file_is_refused_with_the_cause_named(change, cause):
     with pytest.raises(LevelChecksError, match=cause):
         lc.parse_checks(_mutated(change))
-    assert len(lc.parse_checks(_raw())) == 27
+    assert len(lc.parse_checks(_raw())) == 28
 
 
 @pytest.mark.parametrize("check_id,level", [(c, "prototype") for c in PROTOTYPE] + [(c, "pilot") for c in PILOT])
@@ -291,7 +291,7 @@ def test_runner_registers_a_function_under_its_name_with_its_params(params):
             lc.parse_checks(_raw())
     finally:
         lc.REGISTRY.pop("run_made_up", None)
-    assert len(lc.parse_checks(_raw())) == 27
+    assert len(lc.parse_checks(_raw())) == 28
 
 
 # ------------------------------------------------------------- results
@@ -328,7 +328,7 @@ def test_a_missing_declaration_is_a_failed_check_naming_it(serve, tmp_path, chec
 
 @pytest.mark.parametrize("level_id,statuses", [
     ("prototype", {"passed": 5, "not_checked": 2}),
-    ("pilot", {"passed": 5, "not_checked": 12, "failed": 5}),
+    ("pilot", {"passed": 5, "not_checked": 13, "failed": 5}),
 ])
 def test_run_checks_gives_one_result_per_applying_check(serve, tmp_path, level_id, statuses):
     intake = ProductIntake(has_documents=False, stated_size=None)

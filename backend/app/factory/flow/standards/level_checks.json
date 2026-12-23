@@ -234,6 +234,17 @@
       "runner": null
     },
     {
+      "id": "tax_on_the_whole_price",
+      "level": "pilot",
+      "applies_when": ["write_routes"],
+      "requirement": "The tax the user states is charged on the whole price of what is sold, on top of it, unless the user says otherwise; a fee the product keeps is never its base in place of the price. The tax is owed to the government: it is held and shown apart from what the seller is paid and from what the product earns, on the invoice, in the totals and in the exports, and it is given back with a refund.",
+      "measures": "Not measured by code. It is taught to the Writer and shown to the Architect, who asks for it on the Grading List.",
+      "stands_on": {"part": "Money", "words": "correct across all edge cases"},
+      "needs": [],
+      "params": {},
+      "runner": null
+    },
+    {
       "id": "parts_add_up",
       "level": "pilot",
       "applies_when": ["write_routes"],
