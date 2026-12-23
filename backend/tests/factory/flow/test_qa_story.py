@@ -12,10 +12,12 @@ import copy
 import pytest
 from pydantic import ValidationError
 
-from app.factory.flow import qa_brief, qa_gen, qa_story
+from app.factory.flow import qa_brief, qa_gen, qa_round, qa_story, store_gate
+from app.factory.flow.qa_brief import Cover, GradingItem, cover_key
+from app.factory.flow.qa_receipts import GraderReceipt, ItemVerdict, ProbeResult, TesterReceipt
 from app.factory.flow.qa_story import Story
 
-from .test_qa_gen import PRODUCTS, SEED, _failed, _name, _not_run, _order, _run
+from .test_qa_gen import PRODUCTS, SEED, _name, _order, _run
 
 
 def _step(name, call, **facts):
@@ -69,6 +71,14 @@ def _files(name, *changes):
     return files
 
 
+def _note(receipt, story_id):
+    """The Tester's note on a story that did not hold, or None when it held. It
+    is never among the results, so it never decides the status."""
+    name = qa_story.test_name(story_id)
+    assert name not in {_name(r) for r in receipt.results}
+    return next((n for n in receipt.notes if _name(n) == name), None)
+
+
 def _story(raw, **changes):
     return Story.model_validate({**copy.deepcopy(raw), **changes})
 
@@ -88,24 +98,24 @@ def test_a_story_passes_on_a_correct_product_and_names_the_fault_no_route_test_s
     assert qa_story.story_faults([story], PRODUCTS[name].plan()) == []
     (tmp_path / "right").mkdir(), (tmp_path / "wrong").mkdir()
     good = _run(tmp_path / "right", PRODUCTS[name], files=_files(name, *right), stories=[story])
-    assert good.status == "PASS", [(r.item_id, r.unmet) for r in good.results if r.unmet]
+    assert good.status == "PASS" and good.notes == [], [(r.item_id, r.unmet) for r in good.results + good.notes if r.unmet]
     bad = _run(tmp_path / "wrong", PRODUCTS[name], files=_files(name, *wrong), stories=[story])
-    assert _failed(bad) == {qa_story.test_name(story.id)} and not _not_run(bad)
-    unmet = next(r.unmet for r in bad.results if _name(r) == qa_story.test_name(story.id))
+    unmet = _note(bad, story.id).unmet
     assert said in unmet[0] and "(after " in unmet[0]
+    assert bad.status == "PASS", "a story that does not hold is a note: every function works, so the build is not held"
 
 
-@pytest.mark.parametrize("person,answer", [("chief", "PASS"), (None, "FAIL")])
+@pytest.mark.parametrize("person,answer", [("chief", True), (None, False)])
 def test_each_step_is_done_by_the_person_it_names(tmp_path, person, answer):
     steps = copy.deepcopy(SEALED_BY_THE_CHIEF["steps"])
     steps[5].pop("person")
     if person:
         steps[5]["person"] = person
     receipt = _run(tmp_path, PRODUCTS["sites"], stories=[_story(SEALED_BY_THE_CHIEF, steps=steps)])
-    assert receipt.status == answer
+    assert (_note(receipt, "sealed_by_the_chief") is None) is answer
 
 
-@pytest.mark.parametrize("order,answer", [(("refused", "works"), "PASS"), (("works", "refused"), "FAIL")])
+@pytest.mark.parametrize("order,answer", [(("refused", "works"), True), (("works", "refused"), False)])
 def test_what_must_come_first_is_done_for_a_step_that_works_and_never_for_one_that_must_be_refused(tmp_path, order, answer):
     """GET /sites needs POST /sites first in the plan. On a product that refuses
     the list while there is none, the refusal is seen, and then the list works.
@@ -117,7 +127,7 @@ def test_what_must_come_first_is_done_for_a_step_that_works_and_never_for_one_th
     shown = {"refused": {"outcome": "refused"}, "works": {"expect": [{"field": "floors", "equals": sample["floors"]}]}}
     story = _story(SEALED_BY_THE_CHIEF, id="none_and_one", steps=[
         _step(f"step_{n}", "GET /sites", **shown[kind]) for n, kind in enumerate(order)])
-    assert _run(tmp_path, PRODUCTS["sites"], files=files, stories=[story]).status == answer
+    assert (_note(_run(tmp_path, PRODUCTS["sites"], files=files, stories=[story]), "none_and_one") is None) is answer
 
 
 @pytest.mark.parametrize("call,made_by", [("GET /sites/{site_id}", "sites"), ("GET /sites/{site_id}/visits/{visit_id}", "visits")])
@@ -127,7 +137,8 @@ def test_a_story_whose_records_cannot_be_made_is_not_run_and_never_passed(tmp_pa
     story = _story(SEALED_BY_THE_CHIEF, id="read_it", steps=[
         _step("up", "GET /health", expect=[{"field": "ok", "equals": True}]), _step("read", call)])
     receipt = _run(tmp_path, PRODUCTS["sites"], files=files, stories=[story])
-    assert qa_story.test_name("read_it") in _not_run(receipt) and receipt.status == "FAIL"
+    assert _note(receipt, "read_it").ran is False
+    assert receipt.status == "FAIL", "the route that makes the record is broken, and its own test holds the build"
 
 
 @pytest.mark.parametrize("reading,search_answers", [("422 Refused", True), ("422 Refused", False), ("500 Broken", True)])
@@ -143,9 +154,9 @@ def test_a_refused_first_route_stops_no_story_and_the_step_itself_is_judged(tmp_
     story = _story(TWO_READINGS, id="search_only", steps=[
         _step("page", "GET /"), _step("found", "GET /search", expect=[{"field": "matches", "count": 0}])])
     receipt = _run(tmp_path, PRODUCTS["tides"], files=_files("tides", *changes), stories=[story])
-    [told] = [r for r in receipt.results if _name(r) == qa_story.test_name("search_only")]
-    assert told.ran is (reading != "500 Broken")
-    assert bool(told.unmet) is not (told.ran and search_answers)
+    told = _note(receipt, "search_only")
+    assert (told is None) is (reading != "500 Broken" and search_answers)
+    assert told is None or told.ran is (reading != "500 Broken")
     if not search_answers:
         assert "GET /search answered 422" in told.unmet[0]
         assert "POST /readings, which must come first, answered 422" in told.unmet[0]
@@ -168,8 +179,8 @@ def test_a_thing_sent_twice_may_be_refused_or_answered_again_and_must_count_once
     assert qa_story.story_faults([story], PRODUCTS["tides"].plan()) == []
     files = _files("tides", *([("app.py", _KNOWN, _AGAIN.format(answer))] if answer else []))
     receipt = _run(tmp_path, PRODUCTS["tides"], files=files, stories=[story])
-    [told] = [r for r in receipt.results if _name(r) == qa_story.test_name("sent_twice")]
-    assert told.ran and bool(told.unmet) is not passes
+    told = _note(receipt, "sent_twice")
+    assert (told is None) is passes
     assert passes or said in told.unmet[0]
 
 
@@ -313,3 +324,31 @@ def test_a_reply_whose_stories_cannot_be_run_goes_back_with_the_reason(stories, 
     with pytest.raises(qa_brief.QaError, match=said):
         qa_brief.check_qa_reply({**good, "stories": stories}, targets, None, frozenset(), product.plan())
     assert len(qa_brief.check_qa_reply(good, targets, None, frozenset(), product.plan()).stories) == 1
+
+
+# ---- a story holds no build (owner, 24 Dec) ---------------------------------
+
+
+def _receipts(broken_function, grader_says):
+    note = ProbeResult(item_id="t.py::test_story_sent_twice", ran=True, observation="failed", unmet=["the total counted it twice"])
+    result = ProbeResult(item_id="t.py::test_the_app_boots", ran=True, observation="", unmet=["it broke"] if broken_function else [])
+    tester = TesterReceipt(build_id="b", fingerprint="f", status="FAIL" if broken_function else "PASS", results=[result], notes=[note])
+    met = grader_says == "met"
+    grader = GraderReceipt(build_id="b", fingerprint="f", level="pilot", status="PASS" if met else "FAIL", advisory=["the footer is old"],
+                           verdicts=[ItemVerdict(item_id="g1", verdict=grader_says, evidence="x = 1", why="it is a stub")])
+    return tester, grader
+
+
+@pytest.mark.parametrize("broken_function,grader_says,round_,status", [
+    (False, "met", 1, "PASS"), (False, "met", 2, "PASS"), (True, "met", 1, "RETRY"), (False, "not_met", 1, "RETRY"), (True, "met", 2, "HOLD"),
+])
+def test_a_story_that_did_not_hold_is_a_note_and_only_functions_and_code_decide(broken_function, grader_says, round_, status):
+    tester, grader = _receipts(broken_function, grader_says)
+    items = [GradingItem(id="g1", criterion="c", evidence="e", covers=[Cover(level_item=0)])]
+    out = qa_round.decide_round(round_, tester, grader, [{"id": "test_the_app_boots", "covers": []}], items,
+                                booted=True, targets={cover_key(items[0].covers[0]): "the feature works"}, max_rounds=2)
+    assert out.status == status
+    # A build sent back for something else carries the note, said to be no reason for it.
+    assert any(line == qa_round.NOTE_LEAD + "the total counted it twice" for line in out.feedback) is (status != "PASS")
+    assert not any("counted it twice" in reason for reason in out.reasons)
+    assert store_gate.later_notes(tester, grader) == ["test_story_sent_twice: the total counted it twice", "the footer is old"]

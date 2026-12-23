@@ -97,8 +97,16 @@ class Story(_Strict):
         return self
 
 
+_TEST_LEAD = "test_story_"
+
+
 def test_name(story_id: str) -> str:
-    return f"test_story_{story_id}"
+    return f"{_TEST_LEAD}{story_id}"
+
+
+def is_story_test(node_id: str) -> bool:
+    """Whether a result of the generated module (``file::test``) is a story's."""
+    return node_id.rsplit("::", 1)[-1].startswith(_TEST_LEAD)
 
 
 # ---- facts about a story against the approved plan --------------------------

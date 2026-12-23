@@ -35,6 +35,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import List, Mapping, Optional, Sequence
 
+from app.factory.flow import qa_story
 from app.factory.flow.qa_gen import QA_TESTING_MODULE_NAME
 from app.factory.flow.qa_ground import BuiltProduct, dockerfile_sha256, require_build_ended, round_ground, start_env
 from app.factory.flow.qa_receipts import (
@@ -237,7 +238,8 @@ def run_generated_round(
         write_tester_receipt(qa_root, receipt)
         return GeneratedOutcome(receipt, could_not_run=True)
 
-    results = _results_from_report(report)
+    told = _results_from_report(report)
+    results = [r for r in told if not qa_story.is_story_test(r.item_id)]
     clean = all(not r.unmet for r in results)
     booted = any(r.item_id.rsplit("::", 1)[-1].split("[")[0] == BOOT_TEST_ID and not r.unmet for r in results)
     receipt = TesterReceipt(
@@ -245,6 +247,7 @@ def run_generated_round(
         fingerprint=fingerprint,
         status="PASS" if clean else "FAIL",
         results=results,
+        notes=[r for r in told if qa_story.is_story_test(r.item_id) and r.unmet],
         reason="" if clean else "; ".join(r.item_id for r in results if r.unmet),
     )
     _write_boot(qa_root, build, start, product_root, booted=booted)

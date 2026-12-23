@@ -39,6 +39,9 @@ from app.factory.flow.qa_brief import Cover, GradingItem, cover_key, coverage_ta
 from app.factory.flow.qa_receipts import GraderReceipt, TesterReceipt, load_boot_receipt
 from app.factory.flow.qa_ground import BuiltProduct
 
+#: A story that did not hold goes with a build that is sent back for something
+#: else; it never sends one back.
+NOTE_LEAD = "Also seen, and no reason the build came back (change it only where it goes against the plan): "
 BOOT_FAILURE_BEHAVIOUR = "the product does not start with its declared start command"
 #: What stands before a finding of the Grader in the Writer's feedback.
 FOUND_LEAD = "Found in the product: "
@@ -110,6 +113,7 @@ def _failed_behaviour(
                 # text, so without this its failure would reach the Writer as
                 # nothing at all.
                 lines += list(result.unmet)
+        lines += [NOTE_LEAD + said for note in tester.notes for said in note.unmet]
     for verdict in grader.verdicts:
         if verdict.verdict != "met":
             lines += _texts_for_covers(by_grade[verdict.item_id].covers, targets, f"grading item {verdict.item_id!r}")
@@ -213,7 +217,8 @@ def decide_round(
     max_rounds: int,
     withheld: Sequence[str] = (),
 ) -> RoundOutcome:
-    """The round's outcome from its two receipts, decided by the code alone:
+    """The round's outcome from its two receipts, decided by the code alone. A
+    story that did not hold is a note in the Tester's receipt and decides nothing:
     PASS when both passed, HOLD once ``max_rounds`` rounds ran, RETRY with the
     failed behaviour otherwise. The same receipts always give the same outcome,
     so a round kept on disk can be decided again after a restart."""

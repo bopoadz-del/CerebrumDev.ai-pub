@@ -369,11 +369,11 @@ already cover is marked. Do not write a test of one route: the stories below are
 - A criterion says what the product does, as its requirement asks. Neither the criterion nor the evidence asks
   that a Store block, a package or one way of building be used: a product that does the thing with code of its
   own meets the requirement as much as one that does it with a block.
-- The lines under WHAT THE PRODUCT MUST MEET are what the Writer was told the finished product does at this
-  level. They are not targets and need no item of their own. Where one of them says what a target below has to
-  mean in the finished product, and the generated tests do not show it, the Grading item that covers that
-  target asks for it.
-- Stories. Each generated test tries one route, once, as one person. A fault that shows only when work is undone
+- A Grading item asks one thing: is the feature there, in real code, and does it work. A build is held only for
+  that. The lines under WHAT THE PRODUCT MUST MEET are what the Writer was told; they are not targets, and no
+  Grading item asks for one of them. What could be better about a feature that works is not a Grading item.
+- Stories. They hold no build: what one finds is told to the user as something to fix later, so be exact, and
+  never expect what the user's words, the level or the plan do not say. Each generated test tries one route, once, as one person. A fault that shows only when work is undone
   and done again, when a total is changed from two sides, or when somebody else tries the step passes them all.
   A story is one user's piece of work from start to finish, and what must be true along the way. Code runs it on the
   built product. Write as many as the user's rules and the lines under WHAT THE PRODUCT MUST MEET need, one for each
