@@ -151,6 +151,28 @@ def test_a_refused_first_route_stops_no_story_and_the_step_itself_is_judged(tmp_
         assert "POST /readings, which must come first, answered 422" in told.unmet[0]
 
 
+_KNOWN = "        rid = len(R) + 1\n"
+_AGAIN = "        same = [r for r in R.values() if (r['station'], r['metres']) == (station, metres)]\n        if same:\n            return _answer(start_response, {}, same[0])\n" + _KNOWN
+
+
+@pytest.mark.parametrize("answer,passes,said", [
+    ('"200 OK"', True, ""), ('"409 Conflict"', True, ""), ('"500 Broken"', False, "POST /readings answered 500"), (None, False, "'matches' holds 2 records, not 1"),
+])
+def test_a_thing_sent_twice_may_be_refused_or_answered_again_and_must_count_once(tmp_path, answer, passes, said):
+    """The second send is right when it is refused and right when it is answered
+    as already done. It is wrong when it counts twice, or breaks the product."""
+    twice = {"station": "pier-9", "metres": 1.5}
+    story = _story(TWO_READINGS, id="sent_twice", steps=[
+        _step("once", "POST /readings", send=twice), _step("again", "POST /readings", send=twice, outcome="either"),
+        _step("found", "GET /search", send={"station": "pier-9"}, expect=[{"field": "matches", "count": 1}])])
+    assert qa_story.story_faults([story], PRODUCTS["tides"].plan()) == []
+    files = _files("tides", *([("app.py", _KNOWN, _AGAIN.format(answer))] if answer else []))
+    receipt = _run(tmp_path, PRODUCTS["tides"], files=files, stories=[story])
+    [told] = [r for r in receipt.results if _name(r) == qa_story.test_name("sent_twice")]
+    assert told.ran and bool(told.unmet) is not passes
+    assert passes or said in told.unmet[0]
+
+
 # ---- the facts code checks about a story against the plan -------------------
 
 
@@ -166,12 +188,16 @@ def _changed(change):
     (lambda s: s[4].update(send={"site_id": "s1"}), "sends 'site_id'"),
     (lambda s: s[2].update(ids={"visit_id": _from("chief_made", "email")}), "gives an id for 'visit_id'"),
     (lambda s: s[5].update(ids={"site_id": _from("listed", "site_id")}), "from 'listed', which is not an earlier step"),
-    (lambda s: s[5].update(ids={"site_id": _from("not_you", "site_id")}), "from step 'not_you', which is refused"),
+    (lambda s: s[5].update(ids={"site_id": _from("not_you", "site_id")}), "from step 'not_you', which is or may be refused"),
     (lambda s: s[5].update(ids={"site_id": _from("first", "visit_id")}), "whose route POST /sites does not reply with it"),
     (lambda s: s[2].update(person="chairman"), "is done by 'chairman', whom no earlier step signs in"),
     (lambda s: s[2].update(signs_in="builder"), "signs in 'builder' by POST /sites, which is not the plan's sign-in route"),
-    (lambda s: s[1].update(outcome="refused"), "signs in 'chief' by a call that must be refused"),
-    (lambda s: s[4].update(expect=[{"field": "sealed", "equals": True}]), "must be refused and still expects"),
+    (lambda s: s[1].update(outcome="refused"), "signs in 'chief' by a call that is or may be refused"),
+    (lambda s: s[1].update(outcome="either"), "signs in 'chief' by a call that is or may be refused"),
+    (lambda s: s[4].update(expect=[{"field": "sealed", "equals": True}]), "has outcome 'refused' and still expects"),
+    (lambda s: s[3].update(outcome="either"), "has outcome 'either' and still expects"),
+    (lambda s: (s[3].update(outcome="either", expect=[]), s[5].update(ids={"site_id": _from("second", "site_id")})), "from step 'second', which is or may be refused"),
+    (lambda s: s[6].update(outcome="either", expect=[]), "may work or be refused, and no later step expects what must hold"),
     (lambda s: s[2].update(expect=[{"field": "owner", "equals": "me"}]), "expects 'owner', which POST /sites does not reply with"),
     (lambda s: s[2].update(expect=[{"field": "floors", "count": 2}]), "counts 'floors', which the plan does not type as a list"),
     (lambda s: s[2].update(expect=[{"field": "floors", "equals": "three"}]), "expects 'three' of 'floors', which the plan types as whole_number"),

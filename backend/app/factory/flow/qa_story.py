@@ -67,7 +67,9 @@ class StoryStep(_Strict):
     laid over it. An id the route carries comes from ``ids`` when named there,
     else from the last reply of the route the plan says makes that record.
     ``person`` is a name a step before it signed in (``signs_in``), or nobody
-    named: the person of the plan's sample sign-in."""
+    named: the person of the plan's sample sign-in. ``outcome`` "either" is a
+    step a right product may do or refuse: what must hold is shown by a later
+    step."""
 
     name: str = Field(pattern=STORY_ID)
     call: str = Field(min_length=1)
@@ -75,7 +77,7 @@ class StoryStep(_Strict):
     signs_in: Optional[str] = Field(default=None, pattern=STORY_ID)
     send: Dict[str, Any] = Field(default_factory=dict)
     ids: Dict[str, FromStep] = Field(default_factory=dict)
-    outcome: Literal["works", "refused"] = "works"
+    outcome: Literal["works", "refused", "either"] = "works"
     expect: List[Expected] = Field(default_factory=list)
 
 
@@ -105,7 +107,7 @@ def test_name(story_id: str) -> str:
 def _reference_faults(ref: FromStep, before: Dict[str, PlannedRoute], refused: set) -> List[str]:
     """Why ``ref`` names nothing an earlier step's reply carries, or nothing."""
     if ref.step in refused:
-        return [f"takes {ref.field!r} from step {ref.step!r}, which is refused and so carries no record"]
+        return [f"takes {ref.field!r} from step {ref.step!r}, which is or may be refused and so carries no record"]
     route = before.get(ref.step)
     if route is None:
         return [f"takes {ref.field!r} from {ref.step!r}, which is not an earlier step"]
@@ -170,17 +172,21 @@ def story_faults(stories: Sequence[Story], plan: WorkPlan) -> List[str]:
             if step.signs_in is not None:
                 if step.call != sign_in:
                     found.append(f"signs in {step.signs_in!r} by {step.call}, which is not the plan's sign-in route")
-                if step.outcome == "refused":
-                    found.append(f"signs in {step.signs_in!r} by a call that must be refused")
+                if step.outcome != "works":
+                    found.append(f"signs in {step.signs_in!r} by a call that is or may be refused")
                 people.add(step.signs_in)
-            if step.outcome == "refused" and step.expect:
-                found.append("must be refused and still expects fields of the reply")
+            if step.outcome != "works" and step.expect:
+                found.append(f"has outcome {step.outcome!r} and still expects fields of the reply")
             for want in step.expect:
                 found += _expected_faults(want, route, before, refused)
             faults += [f"story {story.id}, step {step.name}: {fault}" for fault in found]
             before[step.name] = route
-            if step.outcome == "refused":
+            if step.outcome != "works":
                 refused.add(step.name)
+        open_ended = [n for n, step in enumerate(story.steps) if step.outcome == "either"]
+        if open_ended and not any(step.expect for step in story.steps[open_ended[-1] + 1:]):
+            name = story.steps[open_ended[-1]].name
+            faults.append(f"story {story.id}, step {name}: may work or be refused, and no later step expects what must hold")
         if not any(step.expect or step.outcome == "refused" for step in story.steps):
             faults.append(f"story {story.id}: no step expects anything, so it shows nothing")
     return faults

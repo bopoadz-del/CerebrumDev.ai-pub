@@ -388,7 +388,9 @@ already cover is marked. Do not write a test of one route: the stories below are
      other work take the room, then bring the undone work itself back, not new work: it must be refused. Use the
      route whose purpose in the plan is to restore, reopen or issue again what was undone; with no such route, leave
      this story out.
-  4. The same thing sent twice, where twice would count double.
+  4. The same thing sent twice, where twice would count double. A right product refuses the second or answers it as
+     already done, so the second step's "outcome" is "either". What must hold is that it counted once: read next the
+     total, or the list, that it would have doubled, and expect it as after the first.
   5. A step only one role may take: refused to another role, then taken by the right one.
   6. One customer asking for another's record.
 - A story is {"id", "covers", "steps"}: "covers" as on a Grading item, and the steps in the order they are done.
@@ -404,8 +406,10 @@ already cover is marked. Do not write a test of one route: the stories below are
     record, "ids" says which: {"<the id's name>": {"step": "<an earlier step's name>", "field": "<its reply field>"}}.
     A route the plan says must come first and that no step has called is called once for you, by the sample person;
     write the step yourself when another person does it or when it is done for a second record.
-  - "outcome" is "works" (the default) or "refused". Before a step that must be refused, nothing is called for you
-    but what makes the records it carries: write every other step that comes before it.
+  - "outcome" is "works" (the default), "refused", or "either" where a right product may do both. Say "refused" only
+    where the user's words, the level or the plan's purpose of that route says it is refused. Before a step that is
+    or may be refused, nothing is called for you but what makes the records it carries: write every other step that
+    comes before it. It has no "expect", and no later step takes a value from it.
   - "expect" lists what the reply of a step that works must show, each {"field"} with one of "equals": a value;
     "same_as" or "differs_from": {"step", "field"} of an earlier step; "count": the number of records in a list.
     Compare only a field the plan gives that route's reply. Expect a figure only when it follows from the user's
