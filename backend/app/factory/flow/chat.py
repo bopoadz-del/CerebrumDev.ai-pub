@@ -152,7 +152,11 @@ Actions:
 is answered). Cite in "answered" which USER TURN answers which question, and \
 in "features" / "out_of_scope" the USER TURNS that say them. Cite each \
 question once, with the USER TURN that holds most of its answer; a later \
-turn that adds to an answer (a name, a detail) goes in "features". Cite \
+turn that adds to an answer (a name, a detail) goes in "features". An answer \
+that picks from what a question offers asks for what it picks, also when it \
+says "only" or names what is not wanted beside it: that turn goes in \
+"features" alone. A turn goes in "out_of_scope" only when it asks for nothing \
+and says that something is not wanted. No turn goes in both. Cite \
 numbers only: never retype the user's words, the Factory attaches them.
 - When the user changes something after you drafted (adds or drops a feature, \
 another name), answer with draft_platform again: cite the turns that say the \
