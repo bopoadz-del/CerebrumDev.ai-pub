@@ -130,6 +130,27 @@ def test_a_story_whose_records_cannot_be_made_is_not_run_and_never_passed(tmp_pa
     assert qa_story.test_name("read_it") in _not_run(receipt) and receipt.status == "FAIL"
 
 
+@pytest.mark.parametrize("reading,search_answers", [("422 Refused", True), ("422 Refused", False), ("500 Broken", True)])
+def test_a_refused_first_route_stops_no_story_and_the_step_itself_is_judged(tmp_path, reading, search_answers):
+    """GET /search needs POST /readings first in the plan. A product that
+    refuses the reading may still answer the search. When it refuses the search
+    too, the story fails there and says what was refused before it. A reading
+    that breaks the product stops the story: it is not run, so never passed."""
+    checked = "        if not 0 <= metres <= 15:\n"
+    changes = [("app.py", checked, f'        return _answer(start_response, "{reading}", {{}})\n' + checked)]
+    if not search_answers:
+        changes.append(("app.py", "        if not station:\n", "        if not station or not R:\n"))
+    story = _story(TWO_READINGS, id="search_only", steps=[
+        _step("page", "GET /"), _step("found", "GET /search", expect=[{"field": "matches", "count": 0}])])
+    receipt = _run(tmp_path, PRODUCTS["tides"], files=_files("tides", *changes), stories=[story])
+    [told] = [r for r in receipt.results if _name(r) == qa_story.test_name("search_only")]
+    assert told.ran is (reading != "500 Broken")
+    assert bool(told.unmet) is not (told.ran and search_answers)
+    if not search_answers:
+        assert "GET /search answered 422" in told.unmet[0]
+        assert "POST /readings, which must come first, answered 422" in told.unmet[0]
+
+
 # ---- the facts code checks about a story against the plan -------------------
 
 
