@@ -15,7 +15,6 @@ them, and the Writer never sees them.
 
 from __future__ import annotations
 
-import re
 from typing import Any, Dict, List, Literal, Optional, Sequence, Union
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator

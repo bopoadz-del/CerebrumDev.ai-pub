@@ -162,23 +162,26 @@ def test_a_story_the_plan_cannot_carry_is_named_with_its_step(change, said):
     assert qa_story.story_faults([_changed(lambda s: None)], plan) == []
 
 
-@pytest.mark.parametrize("name,field,said", [
-    ("tides", "matches", "compares 'matches', which the plan types as list"),
+@pytest.mark.parametrize("want", [
+    {"field": "matches", "equals": "x"}, {"field": "matches", "same_as": _from("low", "station")},
+    {"field": "matches", "differs_from": _from("low", "station")},
 ])
-def test_a_list_is_counted_and_never_compared(name, field, said):
-    raw = copy.deepcopy(TWO_READINGS)
-    raw["steps"][2]["expect"] = [{"field": field, "equals": "x"}]
-    assert any(said in f for f in qa_story.story_faults([Story.model_validate(raw)], PRODUCTS[name].plan()))
-    assert qa_story.story_faults([_story(TWO_READINGS)], PRODUCTS[name].plan()) == []
+def test_a_list_is_counted_and_never_compared(want):
+    raw, plan = copy.deepcopy(TWO_READINGS), PRODUCTS["tides"].plan()
+    raw["steps"][2]["expect"] = [want]
+    said = "compares 'matches', which the plan types as list"
+    assert any(said in f for f in qa_story.story_faults([Story.model_validate(raw)], plan))
+    assert qa_story.story_faults([_story(TWO_READINGS)], plan) == []
 
 
-def test_stories_are_counted_named_once_and_each_shows_something():
-    plan = PRODUCTS["sites"].plan()
-    mute = _story(SEALED_BY_THE_CHIEF, id="mute", steps=[_step("a", "GET /health"), _step("b", "GET /health")])
+@pytest.mark.parametrize("name,raw,call", [("sites", SEALED_BY_THE_CHIEF, "GET /health"), ("tides", TWO_READINGS, "GET /")])
+def test_stories_are_counted_named_once_and_each_shows_something(name, raw, call):
+    plan = PRODUCTS[name].plan()
+    mute = _story(raw, id="mute", steps=[_step("a", call), _step("b", call)])
     assert qa_story.story_faults([mute], plan) == ["story mute: no step expects anything, so it shows nothing"]
-    same = _story(SEALED_BY_THE_CHIEF)
-    assert "story sealed_by_the_chief: the id is used twice" in qa_story.story_faults([same, same], plan)
-    many = [_story(SEALED_BY_THE_CHIEF, id=f"s{n}") for n in range(qa_story.MAX_STORIES + 1)]
+    same = _story(raw)
+    assert qa_story.story_faults([same, same], plan) == [f"story {raw['id']}: the id is used twice"]
+    many = [_story(raw, id=f"s{n}") for n in range(qa_story.MAX_STORIES + 1)]
     assert qa_story.story_faults(many, plan) == [f"{qa_story.MAX_STORIES + 1} stories; at most {qa_story.MAX_STORIES}"]
     assert qa_story.story_faults(many[1:], plan) == []
 
