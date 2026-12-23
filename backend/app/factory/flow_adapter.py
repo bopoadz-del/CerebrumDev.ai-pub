@@ -192,9 +192,9 @@ def flow_chat_session_from_state(state: Any) -> ChatSession:
 
     ``chat_history`` + ``build_level`` are the one persisted conversation; this
     is the cold-start reconstruction. It replays the turns in order and saves
-    the level at the end of history (the per-turn ``level_start`` /
-    ``questions_asked`` working counters are not separately persisted, so a
-    warm in-memory session is preferred while it exists).
+    the level at the end of history (the ``questions_asked`` working counter
+    is not separately persisted, so a warm in-memory session is preferred
+    while it exists).
     """
     session = ChatSession()
     for entry in getattr(state, "chat_history", []) or []:

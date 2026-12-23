@@ -229,11 +229,11 @@ def _manifest(
 ) -> List[Dict[str, Any]]:
     """One manifest entry per generated test, each naming the targets it covers.
     A route test covers every requirement the order gives the capabilities the
-    plan maps that route under; a capability the order gives no requirement has
-    no target, and a route under it covers none. The test of a route that
+    plan maps that route under; a capability the order gives no requirement is
+    one target of its own, its description. The test of a route that
     refuses the sample person shows the refusal only, so it covers none. A story
     covers what the Architect says it stands on."""
-    asked = {cap.id: len(cap.requirements) for cap in order.capabilities}
+    asked = {cap.id: len(cap.requirements) or 1 for cap in order.capabilities}
     caps_of: Dict[str, List[str]] = {}
     for cap in plan.capabilities:
         for key in cap.routes:

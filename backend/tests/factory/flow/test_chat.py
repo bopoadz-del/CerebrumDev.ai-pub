@@ -144,9 +144,8 @@ def test_the_chat_is_not_offered_a_change_it_cannot_make(level_id):
 @pytest.mark.parametrize("first,second", [([1], [1, 2]), ([1, 2], [2])])
 def test_a_change_after_the_draft_is_a_new_draft(first, second):
     session = _session(LEVELS[1], "keep a list", "and print it")
-    base = session.level_start
     for cited in (first, second):
-        decision = chat.Decision(chat.Action.draft_platform, message="ok", features=[base + n - 1 for n in cited])
+        decision = chat.Decision(chat.Action.draft_platform, message="ok", features=[n - 1 for n in cited])
         assert chat.decision_refusals(session, decision) == []
         chat.apply_decision(session, "x", decision)
     said = ["keep a list", "and print it"]

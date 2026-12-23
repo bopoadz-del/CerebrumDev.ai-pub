@@ -91,7 +91,7 @@ def test_a_fresh_session_runs_to_a_brief_the_architect_accepts(configured, level
     # and the same turn is decided at that level, so its first question comes back
     assert (named.kind, session.level, session.proposed_level) == (chat.ReplyKind.ask, level_id, None)
     assert chat.Control.confirm_level not in named.controls
-    assert (session.level, session.level_start) == (level_id, 2)
+    assert session.level == level_id
 
     answers = [f"answer {n} for {q['id']}, in my own words" for n, q in enumerate(questions)]
     reply = named
@@ -109,14 +109,14 @@ def test_a_fresh_session_runs_to_a_brief_the_architect_accepts(configured, level
     ]
     assert brief["features"] == [{"turn_index": 2, "text": answers[0]}]
     lines = architect_draft.user_lines(brief)
-    assert lines == answers
+    assert lines == ["I run a yard and need software for it", f"the {level_id} level please", *answers]
 
     draft = {
         "level": level_id,
         "product_name": "Yard",
         "summary": "s",
         "capabilities": [
-            {"id": f"cap_{q['id']}", "description": "d", "origin": "user", "requirement_refs": [n + 1], "blocks": []}
+            {"id": f"cap_{q['id']}", "description": "d", "origin": "user", "requirement_refs": [n + 3], "blocks": []}
             for n, q in enumerate(questions[: levels.max_capabilities(level_id)])
         ],
     }
@@ -179,3 +179,58 @@ def test_uploaded_documents_reach_the_chat_and_the_architect_at_the_level_that_r
     plain = draft_with(none)
     assert "Uploaded project documents" not in plain["text"] and "UPLOADED DOCUMENTS" not in seen[-1]
     assert brief["text"] == plain["text"] + (digest if read else "")
+
+
+# ---- one message that names the level and describes the product --------------
+
+
+class _Drafts:
+    """Names the level it reads in the first message and cites every turn as a feature."""
+
+    def __init__(self, level_id):
+        self.level_id = level_id
+        self.seen = []
+
+    def __call__(self, messages):
+        self.seen.append(messages[1]["content"])
+        cited = [int(line[1 : line.index("]")]) for line in self.seen[-1].splitlines() if line[:1] == "[" and line[1:2].isdigit()]
+        return {"action": "draft_platform", "message": "Drafted.", "level": self.level_id, "features": cited}
+
+
+@pytest.mark.parametrize("level_id", LEVELS)
+def test_a_first_message_that_names_the_level_and_describes_the_product_is_the_brief(configured, level_id):
+    """Owner's Handy build, 24 Dec: the whole description stood in the message that named the
+    level, the brief kept only what came after it, and the build was started on the word "Yes"."""
+    told = f"Let build {level_id} level platform for handy. Customers post jobs, contractors bid, 5 % platform fee"
+    session, model = cs.ChatSession(), _Drafts(level_id)
+    brief = chat.chat_turn(session, told, model).chat_brief
+    assert f"[0] {told}" in model.seen[-1]
+    assert architect_draft.user_lines(brief) == [told] and brief["features"] == [{"turn_index": 0, "text": told}]
+    later = chat.chat_turn(session, "Yes", model).chat_brief
+    assert architect_draft.user_lines(later) == [told, "Yes"]
+    # both sides: a "Yes" says nothing without what it answers
+    assert later["text"].startswith(f"User: {told}\nFloor: Drafted.\nUser: Yes")
+    asked = architect_draft.draft_messages(later, level_id, [])[1]["content"]
+    assert f"1. {told}" in asked and "Floor: Drafted.\nUser: Yes" in asked
+
+
+def test_a_session_read_back_after_a_restart_keeps_what_was_said(configured):
+    from types import SimpleNamespace
+
+    from app.factory.flow_adapter import flow_chat_session_from_state
+
+    state = SimpleNamespace(
+        chat_history=[{"role": "user", "content": "A jobs board for plumbers"}, {"role": "assistant", "content": "Noted."}],
+        product_design=SimpleNamespace(build_level=LEVELS[1]),
+    )
+    brief = chat.chat_turn(flow_chat_session_from_state(state), "add an audit trail", _Drafts("")).chat_brief
+    assert architect_draft.user_lines(brief) == ["A jobs board for plumbers", "add an audit trail"]
+
+
+@pytest.mark.parametrize("first,second", [(LEVELS[0], LEVELS[1]), (LEVELS[1], LEVELS[2])])
+def test_another_level_keeps_the_description(configured, first, second):
+    session = cs.ChatSession()
+    chat.chat_turn(session, "A jobs board for plumbers", _Drafts(first))
+    brief = chat.chat_turn(session, f"make it {second}", _Drafts(second)).chat_brief
+    assert brief["level"] == second
+    assert architect_draft.user_lines(brief) == ["A jobs board for plumbers", f"make it {second}"]

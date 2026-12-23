@@ -298,12 +298,14 @@ def cover_key(cover: Cover) -> str:
 
 def coverage_targets(order: architect_order.ArchitectOrder, level_id: str) -> list[Target]:
     """Every user requirement, every not-at-this-level item and every environment item of
-    the level that the boot receipt does not prove, each with its key and its own text."""
+    the level that the boot receipt does not prove, each with its key and its own text.
+    A capability that quotes no line of the user's (one the Architect added) is one
+    target, its description: with none, no item could name the feature it judges."""
     if level_id not in levels.level_ids():
         raise UnknownBuildLevel(f"unknown build level {level_id!r}")
     targets: list[Target] = []
     for cap in order.capabilities:
-        for index, text in enumerate(cap.requirements):
+        for index, text in enumerate(cap.requirements or [cap.description]):
             targets.append(Target(key=requirement_key(cap.id, index), text=text))
     for index, text in enumerate(order.unassigned_requirements):
         targets.append(Target(key=unassigned_key(index), text=text))

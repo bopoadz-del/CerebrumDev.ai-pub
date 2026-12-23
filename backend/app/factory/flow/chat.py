@@ -213,12 +213,12 @@ def render_kernel(level_id: Optional[str], proposed: Optional[str] = None) -> st
 
 
 def _numbered_turns(session: ChatSession) -> str:
-    """The user's turns since the level was saved, by their citation number."""
+    """Everything the user has said, by its citation number."""
     if session.level is None:
         return ""
     turns = user_texts(session)
-    rows = "\n".join(f"[{i}] {turns[i]}" for i in range(session.level_start, len(turns)))
-    return f"\n\nUSER TURNS at this level (cite these numbers):\n{rows or '(none yet)'}"
+    rows = "\n".join(f"[{i}] {turns[i]}" for i in range(len(turns)))
+    return f"\n\nUSER TURNS (cite these numbers):\n{rows or '(none yet)'}"
 
 
 def chat_messages(session: ChatSession, message: str) -> Messages:
@@ -385,10 +385,10 @@ def brief_of(session: ChatSession, decision: Decision) -> Dict[str, Any]:
     brief = build_chat_brief(
         session.level,
         user_texts(session),
-        session.level_start,
         decision.answered,
         decision.features,
         decision.out_of_scope,
+        render_conversation(session.conversation),
     )
     # What the uploaded documents say goes on with the brief to the Architect,
     # at a level whose chat reads them (``uploads_digest``).

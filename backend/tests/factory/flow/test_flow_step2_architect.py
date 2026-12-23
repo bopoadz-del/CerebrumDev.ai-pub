@@ -49,7 +49,7 @@ def store_root(tmp_path):
 def _chat_brief(level_id):
     questions = [q["id"] for q in levels.questions_for(level_id)]
     answered = [Citation(qid, i) for qid, i in zip(questions, range(1, len(TURNS)))]
-    return build_chat_brief(level_id, TURNS, 1, answered, [1], [])
+    return build_chat_brief(level_id, TURNS, answered, [1], [])
 
 
 def _draft(level_id, count, blocks=()):
