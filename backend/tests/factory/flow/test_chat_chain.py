@@ -214,17 +214,18 @@ def test_a_first_message_that_names_the_level_and_describes_the_product_is_the_b
     assert f"1. {told}" in asked and "Floor: Drafted.\nUser: Yes" in asked
 
 
-def test_a_session_read_back_after_a_restart_keeps_what_was_said(configured):
+@pytest.mark.parametrize("level_id,told", [(LEVELS[0], "A diary for one gardener"), (LEVELS[1], "A jobs board for plumbers")])
+def test_a_session_read_back_after_a_restart_keeps_what_was_said(configured, level_id, told):
     from types import SimpleNamespace
 
     from app.factory.flow_adapter import flow_chat_session_from_state
 
     state = SimpleNamespace(
-        chat_history=[{"role": "user", "content": "A jobs board for plumbers"}, {"role": "assistant", "content": "Noted."}],
-        product_design=SimpleNamespace(build_level=LEVELS[1]),
+        chat_history=[{"role": "user", "content": told}, {"role": "assistant", "content": "Noted."}],
+        product_design=SimpleNamespace(build_level=level_id),
     )
     brief = chat.chat_turn(flow_chat_session_from_state(state), "add an audit trail", _Drafts("")).chat_brief
-    assert architect_draft.user_lines(brief) == ["A jobs board for plumbers", "add an audit trail"]
+    assert architect_draft.user_lines(brief) == [told, "add an audit trail"]
 
 
 @pytest.mark.parametrize("first,second", [(LEVELS[0], LEVELS[1]), (LEVELS[1], LEVELS[2])])
