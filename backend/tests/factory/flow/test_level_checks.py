@@ -43,7 +43,7 @@ JSON = "application/json"
 PROTOTYPE = ["no_token_401", "ui_served_200", "health_fail_closed", "no_token_literal",
              "ci_present_and_full_suite", "docker_health_200"]
 PILOT = ["missing_field_422", "enum_422", "cross_tenant_404", "postgres_boot_200", "one_live_connector"]
-OWED = ["rag_roundtrip_hit", "concurrent_writes_hold", "bench_p95", "audit_clean", "metrics_served"]
+OWED = ["assistant_on_the_operators_model", "rag_roundtrip_hit", "concurrent_writes_hold", "bench_p95", "audit_clean", "metrics_served"]
 TAUGHT = ["used_from_the_page", "locked_record_corrected", "one_reference_one_record", "own_password", "day_of_the_users",
           "two_sides_agree", "held_has_a_way_out", "seen_before_decided", "tax_on_the_whole_price", "parts_add_up", "messages_of_the_product",
           "limit_on_every_path"]
@@ -231,7 +231,7 @@ def test_facts_of_reads_the_plan_and_the_intake(plan, intake, expected):
 @pytest.mark.parametrize("index", [0, 18])
 def test_the_file_holds_nineteen_checks_none_universal(index):
     checks = lc.load_checks()
-    assert len(checks) == 28
+    assert len(checks) == 29
     assert checks[index].applies_when != []
     assert all(check.applies_when for check in checks)
 
@@ -268,7 +268,7 @@ def test_a_check_missing_any_required_field_is_refused_naming_it(field):
 def test_a_malformed_file_is_refused_with_the_cause_named(change, cause):
     with pytest.raises(LevelChecksError, match=cause):
         lc.parse_checks(_mutated(change))
-    assert len(lc.parse_checks(_raw())) == 28
+    assert len(lc.parse_checks(_raw())) == 29
 
 
 @pytest.mark.parametrize("check_id,level", [(c, "prototype") for c in PROTOTYPE] + [(c, "pilot") for c in PILOT])
@@ -291,7 +291,7 @@ def test_runner_registers_a_function_under_its_name_with_its_params(params):
             lc.parse_checks(_raw())
     finally:
         lc.REGISTRY.pop("run_made_up", None)
-    assert len(lc.parse_checks(_raw())) == 28
+    assert len(lc.parse_checks(_raw())) == 29
 
 
 # ------------------------------------------------------------- results
