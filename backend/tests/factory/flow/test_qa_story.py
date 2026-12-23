@@ -105,24 +105,27 @@ def test_each_step_is_done_by_the_person_it_names(tmp_path, person, answer):
     assert receipt.status == answer
 
 
-def test_what_must_come_first_is_done_for_a_step_that_works_and_never_for_one_that_must_be_refused(tmp_path):
+@pytest.mark.parametrize("order,answer", [(("refused", "works"), "PASS"), (("works", "refused"), "FAIL")])
+def test_what_must_come_first_is_done_for_a_step_that_works_and_never_for_one_that_must_be_refused(tmp_path, order, answer):
     """GET /sites needs POST /sites first in the plan. On a product that refuses
-    the list while there is none, the refusal is seen, and then the list works."""
+    the list while there is none, the refusal is seen, and then the list works.
+    The other way round the site made for the first step is there for the second."""
     files = _files("sites", ("main.py", '    return list(store.load("sites").values())\n',
                              '    if not store.load("sites"):\n        raise HTTPException(status_code=409, detail="none")\n'
                              '    return list(store.load("sites").values())\n'))
-    empty_then_full = _story(SEALED_BY_THE_CHIEF, id="empty_then_full", steps=[
-        _step("none_yet", "GET /sites", outcome="refused"),
-        _step("made_for_me", "GET /sites", expect=[{"field": "floors", "equals": 4}])])
     sample = next(r for r in PRODUCTS["sites"].plan().routes if r.key() == "POST /sites").sample
-    empty_then_full.steps[1].expect[0].equals = sample["floors"]
-    assert _run(tmp_path, PRODUCTS["sites"], files=files, stories=[empty_then_full]).status == "PASS"
+    shown = {"refused": {"outcome": "refused"}, "works": {"expect": [{"field": "floors", "equals": sample["floors"]}]}}
+    story = _story(SEALED_BY_THE_CHIEF, id="none_and_one", steps=[
+        _step(f"step_{n}", "GET /sites", **shown[kind]) for n, kind in enumerate(order)])
+    assert _run(tmp_path, PRODUCTS["sites"], files=files, stories=[story]).status == answer
 
 
-def test_a_story_whose_records_cannot_be_made_is_not_run_and_never_passed(tmp_path):
-    files = _files("sites", ("main.py", '    sid = "s%d" % (len(sites) + 1)\n', '    raise HTTPException(status_code=500, detail="no")\n'))
+@pytest.mark.parametrize("call,made_by", [("GET /sites/{site_id}", "sites"), ("GET /sites/{site_id}/visits/{visit_id}", "visits")])
+def test_a_story_whose_records_cannot_be_made_is_not_run_and_never_passed(tmp_path, call, made_by):
+    line = {"sites": '    sid = "s%d" % (len(sites) + 1)\n', "visits": '    vid = "v%d" % (len(visits) + 1)\n'}[made_by]
+    files = _files("sites", ("main.py", line, '    raise HTTPException(status_code=500, detail="no")\n'))
     story = _story(SEALED_BY_THE_CHIEF, id="read_it", steps=[
-        _step("up", "GET /health", expect=[{"field": "ok", "equals": True}]), _step("read", "GET /sites/{site_id}")])
+        _step("up", "GET /health", expect=[{"field": "ok", "equals": True}]), _step("read", call)])
     receipt = _run(tmp_path, PRODUCTS["sites"], files=files, stories=[story])
     assert qa_story.test_name("read_it") in _not_run(receipt) and receipt.status == "FAIL"
 
