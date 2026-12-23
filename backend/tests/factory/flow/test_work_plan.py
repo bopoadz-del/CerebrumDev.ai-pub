@@ -235,9 +235,9 @@ def _kernel_lines(system):
 
 
 @pytest.mark.parametrize("level, groups, count, carried, absent", [
-    ("prototype", ["prototype:"], 6, "is served by the running product with HTTP 200", "One outbound notification is really delivered"),
-    ("pilot", ["prototype:", "pilot:"], 11, "One outbound notification is really delivered", "found again when a question is asked"),
-    ("production", ["prototype:", "pilot:", "production:"], 16, "found again when a question is asked", None),
+    ("prototype", ["prototype:"], 7, "is served by the running product with HTTP 200", "One outbound notification is really delivered"),
+    ("pilot", ["prototype:", "pilot:"], 14, "One outbound notification is really delivered", "found again when a question is asked"),
+    ("production", ["prototype:", "pilot:", "production:"], 19, "found again when a question is asked", None),
 ])
 def test_the_plan_pass_carries_the_level_kernel_of_its_level_and_every_level_below(level, groups, count, carried, absent):
     """The Writer draws the plan knowing what the level demands: one kernel
