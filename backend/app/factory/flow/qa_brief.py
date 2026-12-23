@@ -391,7 +391,8 @@ already cover is marked. Do not write a test of one route: the stories below are
   4. The same thing sent twice, where twice would count double. A right product refuses the second or answers it as
      already done, so the second step's "outcome" is "either". What must hold is that it counted once: read next the
      total, or the list, that it would have doubled, and expect it as after the first.
-  5. A step only one role may take: refused to another role, then taken by the right one.
+  5. A step only one role may take: refused to another role, then taken by the right one. Where two sides make a
+     deal, also the side that proposed new terms: refused when it accepts them itself, then accepted by the other.
   6. One customer asking for another's record.
 - A story is {"id", "covers", "steps"}: "covers" as on a Grading item, and the steps in the order they are done.
   A step is {"name", "call", "person", "signs_in", "send", "ids", "outcome", "expect"}; give "name" and "call", and
@@ -401,7 +402,8 @@ already cover is marked. Do not write a test of one route: the stories below are
     be alike.
   - The story starts on an empty product with the plan's sample person made and signed in: do not make or sign in
     that person again. Another person is made by the route that makes users and signed in by a step on the sign-in
-    route with "signs_in": a name you give them; later steps say "person": that name.
+    route with "signs_in": a name you give them; later steps say "person": that name. Each step is done by the
+    person who does it in real use: where the work has two sides, each is another person, never one for both.
   - An id is taken from the last reply of the route the plan says makes that record. Where a step means another
     record, "ids" says which: {"<the id's name>": {"step": "<an earlier step's name>", "field": "<its reply field>"}}.
     A route the plan says must come first and that no step has called is called once for you, by the sample person;
