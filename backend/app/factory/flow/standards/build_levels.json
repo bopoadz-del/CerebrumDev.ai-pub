@@ -67,7 +67,7 @@
         {"id": "main_thing_and_name", "text": "What is the main thing this platform must do, and what should we call it?"},
         {"id": "data_in_out", "text": "What data goes in, and what comes out?"},
         {"id": "users_and_roles", "text": "Who are the different users, and what are their roles?"},
-        {"id": "country_currency", "text": "What country are you operating in, and what currency do you invoice in?"},
+        {"id": "country_currency", "text": "What country are you operating in, what currency do you invoice in, and do you add tax to what you invoice (at what rate)?"},
         {"id": "workflow_rules", "text": "What are the strict workflow rules for how records are created, changed or closed?"},
         {"id": "export", "text": "Do you need to export your data (CSV/PDF)?"},
         {"id": "audit_trail", "text": "Do you need an audit trail of who changed what?"}
@@ -97,7 +97,7 @@
         {"id": "main_thing_and_name", "text": "What is the main thing this platform must do, and what should we call it?"},
         {"id": "data_in_out", "text": "What data goes in, and what comes out?"},
         {"id": "users_and_roles", "text": "Who are the different users, and what are their roles?"},
-        {"id": "country_currency", "text": "What country are you operating in, and what currency do you invoice in?"},
+        {"id": "country_currency", "text": "What country are you operating in, what currency do you invoice in, and do you add tax to what you invoice (at what rate)?"},
         {"id": "workflow_rules", "text": "What are the strict workflow rules for how records are created, changed or closed?"},
         {"id": "export", "text": "Do you need to export your data (CSV/PDF)?"},
         {"id": "audit_trail", "text": "Do you need an audit trail of who changed what?"},

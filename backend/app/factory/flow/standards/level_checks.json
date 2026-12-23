@@ -91,6 +91,17 @@
       "runner": "run_docker_health_200"
     },
     {
+      "id": "used_from_the_page",
+      "level": "prototype",
+      "applies_when": ["capabilities"],
+      "requirement": "Everything the product does for its users is done from its page: each action a user may take has its control there, each record or history kept for a user is shown there, and an action that is refused says why where the user can see it.",
+      "measures": "Not measured by code. It is taught to the Writer and shown to the Architect, who asks for it on the Grading List.",
+      "stands_on": {"part": "Screens", "words": "from the real page"},
+      "needs": [],
+      "params": {},
+      "runner": null
+    },
+    {
       "id": "missing_field_422",
       "level": "pilot",
       "applies_when": ["request_fields", "required_fields"],
@@ -144,6 +155,28 @@
       "needs": ["credential_header", "notify_route"],
       "params": {"quiet_ms": 300},
       "runner": "run_one_live_connector"
+    },
+    {
+      "id": "locked_record_corrected",
+      "level": "pilot",
+      "applies_when": ["write_routes"],
+      "requirement": "A record the product locks (signed off, approved, issued, closed) can still be put right: the product has a way to correct it, says who may use it, keeps the old record and its history, and carries the corrected value into every total the record counted in. Making the record again with the same wrong value is not a correction. A closed record takes no new work.",
+      "measures": "Not measured by code. It is taught to the Writer and shown to the Architect, who asks for it on the Grading List.",
+      "stands_on": {"part": "Features", "words": "full life of every record"},
+      "needs": [],
+      "params": {},
+      "runner": null
+    },
+    {
+      "id": "limit_on_every_path",
+      "level": "pilot",
+      "applies_when": ["write_routes"],
+      "requirement": "A limit on a total (what was agreed, what is left, what is owed) holds on every route that changes the total: adding, changing, undoing, putting back, and sending or importing the same thing twice. What is put back is checked again as if it were new. When the product's own check of its figures fails, the action that caused it is refused and nothing is stored.",
+      "measures": "Not measured by code. It is taught to the Writer and shown to the Architect, who asks for it on the Grading List.",
+      "stands_on": {"part": "Money", "words": "correct across all edge cases"},
+      "needs": [],
+      "params": {},
+      "runner": null
     },
     {
       "id": "rag_roundtrip_hit",
