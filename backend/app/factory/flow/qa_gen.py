@@ -10,6 +10,10 @@ with the level data. No product, route, field or setting name, and no figure,
 decides anything here; every such value is read from the plan or the level
 data.
 
+The module also runs the Architect's stories (``qa_story``): a user's work across
+several routes, each step checked against the plan before the module is sealed.
+The stories are data in its SPEC; one general function runs them all.
+
 The generated tests are chains, one per route: each makes what the route needs
 first (the routes the plan says come first, the sign-in, the records whose ids
 it carries, each id taken from the maker's reply and put in the address or the
@@ -39,9 +43,9 @@ import hashlib
 import json
 import re
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence
 
-from app.factory.flow import architect_order, levels
+from app.factory.flow import architect_order, levels, qa_story
 from app.factory.flow.work_plan import FIELD_TYPES, PlannedRoute, WorkPlan, _path_params
 
 QA_TESTING_MODULE_NAME = "test_qa_generated.py"
@@ -183,7 +187,9 @@ def _route_spec(route: PlannedRoute, open_routes: List[str], sign_in: Optional[s
     }
 
 
-def _spec(plan: WorkPlan, order: architect_order.ArchitectOrder, level_id: str, seed: str) -> Dict[str, Any]:
+def _spec(
+    plan: WorkPlan, order: architect_order.ArchitectOrder, level_id: str, seed: str, stories: Sequence[qa_story.Story]
+) -> Dict[str, Any]:
     open_routes = _routes_item(plan, "open_routes")
     sign_in = _route_item(plan, "sign_in_route")
     credential = plan.credential
@@ -204,6 +210,7 @@ def _spec(plan: WorkPlan, order: architect_order.ArchitectOrder, level_id: str, 
         "level": level_id,
         "refusal_statuses": [401, 403],
         "seed": seed,
+        "stories": qa_story.story_specs(stories),
     }
 
 
@@ -217,12 +224,15 @@ def _test_name(route_key: str) -> str:
     return f"test_route_{slug}"
 
 
-def _manifest(plan: WorkPlan, order: architect_order.ArchitectOrder, level_id: str) -> List[Dict[str, Any]]:
+def _manifest(
+    plan: WorkPlan, order: architect_order.ArchitectOrder, level_id: str, stories: Sequence[qa_story.Story]
+) -> List[Dict[str, Any]]:
     """One manifest entry per generated test, each naming the targets it covers.
     A route test covers every requirement the order gives the capabilities the
     plan maps that route under; a capability the order gives no requirement has
     no target, and a route under it covers none. The test of a route that
-    refuses the sample person shows the refusal only, so it covers none."""
+    refuses the sample person shows the refusal only, so it covers none. A story
+    covers what the Architect says it stands on."""
     asked = {cap.id: len(cap.requirements) for cap in order.capabilities}
     caps_of: Dict[str, List[str]] = {}
     for cap in plan.capabilities:
@@ -238,6 +248,7 @@ def _manifest(plan: WorkPlan, order: architect_order.ArchitectOrder, level_id: s
         entries.append({"id": _test_name(route.key()), "covers": covers})
     entries.append({"id": "test_capability_count_within_the_level_limit", "covers": []})
     entries.append({"id": "test_the_app_boots", "covers": []})
+    entries += [{"id": qa_story.test_name(story.id), "covers": list(story.covers)} for story in stories]
     return entries
 
 
@@ -503,6 +514,127 @@ def _exercise(client, key):
         )
 
 
+def _as_number(value):
+    """A figure as a number, whether the product answers 12.5 or "12.50"."""
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        return None
+    try:
+        return float(value)
+    except ValueError:
+        return None
+
+
+def _same(one, other):
+    a, b = _as_number(one), _as_number(other)
+    return abs(a - b) < 0.005 if a is not None and b is not None else one == other
+
+
+def _unmet(want, reply, replies):
+    """What the reply shows in place of what the step expects, or None. A route
+    that answers with a bare list of records shows it when one of them does."""
+    if isinstance(reply, list):
+        said = [_unmet(want, record, replies) for record in reply]
+        return None if None in said else f"none of the {len(reply)} records shows it: " + "; ".join(said[:3])
+    got = reply.get(want["field"]) if isinstance(reply, dict) else None
+    field = repr(want["field"])
+    if "count" in want:
+        held = len(got) if isinstance(got, list) else None
+        return None if held == want["count"] else f"{field} holds {held} records, not {want['count']}"
+    if "equals" in want:
+        return None if _same(got, want["equals"]) else f"{field} is {got!r}, not {want['equals']!r}"
+    ref = want.get("same_as") or want["differs_from"]
+    before = replies[ref["step"]].get(ref["field"])
+    if "same_as" in want:
+        return None if _same(got, before) else f"{field} is {got!r} and was {before!r}; it must be the same"
+    return f"{field} is still {got!r}; it must have changed" if _same(got, before) else None
+
+
+class _People:
+    """Who does each step: the person of the plan's sample sign-in, signed in
+    before the story starts, or one a step signed in by name. Each keeps their
+    own token and cookies."""
+
+    def __init__(self, client, chain):
+        self.client, self.known = client, {None: {"headers": {}, "cookies": httpx.Cookies()}}
+        guarded = next((r for r in SPEC["routes"] if not r["open"] and not r["is_sign_in"]), None)
+        if guarded is not None:
+            self._keep(None, _headers_for(client, guarded, chain))
+
+    def _keep(self, name, headers):
+        self.known[name] = {"headers": headers, "cookies": httpx.Cookies(self.client.cookies)}
+
+    def headers(self, name, route):
+        """The client carries this person's cookies from here on, and the
+        request their token unless the route is open or the sign-in itself."""
+        self.client.cookies = self.known[name]["cookies"]
+        return {} if route["open"] or route["is_sign_in"] else self.known[name]["headers"]
+
+    def signed_in(self, name, reply):
+        headers, credential = {}, SPEC["credential"]
+        if credential:
+            token = reply.get(credential["reply_field"]) if isinstance(reply, dict) else None
+            assert isinstance(token, str) and token, f"the sign-in of {name} carries no {credential['reply_field']!r}"
+            headers = {credential["header"]: " ".join(p for p in (credential["scheme"], token) if p)}
+        self._keep(name, headers)
+
+
+def _story_ids(client, route, step, chain, replies):
+    """The ids a story's step carries: those it names, from an earlier reply;
+    any other from the last reply of the route the plan says makes the record.
+    A route the plan says must come first, or that makes such a record, and
+    that no step has called yet, is called once by the sample person. Before a
+    step that must be refused only the records it carries are made: what is
+    missing may be the very reason it must be refused."""
+    for first in route["needs_first"] if step["outcome"] == "works" else ():
+        _made(client, first, chain)
+    ids = {name: replies[ref["step"]].get(ref["field"]) for name, ref in step["ids"].items()}
+    for name, source in route["id_sources"].items():
+        if name not in ids:
+            made = _made(client, source["from_route"], chain)
+            ids[name] = made.get(source["field"]) if isinstance(made, dict) else None
+    lost = sorted(name for name, value in ids.items() if value is None)
+    if lost:
+        raise _NotReady("no earlier reply carries an id for " + ", ".join(lost))
+    return ids
+
+
+def _tell(client, story):
+    """Run a story's steps in order on one product and check what each expects.
+    A step that is not in the story but that the plan says must come first is
+    made once, by the sample person, as in a route test."""
+    chain, replies, walked = {"made": {}}, {}, []
+    try:
+        people = _People(client, chain)
+    except _NotReady as exc:
+        pytest.skip(f"not run: {exc}")
+    for step in story["steps"]:
+        route, who = ROUTES[step["call"]], step.get("person")
+        people.headers(None, route)
+        try:
+            ids = _story_ids(client, route, step, chain, replies)
+        except _NotReady as exc:
+            pytest.skip(f"not run: {exc}")
+        body = {**_body(route, ids), **{n: v for n, v in ids.items() if n not in route["in_path"]}, **step["send"]}
+        reply = _send(client, route, ids, body, people.headers(who, route))
+        done = step["call"] + (f" as {who}" if who else "")
+        after = f" (after {', '.join(walked)})" if walked else ""
+        if step["outcome"] == "refused":
+            assert 400 <= reply.status_code < 500, f"{done} answered {reply.status_code}; it must be refused{after}"
+            walked.append(done + ", refused")
+            continue
+        assert reply.status_code < 400, f"{done} answered {reply.status_code}: {reply.text[:200]}{after}"
+        payload = _payload(reply)
+        replies[step["name"]] = payload if isinstance(payload, dict) else {}
+        if step.get("signs_in"):
+            people.signed_in(step["signs_in"], payload)
+        else:
+            chain["made"][step["call"]] = payload
+        for want in step["expect"]:
+            unmet = _unmet(want, payload, replies)
+            assert unmet is None, f"{done}: {unmet}{after}"
+        walked.append(done)
+
+
 def test_capability_count_within_the_level_limit():
     assert SPEC["capability_count"] <= SPEC["max_capabilities"], (
         f"the plan maps {SPEC['capability_count']} capabilities, over the level limit of {SPEC['max_capabilities']}"
@@ -520,6 +652,10 @@ def _module_text(spec: Dict[str, Any]) -> str:
         f"\n\ndef {_test_name(route['key'])}(client):\n    _exercise(client, {route['key']!r})\n"
         for route in spec["routes"]
     ]
+    tests += [
+        f"\n\ndef {qa_story.test_name(story['id'])}(client):\n    _tell(client, SPEC['stories'][{index}])\n"
+        for index, story in enumerate(spec["stories"])
+    ]
     return preamble + "".join(tests)
 
 
@@ -531,16 +667,18 @@ def generate_testing(
     order: architect_order.ArchitectOrder,
     level_id: str,
     seed: str,
+    stories: Sequence[qa_story.Story] = (),
 ) -> GeneratedTests:
-    """The code-written Testing List for ``plan`` at ``level_id``. Refuses and
+    """The code-written Testing List for ``plan`` at ``level_id``, with the
+    Architect's ``stories`` (already checked against the plan). Refuses and
     holds (``QaGenRefused``) when the plan lacks what the generator needs."""
     if level_id not in levels.level_ids():
         raise QaGenError(f"unknown build level {level_id!r}")
     reasons = _missing(plan)
     if reasons:
         raise QaGenRefused("the approved plan cannot drive the QA generator: " + "; ".join(reasons))
-    spec = _spec(plan, order, level_id, seed)
-    return GeneratedTests(module_text=_module_text(spec), manifest=_manifest(plan, order, level_id))
+    spec = _spec(plan, order, level_id, seed, stories)
+    return GeneratedTests(module_text=_module_text(spec), manifest=_manifest(plan, order, level_id, stories))
 
 
 def generated_fingerprint(module_text: str, manifest: List[Dict[str, Any]]) -> str:

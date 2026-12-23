@@ -1,8 +1,9 @@
 """Step 6 of the new flow: the QA brief.
 
-The Architect LLM writes the Grading List and the start settings only. Code
-writes the Testing List from the approved plan (``qa_gen``), seals it beside
-this brief, and gives the Architect the facts (the approved plan, the order,
+The Architect LLM writes the Grading List, the start settings and the stories
+(``qa_story``: a user's work across several routes, as data). Code writes the
+Testing List from the approved plan and those stories (``qa_gen``), seals it
+beside this brief, and gives the Architect the facts (the approved plan, the order,
 the level's not-at-this-level items, the seed, the coverage targets, and which
 targets the generated tests already cover) and checks the reply: every target
 is covered by a generated test or a Grading item, as it was when the Architect
@@ -33,7 +34,7 @@ from pydantic import (
     model_validator,
 )
 
-from app.factory.flow import architect_order, levels, plan_review, qa_gen, work_plan
+from app.factory.flow import architect_order, levels, plan_review, qa_gen, qa_story, work_plan
 from app.factory.flow.brief_compiler import BLIND_SENTENCE, KERNEL_HEADER
 from app.factory.flow.build_selftest import PASSTHROUGH, SET_BY_START
 from app.factory.flow.llm import NoJsonObject, extract_json
@@ -208,12 +209,14 @@ class StartSetting(_Strict):
 
 
 class QaReply(_Strict):
-    """``qa_reply.v1``: what the Architect LLM writes — the Grading List and the
-    start settings only. The Testing List is written by code (``qa_gen``) from
-    the approved plan, not by the LLM. The header is added by code."""
+    """``qa_reply.v1``: what the Architect LLM writes — the Grading List, the
+    start settings and the stories. The Testing List is written by code
+    (``qa_gen``) from the approved plan and the stories, not by the LLM. The
+    header is added by code."""
 
     grading: list[GradingItem] = Field(min_length=1)
     settings: list[StartSetting] = Field(default_factory=list)
+    stories: list[qa_story.Story] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def _each_setting_once(self) -> "QaReply":
@@ -342,7 +345,7 @@ def fingerprint(
 
 # ---- the prompt and the reply check ----------------------------------------
 
-_TEACHING = """You are the Architect. The plan is approved. Write the Grading List and the start settings.
+_TEACHING = """You are the Architect. The plan is approved. Write the Grading List, the stories and the start settings.
 
 The Testing List is NOT yours to write: code generates it from the approved plan. Its tests run the built
 product: each route is called with the sample request the plan gives for it, after the routes the plan says come
@@ -350,7 +353,7 @@ first and the sign-in, and is checked for its reply fields, for reading back wha
 missing required field and a value outside a fixed set, and for refusing a request with no sign-in. The tests
 sign in one person; a route the plan marks "Refuses the sample person" is tested for that refusal only, so that
 it works for the people who may call it is yours to put on the Grading List. Each target below that those tests
-already cover is marked. Do not write probes.
+already cover is marked. Do not write a test of one route: the stories below are for what those cannot show.
 
 - Grading List: what a test cannot show (screens and pages, roles, a level breach, and that every manifest file
   does real work with no stubs or placeholders). Each item has a "criterion" and the "evidence" the Grader looks
@@ -370,6 +373,43 @@ already cover is marked. Do not write probes.
   level. They are not targets and need no item of their own. Where one of them says what a target below has to
   mean in the finished product, and the generated tests do not show it, the Grading item that covers that
   target asks for it.
+- Stories. Each generated test tries one route, once, as one person. A fault that shows only when work is undone
+  and done again, when a total is changed from two sides, or when somebody else tries the step passes them all.
+  A story is one user's piece of work from start to finish, and what must be true along the way. Code runs it on the
+  built product. Write as many as the user's rules and the lines under WHAT THE PRODUCT MUST MEET need, one for each
+  thing that must hold, and at most six. Leave out what the level or the product does not have, and draw the rest
+  from this product's own rules, in this order:
+  1. The main piece of work, with its figures worked out by you.
+  2. A wrong value put right after it is locked. Take the value a person measures, counts or signs off for this one
+     piece of work, not a price or a setting it is multiplied by: enter it wrong, take it through every step that
+     locks it, then put that same value right the way the product allows, and expect the right value in every total
+     that counted it.
+  3. A limit when room is freed and taken. Fill part of the limit the product's work turns on, undo that work, let
+     other work take the room, then bring the undone work itself back, not new work: it must be refused. Use the
+     route whose purpose in the plan is to restore, reopen or issue again what was undone; with no such route, leave
+     this story out.
+  4. The same thing sent twice, where twice would count double.
+  5. A step only one role may take: refused to another role, then taken by the right one.
+  6. One customer asking for another's record.
+- A story is {"id", "covers", "steps"}: "covers" as on a Grading item, and the steps in the order they are done.
+  A step is {"name", "call", "person", "signs_in", "send", "ids", "outcome", "expect"}; give "name" and "call", and
+  the others only where they are needed.
+  - "call" is a route of the plan as "METHOD /path". Code sends the plan's sample request for it, with your "send"
+    laid over it: name only the fields that differ. A second record of a kind needs its own values where two may not
+    be alike.
+  - The story starts on an empty product with the plan's sample person made and signed in: do not make or sign in
+    that person again. Another person is made by the route that makes users and signed in by a step on the sign-in
+    route with "signs_in": a name you give them; later steps say "person": that name.
+  - An id is taken from the last reply of the route the plan says makes that record. Where a step means another
+    record, "ids" says which: {"<the id's name>": {"step": "<an earlier step's name>", "field": "<its reply field>"}}.
+    A route the plan says must come first and that no step has called is called once for you, by the sample person;
+    write the step yourself when another person does it or when it is done for a second record.
+  - "outcome" is "works" (the default) or "refused". Before a step that must be refused, nothing is called for you
+    but what makes the records it carries: write every other step that comes before it.
+  - "expect" lists what the reply of a step that works must show, each {"field"} with one of "equals": a value;
+    "same_as" or "differs_from": {"step", "field"} of an earlier step; "count": the number of records in a list.
+    Compare only a field the plan gives that route's reply. Expect a figure only when it follows from the user's
+    words, the level and the values the story sends; never the product's own wording, numbering or dates.
 - The product is started for the tests with the deploy settings you list in "settings", each {"name", "value"},
   and with no other. Where the WORK_PLAN says the product reads a setting from the deploy environment that a
   test stands on (what a sign-in checks a person against, what it signs with, where the product keeps its
@@ -382,8 +422,8 @@ already cover is marked. Do not write probes.
   from the plan as it is written, so a setting a sign-in checks a person against is made from the values the
   plan's sign-in sample sends. The data-folder setting is set by the Tester to a fresh folder; do not list it. Leave out a setting no test stands on; when none does, the list is
   empty.
-- Reply with one JSON object {"settings": [...], "grading": [...]} and nothing else. Each item has a unique
-  "id"."""
+- Reply with one JSON object {"settings": [...], "stories": [...], "grading": [...]} and nothing else. Each item
+  and each story has a unique "id"."""
 
 
 def qa_messages(
@@ -427,10 +467,12 @@ def check_qa_reply(
     targets: list[Target],
     plan_text: str | None = None,
     covered_by_tests: frozenset[str] = frozenset(),
+    plan: work_plan.WorkPlan | None = None,
 ) -> QaReply:
     """Facts only: the shape, each cover pointing at a real target, every target
-    the generated tests do not cover covered by a Grading item, and (given the
-    approved plan's text) each start setting named as the plan names it.
+    the generated tests do not cover covered by a Grading item, (given the
+    approved plan's text) each start setting named as the plan names it, and
+    (given the plan) at least one story, each one code can run on that plan.
 
     Every fault the checks find is named in one refusal, numbered; a reply that is
     not in the shape is refused on its own, as nothing else can be read."""
@@ -454,6 +496,17 @@ def check_qa_reply(
             for setting in reply.settings
             if not re.search(rf"(?<![A-Za-z0-9_]){re.escape(setting.name)}(?![A-Za-z0-9_])", plan_text)
         ]
+    for story in reply.stories:
+        try:
+            keys = [cover_key(Cover(**cover)) for cover in story.covers]
+        except (TypeError, ValueError) as exc:
+            wrong.append(f"story {story.id}: a cover is not in the form of a Grading item's cover ({exc})")
+            continue
+        wrong += [f"story {story.id}: covers {key}, which is not a target" for key in keys if key not in real]
+    if plan is not None:
+        wrong += qa_story.story_faults(reply.stories, plan)
+        if not reply.stories:
+            wrong.append("no story is given: the generated tests try one route at a time, so nothing tries the work whole")
     faults = list(wrong)
     gaps = uncovered(reply, targets, covered_by_tests)
     if gaps:
@@ -489,7 +542,8 @@ def write_qa_brief(
     reply_returns: int,
 ) -> Path:
     """Gate, order, plan, seed, targets; the code-generated Testing List; the
-    Architect's Grading List and settings; the checks; then the sealed files.
+    Architect's Grading List, settings and stories; the checks; the Testing
+    List again with those stories in it; then the sealed files.
 
     Code generates the Testing List from the approved plan first. When the plan
     cannot drive the generator, ``qa_gen`` refuses and this raises it (a QA
@@ -529,7 +583,7 @@ def write_qa_brief(
             ]
             continue
         try:
-            reply = check_qa_reply(raw, targets, plan_text, covered)
+            reply = check_qa_reply(raw, targets, plan_text, covered, plan)
             break
         except QaError as exc:
             reason = str(exc)
@@ -540,6 +594,7 @@ def write_qa_brief(
             ]
     if reply is None:
         raise QaRefused(attempts, reason)
+    generated = qa_gen.generate_testing(plan, order, order.level, seed, reply.stories)
     testing_sha = qa_gen.generated_fingerprint(generated.module_text, generated.manifest)
     brief = QaBrief(
         schema=QA_BRIEF_SCHEMA,
