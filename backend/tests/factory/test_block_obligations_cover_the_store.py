@@ -76,7 +76,7 @@ def test_every_third_party_import_in_the_pinned_store_has_a_distribution():
     )
 
 
-@pytest.mark.parametrize("name", ["block", "block_store", "level"])
+@pytest.mark.parametrize("name", ["block", "block_store", "level", "kharness"])
 def test_store_local_packages_are_never_mapped_to_pypi(name):
     """``block`` and ``level`` are real, unrelated projects on PyPI. Mapping a
     Store-local import to either would make a customer's Dockerfile

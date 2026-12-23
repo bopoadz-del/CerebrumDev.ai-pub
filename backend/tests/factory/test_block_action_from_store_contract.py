@@ -9,6 +9,7 @@ throwaway Store, so they hold for blocks no build has met yet.
 
 from __future__ import annotations
 
+import ast
 import json
 import os
 import re
@@ -167,6 +168,14 @@ def test_every_harvested_default_is_an_action_the_block_accepts():
             continue
         got = harvest_block_default_action(reg.name)
         declared = set(m[1] for m in re.findall(r"""\.get\(\s*['"](action|operation)['"]\s*,\s*['"]([A-Za-z_]\w*)['"]""", code))
-        if got and got not in compared | declared:
+        # A block may also hold the actions it takes in its own ``ACTIONS`` table.
+        listed = {
+            const.value
+            for node in ast.walk(ast.parse(code))
+            if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "ACTIONS" for t in node.targets)
+            for const in (node.value.keys if isinstance(node.value, ast.Dict) else getattr(node.value, "elts", []))
+            if isinstance(const, ast.Constant)
+        }
+        if got and got not in compared | declared | listed:
             bad.append((reg.name, got, sorted(compared)[:6]))
     assert bad == [], bad
