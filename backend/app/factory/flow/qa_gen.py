@@ -514,39 +514,33 @@ def _exercise(client, key):
         )
 
 
-def _as_number(value):
-    """A figure as a number, whether the product answers 12.5 or "12.50"."""
-    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
-        return None
-    try:
-        return float(value)
-    except ValueError:
-        return None
+def _same(one, other, type_name):
+    """Whether two values are the same as the plan types the field: figures by
+    amount, anything else (a reference, a name, a date) exactly as written."""
+    if type_name in ("number", "whole_number"):
+        figures = [v for v in (one, other) if isinstance(v, (int, float)) and not isinstance(v, bool)]
+        return len(figures) == 2 and abs(one - other) < 0.005
+    return type(one) is type(other) and one == other
 
 
-def _same(one, other):
-    a, b = _as_number(one), _as_number(other)
-    return abs(a - b) < 0.005 if a is not None and b is not None else one == other
-
-
-def _unmet(want, reply, replies):
+def _unmet(want, reply, replies, types):
     """What the reply shows in place of what the step expects, or None. A route
     that answers with a bare list of records shows it when one of them does."""
     if isinstance(reply, list):
-        said = [_unmet(want, record, replies) for record in reply]
+        said = [_unmet(want, record, replies, types) for record in reply]
         return None if None in said else f"none of the {len(reply)} records shows it: " + "; ".join(said[:3])
     got = reply.get(want["field"]) if isinstance(reply, dict) else None
-    field = repr(want["field"])
+    field, kind = repr(want["field"]), types.get(want["field"])
     if "count" in want:
         held = len(got) if isinstance(got, list) else None
         return None if held == want["count"] else f"{field} holds {held} records, not {want['count']}"
     if "equals" in want:
-        return None if _same(got, want["equals"]) else f"{field} is {got!r}, not {want['equals']!r}"
+        return None if _same(got, want["equals"], kind) else f"{field} is {got!r}, not {want['equals']!r}"
     ref = want.get("same_as") or want["differs_from"]
     before = replies[ref["step"]].get(ref["field"])
     if "same_as" in want:
-        return None if _same(got, before) else f"{field} is {got!r} and was {before!r}; it must be the same"
-    return f"{field} is still {got!r}; it must have changed" if _same(got, before) else None
+        return None if _same(got, before, kind) else f"{field} is {got!r} and was {before!r}; it must be the same"
+    return f"{field} is still {got!r}; it must have changed" if _same(got, before, kind) else None
 
 
 class _People:
@@ -630,7 +624,7 @@ def _tell(client, story):
         else:
             chain["made"][step["call"]] = payload
         for want in step["expect"]:
-            unmet = _unmet(want, payload, replies)
+            unmet = _unmet(want, payload, replies, route["reply_types"])
             assert unmet is None, f"{done}: {unmet}{after}"
         walked.append(done)
 

@@ -152,6 +152,8 @@ def _changed(change):
     (lambda s: s[2].update(expect=[{"field": "floors", "count": 2}]), "counts 'floors', which the plan does not type as a list"),
     (lambda s: s[2].update(expect=[{"field": "floors", "equals": "three"}]), "expects 'three' of 'floors', which the plan types as whole_number"),
     (lambda s: s[2].update(expect=[{"field": "floors", "equals": True}]), "expects True of 'floors'"),
+    (lambda s: s[2].update(expect=[{"field": "name", "equals": 7}]), "expects 7 of 'name', which the plan types as text"),
+    (lambda s: s[5].update(expect=[{"field": "sealed", "equals": "yes"}]), "expects 'yes' of 'sealed', which the plan types as boolean"),
     (lambda s: s[3].update(expect=[{"field": "name", "differs_from": _from("nowhere", "name")}]), "from 'nowhere', which is not an earlier step"),
     (lambda s: s[3].update(expect=[{"field": "name", "same_as": _from("first", "colour")}]), "takes 'colour' from step 'first'"),
 ])
@@ -172,6 +174,28 @@ def test_a_list_is_counted_and_never_compared(want):
     said = "compares 'matches', which the plan types as list"
     assert any(said in f for f in qa_story.story_faults([Story.model_validate(raw)], plan))
     assert qa_story.story_faults([_story(TWO_READINGS)], plan) == []
+
+
+# The sealed module's own comparison, as it stands in the preamble.
+_RUNNER: dict = {}
+exec(qa_gen._PREAMBLE[qa_gen._PREAMBLE.index("def _same("):qa_gen._PREAMBLE.index("class _People:")], _RUNNER)
+
+
+@pytest.mark.parametrize("kind,one,other,same", [
+    ("text", "007", "7", False), ("text", "1000", "1e3", False), ("text", "5", " 5 ", False), ("text", "007", "007", True),
+    ("id_ref", "7", 7, False), ("id_ref", 7, 7, True), ("date", "2026-01-01", "2026-01-01", True),
+    ("number", 12.5, 12.5004, True), ("number", 12.5, 12.51, False), ("whole_number", 3, 3.0, True),
+    ("number", "12.50", 12.5, False), ("number", True, 1, False), ("boolean", True, True, True), ("boolean", 1, True, False),
+])
+def test_a_value_is_compared_as_the_plan_types_it(kind, one, other, same):
+    """A figure by its amount; a reference, a name or a date exactly as written:
+    '007' is not '7'. A figure answered as text is not the figure."""
+    assert _RUNNER["_same"](one, other, kind) is same
+    types, replies = {"f": kind}, {"was": {"f": other}}
+    ref = {"step": "was", "field": "f"}
+    assert (_RUNNER["_unmet"]({"field": "f", "equals": other}, {"f": one}, replies, types) is None) is same
+    assert (_RUNNER["_unmet"]({"field": "f", "same_as": ref}, {"f": one}, replies, types) is None) is same
+    assert (_RUNNER["_unmet"]({"field": "f", "differs_from": ref}, {"f": one}, replies, types) is None) is not same
 
 
 @pytest.mark.parametrize("name,raw,call", [("sites", SEALED_BY_THE_CHIEF, "GET /health"), ("tides", TWO_READINGS, "GET /")])

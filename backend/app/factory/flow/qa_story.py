@@ -27,6 +27,7 @@ MAX_STORIES = 6
 MAX_STEPS = 40
 STORY_ID = r"^[a-z][a-z0-9_]*$"
 _NUMBERS = ("number", "whole_number")
+_WRITTEN = ("text", "date", "datetime")
 
 Scalar = Union[bool, int, float, str]
 
@@ -127,6 +128,10 @@ def _expected_faults(want: Expected, route: PlannedRoute, before: Dict[str, Plan
         isinstance(want.equals, bool) or not isinstance(want.equals, (int, float))
     ):
         faults.append(f"expects {want.equals!r} of {want.field!r}, which the plan types as {kind}")
+    if want.equals is not None and kind in _WRITTEN and not isinstance(want.equals, str):
+        faults.append(f"expects {want.equals!r} of {want.field!r}, which the plan types as {kind}: write it as text")
+    if want.equals is not None and kind == "boolean" and not isinstance(want.equals, bool):
+        faults.append(f"expects {want.equals!r} of {want.field!r}, which the plan types as boolean")
     for ref in (want.same_as, want.differs_from):
         if ref is not None:
             faults += _reference_faults(ref, before, refused)
