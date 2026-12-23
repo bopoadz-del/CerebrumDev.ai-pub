@@ -53,7 +53,7 @@ class AllowanceExhausted(NoJsonObject):
 
 
 class CallTimedOut(RuntimeError):
-    """The call passed its wall-clock deadline."""
+    """The call's wall-clock deadline had passed before its request was sent."""
 
 
 class CallStopped(RuntimeError):
@@ -246,8 +246,8 @@ class JsonCall:
         url, body, headers = build(rung, messages, model, allowance)
         resp = self.post(url, json=body, headers=headers, timeout=left)
         resp.raise_for_status()
-        if self.clock() > deadline:
-            raise CallTimedOut("the reply came after the call's deadline")
+        # A whole answer that took longer than the limit is still the answer: the
+        # limit bounds the wait for a silent provider and starts no new request.
         return _reply_json(rung, resp.json(), model, allowance)
 
     def _attempt(self, rung: Rung, messages: Messages, model: str, deadline: float) -> Dict[str, Any]:

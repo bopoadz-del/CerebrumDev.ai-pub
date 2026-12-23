@@ -268,11 +268,12 @@ def test_a_passed_deadline_starts_no_request(monkeypatch, config):
 
 
 @pytest.mark.parametrize("late", [10.5, 99.0])
-def test_a_reply_after_the_deadline_is_refused(monkeypatch, late):
+def test_a_whole_reply_after_the_deadline_is_kept(monkeypatch, late):
+    """A build stopped on 24 Dec because the finished plan came a minute past the limit."""
     monkeypatch.setenv(llm.CALL_TIMEOUT_ENV, "10")
     transport = Transport(chat(json.dumps(GOOD)))
-    with pytest.raises(llm.CallTimedOut, match="after the call's deadline"):
-        llm.JsonCall(config={**CONFIGS[0], "fallback_model": ""}, post=transport, clock=Clock(0.0, 1.0, late))(MESSAGES)
+    call = llm.JsonCall(config={**CONFIGS[0], "fallback_model": ""}, post=transport, clock=Clock(0.0, 1.0, late))
+    assert call(MESSAGES) == GOOD
     assert transport.calls[0]["timeout"] == 9.0
 
 
