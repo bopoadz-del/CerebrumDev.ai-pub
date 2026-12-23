@@ -49,7 +49,7 @@ def store_root(tmp_path):
 def _chat_brief(level_id):
     questions = [q["id"] for q in levels.questions_for(level_id)]
     answered = [Citation(qid, i) for qid, i in zip(questions, range(1, len(TURNS)))]
-    return build_chat_brief(level_id, TURNS, 1, answered, [1], [])
+    return build_chat_brief(level_id, TURNS, answered, [1], [])
 
 
 def _draft(level_id, count, blocks=()):
@@ -59,7 +59,7 @@ def _draft(level_id, count, blocks=()):
         "summary": "logs site visits",
         "capabilities": [
             {"id": f"c{i}", "description": f"capability {i}", "origin": "user",
-             "requirement_refs": [1 + i % 3], "blocks": list(blocks)}
+             "requirement_refs": [2 + i % 3], "blocks": list(blocks)}
             for i in range(count)
         ],
     }
@@ -106,7 +106,7 @@ def test_step2_messages_carry_the_level_and_the_store(tmp_path, store_root, leve
     assert f"At most {levels.max_capabilities(level_id)} capabilities" in system
     for line in block_lines(store_root):
         assert line in system
-    for n, turn in enumerate(TURNS[1:], 1):
+    for n, turn in enumerate(TURNS, 1):
         assert f"{n}. {turn}" in user
 
 

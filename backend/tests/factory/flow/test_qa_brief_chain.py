@@ -611,3 +611,22 @@ def test_a_target_is_covered_by_a_generated_test_or_a_grading_item_as_before(tmp
     assert len(marked) == len(tested) and all(line.startswith("- [" + qa_brief.requirement_key("cap_1", 0)[:-1]) for line in marked)
     graded = {qa_brief.cover_key(c) for item in qa_brief.load_qa_brief(qa).grading for c in item.covers}
     assert qa_brief.requirement_key("cap_1", 0) not in graded and qa_brief.requirement_key(other.id, 0) in graded
+
+
+@pytest.mark.parametrize("level", ["prototype", "pilot"])
+def test_a_feature_the_architect_added_is_a_target_an_item_can_name(tmp_path, level):
+    """It quotes no line of the user's, so it had no target: an item about it was "not a target"
+    in every reply and the build stopped (24 Dec)."""
+    _, _, order, _ = _make(tmp_path, level, 2, 3, "b")
+    added = order.capabilities[0].model_copy(update={"id": "keeps_a_trail", "description": "Who changed what", "requirements": []})
+    order = order.model_copy(update={"capabilities": [*order.capabilities, added]})
+    targets = qa_brief.coverage_targets(order, level)
+    key = qa_brief.requirement_key("keeps_a_trail", 0)
+    assert [t.text for t in targets if t.key == key] == ["Who changed what"]
+    reply = _full_reply(order, level)
+    covers = {"capability_id": "keeps_a_trail", "requirement": 0}
+    if not any(covers in item["covers"] for item in reply["grading"]):
+        with pytest.raises(qa_brief.CoverageGap, match="Who changed what"):
+            qa_brief.check_qa_reply(reply, targets)
+        reply["grading"].append({**reply["grading"][0], "id": "trail", "covers": [covers]})
+    assert qa_brief.check_qa_reply(reply, targets).grading

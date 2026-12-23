@@ -110,8 +110,8 @@ class ArchitectProviderFailure(RuntimeError):
 
 
 def user_lines(chat_brief: Dict[str, Any]) -> List[str]:
-    """The user's own lines (ruling 6.9 Q1): every user turn after the level was
-    saved, from ``chat_brief.user_turns`` (contract 0), verbatim, in turn order.
+    """The user's own lines (ruling 6.9 Q1): every user turn, from
+    ``chat_brief.user_turns`` (contract 0), verbatim, in turn order.
 
     Answers to the level's questions are among those turns; a turn that answers
     no question counts the same. Blank turns carry no words and are not numbered.
@@ -173,7 +173,7 @@ def draft_messages(
     scope = ", ".join(str(n) for n in out_of_scope_refs(chat_brief)) or "(none)"
     user = (
         f"USER LINES:\n{numbered}\n\nOUT OF SCOPE (the user's words): lines {scope}"
-        f"\n\nBRIEF:\n{chat_brief.get('text') or ''}"
+        f"\n\nBRIEF (the whole chat, both sides):\n{chat_brief.get('text') or ''}"
     )
     return [{"role": "system", "content": system}, {"role": "user", "content": user}]
 

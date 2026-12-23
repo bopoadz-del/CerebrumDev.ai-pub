@@ -42,14 +42,14 @@ def test_a_blank_turn_is_not_stored(text, stored):
 
 
 @pytest.mark.parametrize("level_id", LEVELS)
-def test_saving_a_level_starts_its_questions_after_the_turns_said(level_id):
+def test_saving_a_level_starts_its_questions_afresh_and_keeps_what_was_said(level_id):
     session = _session("before one", "before two")
     session.proposed_level = level_id
     session.questions_asked = 2
     session.chat_brief = {"stale": True}
     assert cs.set_level(session, level_id) is session
     assert (session.level, session.proposed_level) == (level_id, None)
-    assert (session.level_start, session.questions_asked, session.chat_brief) == (2, 0, None)
+    assert (cs.user_texts(session), session.questions_asked, session.chat_brief) == (["before one", "before two"], 0, None)
 
 
 @pytest.mark.parametrize("level_id", LEVELS[:2])
@@ -60,7 +60,7 @@ def test_saving_the_saved_level_again_keeps_its_progress(level_id):
     session.questions_asked = 1
     session.proposed_level = level_id
     assert cs.set_level(session, level_id) is session
-    assert (session.level_start, session.questions_asked, session.proposed_level) == (1, 1, None)
+    assert (session.questions_asked, session.proposed_level) == (1, None)
 
 
 @pytest.mark.parametrize("first,second", [(LEVELS[0], LEVELS[1]), (LEVELS[2], LEVELS[0])])

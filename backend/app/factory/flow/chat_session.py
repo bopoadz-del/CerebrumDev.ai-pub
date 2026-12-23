@@ -56,8 +56,6 @@ class ChatSession:
     level: Optional[str] = None
     #: A level the model heard the user name, waiting for the user's Save.
     proposed_level: Optional[str] = None
-    #: Index, among the user's turns, of the first turn said after the level was saved.
-    level_start: int = 0
     #: How many of the saved level's questions the chat has asked.
     questions_asked: int = 0
     #: The pending blueprint (step 2's architect order), once one is drafted.
@@ -112,10 +110,10 @@ def set_level(session: ChatSession, level_id: str) -> ChatSession:
     """The user's typed Save of a build level (the level only).
 
     Refused on a frozen session and for an id the level data does not hold.
-    Saving a different level starts that level's questions afresh: the turns
-    said before it are not that level's answers and a brief drafted for
-    another level no longer holds. Saving the level already saved changes
-    nothing.
+    Saving a different level starts that level's questions afresh and a brief
+    drafted for another level no longer holds. What the user has said stays:
+    a first message that names the level and describes the product is the
+    description. Saving the level already saved changes nothing.
     """
     if frozen(session):
         raise LevelActionRefused(
@@ -130,7 +128,6 @@ def set_level(session: ChatSession, level_id: str) -> ChatSession:
     if level_id == session.level:
         return session
     session.level = level_id
-    session.level_start = len(user_texts(session))
     session.questions_asked = 0
     session.chat_brief = None
     return session

@@ -103,7 +103,7 @@ def test_a_refusal_with_several_reasons_names_them_all_numbered(saved, proposed)
 def test_the_chat_brief_collects_every_citation_fault(level_id, before):
     turns = [f"early {i}" for i in range(before)] + ["an answer", "another"]
     with pytest.raises(cb.ChatBriefError) as info:
-        cb.build_chat_brief(level_id, turns, before, [cb.Citation("nope", before)], [len(turns) + 3], [-1])
+        cb.build_chat_brief(level_id, turns, [cb.Citation("nope", before)], [len(turns) + 3], [-1])
     faults = info.value.faults
     assert len(faults) == 3
     assert "'nope' is not one of" in faults[0]
@@ -119,7 +119,7 @@ def test_a_question_cited_twice_is_told_to_cite_once_and_put_the_rest_in_feature
     qid = levels.questions_for(level_id)[0]["id"]
     turns = ["first answer", "a name added later"]
     with pytest.raises(cb.ChatBriefError) as info:
-        cb.build_chat_brief(level_id, turns, 0, [cb.Citation(qid, 0), cb.Citation(qid, 1)], [], [])
+        cb.build_chat_brief(level_id, turns, [cb.Citation(qid, 0), cb.Citation(qid, 1)], [], [])
     assert info.value.faults == [
         f"question {qid!r} is cited twice: cite it once, with the USER TURN that holds most of its "
         "answer, and put a later turn that adds to it (a name, a detail) in features"

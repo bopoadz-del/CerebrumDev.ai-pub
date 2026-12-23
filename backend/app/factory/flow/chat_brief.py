@@ -11,10 +11,10 @@ Shape (read by ``flow.architect_draft.user_lines`` / ``draft_messages``)::
     {"schema": "chat_brief.v1",
      "level": <saved level id>,
      "answers": [{"question_id", "turn_index", "text"}],
-     "user_turns": [{"turn_index", "text"}],   # every turn since the level was saved
+     "user_turns": [{"turn_index", "text"}],   # everything the user said, in order
      "features": [{"turn_index", "text"}],
      "out_of_scope": [{"turn_index", "text"}],
-     "text": <each answered question from the level data, then the user's answer>}
+     "text": <the whole chat, both sides, in order>}
 """
 
 from __future__ import annotations
@@ -42,22 +42,19 @@ class Citation:
     turn_index: int
 
 
-def _turn_fault(index: int, level_start: int, turn_count: int, what: str) -> Optional[str]:
-    """A cited turn must be one the user said after the level was saved."""
-    if not level_start <= index < turn_count:
-        return (
-            f"{what} cites user turn {index}, but the turns said at this level are "
-            f"numbered {level_start} to {turn_count - 1}"
-        )
+def _turn_fault(index: int, turn_count: int, what: str) -> Optional[str]:
+    """A cited turn must be one the user said."""
+    if not 0 <= index < turn_count:
+        return f"{what} cites user turn {index}, but the user's turns are numbered 0 to {turn_count - 1}"
     return None
 
 
 def _cited_turns(
-    indexes: Sequence[int], turns: Sequence[str], level_start: int, what: str, faults: List[str]
+    indexes: Sequence[int], turns: Sequence[str], what: str, faults: List[str]
 ) -> List[Dict[str, Any]]:
     rows: List[Dict[str, Any]] = []
     for i in indexes:
-        fault = _turn_fault(i, level_start, len(turns), what)
+        fault = _turn_fault(i, len(turns), what)
         if fault:
             faults.append(fault)
         else:
@@ -68,7 +65,6 @@ def _cited_turns(
 def _answers(
     level_id: str,
     turns: Sequence[str],
-    level_start: int,
     answered: Sequence[Citation],
     faults: List[str],
 ) -> List[Dict[str, Any]]:
@@ -90,7 +86,7 @@ def _answers(
             )
             continue
         seen.add(cite.question_id)
-        fault = _turn_fault(cite.turn_index, level_start, len(turns), cite.question_id)
+        fault = _turn_fault(cite.turn_index, len(turns), cite.question_id)
         if fault:
             faults.append(fault)
             continue
@@ -98,44 +94,35 @@ def _answers(
     return rows
 
 
-def _brief_text(level_id: str, answers: Sequence[Dict[str, Any]]) -> str:
-    """Each answered question as the level data words it, then the user's answer."""
-    asked = {q["id"]: q["text"] for q in levels.questions_for(level_id)}
-    return "\n".join(f"{asked[a['question_id']]}\n{a['text']}" for a in answers)
-
-
 def build_chat_brief(
     level_id: str,
     turns: Sequence[str],
-    level_start: int,
     answered: Sequence[Citation],
     features: Sequence[int],
     out_of_scope: Sequence[int],
+    conversation: str = "",
 ) -> Dict[str, Any]:
     """``chat_brief.v1`` for the saved level from the user's stored turns.
 
-    ``turns`` are every user turn in order (a turn's position is its index);
-    ``level_start`` is the index of the first turn said after the level was
-    saved. Only those turns are the level's: a citation outside them is
-    refused, and they all ride along under ``user_turns``. Every refused
+    ``turns`` are every user turn in order (a turn's position is its index).
+    They all ride along under ``user_turns``, whether cited or not: what the
+    user said before the level, or in the same message with it, is theirs like
+    the rest. ``conversation`` is the whole chat, so that a "yes" stands beside
+    what it answers. A citation outside them is refused. Every refused
     citation is named in the one ``ChatBriefError`` (``faults``).
     """
-    if not 0 <= level_start <= len(turns):
-        raise ChatBriefError(f"level start {level_start} is outside the {len(turns)} user turns")
     faults: List[str] = []
-    answers = _answers(level_id, turns, level_start, answered, faults)
-    cited_features = _cited_turns(features, turns, level_start, "a feature", faults)
-    cited_out = _cited_turns(out_of_scope, turns, level_start, "an out-of-scope item", faults)
+    answers = _answers(level_id, turns, answered, faults)
+    cited_features = _cited_turns(features, turns, "a feature", faults)
+    cited_out = _cited_turns(out_of_scope, turns, "an out-of-scope item", faults)
     if faults:
         raise ChatBriefError(faults)
     return {
         "schema": SCHEMA,
         "level": level_id,
         "answers": answers,
-        "user_turns": [
-            {"turn_index": i, "text": turns[i]} for i in range(level_start, len(turns))
-        ],
+        "user_turns": [{"turn_index": i, "text": text} for i, text in enumerate(turns)],
         "features": cited_features,
         "out_of_scope": cited_out,
-        "text": _brief_text(level_id, answers),
+        "text": conversation,
     }

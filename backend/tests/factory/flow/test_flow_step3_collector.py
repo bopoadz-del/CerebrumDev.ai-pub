@@ -46,7 +46,7 @@ def store_root(tmp_path):
 
 def _chat_brief(level_id):
     questions = [q["id"] for q in levels.questions_for(level_id)]
-    return build_chat_brief(level_id, TURNS, 1, [Citation(q, i) for q, i in zip(questions, range(1, 4))], [1], [])
+    return build_chat_brief(level_id, TURNS, [Citation(q, i) for q, i in zip(questions, range(1, 4))], [1], [])
 
 
 class ScriptedLlm:
