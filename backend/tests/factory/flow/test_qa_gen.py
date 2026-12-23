@@ -562,7 +562,8 @@ def test_the_plan_of_each_product_meets_the_plan_rules_and_the_fingerprint_is_st
 def test_every_cover_of_a_generated_test_is_a_target_of_the_order(name, level):
     """A route test covers each requirement the order gives its capabilities and
     nothing the order does not have: a capability the Architect added with no
-    requirement of the user's gives its routes no cover, one with two gives two."""
+    requirement of the user's gives its routes one, its description; one with two
+    gives two."""
     product = PRODUCTS[name]
     order = _order(name, product.caps)
     none, two = product.caps[0], product.caps[-1]
@@ -578,7 +579,9 @@ def test_every_cover_of_a_generated_test_is_a_target_of_the_order(name, level):
     assert covers and all(qa_brief.cover_key(qa_brief.Cover(**c)) in targets for c in covers)
     by_cap = {cap_id: {c["requirement"] for c in covers if c["capability_id"] == cap_id} for cap_id in product.caps}
     if none != two:
-        assert by_cap[none] == set() and by_cap[two] == {0, 1}
+        reached = any(c.capability_id == none and not _by_key(product.plan(), key).refuses_sample_person
+                      for c in product.plan().capabilities for key in c.routes)
+        assert by_cap[none] == ({0} if reached else set()) and by_cap[two] == {0, 1}
     else:
         assert by_cap[two] == {0, 1}
 

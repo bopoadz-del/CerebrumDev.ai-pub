@@ -112,14 +112,14 @@ def test_with_a_level_the_kernel_carries_its_specs_outside_list_and_own_question
 
 
 @pytest.mark.parametrize("level_id,before", [(LEVELS[0], 1), (LEVELS[1], 2)])
-def test_messages_number_only_the_turns_said_at_the_level(level_id, before):
+def test_messages_number_every_turn_from_the_first(level_id, before):
     session = _session(None, *[f"early {i}" for i in range(before)])
     cs.set_level(session, level_id)
     cs.record_turn(session, cs.Role.user, "first answer")
     system, user = (m["content"] for m in chat.chat_messages(session, "first answer"))
     assert system == chat.render_kernel(level_id)
     assert f"[{before}] first answer" in user
-    assert not any(f"[{i}] early" in user for i in range(before))
+    assert all(f"[{i}] early {i}" in user for i in range(before))
     assert user.endswith("USER MESSAGE:\nfirst answer")
     assert "CONVERSATION SO FAR:\nUser: early 0" in user
 

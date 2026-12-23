@@ -124,9 +124,9 @@ def test_a_fresh_session_runs_to_a_brief_the_architect_accepts(configured, level
     order = architect_draft.draft_order(brief, level_id, [], architect)
     assert isinstance(order, ArchitectOrder) and order.level == level_id
     assert [c.requirements for c in order.capabilities] == [[a] for a in answers]
-    assert order.unassigned_requirements == []
-    assert f"1. {answers[0]}" in architect.seen[0][1]["content"]
-    assert "I run a yard" not in architect.seen[0][1]["content"]
+    assert order.unassigned_requirements == lines[:2]
+    assert f"3. {answers[0]}" in architect.seen[0][1]["content"]
+    assert "1. I run a yard and need software for it" in architect.seen[0][1]["content"]
 
 
 UPLOADS = [
