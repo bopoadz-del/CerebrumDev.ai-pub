@@ -29,7 +29,7 @@
       "running": "Writer (writing the code)"
     },
     "8": {
-      "label": "Tester and Grader",
+      "label": "Testing",
       "running": "Tester and Grader (checking the build)"
     },
     "9": {
@@ -109,6 +109,11 @@
       "label": "Download platform (.zip)",
       "sub": "The finished platform as a zip.",
       "disabled_reason": "Not available yet: the download for this build is not ready."
+    },
+    "open_repo": {
+      "label": "Open on GitHub",
+      "sub": "The finished platform on its own branch.",
+      "disabled_reason": "Not saved to GitHub yet."
     },
     "change_answers": {
       "label": "Change answers",

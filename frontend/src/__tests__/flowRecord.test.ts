@@ -158,6 +158,17 @@ describe('flowToBuild: ended', () => {
     expect(download.href ?? null).toBe(link)
   })
 
+  it.each([
+    [{ saved: true, url: 'https://github.com/o/builds/tree/build/plt_1' }, 'https://github.com/o/builds/tree/build/plt_1'],
+    [{ saved: false, why: 'BuildsPushError' }, null],
+    [{ saved: true, url: 'javascript:alert(1)' }, null],
+    [null, null],
+  ])('a finished platform that was saved opens on GitHub beside its download (%j)', (saved, href) => {
+    const plan = flowActions({ status: { ...storeGreen(null), saved }, presses: PAGE })
+    expect(plan.bar[0].id).toBe('download_platform')
+    expect(plan.bar.find((a) => a.id === 'open_repo')?.href ?? null).toBe(href)
+  })
+
   it.each([false, true])('the download is live once the server lists it, access paused: %s', (accessPaused) => {
     const green = storeGreen(null)
     const status = { ...green, actions: ['check_again', 'download_platform', 'start_over'] }
