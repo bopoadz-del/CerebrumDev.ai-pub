@@ -38,6 +38,7 @@ from app.factory.flow.chat_session import (
     Role,
     blueprint_pending,
     frozen,
+    asked_before,
     question_limit,
     record_turn,
     render_conversation,
@@ -104,6 +105,8 @@ class Decision:
     answered: List[Citation] = field(default_factory=list)
     features: List[int] = field(default_factory=list)
     out_of_scope: List[int] = field(default_factory=list)
+    #: At a level taught how to ask: how many features the talk has reached, as the model counts them.
+    features_so_far: Optional[int] = None
 
 
 @dataclass
@@ -192,6 +195,9 @@ def _intake_for_level(level_id: str) -> str:
     questions = levels.questions_for(level_id)
     asked = "\n".join(f"- [{q['id']}] {q['text']}" for q in questions)
     outside = "\n".join(f"- {item}" for item in levels.not_at_this_level(level_id)) or "- (none)"
+    asking = levels.asking_for(level_id)
+    if asking is not None:
+        return _taught_intake(level_id, asking, asked, outside)
     return (
         f"INTAKE. Build level saved: {level_id}.\n{levels.specs_text(level_id)}\n"
         f"Not at this level (never ask about these, never draft them):\n{outside}\n"
@@ -199,6 +205,34 @@ def _intake_for_level(level_id: str) -> str:
         f"skipping any the conversation already answers:\n{asked}\n"
         "Ask nothing that belongs to a higher level. The user ends the questions: "
         "when they say build now, draft on that turn."
+    )
+
+
+def _taught_intake(level_id: str, asking: Dict[str, Any], topics: str, outside: str) -> str:
+    """The intake of a level whose chat is taught how to ask: the method and its
+    worked talks. The level's own questions stand as what the build must know in
+    the end, never as something to read out."""
+    steps = "\n".join(f"- {step}" for step in asking["steps"])
+    talks = "\n\n".join(
+        f"A talk with {example['business']}:\n"
+        + "\n".join(f"{who}: {said}" for who, said in example["talk"])
+        + f"\nWhat it reached: {example['reached']}"
+        for example in asking["examples"]
+    )
+    return (
+        f"INTAKE. Build level saved: {level_id}.\n{levels.specs_text(level_id)}\n"
+        f"Not at this level (never ask about these, never draft them):\n{outside}\n\n"
+        f"HOW TO ASK\n{asking['idea']}\n{steps}\n\n{talks}\n"
+        "The talks show the way of asking. Their businesses are not the user's: carry nothing over from them.\n\n"
+        "WHAT THE BUILD MUST KNOW IN THE END (not questions to read out: most of it comes up while the user talks; "
+        "ask for what is still missing in your own words, where it fits; cite the ids in \"answered\"):\n"
+        f"{topics}\n"
+        "WHEN IT ENDS. The user ends the questions: when they say build, start, enough or the like, draft on that turn and "
+        "say in \"message\" what is still open. The level ends them too: it holds "
+        f"{levels.max_capabilities(level_id)} features. With every ask_user give \"features_so_far\": how many different "
+        "features the talk has reached by now, by your own count (one turn may name several, two turns may speak of one). "
+        f"At {levels.max_capabilities(level_id)} ask no more: draft, and tell the user that the level is full. "
+        "Do not hurry there: a feature with its rules is worth more than another feature."
     )
 
 
@@ -273,6 +307,13 @@ def _whole_numbers(data: Dict[str, Any], key: str) -> List[int]:
     return list(value)
 
 
+def _count(data: Dict[str, Any], key: str) -> Optional[int]:
+    value = data.get(key)
+    if value is not None and (isinstance(value, bool) or not isinstance(value, int) or value < 0):
+        raise DecisionInvalid(f'"{key}" must be a whole number')
+    return value
+
+
 def _citations(data: Dict[str, Any]) -> List[Citation]:
     value = data.get("answered")
     if value is None:
@@ -335,6 +376,7 @@ def read_decision(raw: Any) -> tuple[Optional[Decision], List[str]]:
         answered=_read(faults, _citations, data, "", []),
         features=_read(faults, _whole_numbers, data, "features", []),
         out_of_scope=_read(faults, _whole_numbers, data, "out_of_scope", []),
+        features_so_far=_read(faults, _count, data, "features_so_far", None),
     )
     if action not in Action.__members__:
         return None, faults
@@ -364,15 +406,37 @@ def _check_says_something(session: ChatSession, decision: Decision) -> Optional[
     return None
 
 
+def level_is_full(session: ChatSession) -> bool:
+    """The talk has reached the number of features a level taught how to ask holds."""
+    return (
+        session.level is not None
+        and levels.asking_for(session.level) is not None
+        and (session.features_so_far or 0) >= levels.max_capabilities(session.level)
+    )
+
+
+def features_reached(session: ChatSession, said: Optional[int]) -> int:
+    """How many features the talk has reached. It never goes down, so what was refused
+    at the level's number stays refused; and a question that comes without a count is
+    one more, so the talk ends also with a model that never counts."""
+    before = session.features_so_far or 0
+    return max(before, said) if said is not None else before + 1
+
+
 def _check_ask(session: ChatSession, decision: Decision) -> Optional[str]:
     if blueprint_pending(session) or frozen(session) or session.build is not BuildState.none:
         return "a blueprint exists or a build exists: the intake questions are over."
     limit = question_limit(session)
-    if session.level is not None and session.questions_asked >= limit:
+    if session.level is not None and limit is not None and session.questions_asked >= limit:
         return (
             f"all {limit} questions of the {session.level} level have been asked: "
             "draft from what the user said, or reply."
         )
+    if session.level is not None and limit is None:
+        most = levels.max_capabilities(session.level)
+        session.features_so_far = reached = min(most, features_reached(session, decision.features_so_far))
+        if reached >= most:
+            return f"the talk has reached the {most} features the {session.level} level holds: draft, and tell the user that the level is full."
     return _check_says_something(session, decision)
 
 
@@ -389,6 +453,7 @@ def brief_of(session: ChatSession, decision: Decision) -> Dict[str, Any]:
         decision.features,
         decision.out_of_scope,
         render_conversation(session.conversation),
+        asked=asked_before(session) if levels.asking_for(session.level) else None,
     )
     # What the uploaded documents say goes on with the brief to the Architect,
     # at a level whose chat reads them (``uploads_digest``).
@@ -645,7 +710,10 @@ def chat_turn(session: ChatSession, message: str, llm: Optional[LlmCall]) -> Cha
     except ChatModelError as exc:
         return _unanswered(session, ReplyKind.model_error, str(exc))
     except DecisionRefused as exc:
-        return _unanswered(session, ReplyKind.refused, str(exc))
+        reply = _unanswered(session, ReplyKind.refused, str(exc))
+        if level_is_full(session):
+            reply.message = levels.asking_for(session.level or "")["full"].format(most=levels.max_capabilities(session.level or ""))
+        return reply
     reply = apply_decision(session, message, decision)
     record_turn(session, Role.floor, reply.message)
     return reply

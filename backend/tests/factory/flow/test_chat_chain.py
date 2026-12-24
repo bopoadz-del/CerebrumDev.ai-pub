@@ -49,7 +49,7 @@ class _Interviewer:
         if len(self.asked) < len(questions):
             qid, text = questions[len(self.asked)]
             self.asked.append(qid)
-            return {"action": "ask_user", "message": text}
+            return {"action": "ask_user", "message": text, "features_so_far": len(self.asked)}
         return {
             "action": "draft_platform",
             "message": "Drafting your brief.",
@@ -99,6 +99,7 @@ def test_a_fresh_session_runs_to_a_brief_the_architect_accepts(configured, level
         assert (reply.kind, reply.message) == (chat.ReplyKind.ask, questions[n]["text"])
         reply = chat.chat_turn(session, answer, model)
     assert session.questions_asked == len(questions)
+    assert session.features_so_far == (len(questions) if levels.asking_for(level_id) else None)
 
     assert reply.kind is chat.ReplyKind.brief
     brief = reply.chat_brief
@@ -109,7 +110,12 @@ def test_a_fresh_session_runs_to_a_brief_the_architect_accepts(configured, level
     ]
     assert brief["features"] == [{"turn_index": 2, "text": answers[0]}]
     lines = architect_draft.user_lines(brief)
-    assert lines == ["I run a yard and need software for it", f"the {level_id} level please", *answers]
+    spoken = ["I run a yard and need software for it", f"the {level_id} level please", *answers]
+    if levels.asking_for(level_id) is None:
+        assert lines == spoken
+    else:  # a rule is said back and agreed to: the turn takes with it what it answers, on to the Writer
+        put = ["", levels.level_question(), *(q["text"] for q in questions)]
+        assert lines == [f"{s}\n(said in answer to: {q})" if q else s for s, q in zip(spoken, put)]
 
     draft = {
         "level": level_id,
@@ -123,7 +129,7 @@ def test_a_fresh_session_runs_to_a_brief_the_architect_accepts(configured, level
     architect = _Architect(draft)
     order = architect_draft.draft_order(brief, level_id, [], architect)
     assert isinstance(order, ArchitectOrder) and order.level == level_id
-    assert [c.requirements for c in order.capabilities] == [[a] for a in answers]
+    assert [c.requirements for c in order.capabilities] == [[line] for line in lines[2:]]
     assert order.unassigned_requirements == lines[:2]
     assert f"3. {answers[0]}" in architect.seen[0][1]["content"]
     assert "1. I run a yard and need software for it" in architect.seen[0][1]["content"]
@@ -207,7 +213,8 @@ def test_a_first_message_that_names_the_level_and_describes_the_product_is_the_b
     assert f"[0] {told}" in model.seen[-1]
     assert architect_draft.user_lines(brief) == [told] and brief["features"] == [{"turn_index": 0, "text": told}]
     later = chat.chat_turn(session, "Yes", model).chat_brief
-    assert architect_draft.user_lines(later) == [told, "Yes"]
+    taught = levels.asking_for(level_id) is not None
+    assert architect_draft.user_lines(later) == [told, "Yes\n(said in answer to: Drafted.)" if taught else "Yes"]
     # both sides: a "Yes" says nothing without what it answers
     assert later["text"].startswith(f"User: {told}\nFloor: Drafted.\nUser: Yes")
     asked = architect_draft.draft_messages(later, level_id, [])[1]["content"]
@@ -234,4 +241,19 @@ def test_another_level_keeps_the_description(configured, first, second):
     chat.chat_turn(session, "A jobs board for plumbers", _Drafts(first))
     brief = chat.chat_turn(session, f"make it {second}", _Drafts(second)).chat_brief
     assert brief["level"] == second
-    assert architect_draft.user_lines(brief) == ["A jobs board for plumbers", f"make it {second}"]
+    assert [line.split("\n")[0] for line in architect_draft.user_lines(brief)] == ["A jobs board for plumbers", f"make it {second}"]
+
+
+@pytest.mark.parametrize("reached,goes_on", [(39, False), (12, True)])
+def test_the_count_of_features_is_there_after_a_restart(configured, reached, goes_on):
+    from types import SimpleNamespace
+
+    from app.factory import flow_adapter
+
+    pd = SimpleNamespace(build_level="production", features_reached=None, generation=None, blueprint=None)
+    state = SimpleNamespace(chat_history=[{"role": "user", "content": "A diary for one gardener"}], product_design=pd)
+    pd.features_reached = reached
+    again = flow_adapter.flow_chat_session_from_state(state)
+    assert again.features_so_far == reached
+    ask = chat.Decision(chat.Action.ask_user, message="next?")
+    assert (chat.decision_refusal(again, ask) is None) is goes_on

@@ -66,6 +66,9 @@ class ProductDesignState(BaseModel):
     #: How many times the Floor chat has asked. Capped in code, not by the
     #: model: a chat that can ask forever is a chat that never builds.
     elicitation_rounds: int = 0
+    #: How many features the production chat has reached (``flow.chat.features_reached``),
+    #: kept so that a restart does not begin the count again.
+    features_reached: Optional[int] = None
     #: The "no ready kit for this" notice is said once per session.
     kit_notice_given: bool = False
     #: The vertical the USER chose on the Floor (picked or typed). The only

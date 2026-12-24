@@ -18,7 +18,8 @@ logger = logging.getLogger(__name__)
 
 STORAGE_PATH = os.getenv("STORAGE_PATH", "./storage")
 STATE_VERSION = 2
-MAX_PERSISTED_CHAT_MESSAGES = 200
+#: Room for a whole production talk: the brief is made of every turn, the first ones too.
+MAX_PERSISTED_CHAT_MESSAGES = 2000
 
 
 def _session_dir(session_id: str) -> Path:

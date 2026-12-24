@@ -58,6 +58,7 @@ class ChatSession:
     proposed_level: Optional[str] = None
     #: How many of the saved level's questions the chat has asked.
     questions_asked: int = 0
+    features_so_far: Optional[int] = None
     #: The pending blueprint (step 2's architect order), once one is drafted.
     blueprint: Optional[ArchitectOrder] = None
     #: Set by the typed Approve control: the level and the brief are frozen.
@@ -129,6 +130,7 @@ def set_level(session: ChatSession, level_id: str) -> ChatSession:
         return session
     session.level = level_id
     session.questions_asked = 0
+    session.features_so_far = None
     session.chat_brief = None
     return session
 
@@ -140,10 +142,26 @@ def confirm_level(session: ChatSession) -> ChatSession:
     return set_level(session, session.proposed_level)
 
 
-def question_limit(session: ChatSession) -> int:
-    """How many questions the saved level has (its own list length in the data)."""
+def asked_before(session: ChatSession) -> List[str]:
+    """What the chat had said last before each user turn, in turn order; "" where
+    the user spoke first."""
+    said, last = [], ""
+    for turn in session.conversation:
+        if turn.role is Role.user:
+            said.append("\n".join(last.splitlines()))
+            last = ""
+        else:
+            last = turn.text
+    return said
+
+
+def question_limit(session: ChatSession) -> Optional[int]:
+    """How many questions the saved level has (its own list length in the data);
+    None at a level whose chat is taught how to ask: there is no number there."""
     if session.level is None:
         return 0
+    if levels.asking_for(session.level) is not None:
+        return None
     return len(levels.questions_for(session.level))
 
 
@@ -158,10 +176,13 @@ def uploads_digest(session: ChatSession) -> str:
 def session_facts(session: ChatSession) -> str:
     """Short typed facts about the session, one per line."""
     at = f" ({session.build_at})" if session.build_at else ""
+    limit = question_limit(session)
     lines = [
         f"Build level saved: {session.level or 'none'}.",
         f"Build level proposed, waiting for the user's Save: {session.proposed_level or 'none'}.",
-        f"Questions asked at this level: {session.questions_asked} of {question_limit(session)}.",
+        f"Questions asked at this level: {session.questions_asked}{'' if limit is None else f' of {limit}'}.",
+        *([f"Features the talk has reached: {session.features_so_far} of {levels.max_capabilities(session.level)}."]
+          if session.level is not None and session.features_so_far is not None else []),
         f"Blueprint pending: {'yes' if blueprint_pending(session) else 'no'}.",
         f"Blueprint approved (level and brief frozen): {'yes' if frozen(session) else 'no'}.",
         f"Build: {session.build.value}{at}.",

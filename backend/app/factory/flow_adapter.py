@@ -161,6 +161,7 @@ def flow_chat_turn(state: Any, flow_session: Any, message: str, llm: Any) -> Any
     pd = getattr(state, "product_design", None)
     if pd is not None and flow_session.level is not None:
         pd.build_level = flow_session.level
+        pd.features_reached = flow_session.features_so_far
     return reply
 
 
@@ -204,6 +205,7 @@ def flow_chat_session_from_state(state: Any) -> ChatSession:
     level = valid_level(getattr(pd, "build_level", None) if pd else None)
     if level is not None:
         set_level(session, level)
+        session.features_so_far = getattr(pd, "features_reached", None)
     return session
 
 

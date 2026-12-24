@@ -11,7 +11,8 @@ Shape (read by ``flow.architect_draft.user_lines`` / ``draft_messages``)::
     {"schema": "chat_brief.v1",
      "level": <saved level id>,
      "answers": [{"question_id", "turn_index", "text"}],
-     "user_turns": [{"turn_index", "text"}],   # everything the user said, in order
+     "user_turns": [{"turn_index", "text"}],   # everything the user said, in order;
+                                               # "asked" beside it at a level taught how to ask
      "features": [{"turn_index", "text"}],
      "out_of_scope": [{"turn_index", "text"}],
      "text": <the whole chat, both sides, in order>}
@@ -101,6 +102,7 @@ def build_chat_brief(
     features: Sequence[int],
     out_of_scope: Sequence[int],
     conversation: str = "",
+    asked: Optional[Sequence[str]] = None,
 ) -> Dict[str, Any]:
     """``chat_brief.v1`` for the saved level from the user's stored turns.
 
@@ -108,7 +110,9 @@ def build_chat_brief(
     They all ride along under ``user_turns``, whether cited or not: what the
     user said before the level, or in the same message with it, is theirs like
     the rest. ``conversation`` is the whole chat, so that a "yes" stands beside
-    what it answers. A citation outside them is refused. Every refused
+    what it answers. ``asked``: what the chat had said before each turn, for a
+    level whose rules are said back and agreed to: whoever gets the turn alone
+    gets that with it. A citation outside the turns is refused. Every refused
     citation is named in the one ``ChatBriefError`` (``faults``).
     """
     faults: List[str] = []
@@ -121,7 +125,10 @@ def build_chat_brief(
         "schema": SCHEMA,
         "level": level_id,
         "answers": answers,
-        "user_turns": [{"turn_index": i, "text": text} for i, text in enumerate(turns)],
+        "user_turns": [
+            {"turn_index": i, "text": text, **({"asked": asked[i]} if asked and asked[i].strip() else {})}
+            for i, text in enumerate(turns)
+        ],
         "features": cited_features,
         "out_of_scope": cited_out,
         "text": conversation,

@@ -105,7 +105,7 @@ def test_confirm_with_nothing_proposed_is_refused(saved):
 @pytest.mark.parametrize("level_id", [None, *LEVELS])
 def test_the_question_limit_is_the_levels_own_list_length(level_id):
     session = cs.ChatSession(level=level_id)
-    expected = 0 if level_id is None else len(levels.questions_for(level_id))
+    expected = 0 if level_id is None else None if levels.asking_for(level_id) else len(levels.questions_for(level_id))
     assert cs.question_limit(session) == expected
 
 
@@ -129,7 +129,8 @@ def test_session_facts_are_short_and_typed(level_id, approved, build):
     session.blueprint_approved = approved
     facts = cs.session_facts(session).splitlines()
     assert facts[0] == f"Build level saved: {level_id or 'none'}."
-    assert facts[2] == f"Questions asked at this level: 1 of {cs.question_limit(session)}."
+    limit = cs.question_limit(session)
+    assert facts[2] == ("Questions asked at this level: 1." if limit is None else f"Questions asked at this level: 1 of {limit}.")
     assert facts[3] == f"Blueprint pending: {'yes' if level_id and not approved else 'no'}."
     assert facts[4] == f"Blueprint approved (level and brief frozen): {'yes' if approved else 'no'}."
     assert facts[5] == f"Build: {build.value}."
@@ -162,3 +163,16 @@ def test_one_turn_over_the_budget_keeps_its_start_and_end(size, budget, tail):
     cut = len("User: " + text) - (budget - keep_tail) - keep_tail
     assert f"[... {cut} characters cut from the middle of this turn" in rendered
     assert cs.head_and_tail("User: " + text, budget, tail).endswith("E" * 10)
+
+
+@pytest.mark.parametrize("said,before", [
+    ([("user", "a"), ("floor", "q1"), ("user", "b")], ["", "q1"]),
+    ([("floor", "hello"), ("user", "a"), ("user", "b"), ("floor", "q1"), ("floor", "q2"), ("user", "c")], ["hello", "", "q2"]),
+    ([], []),
+])
+def test_what_the_chat_said_before_each_turn_of_the_user(said, before):
+    assert cs.asked_before(cs.ChatSession(conversation=[cs.Turn(cs.Role.floor, "a\r\nb"), cs.Turn(cs.Role.user, "c")])) == ["a\nb"]
+    session = cs.ChatSession()
+    for who, text in said:
+        cs.record_turn(session, cs.Role.user if who == "user" else next(r for r in cs.Role if r is not cs.Role.user), text)
+    assert cs.asked_before(session) == before

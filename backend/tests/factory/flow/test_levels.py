@@ -213,3 +213,14 @@ def test_a_proof_is_passed_on_only_where_the_data_gives_one(monkeypatch, environ
     data["levels"][0]["environment"] = copy.deepcopy(environment)
     monkeypatch.setattr(ls, "_load", lambda: data)
     assert ls.environment_items(data["levels"][0]["id"]) == environment
+
+
+@pytest.mark.parametrize("asking", [{}, [], {"idea": "x"}, {"idea": "x", "steps": ["s"]}, {"idea": "x", "steps": ["s"], "examples": []},
+                                    {"idea": "x", "steps": [], "examples": [{"business": "b", "talk": [["User", "a"]], "reached": "r"}]},
+                                    {"idea": "x", "steps": ["s"], "examples": [{"business": "b", "talk": [], "reached": "r"}]}])
+def test_a_half_teaching_of_how_to_ask_is_malformed_data(monkeypatch, asking):
+    monkeypatch.setattr(ls, "level", lambda level_id: {"id": level_id, "asking": asking})  # none of these has all of it
+    with pytest.raises(ls.LevelDataError, match="how to ask"):
+        ls.asking_for("production")
+    monkeypatch.setattr(ls, "level", lambda level_id: {"id": level_id})
+    assert ls.asking_for("production") is None

@@ -2,7 +2,8 @@
 
 The file is the one copy of the golden rules, the level question and the three
 levels (goal, capability limit, tier, whether the chat reads uploaded documents,
-environment readiness, specs, the not-at-this-level list and the questions).
+environment readiness, specs, the not-at-this-level list, the questions, and for
+a level that teaches it how the chat asks).
 Every figure and every sentence is read from it; nothing here repeats them.
 Callers ask by level id, which is one of the ids the file holds.
 """
@@ -61,6 +62,22 @@ def level_question() -> str:
 
 def questions_for(level_id: str) -> list[dict[str, str]]:
     return [dict(q) for q in level(level_id)["questions"]]
+
+
+def asking_for(level_id: str) -> dict[str, Any] | None:
+    """How the chat asks at this level, for a level whose data teaches it
+    (``asking``); None for a level whose questions are asked as they are written.
+    A teaching without its idea, a step, its word at a full level or a worked talk is
+    malformed data."""
+    asking = level(level_id).get("asking")
+    if asking is None:
+        return None
+    whole = isinstance(asking, dict) and asking.get("idea") and asking.get("full") and asking.get("steps") and all(
+        example.get("business") and example.get("talk") and example.get("reached") for example in asking.get("examples") or [{}]
+    )
+    if not whole:
+        raise LevelDataError(f"build level {level_id!r} teaches how to ask without its idea, its steps, its last word or a worked talk")
+    return dict(asking)
 
 
 def specs_text(level_id: str) -> str:
