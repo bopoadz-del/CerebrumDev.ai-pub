@@ -216,19 +216,36 @@ class MutantResult:
     outcome: str  # killed | survived | uncovered | timeout
 
 
+def by_folder(paths: Sequence[str]) -> list[list[str]]:
+    """One group per folder, in the order the folders first appear.
+
+    pytest 9 drops the fixtures of a folder's conftest.py when one process is
+    given files of that folder, then of its parent, then of it again: the test
+    fails with "fixture not found", and a mutant would count as killed.
+    """
+    groups: dict[str, list[str]] = {}
+    for path in paths:
+        groups.setdefault(Path(path).parent.as_posix(), []).append(path)
+    return list(groups.values())
+
+
 def run_tests(repo: Path, tests: Sequence[str], workdir: str, pytest_args: Sequence[str]) -> str:
     """Outcome of the suite against a mutant: ``survived`` (suite passed),
     ``killed`` (suite failed) or ``timeout`` -- a hang proves nothing, so it
-    is reported as its own red outcome, never counted as a kill."""
-    try:
-        proc = subprocess.run(
-            [sys.executable, "-m", "pytest", "-x", "-q", "-p", "no:cacheprovider", *pytest_args, *tests],
-            check=False, cwd=repo / workdir, capture_output=True, text=True, timeout=TEST_TIMEOUT_S,
-        )
-    except subprocess.TimeoutExpired as exc:
-        print(f"mutation_gate: suite timed out after {exc.timeout}s: {list(tests)}", file=sys.stderr)
-        return "timeout"
-    return "survived" if proc.returncode == 0 else "killed"
+    is reported as its own red outcome, never counted as a kill. One process
+    per folder; the first that does not pass ends the run."""
+    for group in by_folder(tests):
+        try:
+            proc = subprocess.run(
+                [sys.executable, "-m", "pytest", "-x", "-q", "-p", "no:cacheprovider", *pytest_args, *group],
+                check=False, cwd=repo / workdir, capture_output=True, text=True, timeout=TEST_TIMEOUT_S,
+            )
+        except subprocess.TimeoutExpired as exc:
+            print(f"mutation_gate: suite timed out after {exc.timeout}s: {group}", file=sys.stderr)
+            return "timeout"
+        if proc.returncode != 0:
+            return "killed"
+    return "survived"
 
 
 def mutant_line(n: int, total: int, path: str, fname: str, kind: str, line: int) -> str:

@@ -193,6 +193,5 @@ def test_the_map_is_restored_from_the_path_it_is_saved_to(saver):
     the whole suite. The restore path must be the save path of each saver."""
     restores = _cache_steps("ci.yml", "actions/cache/restore")
     saves = _cache_steps(saver, "actions/cache/save")
-    assert len(restores) == 1 and saves
-    restore_path = restores[0]["with"]["path"]
-    assert {step["with"]["path"] for step in saves} == {restore_path}
+    assert len(restores) == 2 and saves  # Backend (pytest) and the mutation gate
+    assert {step["with"]["path"] for step in saves} == {step["with"]["path"] for step in restores}

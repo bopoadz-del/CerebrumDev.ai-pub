@@ -1,15 +1,16 @@
 name: CI
 
-# One GitHub Actions run per change: the pull request into master.
-# Do not also run on push to master — that retested the same squash-merge
-# a second time. Feature branches never run CI until a PR exists.
+# One GitHub Actions run per change: the pull request into master. It runs the
+# tests that change can affect, chosen by scripts/coverage_test_map.py
+# (select_tests). The whole suite runs on master after the merge
+# (cim-map-baseline.yml), and here only when the selection says it must.
+# Feature branches never run CI until a PR exists.
 # Production deploy (Render auto-deploy on master) is the main-branch build.
 on:
   pull_request:
     branches: [master]
-    # Fast checks run on every PR event. The full suite runs whenever the PR
-    # is not a draft; a draft runs only the targeted fast path, and marking
-    # a draft READY FOR REVIEW is what turns the full suite on.
+    # The backend tests run the same selection on a draft and on a ready PR.
+    # The audit, frontend, docker and Windows jobs wait for READY FOR REVIEW.
     types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
 
 concurrency:
@@ -183,32 +184,33 @@ jobs:
           echo "Store head: $(git rev-parse HEAD)  ($(ls block_registry | wc -l) blocks)"
           echo "CEREBRUM_BLOCKS_ROOT=$RUNNER_TEMP/Cerebrum-Blocks" >> "$GITHUB_ENV"
 
-      # DRAFT fast path: run only the tests the diff touches, not the whole
-      # suite. The full suite below runs whenever the PR is not a draft.
-      - name: Targeted pytest (touched files, draft)
-        if: ${{ github.event.pull_request.draft == true }}
+      # The last full run's map and fingerprint, saved on master. Only
+      # master's: a map saved by this PR's own earlier push would hide what
+      # that push broke. No map found: the whole suite runs.
+      - name: Restore master's last full test map
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/cim-save
+          key: cim-map-v2-master-${{ github.event.pull_request.base.sha }}
+          restore-keys: cim-map-v2-master-
+
+      # The tests this change can affect, or all of them with the reason.
+      # -rfs names every skipped test and its reason, and every failure: a
+      # skip is invisible in the default summary, and a red run must NAME its
+      # failures. The step summary says how many files ran of how many, why,
+      # and which tests a deploy depends on.
+      - name: Run pytest suite
         working-directory: .
         run: |
           set -euo pipefail
-          BASE="${{ github.event.pull_request.base.sha }}"
-          git fetch --no-tags origin "$BASE"
-          python3 scripts/targeted_pytest.py --base "$BASE" --workdir backend
-
-      - name: Run pytest suite
-        if: ${{ github.event.pull_request.draft == false }}
-        # -rs names every skipped test and its reason. A skip is invisible in
-        # the default summary, so a platform-guarded test that quietly stops
-        # running on the Linux runner would read as coverage it is not
-        # providing. Reporting only; it cannot change a result.
-        # f as well as s: a red run must NAME its failures in the summary, or the
-        # only way to find them is to read thousands of log lines.
-        run: python -m pytest -rfs
+          python scripts/targeted_pytest.py --baseline-dir "$RUNNER_TEMP/cim-save" --summary "$GITHUB_STEP_SUMMARY"
 
       # U2: production enables the coder when a key is set. The job above
       # is ENV=test only; this step is the keyed-path fixture — stub keys,
       # no paid calls, same RoleRunner entry points production uses.
+      # Each file runs only when the selection above holds it.
       - name: Factory keyed-path fixtures (U2)
-        if: ${{ github.event.pull_request.draft == false }}
+        working-directory: .
         env:
           FACTORY_CODER_ENABLED: "1"
           KEYED_PATH_CI: "1"
@@ -222,7 +224,9 @@ jobs:
         run: |
           STUB="ci-stub-not-a-real-key-$(openssl rand -hex 12)"
           export KIMI_API_KEY="$STUB" CEREBRUM_LLM_API_KEY="$STUB"
-          python -m pytest tests/factory/test_keyed_path_ci.py tests/factory/test_writer_coder_wiring.py tests/factory/test_kernel_coder_wiring.py tests/factory/test_writer_fanout.py -rs
+          python scripts/targeted_pytest.py --baseline-dir "$RUNNER_TEMP/cim-save" \
+            --only backend/tests/factory/test_keyed_path_ci.py --only backend/tests/factory/test_writer_coder_wiring.py \
+            --only backend/tests/factory/test_kernel_coder_wiring.py --only backend/tests/factory/test_writer_fanout.py
 
       - name: Reject LotDesk-as-shipped fixture
         run: python -m app.factory.build.lotdesk_gate
@@ -351,14 +355,14 @@ jobs:
           echo "Store head: $(git rev-parse HEAD)  ($(ls block_registry | wc -l) blocks)"
           echo "CEREBRUM_BLOCKS_ROOT=$RUNNER_TEMP/Cerebrum-Blocks" >> "$GITHUB_ENV"
 
-      # The map is traced only for the tests whose run can differ from the
-      # last full map (master's, or this PR's own earlier full run). No
-      # baseline, or a change the selection cannot follow (any changed file
-      # that is not Python, a test module named by a non-test), traces
-      # everything as before; a PR that changes no function under backend/app
-      # traces nothing, because the gate looks nothing up. A changed test
-      # module also traces every test module that names it, so each function
-      # the gate looks up gets the same tests a full map would list.
+      # The map is traced only for the tests this change can affect, read
+      # against the last full map (master's, or this PR's own earlier full
+      # run). What still traces everything: no baseline, a changed
+      # conftest.py or shared test helper, requirements, store.pin, a
+      # workflow or a selection script, or more than 60 per cent selected.
+      # A PR that changes no function under backend/app traces nothing,
+      # because the gate looks nothing up. A function no traced test ran gets
+      # the files that import its module, never silence (answer_silent).
       # The restore path MUST be the path the save steps use (here and in
       # cim-map-baseline.yml): actions/cache matches a cache only when the
       # path list is the same, so restoring to another folder never hits.
@@ -366,8 +370,8 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/cim-save
-          key: cim-map-v1-${{ github.event.pull_request.base.sha }}
-          restore-keys: cim-map-v1-
+          key: cim-map-v2-master-${{ github.event.pull_request.base.sha }}
+          restore-keys: cim-map-v2-
 
       - name: Generate the coverage-derived test mapping
         id: cim_map
@@ -383,7 +387,7 @@ jobs:
             mv "$RUNNER_TEMP/cim-save" "$RUNNER_TEMP/cim-baseline"
           fi
           python3 scripts/coverage_test_map.py \
-            --src backend/app --tests backend/tests/factory \
+            --src backend/app --tests backend/tests \
             --out "$RUNNER_TEMP/mutation_test_map.json" --workdir backend \
             --gate-base "$BASE" --baseline-dir "$RUNNER_TEMP/cim-baseline" \
             --save-dir "$RUNNER_TEMP/cim-save"
@@ -393,7 +397,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: ${{ runner.temp }}/cim-save
-          key: cim-map-v1-${{ github.sha }}
+          key: cim-map-v2-pr-${{ github.sha }}
 
       - name: Mutants on changed functions (CI-M-a)
         working-directory: .
@@ -463,20 +467,34 @@ jobs:
         working-directory: backend
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+
+      # Nothing this job reads has changed: the job still reports, its work is skipped.
+      - name: Has anything this job reads changed?
+        id: reads
+        working-directory: .
+        run: |
+          python3 scripts/changed_paths.py --base HEAD^1 \
+            backend/requirements.txt backend/requirements.lock backend/requirements-dev.txt \
+            docs/security/dependency-adjudications/ scripts/dep_audit.py
 
       - uses: actions/setup-python@v7
+        if: steps.reads.outputs.run == 'true'
         with:
           python-version: "3.11"
           cache: pip
           cache-dependency-path: backend/requirements*.txt
 
       - name: Install Python deps
+        if: steps.reads.outputs.run == 'true'
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
           pip install -r requirements-dev.txt
 
       - name: pip-audit + dated adjudications
+        if: steps.reads.outputs.run == 'true'
         working-directory: .
         # Wrapper audits backend/requirements.txt (factory pin set), not the
         # runner site-packages. A local-env scan flags GHA setuptools
@@ -498,14 +516,27 @@ jobs:
       ENV: test
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+
+      # Nothing this job reads has changed: the job still reports, its work is skipped.
+      - name: Has anything this job reads changed?
+        id: reads
+        working-directory: .
+        shell: bash
+        run: |
+          python scripts/changed_paths.py --base HEAD^1 \
+            backend/ blueprints/ prompts/ store.pin blocks.lock.json
 
       - uses: actions/setup-python@v7
+        if: steps.reads.outputs.run == 'true'
         with:
           python-version: "3.11"
           cache: pip
           cache-dependency-path: backend/requirements*.txt
 
       - name: Install Python deps
+        if: steps.reads.outputs.run == 'true'
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
@@ -517,6 +548,7 @@ jobs:
       # and point CEREBRUM_BLOCKS_ROOT at it so the resolver returns early and
       # never clones.
       - name: Check out the Store
+        if: steps.reads.outputs.run == 'true'
         shell: bash
         working-directory: .
         env:
@@ -538,6 +570,7 @@ jobs:
           echo "CEREBRUM_BLOCKS_ROOT=$RUNNER_TEMP/Cerebrum-Blocks" >> "$GITHUB_ENV"
 
       - name: Encoding + posture subset (F13/F26)
+        if: steps.reads.outputs.run == 'true'
         shell: pwsh
         env:
           PYTHONIOENCODING: cp1252
@@ -557,23 +590,38 @@ jobs:
         working-directory: frontend
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+
+      # Nothing this job reads has changed: the job still reports, its work is skipped.
+      - name: Has anything this job reads changed?
+        id: reads
+        working-directory: .
+        run: |
+          python3 scripts/changed_paths.py --base HEAD^1 \
+            frontend/
 
       - uses: actions/setup-node@v7
+        if: steps.reads.outputs.run == 'true'
         with:
           node-version: "lts/*"
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 
       - name: Install
+        if: steps.reads.outputs.run == 'true'
         run: npm ci
 
       - name: Test
+        if: steps.reads.outputs.run == 'true'
         run: npm test
 
       - name: Build
+        if: steps.reads.outputs.run == 'true'
         run: npm run build
 
       - name: Serve dist and assert security headers on the wire
+        if: steps.reads.outputs.run == 'true'
         run: |
           set -euo pipefail
           PORT=4173 HOST=127.0.0.1 node serve.mjs &
@@ -603,6 +651,7 @@ jobs:
           PY
 
       - name: Lint
+        if: steps.reads.outputs.run == 'true'
         run: npm run lint
 
   # S03: npm audit of the lockfile on Linux. Production was already clean;
@@ -618,17 +667,31 @@ jobs:
         working-directory: frontend
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+
+      # Nothing this job reads has changed: the job still reports, its work is skipped.
+      - name: Has anything this job reads changed?
+        id: reads
+        working-directory: .
+        run: |
+          python3 scripts/changed_paths.py --base HEAD^1 \
+            frontend/package.json frontend/package-lock.json \
+            docs/security/dependency-adjudications/ scripts/dep_audit.py
 
       - uses: actions/setup-node@v7
+        if: steps.reads.outputs.run == 'true'
         with:
           node-version: "lts/*"
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 
       - name: Install
+        if: steps.reads.outputs.run == 'true'
         run: npm ci
 
       - name: npm audit + dated adjudications
+        if: steps.reads.outputs.run == 'true'
         working-directory: .
         run: python3 scripts/dep_audit.py --npm
 
@@ -642,21 +705,37 @@ jobs:
         working-directory: frontend
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+
+      # Nothing this job reads has changed: the job still reports, its work is skipped.
+      - name: Has anything this job reads changed?
+        id: reads
+        working-directory: .
+        run: |
+          python3 scripts/changed_paths.py --base HEAD^1 \
+            frontend/
+
       - uses: actions/setup-node@v7
+        if: steps.reads.outputs.run == 'true'
         with:
           node-version: "lts/*"
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - name: Install
+        if: steps.reads.outputs.run == 'true'
         run: npm ci
       - name: Use the public Ubuntu archive (Azure mirror DNS outage 11 Nov)
+        if: steps.reads.outputs.run == 'true'
         run: |
           printf 'http://archive.ubuntu.com/ubuntu/\n' | sudo tee /etc/apt/apt-mirrors.txt >/dev/null
           sudo sed -i 's#azure\.archive\.ubuntu\.com#archive.ubuntu.com#g' /etc/apt/sources.list /etc/apt/sources.list.d/*.sources /etc/apt/sources.list.d/*.list 2>/dev/null || true
           sudo apt-get update -qq
       - name: Install Playwright Chromium
+        if: steps.reads.outputs.run == 'true'
         run: npx playwright install --with-deps chromium
       - name: Mocked factory surfaces
+        if: steps.reads.outputs.run == 'true'
         run: npx playwright test e2e/factory_surfaces.spec.ts e2e/verify_email_boot.spec.ts
 
   docker:
@@ -666,6 +745,18 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+
+      # Nothing this job reads has changed: the job still reports, its work is skipped.
+      - name: Has anything this job reads changed?
+        id: reads
+        working-directory: .
+        run: |
+          python3 scripts/changed_paths.py --base HEAD^1 \
+            Dockerfile .dockerignore docker-entrypoint.sh backend/requirements.txt \
+            backend/requirements.lock backend/requirements-marker.txt backend/app/ backend/alembic/ \
+            backend/alembic.ini backend/scripts/ blueprints/ blocks.lock.json store.pin frontend/package-lock.json
 
       # Authenticate the base-image pull to ECR Public. Anonymous pulls share a
       # low per-IP data limit and intermittently fail with "429 Too Many
@@ -673,16 +764,19 @@ jobs:
       # limit. Same action and same secret names as deploy-aws.yml; values are
       # never printed.
       - uses: aws-actions/configure-aws-credentials@v4
+        if: steps.reads.outputs.run == 'true'
         with:
           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-region: us-west-2
       - name: Log in to Amazon ECR Public
+        if: steps.reads.outputs.run == 'true'
         uses: aws-actions/amazon-ecr-login@v2
         with:
           registry-type: public
 
       - name: Build production image
+        if: steps.reads.outputs.run == 'true'
         # store-blocks/ is baked by the DEPLOY workflow (private-Store clone
         # via CROSS_REPO_PAT). CI ships an empty placeholder so the COPY
         # succeeds; blocks_source ignores a root with no block_registry/.
@@ -691,6 +785,7 @@ jobs:
           docker build -t cerebrumdev-backend:ci .
 
       - name: S0 factory source is in the image workdir
+        if: steps.reads.outputs.run == 'true'
         run: |
           docker run --rm --entrypoint python cerebrumdev-backend:ci -c "
           from app.factory.build.preflight import FACTORY_SOURCE_PATHS, _repo_root
@@ -700,6 +795,7 @@ jobs:
           "
 
       - name: Retired executors (kimi / claude) are NOT in the image
+        if: steps.reads.outputs.run == 'true'
         run: |
           docker run --rm --user 10001 --entrypoint /bin/sh cerebrumdev-backend:ci -c '
             set -eu
@@ -708,6 +804,7 @@ jobs:
           '
 
       - name: codewhale (DeepSeek worker) is on PATH
+        if: steps.reads.outputs.run == 'true'
         run: |
           docker run --rm --user 10001 --entrypoint /bin/sh cerebrumdev-backend:ci -c '
             set -eu
@@ -719,6 +816,7 @@ jobs:
       # runtime image as the app user -- the same function the grader calls
       # at grade time, so CI and the live grade cannot disagree.
       - name: UI grader toolchain runs in the image as the app user
+        if: steps.reads.outputs.run == 'true'
         run: |
           docker image inspect cerebrumdev-backend:ci --format 'image size bytes: {{.Size}}'
           docker run --rm --user 10001 --entrypoint python cerebrumdev-backend:ci -c "
