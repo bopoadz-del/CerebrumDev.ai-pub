@@ -225,15 +225,16 @@ def test_grading_messages_teach_how_to_quote_for_an_absence(index):
 def test_the_coders_own_folders_are_not_evidence_and_do_not_count_to_the_limit(tmp_path, workspace_dir, product_file):
     """Whole-run seat test, 19 Dec 2026: the coder CLI's home sits in the product
     root (14 MB of its own session text) and the evidence passed the limit, so
-    no product was graded. Those folders are not the product; a pulled block
-    under vendor/ still is."""
+    no product was graded. Those folders are not the product; a block copied
+    from the Store is named, and its card shown."""
     for rel, text in [(product_file, "V = 1\n"), ("vendor/blocks/b/block.py", "B = 2\n"),
                       (f"{workspace_dir}/sessions/big.json", "x" * 5000), (f"pkg/{workspace_dir}/deep.txt", "y" * 5000)]:
         path = tmp_path / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
     got = grader.collect_evidence(tmp_path, max_bytes=100)
-    assert got == {product_file: "V = 1\n", "vendor/blocks/b/block.py": "B = 2\n"}
+    assert set(got) == {product_file, grader.COPIES_ENTRY} and got[product_file] == "V = 1\n"
+    assert got[grader.COPIES_ENTRY].endswith("\nvendor/blocks/b/block.py")
     with pytest.raises(grader.EvidenceTooLarge):
         grader.collect_evidence(tmp_path, max_bytes=100, skip_dirs=())
 
