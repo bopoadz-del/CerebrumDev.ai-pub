@@ -38,7 +38,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from app.factory.flow import build_run, close_declaration, factory_owned, flow_run, writer_continuation
 from app.factory.flow.architect_order import load_order
-from app.factory.flow.build_receipt import RECEIPT_RELPATH, BuildReceipt
+from app.factory.flow.build_receipt import RECEIPT_RELPATH, BuildReceipt, load_receipt
 from app.factory.flow.codewhale_worker import WorkerReceipt, WorkerWallTimeout, run_worker_job_with_stall_retry
 from app.factory.flow.ledger import Ledger, StepEvent
 from app.factory.flow.prompt import WriterPrompt
@@ -106,8 +106,8 @@ def retry_facts(
     failed behaviour. ``[]`` for the first round, which has no QA round before it."""
     if retry is not None:
         _check_outcome(record, retry)
-    last = record["steps"][-1] if record["steps"] else None
-    if last is None or last["step"] != QA_STEP:
+    last = flow_run.asked_by(record) or (record["steps"][-1] if record["steps"] else None)
+    if last is None or last["step"] not in (QA_STEP, flow_run.LAST_STEP):
         if retry is not None:
             raise RetryOutOfTurn(
                 "no step-8 round has run in this build: there is no QA feedback to give"
@@ -116,7 +116,7 @@ def retry_facts(
     done = rounds_run(record)
     if retry is None:
         raise RetryOutOfTurn(f"step 8 round {done} ran last: its outcome must be passed")
-    if last["status"] != "RETRY" or retry.status != "RETRY":
+    if flow_run.asked_by(record) is None or retry.status != "RETRY":
         raise RetryOutOfTurn(
             f"step 8 round {done} is recorded {last['status']} and the outcome is {retry.status}: "
             "step 7 runs again only after a RETRY"
@@ -127,7 +127,7 @@ def retry_facts(
         )
     if not retry.feedback:
         raise RetryOutOfTurn(f"step 8 round {done} asked for a retry with no failed behaviour")
-    lead = json.loads(Path(path).read_text(encoding="utf-8"))["lead"].format(round=done)
+    lead = json.loads(Path(path).read_text(encoding="utf-8"))["gate_lead" if last["step"] == flow_run.LAST_STEP else "lead"].format(round=done)
     return [lead, *retry.feedback]
 
 
@@ -268,7 +268,9 @@ def run_step7_round(
     # CodeWhale pass: CodeWhale writes files, so code polices the Factory's own.
     owned = factory_owned.owned_record(root)
     kept = factory_owned.owned_copy(root, owned)
-    not_closed: List[str] = []
+    # Gone on with after a round that did not close: the facts it ended with come first.
+    unclosed = bool(record["steps"]) and record["steps"][-1]["step"] == BUILD_STEP
+    not_closed: List[str] = [NOT_CLOSED_LEAD, *not_built_facts(load_receipt(root))] if unclosed else []
     for attempt in range(1, CLOSE_PASSES + 1):
         last = attempt == CLOSE_PASSES
         prompt = flow_run.check_blind(

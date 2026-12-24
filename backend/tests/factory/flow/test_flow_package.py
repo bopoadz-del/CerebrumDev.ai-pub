@@ -159,13 +159,35 @@ def test_a_finished_product_is_saved_on_its_platforms_branch_and_nothing_else_is
     assert said == {"saved": True, "url": f"https://github.com/o/builds/tree/{branch}", "sha": _git(builds, "rev-parse", branch).strip()}
     assert json.loads((root / flow_package.SAVED_RELPATH).read_text(encoding="utf-8")) == said
     assert TOKEN not in json.dumps(said)
-    # The platform's next build replaces the branch whole; the first one stays under a tag.
+    # The same build saved again is one more commit on its branch, whole.
     (root / "server.py").unlink()
     (root / "README.md").write_text("second\n", encoding="utf-8")
     again = flow_package.save_to_builds(root, pid)
-    assert again["saved"] and "server.py" not in _held(builds, branch)
+    assert again["saved"] and again["url"] == said["url"] and "server.py" not in _held(builds, branch)
+    assert "server.py" in _held(builds, f"{branch}~1") and _git(builds, "rev-parse", f"{branch}~1").strip() == said["sha"]
+    assert platform_branch.latest_archive_tag(builds.as_posix(), pid) is None
+    # The platform's next build replaces the branch whole; this one stays under a tag.
+    (root / flow_package.SAVED_RELPATH).unlink()
+    (root / "README.md").unlink()
+    assert flow_package.save_to_builds(root, pid)["saved"] and "README.md" not in _held(builds, branch)
     tag, sha = platform_branch.latest_archive_tag(builds.as_posix(), pid)
-    assert sha == said["sha"] and "server.py" in _held(builds, tag)
+    assert sha == again["sha"] and "README.md" in _held(builds, tag)
+
+
+def test_the_branch_is_there_from_the_start_and_grows_with_the_build(tmp_path, builds):
+    """The old engine opened the branch at once; the new one had none until the last step."""
+    root, pid = _finished(tmp_path, "Yard Book", ("app/main.py",), "running"), mint_platform_id()
+    branch = branch_of_record(pid)
+    first = flow_package.save_to_builds(root, pid)
+    assert first["saved"] and _held(builds, branch) == {".github/workflows/store-gate.yml"}
+    assert flow_package.save_to_builds(root, pid) == first  # picked up again before anything was built: nothing to add
+    record = flow_run.load_flow_run(root)
+    for step in range(4, 8):
+        record["steps"].append({"step": step, "status": "approved" if step == 5 else "BUILT", "files": [{"file": "f", "sha256": "0" * 64}]})
+    flow_run.write_flow_run(root, {k: record[k] for k in ("build_id", "outcome", "steps")})
+    assert flow_package.save_to_builds(root, pid)["url"] == first["url"]
+    assert _held(builds, branch) == {"server.py", "app/main.py", *BUILT, ".github/workflows/store-gate.yml"}
+    assert _git(builds, "log", "--format=%s", branch).split("\n")[:2] == ["yard-book: not finished: running after step 7", "platform: the build has started"]
 
 
 @pytest.mark.parametrize("setting,secret,saved", [
@@ -183,12 +205,11 @@ def test_a_product_that_holds_a_secret_of_the_server_is_not_saved(tmp_path, buil
 
 
 @pytest.mark.parametrize("fault,why", [
-    ("no_token", "no builds repository is set up on this server"), ("nothing_built", "nothing was built yet"),
-    ("no_record", "FlowRunNotFound"),
+    ("no_token", "no builds repository is set up on this server"), ("no_record", "FlowRunNotFound"),
     ("no_repository", "PlatformBranchError"), ("no_platform", "PlatformIdentityError"),
 ])
 def test_a_save_that_cannot_be_made_is_said_and_never_raises(tmp_path, builds, monkeypatch, caplog, fault, why):
-    root = _finished(tmp_path, "Yard Book", ("app/main.py",), "owner_stopped" if fault == "nothing_built" else "store_green")
+    root = _finished(tmp_path, "Yard Book", ("app/main.py",), "store_green")
     if fault == "no_record":
         (root / flow_run.FLOW_RUN_RELPATH).unlink()
     if fault == "no_token":
@@ -210,7 +231,8 @@ def test_a_build_that_was_held_or_stopped_is_on_its_branch_too_and_says_so(tmp_p
     root, pid = _finished(tmp_path, "Yard Book", ("app/main.py",), outcome), mint_platform_id()
     record = flow_run.load_flow_run(root)
     proof = {"files": [{"file": "f", "sha256": "0" * 64}]}
-    record["steps"] += [{"step": n, "status": "done", **proof} for n in range(7, step + 1)]
+    ends = {8: "HOLD", 9: "NOT_READY"}
+    record["steps"] += [{"step": n, "status": "approved" if n == 5 else ends.get(n, "PASS") if n == step else "PASS", **proof} for n in range(4, step + 1)]
     flow_run.write_flow_run(root, {k: record[k] for k in ("build_id", "outcome", "steps")})
     said = flow_package.save_to_builds(root, pid)
     branch = branch_of_record(pid)

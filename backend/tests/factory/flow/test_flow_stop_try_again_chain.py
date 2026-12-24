@@ -305,3 +305,18 @@ def test_the_owners_stop_is_heard_while_a_step_waits_to_run_again(tmp_path, stor
     monkeypatch.setattr(run_flow.runner, "planned_step", raises)
     record = _drive(root, store_root, RolePost(architect=Scripted(), writer=Scripted(PLAN)))
     assert record["outcome"] == "owner_stopped"
+
+
+@pytest.mark.parametrize("seconds,stopped,naps", [(3.0, False, 3), (0.0, False, 0), (3.0, True, 0)])
+def test_between_two_runs_of_a_step_the_factory_waits_unless_the_owner_stops_it(tmp_path, monkeypatch, seconds, stopped, naps):
+    clock, slept = [100.0], []
+
+    def sleep(s):
+        slept.append(s)
+        clock[0] += s
+
+    monkeypatch.setattr(run_flow.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(run_flow.time, "sleep", sleep)
+    monkeypatch.setattr(build_receipt, "stop_requested", lambda root: stopped)
+    run_flow._wait(tmp_path, seconds)
+    assert len(slept) == naps and sum(slept) == (0 if stopped else seconds)

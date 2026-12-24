@@ -80,6 +80,7 @@ def drive(
     post: Optional[Post] = None,
     tenant_store: Any = None,
     product_id: str = "",
+    built: Optional[Callable[[], Any]] = None,
 ) -> Dict[str, Any]:
     """Run a started run from the step its record takes next
     (``flow_run.next_step``) until no step comes next, and return the last
@@ -94,6 +95,8 @@ def drive(
     (``step_events``). A step that raises any other error leaves the record as
     it was and is run again (``_run_until_done``); its last error is raised
     unchanged after its refusal line.
+
+    ``built`` is called after each step 7 that recorded what it built.
 
     What step 7 installs for the Factory's own runs of the product
     (``build_selftest.install_requirements``) is not kept past this call,
@@ -167,6 +170,8 @@ def drive(
                 break
             flow_run.require_progress(before, record, step)
             events.ended(step, record["steps"][-1]["status"])
+            if step == build_round.BUILD_STEP and built is not None:
+                built()
     finally:
         build_selftest.remove_packages(root)
     return record
@@ -204,15 +209,16 @@ def _run_until_done(root: Path, step: int, work: Callable[[], Any], events: Step
     """Run one step, and again when it raised, up to ``TRIES`` times. Every run
     is one start and one refusal line, so the ledger shows each. The owner's
     Stop is heard while waiting."""
-    for tried in range(1, TRIES + 1):
+    tried = 0
+    while True:
+        tried += 1
         try:
             return _run_one(root, step, work, events)
         except Exception as exc:
-            if tried == TRIES or _is_final(exc):
+            if tried >= TRIES or _is_final(exc):
                 raise
-            build_receipt.set_model_call(root, open=False)
-            _wait(root, WAITS_S[min(tried, len(WAITS_S)) - 1])
-    raise AssertionError("unreachable: the last try returns or raises")
+        build_receipt.set_model_call(root, open=False)
+        _wait(root, WAITS_S[min(tried, len(WAITS_S)) - 1])
 
 
 def _wait(root: Path, seconds: float) -> None:

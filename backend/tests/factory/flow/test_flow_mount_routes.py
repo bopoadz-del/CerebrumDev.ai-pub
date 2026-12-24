@@ -179,6 +179,8 @@ def test_a_build_is_saved_however_it_ended_and_on_its_own_platforms_branch(tmp_p
     seen = []
 
     def run(*args, **kwargs):
+        assert len(seen) == 1, "the branch is opened before the first step"
+        kwargs["built"]()  # as the driver does after each step 7
         if outcome is None:
             raise RuntimeError("a step broke")
         return {"outcome": outcome}
@@ -193,7 +195,7 @@ def test_a_build_is_saved_however_it_ended_and_on_its_own_platforms_branch(tmp_p
     pid = state.product_design.platform_id
     assert pid.startswith("plt_")
     flow_build_router._run_flow_build(brief, workspace, tmp_path, "s1", state)
-    assert seen == [(workspace, pid)]
+    assert seen == [(workspace, pid)] * 3
     assert (workspace / "docs" / "FLOW_ERROR.json").exists() is (outcome is None)
 
 

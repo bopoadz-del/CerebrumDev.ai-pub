@@ -150,7 +150,10 @@ def _run_flow_build(
         owner = getattr(state, "user_id", None)
         # This thread is the run's worker while it runs: Try again and the
         # restart sweep read that, so a live run is never picked up twice.
+        platform_id = platform_id_of(getattr(state, "product_design", None)) or ""
         with live_run(workspace):
+            # The branch is there from the start, so the work can be followed on it.
+            flow_package.save_to_builds(workspace, platform_id)
             try:
                 run_new_engine(
                     chat_brief,
@@ -161,11 +164,12 @@ def _run_flow_build(
                     tenant_store=bind_tenant_store(owner, owner=owner),
                     product_id=session_id,
                     session_id=session_id,
+                    built=lambda: flow_package.save_to_builds(workspace, platform_id),
                     **flow_config_defaults(),
                 )
             finally:
                 # However it ended: a held or stopped build is looked at on its branch.
-                flow_package.save_to_builds(workspace, platform_id_of(getattr(state, "product_design", None)) or "")
+                flow_package.save_to_builds(workspace, platform_id)
     except Exception as exc:  # noqa: BLE001 — a build failure is a product fact, not a crash
         (workspace / "docs").mkdir(parents=True, exist_ok=True)
         (workspace / "docs" / "FLOW_ERROR.json").write_text(

@@ -251,6 +251,8 @@ def test_nothing_gets_round_the_gate_by_what_stands_in_the_product(tmp_path, blo
         del data[kind][name]
         listed.write_text(json.dumps(data), encoding="utf-8")
         assert gate() == FAILED, name
+    listed.write_text(whole + " ", encoding="utf-8")  # every name is there, and it is still not what step 3 wrote
+    assert gate() == (FAILED if with_seal else PASSED)
     listed.write_text(whole, encoding="utf-8")
 
     genuine = store / REGISTRY / "stranger"  # another block's own files, signed, in this one's place

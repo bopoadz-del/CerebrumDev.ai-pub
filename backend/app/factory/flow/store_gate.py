@@ -195,8 +195,6 @@ def _is_the_stores_own(entry: Dict[str, Any], vendored: Path, store_root: Path, 
     began before there was a seal has the Store's signature: the card is that block's
     own and signed, and its files are the ones it names. A pack has none; its copy may
     lack a certificate the Store has given since, and nothing more."""
-    if not vendored.is_dir():
-        return entry
     if sealed is not None:
         if kept_sha256(vendored) == sealed:
             return entry if entry["identical"] else {**entry, "identical": True, "differs": [], "of_another_day": "as step 3 copied it"}

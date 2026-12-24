@@ -11,9 +11,9 @@ the Writer built, less what is the Factory's or a tool's:
 * what neither exporter has ever shipped (``builds_push.is_exported``).
 
 The same files are saved to the builds repository (``save_to_builds``), on the
-platform's own branch ``build/<platform_id>``: a finished product, and what was
-built of one that was held or stopped, whose commit message says how it ended.
-That repository can be read by
+platform's own branch ``build/<platform_id>``: the branch is opened when the
+build starts, and each pass of the Writer and the end of the run is one commit
+on it, whose message says where the build stands. That repository can be read by
 anyone, so nothing but the product goes, and a product that holds one of this
 server's own secrets does not go at all.
 """
@@ -30,8 +30,9 @@ import tempfile
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional
 
+from app.factory.build.branch_attach import checkpoint
 from app.factory.build.builds_push import _scrub, builds_token, is_exported, push_workspace
-from app.factory.build.platform_branch import archive_branch, builds_remote
+from app.factory.build.platform_branch import archive_branch, branch_head, builds_remote
 from app.factory.build.platform_identity import branch_of_record
 from app.factory.flow import flow_run
 from app.factory.flow.architect_order import load_order
@@ -105,28 +106,40 @@ def _refuse_secrets(workspace: Path, files: List[Path], env: Mapping[str, str]) 
 
 
 def _save(workspace: Path, platform_id: str, env: Mapping[str, str]) -> Dict[str, Any]:
-    record = flow_run.load_flow_run(workspace)
-    steps = [entry["step"] for entry in record["steps"]]
-    if record["outcome"] != STORE_GREEN and BUILD_STEP not in steps:
-        return {"saved": False, "why": "nothing was built yet"}
-    name = _name(workspace)
-    ended = "passed all its steps" if record["outcome"] == STORE_GREEN else f"not finished: {record['outcome']} after step {steps[-1]}"
     if not builds_token(env):
         return {"saved": False, "why": "no builds repository is set up on this server"}
-    files = product_files(workspace)
+    record = flow_run.load_flow_run(workspace)
+    steps = [entry["step"] for entry in record["steps"]]
+    name, files, stands = PLAIN_NAME, [], "the build has started"
+    if record["outcome"] == STORE_GREEN or BUILD_STEP in steps:
+        name, files = _name(workspace), product_files(workspace)
+        stands = "passed all its steps" if record["outcome"] == STORE_GREEN else f"not finished: {record['outcome']} after step {steps[-1]}"
     _refuse_secrets(workspace, files, env)
     with tempfile.TemporaryDirectory(prefix="flow-save-") as tmp:
         tree = Path(tmp) / name
         for rel in files:
             (tree / rel).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(Path(workspace) / rel, tree / rel)
-        # An earlier build of the platform is kept under its own archive tag,
-        # so the branch holds this product and nothing left over from that one.
+        tree.mkdir(exist_ok=True)
+        branch, message = branch_of_record(platform_id), f"{name}: {stands}"
+        head, last = branch_head(builds_remote(env), platform_id), _last_saved(workspace)
+        if head is not None and head == last.get("sha"):
+            # This build's own branch, as it left it: one more commit on it, or none when there is nothing to add.
+            return {**last, "sha": checkpoint(tree, branch, message=message, env=env, whole=True)} if files else last
+        # Another build of the platform, or somebody's own work, is kept under its
+        # archive tag, so the branch holds this product and nothing left over.
         archive_branch(builds_remote(env), platform_id)
-        ref = push_workspace(
-            tree, env=env, session_id="", branch=branch_of_record(platform_id), message=f"{name}: {ended}"
-        )
+        ref = push_workspace(tree, env=env, session_id="", branch=branch, message=message)
     return {"saved": True, "url": f"{ref.repository_url}/tree/{ref.branch}", "sha": ref.seed_sha}
+
+
+def _last_saved(workspace: Path) -> Dict[str, Any]:
+    """The save this build wrote last, or nothing."""
+    try:
+        last = json.loads((Path(workspace) / SAVED_RELPATH).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return {k: last[k] for k in ("saved", "url", "sha") if k in last} if isinstance(last, dict) else {}
 
 
 def save_to_builds(workspace: Path, platform_id: str, env: Optional[Mapping[str, str]] = None) -> Dict[str, Any]:
@@ -143,7 +156,7 @@ def save_to_builds(workspace: Path, platform_id: str, env: Optional[Mapping[str,
         # A timed-out git call prints its whole command, address and key in it.
         said = "" if isinstance(exc, subprocess.SubprocessError) else _scrub(str(exc), builds_token(env))
         logger.warning("a build was not saved to the builds repository: %s %s", type(exc).__name__, said[:2000])
-        outcome = {"saved": False, "why": type(exc).__name__}
+        outcome = {**_last_saved(workspace), "saved": False, "why": type(exc).__name__}
     (Path(workspace) / SAVED_RELPATH).parent.mkdir(parents=True, exist_ok=True)
     (Path(workspace) / SAVED_RELPATH).write_text(json.dumps(outcome, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     return outcome

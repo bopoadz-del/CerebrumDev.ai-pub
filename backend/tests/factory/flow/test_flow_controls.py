@@ -85,7 +85,7 @@ def test_the_stop_record_keeps_who_and_when(tmp_path, by, at):
         ("running", [2, 3, 4, (5, "blocked")], None),
         ("running", [2, 3, 4, (5, "approved"), 6, (7, "BUILT"), (8, "RETRY")], 7),
         ("running", [2, 3, 4, (5, "approved"), 6, (7, "BUILT"), (8, "PASS")], 9),
-        ("running", [2, 3, 4, (5, "approved"), 6, (7, "BUILT"), (8, "HOLD")], None),
+        ("held_qa", [2, 3, 4, (5, "approved"), 6, (7, "BUILT"), (8, "HOLD")], None),
         ("store_green", [2, 3, 4, (5, "approved"), 6, (7, "BUILT"), (8, "PASS"), (9, "STORE_GREEN")], None),
         ("owner_stopped", [2, 3], None),
     ],
@@ -120,13 +120,46 @@ def test_reopen_sets_a_stopped_or_failed_run_running_with_its_steps(tmp_path, ou
     assert (after["outcome"], after["steps"], after["build_id"]) == ("running", before["steps"], before["build_id"])
 
 
+BUILT = [2, 3, 4, (5, "approved"), 6, (7, "BUILT")]
+
+
+@pytest.mark.parametrize("outcome,steps,goes_on", [
+    ("plan_blocked", [2, 3, 4, (5, "plan_blocked")], 5),
+    ("not_built", [*BUILT[:-1], (7, "NOT_BUILT")], 7),
+    ("held_qa", [*BUILT, (8, "RETRY"), (7, "BUILT"), (8, "HOLD")], 7),
+    ("not_ready", [*BUILT, (8, "PASS"), (9, "NOT_READY")], 7),
+])
+def test_a_build_a_verdict_ended_goes_on_from_there_and_nothing_starts_from_scratch(tmp_path, outcome, steps, goes_on):
+    """The owner, 24 December: a build that was held could only be started from scratch."""
+    before = _run(tmp_path, outcome, steps)
+    assert flow_run.next_step(before) is None
+    after = flow_run.reopen(tmp_path, failed=False)
+    assert (after["outcome"], after["steps"], after["build_id"]) == ("running", before["steps"], before["build_id"])
+    assert flow_run.next_step(after) == goes_on
+    for other in {5, 6, 7, 8, 9} - {goes_on}:  # no step but that one
+        with pytest.raises(flow_run.FlowRunInvalid):
+            flow_run.require_next(after, other, max_rounds=flow_run.MAX_ROUNDS)
+
+
+@pytest.mark.parametrize("times", [1, 2, 3])
+def test_each_time_the_user_goes_on_the_build_gets_as_many_rounds_again(times):
+    entry = lambda s: _entry(*(s if isinstance(s, tuple) else (s, "written")))
+    round_, held = [(7, "BUILT"), (8, "RETRY")], [(7, "BUILT"), (8, "HOLD")]
+    steps = [entry(s) for s in [*BUILT[:-1], *(round_ + held) * times]]
+    flow_run.check_steps(steps, max_rounds=2)
+    assert flow_run.rounds_allowed(steps) == 2 * (times + 1)
+    more = [entry(s) for s in [*round_, *round_, (7, "BUILT")]]  # a third round in one go is one too many
+    flow_run.check_steps(steps + more[:3], max_rounds=2)
+    with pytest.raises(flow_run.FlowRunInvalid, match="cannot run again"):
+        flow_run.check_steps(steps + more, max_rounds=2)
+
+
 @pytest.mark.parametrize(
     "outcome,failed,steps",
     [
         ("running", False, [2]),
-        ("plan_blocked", True, [2, 3, 4, (5, "blocked")]),
-        ("held_qa", False, [2, 3, 4, (5, "approved"), 6, 7, (8, "HOLD")]),
-        ("owner_stopped", False, [2, 3, 4, (5, "blocked")]),
+        ("store_green", False, [*BUILT, (8, "PASS"), (9, "STORE_GREEN")]),
+        ("store_green", True, [*BUILT, (8, "PASS"), (9, "STORE_GREEN")]),
     ],
 )
 def test_reopen_refuses_a_run_that_did_not_stop(tmp_path, outcome, failed, steps):
@@ -273,7 +306,7 @@ def test_a_run_is_live_only_while_its_worker_thread_runs(tmp_path, hold):
 
 @pytest.mark.parametrize("live", [True, False])
 def test_try_again_refuses_a_live_run_and_a_run_that_did_not_stop(tmp_path, live):
-    _run(tmp_path, "owner_stopped" if live else "held_qa", [2, 3, 4, (5, "approved"), 6, 7, (8, "HOLD")][: 2 if live else 7])
+    _run(tmp_path, "owner_stopped" if live else "store_green", [*BUILT, (8, "PASS"), (9, "STORE_GREEN")][: 2 if live else 8])
     inside, release = threading.Event(), threading.Event()
 
     def worker():
@@ -293,7 +326,7 @@ def test_try_again_refuses_a_live_run_and_a_run_that_did_not_stop(tmp_path, live
         release.set()
         if live:
             thread.join(10)
-    assert flow_run.load_flow_run(tmp_path)["outcome"] == ("owner_stopped" if live else "held_qa")
+    assert flow_run.load_flow_run(tmp_path)["outcome"] == ("owner_stopped" if live else "store_green")
 
 
 @pytest.mark.parametrize("rounds", [1, 2])
@@ -362,11 +395,11 @@ def test_the_try_again_door_picks_the_build_up_and_queues_it(tmp_path, monkeypat
 
 @pytest.mark.parametrize(
     "outcome,engine,code",
-    [("held_qa", "flow", 409), ("owner_stopped", "runner", 404)],
+    [("store_green", "flow", 409), ("owner_stopped", "runner", 404)],
 )
 def test_the_try_again_door_refuses_by_code(tmp_path, monkeypatch, outcome, engine, code):
     root = tmp_path / "flow_x"
-    _run(root, outcome, [2, 3, 4, (5, "approved"), 6, 7, (8, "HOLD")] if outcome == "held_qa" else [2])
+    _run(root, outcome, [*BUILT, (8, "PASS"), (9, "STORE_GREEN")] if outcome == "store_green" else [2])
     (root / "docs" / "CHAT_BRIEF.json").write_text("{}", encoding="utf-8")
     monkeypatch.setattr(flow_build_router, "_require_session", lambda sid, p: _session(root, engine))
     monkeypatch.setattr(session_product, "_require_build_tenant", lambda st, p: None)

@@ -85,9 +85,9 @@ TRY_AGAIN = "try_again"  # POST flow/try-again: flow_adapter.try_again_flow
 DOWNLOAD = "download_platform"  # GET product/package: flow_package, only for a store-green run
 
 #: The stops Try again picks up (``flow_run.reopen``): the owner's Stop, an
-#: interrupted server, and a step that raised. A step's own verdict
-#: (plan_blocked, held_qa, not_ready) is not picked up again.
-REOPENABLE_KINDS = (*flow_run.STOPPED_OUTCOMES, RUN_ERROR)
+#: interrupted server, a step that raised, and a step's own verdict short of a
+#: finished product. Nobody has to start from scratch to go on.
+REOPENABLE_KINDS = (*flow_run.STOPPED_OUTCOMES, *flow_run.UNFINISHED_OUTCOMES, RUN_ERROR)
 
 CHAT_BRIEF_RELPATH = Path("docs") / "CHAT_BRIEF.json"  # written by routers.flow_build.start_flow_core
 CONTROL_RELPATH = Path("docs") / "coder_control.json"  # written by routers.session_product.set_coder_control
@@ -437,7 +437,7 @@ def status_facts(
         "hold_reasons": qa_round.hold_reasons(*pair) if pair is not None and record["outcome"] == "held_qa" else [],
         "build_reasons": build_reasons,
         "qa_findings": qa_findings(*pair) if pair is not None else None,
-        "qa_budget": flow_run.MAX_ROUNDS,
+        "qa_budget": flow_run.rounds_allowed(record["steps"]),
         "plan_review": review,
         "build_receipt": (
             {
