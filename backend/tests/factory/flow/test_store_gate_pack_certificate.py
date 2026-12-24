@@ -296,3 +296,7 @@ def test_a_seal_that_cannot_be_read_lets_nothing_pass(tmp_path, text):
     (tmp_path / collector.SEAL).write_text(text, encoding="utf-8")
     with pytest.raises(collector.CollectError):
         collector.load_seal(tmp_path)
+
+
+def test_a_build_from_before_the_seal_has_none_and_that_is_no_error(tmp_path):
+    assert collector.load_seal(tmp_path) is None

@@ -272,7 +272,7 @@ def test_only_what_lies_in_the_product_itself_goes_to_the_public_branch_and_into
         try:
             (root / "app" / name).symlink_to(there, target_is_directory=there.is_dir())
         except OSError:
-            pytest.skip("this machine makes no links")
+            pytest.skip(reason="this machine makes no links")
     pid, own = mint_platform_id(), {"server.py", "app/main.py", *BUILT}
     said, reply = flow_package.save_to_builds(root, pid), _client(monkeypatch, root, []).get("/v1/sessions/s1/product/package")
     if way != "listed_record":  # it might be a file the product needs: nothing is handed over short of it without a word

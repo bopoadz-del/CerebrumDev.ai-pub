@@ -15,7 +15,7 @@ def _link(path, to):
     try:
         path.symlink_to(to, target_is_directory=to.is_dir())
     except OSError:
-        pytest.skip("this machine makes no links")
+        pytest.skip(reason="this machine makes no links")
 
 
 @pytest.mark.parametrize("way,named", [("none", []), ("link", ["app/b.py"]), ("folder", ["more"]), ("second", ["a.py", "app/c.py"]), ("tool", [])])

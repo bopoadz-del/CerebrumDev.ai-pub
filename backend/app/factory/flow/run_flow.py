@@ -25,7 +25,7 @@ writes, as the spec's workflow says:
 A step that raises an error of the Factory's own (a model that did not answer,
 a reply no check could take, a file that could not be read) is run again by
 the driver itself, as the user's Try again would run it: the record is as it
-was and the steps before it are kept. Only when it has failed ``TRIES`` times
+was and the steps before it are kept. Only when it fails after every wait too
 does the run end. A verdict on the product is not an error and is never
 repeated here.
 
@@ -193,9 +193,8 @@ def _install_for_step8(root: Path, timeout_s: float) -> None:
         )
 
 
-#: How often a step is run before its error ends the run, and the waits between:
-#: a provider that is busy or slow needs a moment, a refused reply does not.
-TRIES = 3
+#: A step that raised is run again after each of these waits; the error of the run
+#: after the last one ends the build. A provider that is busy or slow needs a moment.
 WAITS_S = (15.0, 90.0)
 
 
@@ -206,19 +205,18 @@ def _is_final(error: BaseException) -> bool:
 
 
 def _run_until_done(root: Path, step: int, work: Callable[[], Any], events: StepEvents) -> Dict[str, Any]:
-    """Run one step, and again when it raised, up to ``TRIES`` times. Every run
+    """Run one step, and again when it raised, once after each of ``WAITS_S``. Every run
     is one start and one refusal line, so the ledger shows each. The owner's
     Stop is heard while waiting."""
-    tried = 0
-    while True:
-        tried += 1
+    for wait in WAITS_S:
         try:
             return _run_one(root, step, work, events)
         except Exception as exc:
-            if tried >= TRIES or _is_final(exc):
+            if _is_final(exc):
                 raise
         build_receipt.set_model_call(root, open=False)
-        _wait(root, WAITS_S[min(tried, len(WAITS_S)) - 1])
+        _wait(root, wait)
+    return _run_one(root, step, work, events)
 
 
 def _wait(root: Path, seconds: float) -> None:
