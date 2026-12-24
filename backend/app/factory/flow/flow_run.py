@@ -61,7 +61,8 @@ FILE_KEYS = frozenset({"file", "sha256"})
 REPLY_RETURNS = 2  # orders section 11 item 11: the run passes 2 to every step
 MAX_ROUNDS = 2  # the step 8 rule (orders sections 11 and 12): HOLD after at most 2 rounds, and 2 more each time the user goes on
 #: The status of a step 8 whose own tests could not run: it holds the build and is
-#: no round of it. Going on makes the lists again and judges the same product.
+#: no round of it. Going on makes the lists again and tells the Writer what was seen:
+#: a product that ends the test process looks the same as tests that are at fault.
 NOT_JUDGED = "NOT_JUDGED"
 RETRY = (8, 7)  # the spec's retry: after step 8, step 7 runs again
 # The most entries a run can hold: steps 2 to 9 once, plus 7 and 8 again for
@@ -128,11 +129,6 @@ def is_round(entry: Dict[str, Any]) -> bool:
     return entry["step"] == RETRY[0] and entry["status"] != NOT_JUDGED
 
 
-def _judged_next(steps: List[Dict[str, Any]]) -> bool:
-    """The lists were made again for a product that is built and not judged yet."""
-    return [e["step"] for e in steps[-2:]] == [8, 6] and steps[-2]["status"] == NOT_JUDGED
-
-
 def rounds_allowed(steps: List[Dict[str, Any]], max_rounds: int = MAX_ROUNDS) -> int:
     """How many step-8 rounds the record may hold: ``max_rounds``, and as many
     again after each verdict on the finished work the user went on from."""
@@ -168,10 +164,7 @@ def check_steps(steps: List[Dict[str, Any]], *, max_rounds: int) -> None:
         gone_on = last is not None and goes_on_at(last) == step
         if last is not None and goes_on_at(last) is not None and not gone_on:
             raise FlowRunInvalid(f"step {step} cannot follow step {previous}, which ended {last['status']}")
-        if _judged_next(steps[:at]):
-            if step != RETRY[0]:
-                raise FlowRunInvalid(f"step {step} cannot follow the lists made again for a built product: step 8 judges it")
-        elif step != previous + 1 and (previous, step) != RETRY and not gone_on:
+        if step != previous + 1 and (previous, step) != RETRY and not gone_on:
             raise FlowRunInvalid(f"step {step} cannot follow step {previous}: steps run in order, the only step back is 8 -> 7")
         if (previous, step) == RETRY and not gone_on and rounds >= rounds_allowed(steps[:at], max_rounds):
             raise FlowRunInvalid(f"step 7 cannot run again after {rounds} step-8 rounds: the run holds after {max_rounds}")
@@ -290,8 +283,6 @@ def next_step(record: Dict[str, Any]) -> Optional[int]:
         return again
     if last["step"] == LAST_STEP or (last["step"] == 5 and last["status"] != "approved"):
         return None
-    if _judged_next(record["steps"]):
-        return RETRY[0]
     if last["step"] == RETRY[0]:
         return {"RETRY": RETRY[1], "PASS": LAST_STEP}.get(last["status"])
     return last["step"] + 1
@@ -570,6 +561,20 @@ def asked_by(record: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     last = steps[-1] if steps else None
     sent_back = last is not None and (last["step"], last["status"]) in ((8, "RETRY"), (8, "HOLD"), (LAST_STEP, "NOT_READY"))
     return last if sent_back else None
+
+
+def unjudged_facts(record: Dict[str, Any]) -> List[str]:
+    """For step 7 after a step 8 that judged nothing. What the Tester wrote down is
+    the trace of a sealed test, so it is not for the Writer."""
+    steps = [entry for entry in record["steps"] if entry["step"] != 6]
+    while steps and steps[-1]["step"] == RETRY[1] and steps[-1]["status"] == NOT_BUILT:
+        steps.pop()
+    if not steps or (steps[-1]["step"], steps[-1]["status"]) != (RETRY[0], NOT_JUDGED):
+        return []
+    return [
+        "The Factory's tests could not run on the product, so nothing in it was judged. If importing or starting the product "
+        "ends the process, or never ends, put that right; if it does not, leave the product as it is and close the build again.",
+    ]
 
 
 def _gate_feedback(root: Path, qa: Path, entry: Dict[str, Any]) -> List[str]:

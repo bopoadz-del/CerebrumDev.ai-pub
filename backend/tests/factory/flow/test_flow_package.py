@@ -195,11 +195,13 @@ def test_the_branch_is_there_from_the_start_and_grows_with_the_build(tmp_path, b
     ("SOME_API_KEY", "short", True), ("PLAIN_SETTING", "sk-live-0123456789abcdef", True),
     ("SMTP_PASS", "hunter2-x", False), ("REDIS_URL", "redis://h:6379/0-prod", False),
     ("QUEUE_ADDRESS", "amqp://user:p%40ssword9@host/v", False), ("PLAIN_ADDRESS", "https://example.org/a", True),
+    ("some_apikey", "abcdef123456", False), ("ERRORS_ADDRESS", "https://0123456789abcdef01234567@host/9", False), ("DATABASE_URL", "sqlite:///data/app.db", True),
 ])
 def test_a_product_that_holds_a_secret_of_the_server_is_not_saved(tmp_path, builds, monkeypatch, setting, secret, saved):
     monkeypatch.setenv(setting, secret)
     root, pid = _finished(tmp_path, "Yard Book", ("app/main.py",)), mint_platform_id()
-    held = "p@ssword9" if "%40" in secret else secret  # an address gives its password away as it is typed
+    # an address gives its password away as it is typed
+    held = "p@ssword9" if "%40" in secret else "0123456789abcdef01234567" if "@host/9" in secret else secret
     (root / "app" / "main.py").write_text(f"KEY = {held!r}\n", encoding="utf-8")
     said = flow_package.save_to_builds(root, pid)
     assert said["saved"] is saved and secret not in json.dumps(said)
@@ -272,9 +274,12 @@ def test_only_what_lies_in_the_product_itself_goes_to_the_public_branch_and_into
         except OSError:
             pytest.skip("this machine makes no links")
     pid, own = mint_platform_id(), {"server.py", "app/main.py", *BUILT}
-    assert flow_package.save_to_builds(root, pid)["saved"]
-    assert _held(builds, branch_of_record(pid)) == own | {".github/workflows/store-gate.yml"}
-    reply = _client(monkeypatch, root, []).get("/v1/sessions/s1/product/package")
+    said, reply = flow_package.save_to_builds(root, pid), _client(monkeypatch, root, []).get("/v1/sessions/s1/product/package")
+    if way != "listed_record":  # it might be a file the product needs: nothing is handed over short of it without a word
+        assert said["saved"] is False and "app/" in said["why"] and branch_of_record(pid) not in _git(builds, "branch")
+        assert reply.status_code == 409 and "cannot be handed over whole" in reply.json()["detail"]
+        return
+    assert said["saved"] and _held(builds, branch_of_record(pid)) == own | {".github/workflows/store-gate.yml"}
     with zipfile.ZipFile(io.BytesIO(reply.content)) as archive:
         assert set(archive.namelist()) == own
 
@@ -284,6 +289,8 @@ def test_where_it_was_saved_cannot_be_written_and_the_build_goes_on(tmp_path, bu
     root, pid = _finished(tmp_path, "Yard Book", ("app/main.py",)), mint_platform_id()
     if blocked == "a_folder":
         flow_package.saved_path(root).mkdir(parents=True)
+        assert flow_package.save_to_builds(root, pid)["saved"] is True and flow_package.saved_path(root).is_file()
+        return
     else:
         def full(self, *args, **kwargs):
             raise OSError(28, "No space left on device")

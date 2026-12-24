@@ -352,14 +352,11 @@ def push_with_retry(
 def _default_run_git(args: Sequence[str], *, cwd: Path) -> subprocess.CompletedProcess:
     env = os.environ.copy()
     env.update(GIT_TERMINAL_PROMPT="0", GIT_HTTP_LOW_SPEED_LIMIT="1000", GIT_HTTP_LOW_SPEED_TIME="30")
-    return subprocess.run(
-        ["git", *list(args)],
-        cwd=str(cwd),
-        capture_output=True,
-        text=True,
-        env=env,
-        timeout=600,
-    )
+    try:
+        return subprocess.run(["git", *list(args)], cwd=str(cwd), capture_output=True, text=True, env=env, timeout=600)
+    except subprocess.TimeoutExpired as exc:
+        # The timeout's own words are the whole command, address and key in it.
+        raise BuildsPushError(f"git {args[0] if args else ''} timed out after {exc.timeout:g}s") from None
 
 
 #: The only things a build branch takes from ``main``: the repo itself and the

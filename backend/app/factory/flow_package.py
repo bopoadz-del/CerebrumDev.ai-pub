@@ -10,7 +10,8 @@ the Writer built, less what is the Factory's or a tool's:
   ``docs/`` ships only when the approved plan lists it as the product's own;
 * what neither exporter has ever shipped (``builds_push.is_exported``);
 * a link, and a file that has a second name somewhere: what it holds may lie
-  outside the product (``_is_its_own``).
+  outside the product (``own_files``). A product that has one is not handed
+  over at all, so nothing is left out without a word.
 
 The same files are saved to the builds repository (``save_to_builds``), on the
 platform's own branch ``build/<platform_id>``: the branch is opened when the
@@ -29,7 +30,7 @@ import re
 import shutil
 import subprocess
 import tempfile
-from urllib.parse import unquote, urlsplit
+from urllib.parse import unquote
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional
 
@@ -42,6 +43,7 @@ from app.factory.flow.architect_order import load_order
 from app.factory.flow.build_facts import PLAN_JSON_RELPATH, plan_files
 from app.factory.flow.build_round import BUILD_STEP
 from app.factory.flow.grader import WORKSPACE_DIRS
+from app.factory.flow.own_files import is_its_own, make_way, not_its_own
 from app.factory.flow_adapter import qa_root_for
 
 logger = logging.getLogger("cerebrumdev.factory.flow")
@@ -61,13 +63,17 @@ FACTORY_RECORDS = frozenset({
     "store_recommendations.json", "work_plan.json", "work_plan.md", "writer_argv.json", "writer_progress.jsonl", "writer_prompt.txt",
 })
 #: The server's settings whose value is a secret, by a word of their name.
-_SECRET_NAME = re.compile(r"(^|_)(KEY|TOKENS?|SECRET|PASS|PASSWD|PASSWORD|PWD|DSN|CREDENTIALS?|SALT|PRIVATE)(_|$)|(DATABASE|REDIS|BROKER)_URL$")
+_SECRET_NAME = re.compile(r"(^|_)((API)?KEY|TOKENS?|SECRETS?|PASS|PASSWD|PASSWORD|PWD|DSN|CREDENTIALS?|SALT|PRIVATE)(_|\d|$)|(DATABASE|REDIS|BROKER|WEBHOOK)_URL$", re.I)
 #: A shorter value is an ordinary word as often as a secret.
 _SECRET_MIN_CHARS = 8
 
 
 class NotStoreGreen(RuntimeError):
     """The run has not passed the Store gate; ``str(err)`` is for the user."""
+
+
+class NotItsOwnFile(NotStoreGreen):
+    """The product holds a link or a file with a second name; ``str(err)`` is for the user."""
 
 
 class SecretInProduct(RuntimeError):
@@ -80,7 +86,14 @@ def require_store_green(workspace: Path) -> str:
     record = flow_run.load_flow_run(workspace)
     if record["outcome"] != STORE_GREEN:
         raise NotStoreGreen("this build has not passed all its steps, so there is no finished platform to download")
+    _refuse_links(workspace)
     return _name(workspace)
+
+
+def _refuse_links(workspace: Path) -> None:
+    foreign = not_its_own(workspace, WORKSPACE_DIRS)
+    if foreign:
+        raise NotItsOwnFile("the product holds links, not files, so it cannot be handed over whole: " + ", ".join(foreign[:10]))
 
 
 def _name(workspace: Path) -> str:
@@ -95,7 +108,7 @@ def ships(workspace: Path) -> Callable[[Path], bool]:
     root = Path(workspace).resolve()
 
     def goes(rel: Path) -> bool:
-        if not _is_its_own(root, rel) or (rel.parts[0] == RECORDS_DIR and len(rel.parts) == 2 and rel.name.lower() in FACTORY_RECORDS):
+        if not is_its_own(root, rel) or (rel.parts[0] == RECORDS_DIR and len(rel.parts) == 2 and rel.name.lower() in FACTORY_RECORDS):
             return False
         if rel.as_posix() in own:
             return True
@@ -106,15 +119,6 @@ def ships(workspace: Path) -> Callable[[Path], bool]:
     return goes
 
 
-def _is_its_own(root: Path, rel: Path) -> bool:
-    """The path lies in the product by itself: neither it nor a folder above it is
-    a link, and a file has no second name, which may stand outside."""
-    path = root / rel
-    if rel.is_absolute() or ".." in rel.parts or not rel.parts or path.resolve() != path:
-        return False
-    return not path.is_file() or path.stat().st_nlink == 1
-
-
 def product_files(workspace: Path) -> List[Path]:
     """The product's files, as paths under the workspace, in path order."""
     root, goes = Path(workspace), ships(workspace)
@@ -122,7 +126,7 @@ def product_files(workspace: Path) -> List[Path]:
 
 
 def _refuse_secrets(workspace: Path, files: List[Path], env: Mapping[str, str]) -> None:
-    named = {v for k, v in env.items() if _SECRET_NAME.search(k)}
+    named = {v for k, v in env.items() if _SECRET_NAME.search(k) and not v.startswith("sqlite")}
     secrets = [v.encode("utf-8") for v in named | {p for v in env.values() for p in _passwords_in(v)} if len(v) >= _SECRET_MIN_CHARS]
     for rel in files:
         body = rel.as_posix().encode("utf-8") + b"\n" + (Path(workspace) / rel).read_bytes()
@@ -132,14 +136,14 @@ def _refuse_secrets(workspace: Path, files: List[Path], env: Mapping[str, str]) 
 
 
 def _passwords_in(value: str) -> List[str]:
-    """The password of an address, whatever the setting that holds it is called."""
-    if "://" not in value:
+    """What stands before the ``@`` of an address, whatever the setting that holds
+    it is called: the password, and a name so long that it is a key itself."""
+    if "://" not in value or "@" not in value:
         return []
-    try:
-        password = urlsplit(value).password or ""
-    except ValueError:
-        return []
-    return [password, unquote(password)] if password else []
+    user, _, password = value.split("://", 1)[1].rsplit("@", 1)[0].partition(":")
+    found = [password] if password else []
+    found += [user] if len(user) >= 20 else []
+    return found + [unquote(word) for word in found]
 
 
 def _save(workspace: Path, platform_id: str, env: Mapping[str, str]) -> Dict[str, Any]:
@@ -149,6 +153,7 @@ def _save(workspace: Path, platform_id: str, env: Mapping[str, str]) -> Dict[str
     steps = [entry["step"] for entry in record["steps"]]
     name, files, stands = PLAIN_NAME, [], "the build has started"
     if record["outcome"] == STORE_GREEN or BUILD_STEP in steps:
+        _refuse_links(workspace)
         name, files = _name(workspace), product_files(workspace)
         stands = "passed all its steps" if record["outcome"] == STORE_GREEN else f"not finished: {record['outcome']} after step {steps[-1]}"
     _refuse_secrets(workspace, files, env)
@@ -193,6 +198,8 @@ def save_to_builds(workspace: Path, platform_id: str, env: Optional[Mapping[str,
         outcome = _save(Path(workspace), platform_id, env)
     except SecretInProduct as exc:
         outcome = {"saved": False, "why": f"{exc} holds a secret of the server"}
+    except NotItsOwnFile as exc:
+        outcome = {"saved": False, "why": str(exc)}
     except Exception as exc:  # noqa: BLE001 - see above
         # A timed-out git call prints its whole command, address and key in it.
         said = "" if isinstance(exc, subprocess.SubprocessError) else _scrub(str(exc), builds_token(env))
@@ -200,6 +207,7 @@ def save_to_builds(workspace: Path, platform_id: str, env: Optional[Mapping[str,
         outcome = {**_last_saved(workspace), "saved": False, "why": type(exc).__name__}
     try:
         saved_path(workspace).parent.mkdir(parents=True, exist_ok=True)
+        make_way(saved_path(workspace))
         saved_path(workspace).write_text(json.dumps(outcome, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     except OSError as exc:
         logger.warning("where a build was saved could not be written down: %s", type(exc).__name__)

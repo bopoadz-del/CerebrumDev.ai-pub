@@ -331,7 +331,8 @@ def test_a_held_build_goes_on_with_what_held_it_and_is_judged_again(tmp_path, fi
 
 
 def test_tests_that_cannot_run_hold_the_build_and_charge_the_product_nothing(tmp_path):
-    """The lists are made again and the same product is judged: no pass of the Writer for a fault that is not his."""
+    """The lists are made again, and the Writer is told what was seen: a product that ends the
+    test process looks the same. It is no round, and no behaviour is said to have failed."""
     product, qa = _world(tmp_path, True, [(5, "approved"), (6, "written"), (7, "BUILT")])
     real = flow_run.qa_brief.load_testing_module
     broken = "import a_module_nobody_has\n" + real(qa)
@@ -346,9 +347,13 @@ def test_tests_that_cannot_run_hold_the_build_and_charge_the_product_nothing(tmp
     assert flow_run.next_step(record) == 6 and flow_run.retry_outcome(product, qa) is None
     again = flow_run.flow_run_record(record["build_id"], "running", record["steps"] + [dict(record["steps"][-4], step=6, status="written")])
     flow_run.write_flow_run(product, again)
-    assert flow_run.next_step(again) == 8
-    with pytest.raises(flow_run.FlowRunInvalid, match="step 8 judges it"):
-        flow_run.require_next(again, 7, max_rounds=2)
+    assert flow_run.next_step(again) == 7
+    (told,) = flow_run.unjudged_facts(again)
+    assert "nothing in it was judged" in told and "a_module_nobody_has" not in told
+    unclosed = {"step": 7, "status": "NOT_BUILT", "files": again["steps"][-1]["files"]}
+    assert flow_run.unjudged_facts({**again, "steps": [*again["steps"], unclosed]}) == [told]
+    assert flow_run.unjudged_facts({**again, "steps": again["steps"][:-2]}) == flow_run.unjudged_facts({**again, "steps": []}) == []
+    _pass_again(product, 1)
     record, judged = flow_run.run_step8(product, qa, llm=_met, evidence_max_bytes=100_000, boot_timeout_s=120)
     assert (judged.status, judged.round, flow_run.rounds_allowed(record["steps"])) == ("PASS", 1, 2)
 

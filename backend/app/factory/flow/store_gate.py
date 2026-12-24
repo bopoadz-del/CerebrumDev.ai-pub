@@ -48,6 +48,7 @@ from app.factory.flow.qa_brief import (
     load_testing_manifest,
 )
 from app.factory.flow.qa_receipts import ReceiptMalformed, ReceiptMissing, load_receipts
+from app.factory.flow.own_files import make_way
 from app.factory.flow.store import read_blocks, read_packs
 from app.factory.flow.store_signature import signed_by_the_store
 
@@ -118,6 +119,7 @@ def _files(folder: Path) -> Dict[str, Path]:
 
 def _write_json(path: Path, data: Dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
+    make_way(path)
     path.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 

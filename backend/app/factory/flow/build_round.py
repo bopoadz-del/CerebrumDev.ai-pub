@@ -36,10 +36,11 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from app.factory.flow import build_run, close_declaration, factory_owned, flow_run, store_gate, writer_continuation
+from app.factory.flow import build_run, close_declaration, factory_owned, flow_run, own_files, store_gate, writer_continuation
 from app.factory.flow.architect_order import load_order
 from app.factory.flow.build_receipt import RECEIPT_RELPATH, BuildReceipt, load_receipt
 from app.factory.flow.codewhale_worker import WorkerReceipt, WorkerWallTimeout, run_worker_job_with_stall_retry
+from app.factory.flow.grader import WORKSPACE_DIRS
 from app.factory.flow.ledger import Ledger, StepEvent
 from app.factory.flow.prompt import WriterPrompt
 from app.factory.flow.qa_round import RoundOutcome
@@ -183,6 +184,7 @@ def _close_pass(
         declaration = close_declaration.read_close_declaration(root)
     except close_declaration.CloseDeclarationError as exc:
         raise WorkerPassNotBuilt(close_declaration.declaration_fact(exc)) from exc
+    _refuse_links(root)
     try:
         receipt = build_run.close_build(
             root,
@@ -201,7 +203,18 @@ def _close_pass(
             "the self-test changed Factory-owned files, which were taken back; the "
             "build is not closed: " + "; ".join(refused)
         )
+    _refuse_links(root)
     return receipt
+
+
+def _refuse_links(root: Path) -> None:
+    foreign = own_files.not_its_own(root, WORKSPACE_DIRS)
+    if foreign:
+        (root / RECEIPT_RELPATH).unlink(missing_ok=True)
+        raise WorkerPassNotBuilt(
+            "these are links or second names of a file, and a product is handed over as files of its own; "
+            "write each as a file itself, or take it away: " + ", ".join(foreign[:20])
+        )
 
 
 def _continued(prompt: WriterPrompt, root: Path, label: str) -> WriterPrompt:
@@ -259,7 +272,8 @@ def run_step7_round(
     root, qa = Path(product_root), Path(qa_root)
     record = flow_run.load_flow_run(root)
     flow_run.require_next(record, 7, max_rounds=flow_run.MAX_ROUNDS)
-    facts = retry_facts(record, retry)
+    facts = retry_facts(record, retry) or flow_run.unjudged_facts(record)
+    own_files.make_way(root / store_gate.GATE_RELPATH)
     (root / store_gate.GATE_RELPATH).unlink(missing_ok=True)  # it quotes the Grader's notes; the QA root keeps it
     instructions = close_declaration.declaration_instructions(load_order(root).level)
     # The Factory-owned files are pinned before the first pass. Any write a pass
