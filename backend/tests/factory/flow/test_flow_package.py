@@ -174,9 +174,10 @@ def test_a_finished_product_is_saved_on_its_platforms_branch_and_nothing_else_is
     assert sha == again["sha"] and "README.md" in _held(builds, tag)
 
 
-def test_the_branch_is_there_from_the_start_and_grows_with_the_build(tmp_path, builds):
+@pytest.mark.parametrize("name,word", [("Yard Book", "yard-book"), ("Bakery Orders", "bakery-orders")])
+def test_the_branch_is_there_from_the_start_and_grows_with_the_build(tmp_path, builds, name, word):
     """The old engine opened the branch at once; the new one had none until the last step."""
-    root, pid = _finished(tmp_path, "Yard Book", ("app/main.py",), "running"), mint_platform_id()
+    root, pid = _finished(tmp_path, name, ("app/main.py",), "running"), mint_platform_id()
     branch = branch_of_record(pid)
     first = flow_package.save_to_builds(root, pid)
     assert first["saved"] and _held(builds, branch) == {".github/workflows/store-gate.yml"}
@@ -187,7 +188,7 @@ def test_the_branch_is_there_from_the_start_and_grows_with_the_build(tmp_path, b
     flow_run.write_flow_run(root, {k: record[k] for k in ("build_id", "outcome", "steps")})
     assert flow_package.save_to_builds(root, pid)["url"] == first["url"]
     assert _held(builds, branch) == {"server.py", "app/main.py", *BUILT, ".github/workflows/store-gate.yml"}
-    assert _git(builds, "log", "--format=%s", branch).split("\n")[:2] == ["yard-book: not finished: running after step 7", "platform: the build has started"]
+    assert _git(builds, "log", "--format=%s", branch).split("\n")[:2] == [f"{word}: not finished: running after step 7", "platform: the build has started"]
 
 
 @pytest.mark.parametrize("setting,secret,saved", [
@@ -248,10 +249,11 @@ def test_a_build_that_was_held_or_stopped_is_on_its_branch_too_and_says_so(tmp_p
         flow_package.require_store_green(root)
 
 
-def test_a_secret_in_a_files_name_is_not_saved_and_not_repeated(tmp_path, builds, monkeypatch):
-    monkeypatch.setenv("SOME_API_KEY", "abcd-efgh-9876")
+@pytest.mark.parametrize("secret,name", [("abcd-efgh-9876", "abcd-efgh-9876.txt"), ("zz11yy22xx", "for_zz11yy22xx_only.json")])
+def test_a_secret_in_a_files_name_is_not_saved_and_not_repeated(tmp_path, builds, monkeypatch, secret, name):
+    monkeypatch.setenv("SOME_API_KEY", secret)
     root = _finished(tmp_path, "Yard Book", ("app/main.py",))
-    (root / "app" / "abcd-efgh-9876.txt").write_text("x", encoding="utf-8")
+    (root / "app" / name).write_text("x", encoding="utf-8")
     said = flow_package.save_to_builds(root, mint_platform_id())
     assert said == {"saved": False, "why": "a file's name holds a secret of the server"}
 

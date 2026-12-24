@@ -330,12 +330,13 @@ def test_a_held_build_goes_on_with_what_held_it_and_is_judged_again(tmp_path, fi
         assert (fourth.round, fourth.status, record["outcome"]) == (4, "HOLD", "held_qa")
 
 
-def test_tests_that_cannot_run_hold_the_build_and_charge_the_product_nothing(tmp_path):
+@pytest.mark.parametrize("fault", ["import a_module_nobody_has\n", "raise RuntimeError('a_module_nobody_has')\n"])
+def test_tests_that_cannot_run_hold_the_build_and_charge_the_product_nothing(tmp_path, fault):
     """The lists are made again, and the Writer is told what was seen: a product that ends the
     test process looks the same. It is no round, and no behaviour is said to have failed."""
     product, qa = _world(tmp_path, True, [(5, "approved"), (6, "written"), (7, "BUILT")])
     real = flow_run.qa_brief.load_testing_module
-    broken = "import a_module_nobody_has\n" + real(qa)
+    broken = fault + real(qa)
     flow_run.qa_brief.load_testing_module = lambda root: broken
     try:
         record, round_ = flow_run.run_step8(product, qa, llm=_met, evidence_max_bytes=100_000, boot_timeout_s=120)
