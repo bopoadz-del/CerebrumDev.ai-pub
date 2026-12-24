@@ -100,7 +100,7 @@ def test_with_a_level_the_kernel_carries_its_specs_outside_list_and_own_question
     for item in levels.not_at_this_level(level_id):
         assert f"- {item}\n" in kernel
     own = levels.questions_for(level_id)
-    assert f"Ask ONLY these {len(own)} questions" in kernel
+    assert (f"Ask ONLY these {len(own)} questions" in kernel) is (levels.asking_for(level_id) is None)
     for q in own:
         assert f"- [{q['id']}] {q['text']}" in kernel
     own_texts = {q["text"] for q in own}
@@ -232,7 +232,46 @@ def test_a_reply_or_question_with_nothing_to_say_is_refused(action):
     assert reason == f"{action.value} carries nothing in \"message\"."
 
 
-@pytest.mark.parametrize("level_id", LEVELS)
+SCRIPTED = [level_id for level_id in LEVELS if levels.asking_for(level_id) is None]
+TAUGHT = [level_id for level_id in LEVELS if level_id not in SCRIPTED]
+
+
+def test_only_production_is_taught_how_to_ask():
+    """The owner, 24 December: the teaching goes to production only, the script stays on prototype and pilot."""
+    assert (SCRIPTED, TAUGHT) == (["prototype", "pilot"], ["production"])
+
+
+@pytest.mark.parametrize("level_id", SCRIPTED)
+def test_a_scripted_level_asks_its_own_questions_word_for_word(level_id):
+    said = chat.render_kernel(level_id)
+    assert "word for word, one at a time" in said and "HOW TO ASK" not in said
+    assert all(q["text"] in said for q in levels.questions_for(level_id))
+
+
+@pytest.mark.parametrize("level_id", TAUGHT)
+def test_a_taught_level_has_the_method_and_no_script_no_order_and_no_number(level_id):
+    said, asking = chat.render_kernel(level_id), levels.asking_for(level_id)
+    assert "word for word" not in said and "Ask ONLY" not in said
+    assert asking["idea"] in said and all(step in said for step in asking["steps"])
+    assert all(line in said for example in asking["examples"] for _, line in example["talk"])
+    assert "carry nothing over from them" in said
+    # what the build must know stays there as a guide, with the ids an answer is cited by
+    assert all(f"[{q['id']}] {q['text']}" in said for q in levels.questions_for(level_id))
+    session = _session(level_id, "x")
+    for asked in (0, 15, 90):
+        session.questions_asked = asked
+        assert chat.decision_refusal(session, chat.Decision(chat.Action.ask_user, message="next?")) is None
+
+
+@pytest.mark.parametrize("level_id", TAUGHT)
+def test_the_worked_talks_are_of_different_businesses_and_ask_from_the_last_answer(level_id):
+    examples = levels.asking_for(level_id)["examples"]
+    assert len({example["business"] for example in examples}) == len(examples) == 2
+    for example in examples:
+        assert [who for who, _ in example["talk"]] == ["User", "You"] * (len(example["talk"]) // 2)
+
+
+@pytest.mark.parametrize("level_id", SCRIPTED)
 def test_no_question_beyond_the_levels_own_count(level_id):
     session = _session(level_id, "x")
     ask = chat.Decision(chat.Action.ask_user, message="next?")

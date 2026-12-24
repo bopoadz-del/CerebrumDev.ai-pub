@@ -109,7 +109,12 @@ def test_a_fresh_session_runs_to_a_brief_the_architect_accepts(configured, level
     ]
     assert brief["features"] == [{"turn_index": 2, "text": answers[0]}]
     lines = architect_draft.user_lines(brief)
-    assert lines == ["I run a yard and need software for it", f"the {level_id} level please", *answers]
+    spoken = ["I run a yard and need software for it", f"the {level_id} level please", *answers]
+    if levels.asking_for(level_id) is None:
+        assert lines == spoken
+    else:  # a rule is said back and agreed to: the turn takes with it what it answers, on to the Writer
+        put = ["", levels.level_question(), *(q["text"] for q in questions)]
+        assert lines == [f"{s}\n(said in answer to: {q})" if q else s for s, q in zip(spoken, put)]
 
     draft = {
         "level": level_id,
@@ -123,7 +128,7 @@ def test_a_fresh_session_runs_to_a_brief_the_architect_accepts(configured, level
     architect = _Architect(draft)
     order = architect_draft.draft_order(brief, level_id, [], architect)
     assert isinstance(order, ArchitectOrder) and order.level == level_id
-    assert [c.requirements for c in order.capabilities] == [[a] for a in answers]
+    assert [c.requirements for c in order.capabilities] == [[line] for line in lines[2:]]
     assert order.unassigned_requirements == lines[:2]
     assert f"3. {answers[0]}" in architect.seen[0][1]["content"]
     assert "1. I run a yard and need software for it" in architect.seen[0][1]["content"]
@@ -207,7 +212,8 @@ def test_a_first_message_that_names_the_level_and_describes_the_product_is_the_b
     assert f"[0] {told}" in model.seen[-1]
     assert architect_draft.user_lines(brief) == [told] and brief["features"] == [{"turn_index": 0, "text": told}]
     later = chat.chat_turn(session, "Yes", model).chat_brief
-    assert architect_draft.user_lines(later) == [told, "Yes"]
+    taught = levels.asking_for(level_id) is not None
+    assert architect_draft.user_lines(later) == [told, "Yes\n(said in answer to: Drafted.)" if taught else "Yes"]
     # both sides: a "Yes" says nothing without what it answers
     assert later["text"].startswith(f"User: {told}\nFloor: Drafted.\nUser: Yes")
     asked = architect_draft.draft_messages(later, level_id, [])[1]["content"]
@@ -234,4 +240,4 @@ def test_another_level_keeps_the_description(configured, first, second):
     chat.chat_turn(session, "A jobs board for plumbers", _Drafts(first))
     brief = chat.chat_turn(session, f"make it {second}", _Drafts(second)).chat_brief
     assert brief["level"] == second
-    assert architect_draft.user_lines(brief) == ["A jobs board for plumbers", f"make it {second}"]
+    assert [line.split("\n")[0] for line in architect_draft.user_lines(brief)] == ["A jobs board for plumbers", f"make it {second}"]

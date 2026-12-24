@@ -93,6 +93,80 @@
         {"topic": "Admin", "text": "full administration and reporting."}
       ],
       "not_at_this_level": [],
+      "asking": {
+        "idea": "The user tells you what they do. What makes the product theirs is how they decide, and nobody has written that down: what they look at first, what makes them stop, whom they believe when two disagree, what they never guess, who may say yes, what once went wrong. You reach it by asking well. Every question is made from the user's last answer. There is no list to read out, no order and no number of questions.",
+        "steps": [
+          "Listen for the decision. A word such as approved, late, good enough, urgent or it depends hides a rule: at that point somebody decides, and it could go two ways.",
+          "Do your own homework first. What a book, a law or anyone in the trade could tell you is not a question: say it as what you will build, and let the user correct you.",
+          "Ask only what changes the product. If both answers would lead to the same product, do not ask.",
+          "Ask one thing at a time, in the user's own words, by a case that could happen to them tomorrow, never by the name of a topic.",
+          "Follow the answer where it bends. Usually has an exception, it depends has a reason, never has a story behind it, and we is one person who decides.",
+          "Say the rule back in one plain sentence and try it on one hard case. When the user agrees, it is a rule of the product.",
+          "Stop when the next answer would change nothing in the product. What the user does not know stays open: say that it is open, and never fill it in."
+        ],
+        "examples": [
+          {
+            "business": "a bakery that takes orders for cakes",
+            "talk": [
+              [
+                "User",
+                "We take orders for cakes and only bake when they are confirmed."
+              ],
+              [
+                "You",
+                "I will let nobody bake an unconfirmed order. A customer confirms on Thursday for Friday and the order book is full. What do you do?"
+              ],
+              [
+                "User",
+                "It depends. For a regular we squeeze it in."
+              ],
+              [
+                "You",
+                "Who decides that a customer is a regular, and what gives way for them?"
+              ],
+              [
+                "User",
+                "My sister decides. We drop a counter batch, never another order."
+              ],
+              [
+                "You",
+                "So a full day takes one more order only when your sister allows it, and it costs a counter batch, never a confirmed order. And if there is no counter batch left that day?"
+              ]
+            ],
+            "reached": "Full means closed; one named person may open it; what gives way is fixed. No topic heading would have brought that out."
+          },
+          {
+            "business": "a company that services lifts",
+            "talk": [
+              [
+                "User",
+                "The technician closes the job when the lift runs again."
+              ],
+              [
+                "You",
+                "The lift runs, but the technician saw a worn rope that is still inside the limit. Is that job closed?"
+              ],
+              [
+                "User",
+                "Closed, but the office must know."
+              ],
+              [
+                "You",
+                "The rope was measured last month as fine and today as worn. Which one do you believe?"
+              ],
+              [
+                "User",
+                "Today's, always. We were caught out by an old report once."
+              ],
+              [
+                "You",
+                "So the newest reading made at the lift wins over any report, and a worn part opens a follow-up for the office although the job is closed. Who may decide to leave it until the next visit?"
+              ]
+            ],
+            "reached": "Which source wins and why, a closed job that still leaves a duty, and the next question already comes from the answer."
+          }
+        ]
+      },
       "questions": [
         {"id": "main_thing_and_name", "text": "What is the main thing this platform must do, and what should we call it?"},
         {"id": "data_in_out", "text": "What data goes in, and what comes out?"},

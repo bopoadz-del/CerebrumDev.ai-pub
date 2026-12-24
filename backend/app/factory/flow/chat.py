@@ -38,6 +38,7 @@ from app.factory.flow.chat_session import (
     Role,
     blueprint_pending,
     frozen,
+    asked_before,
     question_limit,
     record_turn,
     render_conversation,
@@ -192,6 +193,9 @@ def _intake_for_level(level_id: str) -> str:
     questions = levels.questions_for(level_id)
     asked = "\n".join(f"- [{q['id']}] {q['text']}" for q in questions)
     outside = "\n".join(f"- {item}" for item in levels.not_at_this_level(level_id)) or "- (none)"
+    asking = levels.asking_for(level_id)
+    if asking is not None:
+        return _taught_intake(level_id, asking, asked, outside)
     return (
         f"INTAKE. Build level saved: {level_id}.\n{levels.specs_text(level_id)}\n"
         f"Not at this level (never ask about these, never draft them):\n{outside}\n"
@@ -199,6 +203,29 @@ def _intake_for_level(level_id: str) -> str:
         f"skipping any the conversation already answers:\n{asked}\n"
         "Ask nothing that belongs to a higher level. The user ends the questions: "
         "when they say build now, draft on that turn."
+    )
+
+
+def _taught_intake(level_id: str, asking: Dict[str, Any], topics: str, outside: str) -> str:
+    """The intake of a level whose chat is taught how to ask: the method and its
+    worked talks. The level's own questions stand as what the build must know in
+    the end, never as something to read out."""
+    steps = "\n".join(f"- {step}" for step in asking["steps"])
+    talks = "\n\n".join(
+        f"A talk with {example['business']}:\n"
+        + "\n".join(f"{who}: {said}" for who, said in example["talk"])
+        + f"\nWhat it reached: {example['reached']}"
+        for example in asking["examples"]
+    )
+    return (
+        f"INTAKE. Build level saved: {level_id}.\n{levels.specs_text(level_id)}\n"
+        f"Not at this level (never ask about these, never draft them):\n{outside}\n\n"
+        f"HOW TO ASK\n{asking['idea']}\n{steps}\n\n{talks}\n"
+        "The talks show the way of asking. Their businesses are not the user's: carry nothing over from them.\n\n"
+        "WHAT THE BUILD MUST KNOW IN THE END (not questions to read out: most of it comes up while the user talks; "
+        "ask for what is still missing in your own words, where it fits; cite the ids in \"answered\"):\n"
+        f"{topics}\n"
+        "The user ends the questions: when they say build now, draft on that turn and say in \"message\" what is still open."
     )
 
 
@@ -368,7 +395,7 @@ def _check_ask(session: ChatSession, decision: Decision) -> Optional[str]:
     if blueprint_pending(session) or frozen(session) or session.build is not BuildState.none:
         return "a blueprint exists or a build exists: the intake questions are over."
     limit = question_limit(session)
-    if session.level is not None and session.questions_asked >= limit:
+    if session.level is not None and limit is not None and session.questions_asked >= limit:
         return (
             f"all {limit} questions of the {session.level} level have been asked: "
             "draft from what the user said, or reply."
@@ -389,6 +416,7 @@ def brief_of(session: ChatSession, decision: Decision) -> Dict[str, Any]:
         decision.features,
         decision.out_of_scope,
         render_conversation(session.conversation),
+        asked=asked_before(session) if levels.asking_for(session.level) else None,
     )
     # What the uploaded documents say goes on with the brief to the Architect,
     # at a level whose chat reads them (``uploads_digest``).

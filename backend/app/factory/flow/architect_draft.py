@@ -115,12 +115,18 @@ def user_lines(chat_brief: Dict[str, Any]) -> List[str]:
 
     Answers to the level's questions are among those turns; a turn that answers
     no question counts the same. Blank turns carry no words and are not numbered.
+    A turn that came with what it answers (``asked``) has that behind it: "yes" and
+    "my sister decides" mean nothing to a Writer who was not in the talk.
     """
     turns = chat_brief.get("user_turns")
     if not isinstance(turns, list):
         raise ChatBriefMalformed("the chat brief carries no user_turns list; nothing was drafted")
     ordered = sorted(turns, key=_turn_index)
-    return [str(t["text"]) for t in ordered if str(t.get("text") or "").strip()]
+    return [
+        str(t["text"]) + (f"\n(said in answer to: {t['asked']})" if str(t.get("asked") or "").strip() else "")
+        for t in ordered
+        if str(t.get("text") or "").strip()
+    ]
 
 
 def out_of_scope_refs(chat_brief: Dict[str, Any]) -> List[int]:
