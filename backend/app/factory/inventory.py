@@ -77,10 +77,10 @@ def inventory_drafting_note(vertical: str, store_root: Any = None) -> str:
             "domain content"
         )
     if not ready_kit(s, store_root):
+        held = "the Store kit for this vertical is unverified" if kit else "the Store holds no kit for this vertical"
         return (
             f"inventory: '{s}' is not on the declared-ready list ({ready}); "
-            "the Store kit for this vertical is unverified — domain depth not "
-            "guaranteed"
+            f"{held} — domain depth not guaranteed"
         )
     return ""
 

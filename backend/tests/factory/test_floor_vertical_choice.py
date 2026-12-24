@@ -99,14 +99,22 @@ def test_the_floor_picker_offers_what_the_kits_declare(tmp_path):
     ]
 
 
-def test_a_build_with_no_choice_completes_with_no_domain_kit(tmp_path, stub_coder):
+def test_a_build_with_no_choice_completes_with_no_domain_kit(tmp_path, stub_coder, monkeypatch):
     """The owner's proof: no hint -> vertical "product", the build completes,
-    and no domain kit is resolved -- the universal path."""
-    from app.factory.build.reasoning_socket import kit_for_vertical
+    and no domain kit is resolved -- the universal path. The Store is this
+    file's own: every governance block of the pinned one declares the network,
+    which this engine's posture refuses in any product."""
     from app.factory.build.runner import RoleRunner
 
+    store = _store(tmp_path)
+    log = store / "block_registry" / "zorblat_log"
+    log.mkdir(parents=True)
+    (log / "block.json").write_text(json.dumps({"id": "zorblat_log", "version": "1", "trust_tier": "platform",
+                                                "capability_class": "governance", "inputs": [], "outputs": []}), encoding="utf-8")
+    (log / "block.py").write_text('def run(**kwargs):\n    return {"status": "ok"}\n', encoding="utf-8")
+    monkeypatch.setenv("CEREBRUM_BLOCKS_ROOT", str(store))
     bp = draft_blueprint_from_brief(PROSE_NAMING_A_VERTICAL, vertical_hint=None, use_llm=False)
     assert bp.vertical == "product"
     outcome = RoleRunner(bp, tmp_path / "build", brief='{"ask": "Count the items on hand.", "documents": {"file_types": [], "uploads": false}}').run()
     assert outcome.ok, outcome.detail
-    assert kit_for_vertical(bp, store_root=_store(tmp_path)) is None
+    assert resolve_vertical(bp.vertical, domain_kits(store))[1] is None

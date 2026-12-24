@@ -135,7 +135,6 @@ class SessionState(BaseModel):
     rules_injected: bool = False
     container_modified_path: Optional[str] = None
     validation_passed: bool = False
-    chain_quality: Optional[Dict[str, Any]] = None
     # Phase 5: deploy / ship
     deployment: DeploymentResult = Field(default_factory=DeploymentResult)
     created_at: datetime = Field(default_factory=datetime.utcnow)

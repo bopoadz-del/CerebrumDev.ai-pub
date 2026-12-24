@@ -111,7 +111,7 @@ def test_load_rag_packs(fake_engine_with_rag_packs: Path):
 
 
 def test_load_rag_packs_missing_file(tmp_path: Path):
-    with pytest.raises(RagPackLoaderError):
+    with pytest.raises(RagPackLoaderError, match="the Store holds no prebuilt RAG packs"):
         load_rag_packs(tmp_path)
 
 

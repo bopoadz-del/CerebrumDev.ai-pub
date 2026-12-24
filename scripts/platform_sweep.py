@@ -375,30 +375,6 @@ def run_sweep(base_url: str) -> List[ProbeResult]:
 
     # --- Domains --------------------------------------------------------------
     client.probe("domains list", "GET", "/v1/domains/", want_status=200, token=token)
-    client.probe(
-        "domains virgin",
-        "GET",
-        "/v1/domains/virgin",
-        want_status=200,
-        token=token,
-        check=lambda s, b: isinstance(b, dict) and "editions" in b,
-    )
-    client.probe(
-        "domains source-packs",
-        "GET",
-        "/v1/domains/source-packs",
-        want_status=200,
-        token=token,
-        check=lambda s, b: isinstance(b, dict) and "packs" in b,
-    )
-    client.probe(
-        "domains rag-packs",
-        "GET",
-        "/v1/domains/rag-packs",
-        want_status=200,
-        token=token,
-        check=lambda s, b: isinstance(b, dict) and "packs" in b,
-    )
 
     # --- Golden steward (Floor draft) -----------------------------------------
     client.probe(

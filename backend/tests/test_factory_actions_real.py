@@ -275,5 +275,5 @@ class TestCoder:
             assert authorship["templated"] == authorship["artifacts"]
         else:
             assert status["state"] == "failed"
-            assert "writer_no_output" in (status["detail"] or ""), status
+            assert "writer_no_output" in (status["detail"] or "") or "permissions.network=true" in (status["detail"] or ""), status
             assert status["detail"], "a failed build must carry a reason"

@@ -33,8 +33,8 @@ capabilities:
   - id: tenancy_application_pipeline
     description: >-
       Record a tenancy application and attach supporting documents.
-      document_engine paths must be str/bytes, not dict.
-    block_ids: [team, document_engine]
+      pdf paths must be str/bytes, not dict.
+    block_ids: [team, pdf]
     strategy_hint: COMPOSE
 ui_modules: [command_center]
 connectors: []

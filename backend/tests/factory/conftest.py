@@ -154,3 +154,22 @@ def green_product_grade(monkeypatch):
     from app.factory.build.product_grader import grade_record
 
     monkeypatch.setattr(grade_record, "certification_refusal", lambda root: None)
+
+
+@pytest.fixture
+def store_with_an_excluded_vertical(tmp_path, monkeypatch):
+    """No kit of the pinned Store excludes a vertical or is declared not ready."""
+    import json
+
+    root = tmp_path / "store"
+    (root / "block_registry").mkdir(parents=True)
+    kits = {
+        "ready": {"serves_verticals": ["yards"], "build_ready": True, "excludes_verticals": ["veterinary"]},
+        "thin": {"serves_verticals": ["clinics"], "build_ready": False},
+    }
+    for kit, manifest in kits.items():
+        folder = root / "block_store" / "kits" / kit
+        folder.mkdir(parents=True)
+        (folder / "manifest.json").write_text(json.dumps({"id": kit, "blocks": [], **manifest}), encoding="utf-8")
+    monkeypatch.setenv("CEREBRUM_BLOCKS_ROOT", str(root))
+    return root

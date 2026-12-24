@@ -15,6 +15,18 @@ from the store side applies to every generated product's retrieval:
 corpus-blind questions hit a relevant KB entry at 0.25 hit@5
 (Cerebrum-Blocks `KNOWN_LIMITATIONS.md`).
 
+## What a product gets from the pinned Store (b11cd2b, 25 Dec 2026)
+
+- 150 of the 174 blocks import the Store's `app` package, which is not copied
+  into a product; the Writer is told so on the block's line. (In the Store before
+  it was 234 of 235.)
+- `construction_v2` cannot run in a product yet. Its card signs 8 files; the 162
+  files of its folder `shovel/` are not named there, so step 3 does not copy
+  them. The Store has to name that folder as the block's package.
+- The old build engine refuses a product that brings a block whose card declares
+  the network. `audit` and `multi_tenant_rbac` now do, and a product drafted
+  from a brief gets both.
+
 ## Generated products are prototypes
 
 - Output is a working scaffold — real code, tests, Dockerfile, render.yaml,

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from unittest.mock import patch
 
+import pytest
+
 from fastapi.testclient import TestClient
 
 PATCH_TARGET = "app.core.rag_ingestion_validation.get_rag_pack"
@@ -257,3 +259,15 @@ def test_list_jobs_filter_by_status(client: TestClient, tmp_path, monkeypatch):
     response = client.get("/v1/domains/legal/rag-ingestion/jobs?status=validated")
     assert response.status_code == 200
     assert len(response.json()["jobs"]) == 0
+
+
+@pytest.mark.parametrize("domain", ["legal", "rail"])
+def test_a_store_without_rag_packs_is_said_not_a_crash(client: TestClient, tmp_path, monkeypatch, domain):
+    """The pinned Store has no shelf of prebuilt RAG packs: asking says so."""
+    monkeypatch.setenv("STORAGE_PATH", str(tmp_path / "storage"))
+    monkeypatch.setattr("app.core.rag_pack_loader.find_engine_root", lambda: tmp_path)
+    asked = client.post(f"/v1/domains/{domain}/rag-ingestion/jobs", json=_valid_payload())
+    listed = client.get("/v1/domains/rag-packs")
+    for response in (asked, listed):
+        assert response.status_code == 503
+        assert "the Store holds no prebuilt RAG packs" in response.json()["detail"]

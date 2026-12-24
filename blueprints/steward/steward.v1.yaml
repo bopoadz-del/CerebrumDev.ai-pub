@@ -42,7 +42,7 @@ capabilities:
     description: >
       Per-property + global House Manual / SOP engine — versioned standards corpus
       indexed for dual RAG Layer 1.
-    block_ids: [document_engine, knowledge, vector_search]
+    block_ids: [pdf, knowledge, vector_search]
     strategy_hint: COMPOSE
 
   # --- Vendor & budget ---
@@ -86,12 +86,12 @@ capabilities:
   - id: dual_rag_sop
     description: >
       Dual RAG Layer 1 — SOP / House Manual / global standards corpus (separately indexed).
-    block_ids: [knowledge, vector_search, document_engine]
+    block_ids: [knowledge, vector_search, pdf]
     strategy_hint: COMPOSE
   - id: dual_rag_estate_docs
     description: >
       Dual RAG Layer 2 — the estate's own documents, separately indexed from SOP corpus.
-    block_ids: [knowledge, vector_search, document_engine]
+    block_ids: [knowledge, vector_search, pdf]
     strategy_hint: COMPOSE
 
   # --- Composed loops (retained) ---

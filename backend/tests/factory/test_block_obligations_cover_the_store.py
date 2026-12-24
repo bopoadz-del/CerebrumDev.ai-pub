@@ -26,10 +26,18 @@ import pytest
 from app.factory.build.block_obligations import (
     _LOCAL_ROOTS,
     DISTRIBUTIONS,
+    BlockObligationError,
+    dependency_obligations,
+    own_packages,
     third_party_imports,
 )
 
 from .blocks_root import declared_store_sha, real_blocks_root
+
+#: The Store's own doors to a block's folder (``app/blocks/database.py`` imports
+#: ``block_registry.database.kdatabase``). Such a block is copied by its folder,
+#: which needs no door; a product that reached one is refused by this name.
+_DOORS = "block_registry"
 
 #: Everything the CLONER can copy into a product.
 _VENDORABLE = ("app/blocks", "app/core", "block_registry")
@@ -52,13 +60,15 @@ def _store():
 
 def _unmapped(root):
     missing = {}
+    cards = (root / "block_registry").rglob("*.py")
+    own = {_DOORS} | own_packages(f"vendor/blocks/{py.relative_to(root / 'block_registry').as_posix()}" for py in cards)
     for sub in _VENDORABLE:
         for py in sorted((root / sub).rglob("*.py")):
             if "__pycache__" in py.parts:
                 continue
             source = py.read_text(encoding="utf-8", errors="replace")
             for module in third_party_imports(source):
-                if module not in DISTRIBUTIONS:
+                if module not in DISTRIBUTIONS and module not in own:
                     missing.setdefault(module, py.relative_to(root).as_posix())
     return missing
 
@@ -83,6 +93,13 @@ def test_store_local_packages_are_never_mapped_to_pypi(name):
     ``pip install`` a stranger's code under a name the platform trusts."""
     assert name in _LOCAL_ROOTS
     assert name not in DISTRIBUTIONS
+
+
+@pytest.mark.parametrize("block_id", ["database", "audit"])
+def test_a_product_that_reaches_a_door_of_the_store_is_refused_by_name(block_id):
+    door = {f"vendor/cerebrum/blocks/{block_id}.py": f"from {_DOORS}.{block_id} import code\n"}
+    with pytest.raises(BlockObligationError, match=_DOORS):
+        dependency_obligations(door)
 
 
 def test_the_import_that_failed_the_live_build_is_recorded():

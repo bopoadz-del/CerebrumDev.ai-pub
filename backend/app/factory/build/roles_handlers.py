@@ -24,11 +24,8 @@ from app.factory.build.authority import (
     jobs_manifest,
 )
 from app.factory.build.offline_adapters import (
-    DOCUMENT_ENGINE_PARSERS_STUB,
     emit_instantiate_ready,
     emit_runtime_module,
-    needs_document_engine_parsers_package,
-    package_imports_own_parsers,
 )
 from app.factory.build.block_inputs import (
     align_spec_to_handler_source,
@@ -1330,30 +1327,12 @@ def _vendor_runtime_slice(
         pkg_src = blocks_dir / mod
         py_file = blocks_dir / f"{mod}.py"
         if (pkg_src / "__init__.py").is_file():
-            package_sources: List[str] = []
             for py in sorted(pkg_src.rglob("*.py")):
                 if "__pycache__" in py.parts:
                     continue
                 rel_inner = py.relative_to(pkg_src)
                 source = py.read_text(encoding="utf-8", errors="replace")
-                emitted = _emit_store_module(mod, source)
-                package_sources.append(emitted)
-                _write(base / "blocks" / mod / rel_inner, emitted)
-            parsers_init = (
-                ctx.workspace.workspace / base / "blocks" / mod / "parsers" / "__init__.py"
-            )
-            # Decided by what the package's own source imports: a package
-            # that reaches for a ``parsers`` subpackage it does not ship gets
-            # the stub, whatever the package is called.
-            if not parsers_init.is_file() and package_imports_own_parsers(
-                "\n".join(package_sources),
-                mod,
-                "\n".join(shipped.get(p, "") for p in written),
-            ):
-                _write(
-                    base / "blocks" / mod / "parsers" / "__init__.py",
-                    DOCUMENT_ENGINE_PARSERS_STUB,
-                )
+                _write(base / "blocks" / mod / rel_inner, _emit_store_module(mod, source))
             sibling = blocks_dir / f"{mod}.py"
             if sibling.is_file() and _package_declares_sibling_wrapper(pkg_src, mod):
                 # Keep ../{mod}.py next to the package so importlib load of
@@ -1380,18 +1359,7 @@ def _vendor_runtime_slice(
             )
             continue
         source = py_file.read_text(encoding="utf-8", errors="replace")
-        rewritten = _emit_store_module(mod, source)
-        if needs_document_engine_parsers_package(rewritten):
-            # A module file cannot host a .parsers submodule. Convert to a
-            # package so ``vendor.cerebrum.blocks.document_engine.parsers``
-            # imports (live sess_a69c8ce).
-            _write(base / "blocks" / mod / "__init__.py", rewritten)
-            _write(
-                base / "blocks" / mod / "parsers" / "__init__.py",
-                DOCUMENT_ENGINE_PARSERS_STUB,
-            )
-        else:
-            _write(base / "blocks" / f"{mod}.py", rewritten)
+        _write(base / "blocks" / f"{mod}.py", _emit_store_module(mod, source))
 
     # The shims themselves still say ``from app.blocks import get_block`` --
     # rewrite them in place to point at the vendored runtime.
@@ -3560,34 +3528,14 @@ def _emit_reasoning_socket(ctx) -> None:
     from app.factory.build import reasoning_socket
 
     written = reasoning_socket.emit(ctx)
-    # Ask the Store the same way ``emit`` just did, or this line names no kit for
-    # a kit the alias table has no entry for — reporting "kit 'None' vendored"
-    # beside the four files it vendored.
-    from app.factory.blocks_source import resolve_blocks_root
-
-    try:
-        store_root = resolve_blocks_root()
-    except Exception:  # noqa: BLE001 -- a log line must not fail a build
-        store_root = None
-    kit = reasoning_socket.kit_for_vertical(
-        ctx.blueprint,
-        getattr(ctx, "plan", None) and getattr(ctx.plan, "__dict__", None),
-        store_root=store_root)
-    vendored = [p for p in written if "/kit/" in p]
-    if vendored:
-        logger.info(
-            "reasoning socket emitted (%d files); kit '%s' vendored: %s",
-            len(written), kit, ", ".join(sorted(p.rsplit("/", 1)[-1] for p in vendored)),
-        )
-    else:
-        # Said at ERROR, not info. A platform whose reasoning layer refuses every
-        # figure is fail-closed and correct, and also gates nothing — that is not
-        # something a build log should mention in passing.
-        logger.error(
-            "reasoning socket emitted (%d files) with NO KIT (%s). This platform will "
-            "refuse every figure its rules need.",
-            len(written), kit or "no kit maps to this vertical",
-        )
+    # Said at ERROR, not info. A platform whose reasoning layer refuses every
+    # figure is fail-closed and correct, and also gates nothing — that is not
+    # something a build log should mention in passing.
+    logger.error(
+        "reasoning socket emitted (%d files) with NO KIT: the Store holds none. This "
+        "platform will refuse every figure its rules need.",
+        len(written),
+    )
 
 
 def _render_kernel_bridge() -> str:

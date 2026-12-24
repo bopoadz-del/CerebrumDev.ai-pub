@@ -167,7 +167,7 @@ def test_every_harvested_default_is_an_action_the_block_accepts():
         if not compared:
             continue
         got = harvest_block_default_action(reg.name)
-        declared = set(m[1] for m in re.findall(r"""\.get\(\s*['"](action|operation)['"]\s*,\s*['"]([A-Za-z_]\w*)['"]""", code))
+        declared = set(m[1] for m in re.findall(r"""\.get\(\s*['"](action|operation)['"]\s*(?:,|\)\s*or)\s*['"]([A-Za-z_]\w*)['"]""", code))
         # A block may also hold the actions it takes in its own ``ACTIONS`` table.
         listed = {
             const.value

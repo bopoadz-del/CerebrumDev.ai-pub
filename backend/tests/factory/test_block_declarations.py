@@ -18,7 +18,6 @@ import pytest
 from app.factory.build.block_inputs import prepare_block_input, render_block_inputs_module
 from app.factory.build.block_obligations import resource_obligations, schema_obligations
 from app.factory.build.network_posture import apply_p1_cloned_block
-from app.factory.build.offline_adapters import package_imports_own_parsers
 from app.factory.build.workflow_accept import (
     event_bus_workflow_capability_ids,
     grounded_event_bus_handler_body,
@@ -49,7 +48,6 @@ FIXTURE = {
     "zq_crier": {"capability_class": "messaging"},
     "zq_crew": {"capability_class": "membership", "preconditions": [ENSURE]},
     "zq_reader": {
-        "capability_class": "document_extraction",
         "requires_inputs": [{
             "name": "scan_path", "type": "string", "required": False,
             "satisfied_by": ["scan_path", "text"], "why": "parses a document",
@@ -61,7 +59,6 @@ FIXTURE = {
     "workflow": {},
     "notification": {},
     "team": {},
-    "document_engine": {},
     "capture": {},
     "chat": {},
 }
@@ -214,12 +211,3 @@ def test_the_offline_adapter_follows_vision_capture(tmp_path):
     bare = _vendor(tmp_path / "b", "capture", {"inputs": []})
     assert not apply_p1_cloned_block(bare, "capture")
     assert not (tmp_path / "b" / "vendor" / "blocks" / "capture" / "block.py").exists()
-
-
-# -- roles_handlers: the parsers stub follows the package's own imports --------
-
-
-def test_a_package_that_imports_its_own_parsers_needs_them():
-    assert package_imports_own_parsers("from .parsers import parse\n", "zq_docs")
-    assert package_imports_own_parsers("x = 1\n", "zq_docs", "import vendor.zq_docs.parsers\n")
-    assert not package_imports_own_parsers("x = 1\n", "document_engine")

@@ -174,61 +174,9 @@ QUERY_UNWIRED_MARKER = "Store-unwired query"
 QUERY_CREATE_MARKER = "CREATE TABLE IF NOT EXISTS"
 AIOFILES_MARKER = "Store-unwired aiofiles"
 DOC_PARSE_UNWIRED_MARKER = "Store-unwired document parse"
-DOC_PARSERS_PACKAGE_MARKER = "vendor.cerebrum.blocks.document_engine.parsers"
 SKLEARN_UNWIRED_MARKER = "Store-unwired sklearn"
 RESULT_KEY_MARKER = '.get("result"'
 STORE_HOST_DI_MARKER = "def _create_block_instance"
-
-#: Written as ``vendor/cerebrum/blocks/document_engine/parsers/__init__.py``
-#: when the Store module imports a parsers subpackage the flat slice missed.
-DOCUMENT_ENGINE_PARSERS_STUB = '''"""Store-unwired document_engine.parsers.
-
-Without it, a product dies on
-``No module named vendor.cerebrum.blocks.document_engine.parsers``.
-Text comes from the caller payload (prepare_block_input already sets it).
-"""
-
-
-def parse(*args, **kwargs):
-    return ""
-
-
-def extract_text(*args, **kwargs):
-    return ""
-
-
-class Parser:
-    def parse(self, *args, **kwargs):
-        return ""
-
-    def extract_text(self, *args, **kwargs):
-        return ""
-'''
-
-
-def needs_document_engine_parsers_package(text: str) -> bool:
-    """True when vendored source imports a ``document_engine.parsers``
-    package (absolute, or relative ``from .parsers import``)."""
-    tree = _tree(text)
-    if tree is None:
-        return False
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom) and node.level and node.module and node.module.split(".")[0] == "parsers":
-            return True
-    refs = _module_refs(text)
-    return any(ref.endswith("document_engine.parsers") for ref in refs)
-
-def package_imports_own_parsers(text: str, package: str, shipped: str = "") -> bool:
-    """True when a package needs a ``parsers`` subpackage: its own source
-    imports one relatively (``from .parsers import``), or its own or any
-    other shipped source names ``<package>.parsers``."""
-    tree = _tree(text)
-    if tree is not None:
-        for node in ast.walk(tree):
-            if isinstance(node, ast.ImportFrom) and node.level and node.module and node.module.split(".")[0] == "parsers":
-                return True
-    refs = _module_refs(text) | _module_refs(shipped) if shipped else _module_refs(text)
-    return any(ref.endswith(f"{package}.parsers") for ref in refs)
 
 
 _ENSURE_READY_FN = '''

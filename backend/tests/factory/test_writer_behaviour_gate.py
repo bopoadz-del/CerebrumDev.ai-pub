@@ -1304,10 +1304,6 @@ def test_gate_still_halts_when_action_reaches_dispatch_inside_payload(tmp_path):
 # -- live veterinary-care required-field CONTRACT (2026-09-04) ------------
 
 _LIVE_TOPIC = "RuntimeError: topic required"
-_LIVE_DOC = (
-    "RuntimeError: No input files provided (pdf/docx/xlsx). "
-    "Pass file_path as pdf_path, docx_path, or xlsx_path."
-)
 _LIVE_SQL = "Query failed: missing sql or table"
 _LIVE_TEAM = "Team access denied"
 
@@ -1319,13 +1315,6 @@ def execute(block_id, payload=None, action=None, params=None):
         topic = payload.get("topic")
         if not (isinstance(topic, str) and topic.strip()):
             return {"status": "error", "error": "RuntimeError: topic required"}
-    if block_id == "document_engine":
-        paths = [payload.get(k) for k in ("file_path", "pdf_path", "docx_path", "xlsx_path")]
-        if not any(isinstance(p, str) and os.path.isfile(p) for p in paths):
-            return {"status": "error", "error": (
-                "RuntimeError: No input files provided (pdf/docx/xlsx). "
-                "Pass file_path as pdf_path, docx_path, or xlsx_path."
-            )}
     if block_id == "database":
         sql = payload.get("sql")
         table = payload.get("table") or payload.get("table_name")
@@ -1354,7 +1343,7 @@ _FORWARD_DOMAIN_BODY = """    results = {}
 
 _VET_CAPS = (
     ("automated_reminders", "reminder", ["event_bus"], {"event_bus": "publish"}),
-    ("pet_records_management", "pet_record", ["document_engine"], {"document_engine": "parse"}),
+    ("pet_records_management", "pet_record", ["database"], {"database": "query"}),
     ("role_based_dashboard", "dashboard", ["database"], {"database": "query"}),
     ("veterinarian_availability", "availability", ["team"], {"team": "get_team_context"}),
 )
@@ -1457,7 +1446,6 @@ def test_gate_repairs_veterinary_care_contract_fields_and_does_not_halt(tmp_path
     assert CONTRACT_HALT not in (result.findings or [])
     joined = " ".join(result.findings or [])
     assert _LIVE_TOPIC not in joined
-    assert "No input files provided" not in joined
     assert _LIVE_SQL not in joined
     assert _LIVE_TEAM not in joined
 
@@ -1465,7 +1453,7 @@ def test_gate_repairs_veterinary_care_contract_fields_and_does_not_halt(tmp_path
 def test_gate_still_halts_when_live_contract_fields_are_unrepaired(tmp_path):
     """Honesty: unrepaired domain JSON still fails writer_behaviour.
 
-    Per-capability findings must quote the four live Store answers.
+    Per-capability findings must quote the three live Store answers.
     Export stays closed — this gate failure is not pilot_ready.
     """
     _write_veterinary_care_contract_workspace(tmp_path, wrapped=False)
@@ -1476,11 +1464,9 @@ def test_gate_still_halts_when_live_contract_fields_are_unrepaired(tmp_path):
     assert CONTRACT_HALT in result.findings
     joined = " ".join(result.findings)
     assert "automated_reminders" in joined
-    assert "pet_records_management" in joined
     assert "role_based_dashboard" in joined
     assert "veterinarian_availability" in joined
     assert _LIVE_TOPIC in joined
-    assert "No input files provided" in joined
     assert _LIVE_SQL in joined
     assert _LIVE_TEAM in joined
     assert result.detail != F1_HALT
