@@ -36,7 +36,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from app.factory.flow import build_run, close_declaration, factory_owned, flow_run, writer_continuation
+from app.factory.flow import build_run, close_declaration, factory_owned, flow_run, store_gate, writer_continuation
 from app.factory.flow.architect_order import load_order
 from app.factory.flow.build_receipt import RECEIPT_RELPATH, BuildReceipt, load_receipt
 from app.factory.flow.codewhale_worker import WorkerReceipt, WorkerWallTimeout, run_worker_job_with_stall_retry
@@ -77,7 +77,7 @@ class WorkerPassNotBuilt(RuntimeError):
 
 def rounds_run(record: Dict[str, Any]) -> int:
     """How many step-8 rounds the record holds."""
-    return sum(entry["step"] == QA_STEP for entry in record["steps"])
+    return sum(flow_run.is_round(entry) for entry in record["steps"])
 
 
 def _check_outcome(record: Dict[str, Any], retry: Any) -> None:
@@ -260,6 +260,7 @@ def run_step7_round(
     record = flow_run.load_flow_run(root)
     flow_run.require_next(record, 7, max_rounds=flow_run.MAX_ROUNDS)
     facts = retry_facts(record, retry)
+    (root / store_gate.GATE_RELPATH).unlink(missing_ok=True)  # it quotes the Grader's notes; the QA root keeps it
     instructions = close_declaration.declaration_instructions(load_order(root).level)
     # The Factory-owned files are pinned before the first pass. Any write a pass
     # -- or the declared self-test -- makes to one is taken back, and a pass

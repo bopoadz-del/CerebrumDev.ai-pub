@@ -37,7 +37,7 @@ class PlatformBranchError(RuntimeError):
 
 
 def _git(args, cwd: Optional[Path] = None) -> subprocess.CompletedProcess:
-    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_HTTP_LOW_SPEED_LIMIT": "1000", "GIT_HTTP_LOW_SPEED_TIME": "30"}  # a line that stands still for 30 s is given up
     return subprocess.run(
         ["git", *args],
         cwd=str(cwd or Path.cwd()),

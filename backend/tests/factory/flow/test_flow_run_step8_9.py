@@ -330,6 +330,29 @@ def test_a_held_build_goes_on_with_what_held_it_and_is_judged_again(tmp_path, fi
         assert (fourth.round, fourth.status, record["outcome"]) == (4, "HOLD", "held_qa")
 
 
+def test_tests_that_cannot_run_hold_the_build_and_charge_the_product_nothing(tmp_path):
+    """The lists are made again and the same product is judged: no pass of the Writer for a fault that is not his."""
+    product, qa = _world(tmp_path, True, [(5, "approved"), (6, "written"), (7, "BUILT")])
+    real = flow_run.qa_brief.load_testing_module
+    broken = "import a_module_nobody_has\n" + real(qa)
+    flow_run.qa_brief.load_testing_module = lambda root: broken
+    try:
+        record, round_ = flow_run.run_step8(product, qa, llm=_met, evidence_max_bytes=100_000, boot_timeout_s=120)
+    finally:
+        flow_run.qa_brief.load_testing_module = real
+    assert (round_.status, round_.unjudged, round_.feedback) == ("HOLD", True, [])
+    assert (record["outcome"], record["steps"][-1]["status"]) == ("held_qa", flow_run.NOT_JUDGED)
+    record = flow_run.reopen(product, failed=False)
+    assert flow_run.next_step(record) == 6 and flow_run.retry_outcome(product, qa) is None
+    again = flow_run.flow_run_record(record["build_id"], "running", record["steps"] + [dict(record["steps"][-4], step=6, status="written")])
+    flow_run.write_flow_run(product, again)
+    assert flow_run.next_step(again) == 8
+    with pytest.raises(flow_run.FlowRunInvalid, match="step 8 judges it"):
+        flow_run.require_next(again, 7, max_rounds=2)
+    record, judged = flow_run.run_step8(product, qa, llm=_met, evidence_max_bytes=100_000, boot_timeout_s=120)
+    assert (judged.status, judged.round, flow_run.rounds_allowed(record["steps"])) == ("PASS", 1, 2)
+
+
 def _write_receipts(qa, tag):
     for name in flow_run.ROUND_RECEIPTS:
         (qa / name).write_text(json.dumps({"name": name, "tag": tag}), encoding="utf-8")
@@ -389,14 +412,15 @@ def test_run_step9_records_the_gate_and_ends_the_run(tmp_path, monkeypatch, chan
     result["checks"][0].update(state="failed", reasons=["one library is too old", "another is missing"])
     gate.write_text(json.dumps(result), encoding="utf-8")
     named = {"files": [{"file": "docs/STORE_GATE.json", "sha256": flow_run.plan_review.sha256_of(gate)}]}
+    (qa / "STORE_GATE.json").write_bytes(gate.read_bytes())
+    gate.unlink()  # the Writer's folder has lost it, the QA root has not
     first = result["checks"][0]["check"]
     monkeypatch.setattr(flow_run.qa_brief, "load_grading_list", lambda qa_root: [])
     monkeypatch.setattr(flow_run, "withheld_texts", lambda *roots: ["another is"])  # a sealed text goes to no Writer
     assert f"The Store gate, {first}: one library is too old" in flow_run._gate_feedback(product, qa, named)
     assert not any("another is missing" in line for line in flow_run._gate_feedback(product, qa, named))
-    gate.write_text("{}", encoding="utf-8")
-    with pytest.raises(flow_run.StepOutOfTurn, match="not the one the run recorded"):
-        flow_run._gate_feedback(product, qa, record["steps"][-1])
+    (qa / "STORE_GATE.json").write_text("{}", encoding="utf-8")  # neither copy is the recorded one: the run is not stuck for it
+    assert flow_run._gate_feedback(product, qa, named) == ["The Store gate was not passed"]
 
 
 @pytest.mark.parametrize("level_at,run_id", [(0, "e" * 32), (-1, "0" * 31 + "1")])

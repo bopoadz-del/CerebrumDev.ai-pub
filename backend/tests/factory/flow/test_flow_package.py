@@ -157,7 +157,7 @@ def test_a_finished_product_is_saved_on_its_platforms_branch_and_nothing_else_is
     branch = branch_of_record(pid)
     assert _held(builds, branch) == {"server.py", *planned, *BUILT, ".github/workflows/store-gate.yml"}
     assert said == {"saved": True, "url": f"https://github.com/o/builds/tree/{branch}", "sha": _git(builds, "rev-parse", branch).strip()}
-    assert json.loads((root / flow_package.SAVED_RELPATH).read_text(encoding="utf-8")) == said
+    assert json.loads(flow_package.saved_path(root).read_text(encoding="utf-8")) == said
     assert TOKEN not in json.dumps(said)
     # The same build saved again is one more commit on its branch, whole.
     (root / "server.py").unlink()
@@ -167,7 +167,7 @@ def test_a_finished_product_is_saved_on_its_platforms_branch_and_nothing_else_is
     assert "server.py" in _held(builds, f"{branch}~1") and _git(builds, "rev-parse", f"{branch}~1").strip() == said["sha"]
     assert platform_branch.latest_archive_tag(builds.as_posix(), pid) is None
     # The platform's next build replaces the branch whole; this one stays under a tag.
-    (root / flow_package.SAVED_RELPATH).unlink()
+    flow_package.saved_path(root).unlink()
     (root / "README.md").unlink()
     assert flow_package.save_to_builds(root, pid)["saved"] and "README.md" not in _held(builds, branch)
     tag, sha = platform_branch.latest_archive_tag(builds.as_posix(), pid)
@@ -193,11 +193,14 @@ def test_the_branch_is_there_from_the_start_and_grows_with_the_build(tmp_path, b
 @pytest.mark.parametrize("setting,secret,saved", [
     ("SOME_API_KEY", "sk-live-0123456789abcdef", False), ("DATABASE_URL", "postgres://u:p@host/db1", False),
     ("SOME_API_KEY", "short", True), ("PLAIN_SETTING", "sk-live-0123456789abcdef", True),
+    ("SMTP_PASS", "hunter2-x", False), ("REDIS_URL", "redis://h:6379/0-prod", False),
+    ("QUEUE_ADDRESS", "amqp://user:p%40ssword9@host/v", False), ("PLAIN_ADDRESS", "https://example.org/a", True),
 ])
 def test_a_product_that_holds_a_secret_of_the_server_is_not_saved(tmp_path, builds, monkeypatch, setting, secret, saved):
     monkeypatch.setenv(setting, secret)
     root, pid = _finished(tmp_path, "Yard Book", ("app/main.py",)), mint_platform_id()
-    (root / "app" / "main.py").write_text(f"KEY = {secret!r}\n", encoding="utf-8")
+    held = "p@ssword9" if "%40" in secret else secret  # an address gives its password away as it is typed
+    (root / "app" / "main.py").write_text(f"KEY = {held!r}\n", encoding="utf-8")
     said = flow_package.save_to_builds(root, pid)
     assert said["saved"] is saved and secret not in json.dumps(said)
     assert (branch_of_record(pid) in _git(builds, "branch", "--format=%(refname:short)").split()) is saved
@@ -241,3 +244,51 @@ def test_a_build_that_was_held_or_stopped_is_on_its_branch_too_and_says_so(tmp_p
     assert _git(builds, "log", "-1", "--format=%s", branch).strip() == f"yard-book: not finished: {outcome} after step {step}"
     with pytest.raises(flow_package.NotStoreGreen):  # and it is still no finished platform to download
         flow_package.require_store_green(root)
+
+
+def test_a_secret_in_a_files_name_is_not_saved_and_not_repeated(tmp_path, builds, monkeypatch):
+    monkeypatch.setenv("SOME_API_KEY", "abcd-efgh-9876")
+    root = _finished(tmp_path, "Yard Book", ("app/main.py",))
+    (root / "app" / "abcd-efgh-9876.txt").write_text("x", encoding="utf-8")
+    said = flow_package.save_to_builds(root, mint_platform_id())
+    assert said == {"saved": False, "why": "a file's name holds a secret of the server"}
+
+
+@pytest.mark.parametrize("way", ["link", "folder_link", "second_name", "inside_link", "listed_record"])
+def test_only_what_lies_in_the_product_itself_goes_to_the_public_branch_and_into_the_zip(tmp_path, builds, monkeypatch, way):
+    """The sealed lists, a file of the server and the owner's brief went out through a link."""
+    planned = ("app/main.py", "docs/BUILD_BRIEF.md") if way == "listed_record" else ("app/main.py",)
+    root = _finished(tmp_path, "Yard Book", planned)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "sealed.json").write_text("the sealed list", encoding="utf-8")
+    if way == "second_name":
+        (root / "app" / "extra.json").hardlink_to(outside / "sealed.json")
+    elif way != "listed_record":
+        there, name = {"link": (outside / "sealed.json", "extra.json"), "folder_link": (outside, "more"),
+                       "inside_link": (root / "docs" / "BUILD_BRIEF.md", "brief.md")}[way]
+        try:
+            (root / "app" / name).symlink_to(there, target_is_directory=there.is_dir())
+        except OSError:
+            pytest.skip("this machine makes no links")
+    pid, own = mint_platform_id(), {"server.py", "app/main.py", *BUILT}
+    assert flow_package.save_to_builds(root, pid)["saved"]
+    assert _held(builds, branch_of_record(pid)) == own | {".github/workflows/store-gate.yml"}
+    reply = _client(monkeypatch, root, []).get("/v1/sessions/s1/product/package")
+    with zipfile.ZipFile(io.BytesIO(reply.content)) as archive:
+        assert set(archive.namelist()) == own
+
+
+@pytest.mark.parametrize("blocked", ["a_folder", "no_room"])
+def test_where_it_was_saved_cannot_be_written_and_the_build_goes_on(tmp_path, builds, monkeypatch, blocked):
+    root, pid = _finished(tmp_path, "Yard Book", ("app/main.py",)), mint_platform_id()
+    if blocked == "a_folder":
+        flow_package.saved_path(root).mkdir(parents=True)
+    else:
+        def full(self, *args, **kwargs):
+            raise OSError(28, "No space left on device")
+
+        real = Path.write_text
+        monkeypatch.setattr(Path, "write_text", lambda self, *a, **k: full(self) if self.name == flow_package.SAVED_FILE else real(self, *a, **k))
+    assert flow_package.save_to_builds(root, pid)["saved"] is True
+    assert not flow_package.saved_path(root).is_file()

@@ -240,7 +240,7 @@ def _git(args, cwd: Path) -> subprocess.CompletedProcess:
     """Run git. A call that runs out of time is a BuildsPushError naming only
     the git verb: the timeout's own text is the whole command line, which
     carries the authenticated remote URL."""
-    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_HTTP_LOW_SPEED_LIMIT": "1000", "GIT_HTTP_LOW_SPEED_TIME": "30"}  # a line that stands still for 30 s is given up
     try:
         return subprocess.run(["git", *args], cwd=str(cwd), capture_output=True, text=True, env=env, timeout=600)
     except subprocess.TimeoutExpired as exc:

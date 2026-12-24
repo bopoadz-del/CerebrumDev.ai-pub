@@ -60,6 +60,9 @@ ENTRY_KEYS = frozenset({"step", "status", "files"})
 FILE_KEYS = frozenset({"file", "sha256"})
 REPLY_RETURNS = 2  # orders section 11 item 11: the run passes 2 to every step
 MAX_ROUNDS = 2  # the step 8 rule (orders sections 11 and 12): HOLD after at most 2 rounds, and 2 more each time the user goes on
+#: The status of a step 8 whose own tests could not run: it holds the build and is
+#: no round of it. Going on makes the lists again and judges the same product.
+NOT_JUDGED = "NOT_JUDGED"
 RETRY = (8, 7)  # the spec's retry: after step 8, step 7 runs again
 # The most entries a run can hold: steps 2 to 9 once, plus 7 and 8 again for
 # every round after the first.
@@ -117,8 +120,17 @@ def goes_on_at(entry: Dict[str, Any]) -> Optional[int]:
     verdict ended it, or None when ``entry`` ended nothing: the plan is reviewed
     again, a build that did not close, was held or did not pass the Store gate
     goes back to the Writer."""
-    ended = {(5, "plan_blocked"): 5, (7, NOT_BUILT): RETRY[1], (8, "HOLD"): RETRY[1], (LAST_STEP, "NOT_READY"): RETRY[1]}
+    ended = {(5, "plan_blocked"): 5, (7, NOT_BUILT): RETRY[1], (8, "HOLD"): RETRY[1], (8, NOT_JUDGED): 6, (LAST_STEP, "NOT_READY"): RETRY[1]}
     return ended.get((entry["step"], entry["status"]))
+
+
+def is_round(entry: Dict[str, Any]) -> bool:
+    return entry["step"] == RETRY[0] and entry["status"] != NOT_JUDGED
+
+
+def _judged_next(steps: List[Dict[str, Any]]) -> bool:
+    """The lists were made again for a product that is built and not judged yet."""
+    return [e["step"] for e in steps[-2:]] == [8, 6] and steps[-2]["status"] == NOT_JUDGED
 
 
 def rounds_allowed(steps: List[Dict[str, Any]], max_rounds: int = MAX_ROUNDS) -> int:
@@ -126,8 +138,8 @@ def rounds_allowed(steps: List[Dict[str, Any]], max_rounds: int = MAX_ROUNDS) ->
     again after each verdict on the finished work the user went on from."""
     allowed, rounds = max_rounds, 0
     for entry in steps:
-        rounds += entry["step"] == RETRY[0]
-        if entry["step"] in (RETRY[0], LAST_STEP) and goes_on_at(entry) is not None:
+        rounds += is_round(entry)
+        if entry["step"] in (RETRY[0], LAST_STEP) and goes_on_at(entry) == RETRY[1]:
             allowed = rounds + max_rounds
     return allowed
 
@@ -156,11 +168,14 @@ def check_steps(steps: List[Dict[str, Any]], *, max_rounds: int) -> None:
         gone_on = last is not None and goes_on_at(last) == step
         if last is not None and goes_on_at(last) is not None and not gone_on:
             raise FlowRunInvalid(f"step {step} cannot follow step {previous}, which ended {last['status']}")
-        if step != previous + 1 and (previous, step) != RETRY and not gone_on:
+        if _judged_next(steps[:at]):
+            if step != RETRY[0]:
+                raise FlowRunInvalid(f"step {step} cannot follow the lists made again for a built product: step 8 judges it")
+        elif step != previous + 1 and (previous, step) != RETRY and not gone_on:
             raise FlowRunInvalid(f"step {step} cannot follow step {previous}: steps run in order, the only step back is 8 -> 7")
         if (previous, step) == RETRY and not gone_on and rounds >= rounds_allowed(steps[:at], max_rounds):
             raise FlowRunInvalid(f"step 7 cannot run again after {rounds} step-8 rounds: the run holds after {max_rounds}")
-        rounds += step == RETRY[0]
+        rounds += is_round(entry)
         previous, last = step, entry
 
 
@@ -275,6 +290,8 @@ def next_step(record: Dict[str, Any]) -> Optional[int]:
         return again
     if last["step"] == LAST_STEP or (last["step"] == 5 and last["status"] != "approved"):
         return None
+    if _judged_next(record["steps"]):
+        return RETRY[0]
     if last["step"] == RETRY[0]:
         return {"RETRY": RETRY[1], "PASS": LAST_STEP}.get(last["status"])
     return last["step"] + 1
@@ -400,8 +417,8 @@ def _last_status(record: Dict[str, Any], step: int) -> str:
 
 
 def _rounds(record: Dict[str, Any]) -> int:
-    """How many step-8 rounds the record holds."""
-    return sum(entry["step"] == 8 for entry in record["steps"])
+    """How many step-8 rounds the record holds: one that judged nothing is none."""
+    return sum(is_round(entry) for entry in record["steps"])
 
 
 def _same_build(record: Dict[str, Any], build_id: str, what: str) -> None:
@@ -492,7 +509,7 @@ def run_step8(
     keep_round(qa, _rounds(record) + 1)
     entry = {
         "step": 8,
-        "status": outcome.status,
+        "status": NOT_JUDGED if outcome.unjudged else outcome.status,
         "files": _named(qa, *ROUND_RECEIPTS),
     }
     updated = flow_run_record(record["build_id"], "held_qa" if outcome.status == "HOLD" else "running", record["steps"] + [entry])
@@ -517,7 +534,7 @@ def retry_outcome(product_root: Path, qa_root: Path) -> Optional[qa_round.RoundO
     if asked is None:
         return None
     round_ = _rounds(record)
-    judged = next(entry for entry in reversed(record["steps"]) if entry["step"] == RETRY[0])
+    judged = next(entry for entry in reversed(record["steps"]) if is_round(entry))
     kept = qa / ROUNDS_DIR / str(round_)
     named = {f["file"]: f["sha256"] for f in judged["files"]}
     for name, digest in named.items():
@@ -558,15 +575,17 @@ def asked_by(record: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 def _gate_feedback(root: Path, qa: Path, entry: Dict[str, Any]) -> List[str]:
     """What the Store gate said was wrong, from the result the record names,
     less any line that carries a text of the sealed lists."""
-    path = root / store_gate.GATE_RELPATH
-    if entry["files"] != _named(root, store_gate.GATE_RELPATH):
-        raise StepOutOfTurn("the Store gate's result is not the one the run recorded")
+    kept = (qa / store_gate.GATE_RELPATH.name, root / store_gate.GATE_RELPATH)
+    recorded = entry["files"][0]["sha256"]
+    path = next((p for p in kept if p.is_file() and plan_review.sha256_of(p) == recorded), None)
+    if path is None:  # the run goes on all the same: the gate looks again at the end
+        return ["The Store gate was not passed"]
     checks = json.loads(path.read_text(encoding="utf-8"))["checks"]
     sealed = withheld_texts(root, qa) + [text for item in qa_brief.load_grading_list(qa) for text in (item.criterion, item.evidence)]
     said = [f"The Store gate, {check['check']}: {reason}" for check in checks if check["state"] != store_gate.PASSED
             for reason in (check["reasons"] or ["not passed"])]
-    kept = [line for line in said if not any(text and text in line for text in sealed)]
-    return kept or ["The Store gate was not passed: " + ", ".join(c["check"] for c in checks if c["state"] != store_gate.PASSED)]
+    free = [line for line in said if not any(text and text in line for text in sealed)]
+    return free or ["The Store gate was not passed: " + ", ".join(c["check"] for c in checks if c["state"] != store_gate.PASSED)]
 
 
 def keep_round(qa_root: Path, round_: int) -> Path:
@@ -602,6 +621,9 @@ def run_step9(product_root: Path, qa_root: Path, store_root: Path) -> Tuple[Dict
         "status": result.status,
         "files": _named(root, store_gate.GATE_RELPATH),
     }
+    # The Writer may work again after this, and the result quotes the Grader: his
+    # folder loses it then (``build_round``), and this copy stays.
+    shutil.copyfile(root / store_gate.GATE_RELPATH, Path(qa_root) / store_gate.GATE_RELPATH.name)
     outcome = "store_green" if result.status == "STORE_GREEN" else "not_ready"
     updated = flow_run_record(record["build_id"], outcome, record["steps"] + [entry])
     write_flow_run(root, updated)

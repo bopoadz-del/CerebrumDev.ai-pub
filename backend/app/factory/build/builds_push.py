@@ -351,13 +351,14 @@ def push_with_retry(
 
 def _default_run_git(args: Sequence[str], *, cwd: Path) -> subprocess.CompletedProcess:
     env = os.environ.copy()
-    env["GIT_TERMINAL_PROMPT"] = "0"
+    env.update(GIT_TERMINAL_PROMPT="0", GIT_HTTP_LOW_SPEED_LIMIT="1000", GIT_HTTP_LOW_SPEED_TIME="30")
     return subprocess.run(
         ["git", *list(args)],
         cwd=str(cwd),
         capture_output=True,
         text=True,
         env=env,
+        timeout=600,
     )
 
 

@@ -67,6 +67,8 @@ class RoundOutcome:
     grader: GraderReceipt
     feedback: List[str] = field(default_factory=list)
     reasons: List[str] = field(default_factory=list)
+    #: The tests themselves could not run: nothing was found out about the product.
+    unjudged: bool = False
 
 
 def _texts_for_covers(covers: Sequence, targets: Mapping[str, str], who: str) -> List[str]:
@@ -191,7 +193,7 @@ def run_qa_round(
         settings=settings,
     )
     if tested.could_not_run:
-        return RoundOutcome("HOLD", round_, tested.receipt, grader, [], hold_reasons(tested.receipt, grader))
+        return RoundOutcome("HOLD", round_, tested.receipt, grader, [], hold_reasons(tested.receipt, grader), unjudged=True)
     return decide_round(
         round_,
         tested.receipt,

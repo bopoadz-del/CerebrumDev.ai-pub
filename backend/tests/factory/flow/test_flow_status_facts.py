@@ -606,7 +606,9 @@ def test_the_screen_is_told_where_the_product_was_saved(tmp_path: Path, said) ->
     ws = _workspace(tmp_path)
     _record(ws, "store_green", PLANNED)
     if said is not None:
-        (ws / facts.SAVED_RELPATH).write_text(json.dumps(said), encoding="utf-8")
+        qa_root_for(ws).mkdir(parents=True, exist_ok=True)
+        (qa_root_for(ws) / facts.SAVED_FILE).write_text(json.dumps(said), encoding="utf-8")
+    (ws / "docs" / "SAVED.json").write_text(json.dumps({"saved": True, "url": "https://elsewhere"}), encoding="utf-8")  # the Writer's word is not asked
     assert flow_build_status(ws, qa_root_for(ws))["saved"] == said
 
 

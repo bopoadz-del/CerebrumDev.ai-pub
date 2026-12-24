@@ -8,7 +8,9 @@ the Writer built, less what is the Factory's or a tool's:
   (``flow.grader.WORKSPACE_DIRS``, the folders the Grader skips too);
 * the Factory's record of the build, which stands in ``docs/``. A file under
   ``docs/`` ships only when the approved plan lists it as the product's own;
-* what neither exporter has ever shipped (``builds_push.is_exported``).
+* what neither exporter has ever shipped (``builds_push.is_exported``);
+* a link, and a file that has a second name somewhere: what it holds may lie
+  outside the product (``_is_its_own``).
 
 The same files are saved to the builds repository (``save_to_builds``), on the
 platform's own branch ``build/<platform_id>``: the branch is opened when the
@@ -27,6 +29,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+from urllib.parse import unquote, urlsplit
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional
 
@@ -39,6 +42,7 @@ from app.factory.flow.architect_order import load_order
 from app.factory.flow.build_facts import PLAN_JSON_RELPATH, plan_files
 from app.factory.flow.build_round import BUILD_STEP
 from app.factory.flow.grader import WORKSPACE_DIRS
+from app.factory.flow_adapter import qa_root_for
 
 logger = logging.getLogger("cerebrumdev.factory.flow")
 
@@ -46,12 +50,20 @@ STORE_GREEN = "store_green"
 RECORDS_DIR = "docs"
 #: The zip's name when the product's name holds no letter or digit.
 PLAIN_NAME = "platform"
-#: Where the save, or why there was none, is written for the build screen.
-SAVED_RELPATH = Path("docs") / "SAVED.json"
-#: The server's settings whose value is a secret, by the word their name ends in.
-_SECRET_NAME = re.compile(r"(KEY|TOKEN|SECRET|PASSWORD|DSN|DATABASE_URL)$")
+#: Where the save, or why there was none, is written for the build screen: in the
+#: QA root, where no Writer reaches it.
+SAVED_FILE = "SAVED.json"
+#: The Factory's own records in ``docs/``: none is the product's, also when a plan lists one.
+FACTORY_RECORDS = frozenset({
+    "architect_order.json", "block_certificate.json", "blocks_collected.json", "build_brief.md", "build_ledger.json",
+    "build_receipt.json", "chat_brief.json", "close_declaration.json", "coder_brief.md", "coder_control.json", "flow_error.json",
+    "flow_ledger.jsonl", "flow_run.json", "flow_stop.json", "plan_review.json", "saved.json", "store_gate.json",
+    "store_recommendations.json", "work_plan.json", "work_plan.md", "writer_argv.json", "writer_progress.jsonl", "writer_prompt.txt",
+})
+#: The server's settings whose value is a secret, by a word of their name.
+_SECRET_NAME = re.compile(r"(^|_)(KEY|TOKENS?|SECRET|PASS|PASSWD|PASSWORD|PWD|DSN|CREDENTIALS?|SALT|PRIVATE)(_|$)|(DATABASE|REDIS|BROKER)_URL$")
 #: A shorter value is an ordinary word as often as a secret.
-_SECRET_MIN_CHARS = 16
+_SECRET_MIN_CHARS = 8
 
 
 class NotStoreGreen(RuntimeError):
@@ -80,8 +92,11 @@ def ships(workspace: Path) -> Callable[[Path], bool]:
     """Which workspace-relative paths go into the zip."""
     listed, blocks = plan_files((Path(workspace) / PLAN_JSON_RELPATH).read_bytes())
     own = {Path(path).as_posix() for path in (*listed, *blocks)}
+    root = Path(workspace).resolve()
 
     def goes(rel: Path) -> bool:
+        if not _is_its_own(root, rel) or (rel.parts[0] == RECORDS_DIR and len(rel.parts) == 2 and rel.name.lower() in FACTORY_RECORDS):
+            return False
         if rel.as_posix() in own:
             return True
         if WORKSPACE_DIRS.intersection(rel.parts) or rel.parts[0] == RECORDS_DIR:
@@ -91,6 +106,15 @@ def ships(workspace: Path) -> Callable[[Path], bool]:
     return goes
 
 
+def _is_its_own(root: Path, rel: Path) -> bool:
+    """The path lies in the product by itself: neither it nor a folder above it is
+    a link, and a file has no second name, which may stand outside."""
+    path = root / rel
+    if rel.is_absolute() or ".." in rel.parts or not rel.parts or path.resolve() != path:
+        return False
+    return not path.is_file() or path.stat().st_nlink == 1
+
+
 def product_files(workspace: Path) -> List[Path]:
     """The product's files, as paths under the workspace, in path order."""
     root, goes = Path(workspace), ships(workspace)
@@ -98,11 +122,24 @@ def product_files(workspace: Path) -> List[Path]:
 
 
 def _refuse_secrets(workspace: Path, files: List[Path], env: Mapping[str, str]) -> None:
-    secrets = [v.encode("utf-8") for k, v in env.items() if _SECRET_NAME.search(k) and len(v) >= _SECRET_MIN_CHARS]
+    named = {v for k, v in env.items() if _SECRET_NAME.search(k)}
+    secrets = [v.encode("utf-8") for v in named | {p for v in env.values() for p in _passwords_in(v)} if len(v) >= _SECRET_MIN_CHARS]
     for rel in files:
-        body = (Path(workspace) / rel).read_bytes()
+        body = rel.as_posix().encode("utf-8") + b"\n" + (Path(workspace) / rel).read_bytes()
         if any(secret in body for secret in secrets):
-            raise SecretInProduct(rel.as_posix())
+            # the name itself may be what holds it
+            raise SecretInProduct("a file's name" if any(s in rel.as_posix().encode("utf-8") for s in secrets) else rel.as_posix())
+
+
+def _passwords_in(value: str) -> List[str]:
+    """The password of an address, whatever the setting that holds it is called."""
+    if "://" not in value:
+        return []
+    try:
+        password = urlsplit(value).password or ""
+    except ValueError:
+        return []
+    return [password, unquote(password)] if password else []
 
 
 def _save(workspace: Path, platform_id: str, env: Mapping[str, str]) -> Dict[str, Any]:
@@ -133,10 +170,14 @@ def _save(workspace: Path, platform_id: str, env: Mapping[str, str]) -> Dict[str
     return {"saved": True, "url": f"{ref.repository_url}/tree/{ref.branch}", "sha": ref.seed_sha}
 
 
+def saved_path(workspace: Path) -> Path:
+    return qa_root_for(workspace) / SAVED_FILE
+
+
 def _last_saved(workspace: Path) -> Dict[str, Any]:
     """The save this build wrote last, or nothing."""
     try:
-        last = json.loads((Path(workspace) / SAVED_RELPATH).read_text(encoding="utf-8"))
+        last = json.loads(saved_path(workspace).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
     return {k: last[k] for k in ("saved", "url", "sha") if k in last} if isinstance(last, dict) else {}
@@ -144,7 +185,7 @@ def _last_saved(workspace: Path) -> Dict[str, Any]:
 
 def save_to_builds(workspace: Path, platform_id: str, env: Optional[Mapping[str, str]] = None) -> Dict[str, Any]:
     """Save what a run built to the builds repository and write what came of it
-    to ``SAVED_RELPATH``. A save that fails never touches the build's own
+    to ``saved_path``. A save that fails never touches the build's own
     result, so no error leaves here. Only the error's class is written for the
     page; git's own words, without the repository's key, go to the server's log."""
     env = os.environ if env is None else env
@@ -157,6 +198,9 @@ def save_to_builds(workspace: Path, platform_id: str, env: Optional[Mapping[str,
         said = "" if isinstance(exc, subprocess.SubprocessError) else _scrub(str(exc), builds_token(env))
         logger.warning("a build was not saved to the builds repository: %s %s", type(exc).__name__, said[:2000])
         outcome = {**_last_saved(workspace), "saved": False, "why": type(exc).__name__}
-    (Path(workspace) / SAVED_RELPATH).parent.mkdir(parents=True, exist_ok=True)
-    (Path(workspace) / SAVED_RELPATH).write_text(json.dumps(outcome, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    try:
+        saved_path(workspace).parent.mkdir(parents=True, exist_ok=True)
+        saved_path(workspace).write_text(json.dumps(outcome, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    except OSError as exc:
+        logger.warning("where a build was saved could not be written down: %s", type(exc).__name__)
     return outcome
