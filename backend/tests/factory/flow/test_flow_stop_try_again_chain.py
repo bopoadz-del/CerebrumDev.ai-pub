@@ -16,6 +16,7 @@ What is proven:
 
 from __future__ import annotations
 
+import hashlib
 import json
 import threading
 from pathlib import Path
@@ -27,7 +28,10 @@ import app.factory.flow.build_selftest as build_selftest
 import app.factory.flow.flow_run as flow_run
 import app.factory.flow.run_flow as run_flow
 import app.factory.flow_adapter as flow_adapter
+from app.core.model_ladder import ModelUnavailable
+from app.factory.flow.collector import COLLECTION_RELPATH, load_seal
 from app.factory.flow.ledger import Ledger
+from app.factory.flow.llm import CallTimedOut, NoJsonObject
 from tests.factory.flow.role_post import RolePost, role_env
 from tests.factory.flow.test_flow_step4_writer import PLAN, Scripted, _chat_brief, _order, store_root  # noqa: F401
 
@@ -234,3 +238,85 @@ def test_the_restart_sweep_takes_away_what_step7_installed_for_each_run_it_ends(
     assert [s["workspace"] for s in swept] == [str(root) for root in left]
     assert [build_selftest.packages_dir(root).exists() for root in left] == [False, False]
     assert build_selftest.packages_dir(live).is_dir()
+
+
+# ---- the Factory's own errors do not end a run ------------------------------
+
+
+@pytest.fixture
+def no_waiting(monkeypatch):
+    monkeypatch.setattr(run_flow, "WAITS_S", (0.0, 0.0))
+
+
+@pytest.mark.parametrize("error", [CallTimedOut("no answer in time"), NoJsonObject("prose"), OSError("the disk was busy"), ModelUnavailable("unavailable", "503")])
+@pytest.mark.parametrize("times", [1, 2])
+def test_a_step_that_raised_is_run_again_by_the_factory_itself(tmp_path, store_root, no_waiting, monkeypatch, error, times):  # noqa: F811
+    """The owner had to press Try again after every error of the Factory's own (24 December),
+    though the step could simply be run again: nothing but the driver's rule stood in the way."""
+    root = tmp_path / "ws"
+    flow_run.start_run(root)
+    seen = []
+    real = run_flow.runner.planned_step
+
+    def unwell(step, *args, **kwargs):
+        seen.append(step)
+        if step == 4 and seen.count(4) <= times:
+            raise error
+        return real(step, *args, **kwargs)
+
+    monkeypatch.setattr(run_flow.runner, "planned_step", unwell)
+    monkeypatch.setattr(flow_run, "run_step5", lambda product_root, **kwargs: flow_run.end_run(product_root, "owner_stopped"))
+    record = _drive(root, store_root, RolePost(architect=Scripted(_order(LEVEL)), writer=Scripted(PLAN)))
+    assert seen == [2, 3] + [4] * (times + 1)
+    assert [e["step"] for e in record["steps"]][:3] == [2, 3, 4] and record["outcome"] == "owner_stopped"
+    assert [d for s, e, d in _events(root) if e == "STEP_REFUSED"] == [type(error).__name__] * times
+    # Step 3 left its seal beside the QA lists: without it the gate falls back to what it can tell of an older build.
+    assert load_seal(root.parent / "qa")["list"] == hashlib.sha256((root / COLLECTION_RELPATH).read_bytes()).hexdigest()
+
+
+@pytest.mark.parametrize("error,runs", [
+    (CallTimedOut("never"), 3), (ModelUnavailable("payment_refused", "no credit"), 1), (ModelUnavailable("not_configured", "no key"), 1),
+])
+def test_what_no_repeat_helps_ends_the_run_with_its_own_error(tmp_path, store_root, no_waiting, monkeypatch, error, runs):  # noqa: F811
+    root = tmp_path / "ws"
+    flow_run.start_run(root)
+    seen = []
+
+    def always(step, *args, **kwargs):
+        seen.append(step)
+        raise error
+
+    monkeypatch.setattr(run_flow.runner, "planned_step", always)
+    with pytest.raises(type(error)):
+        _drive(root, store_root, RolePost(architect=Scripted(), writer=Scripted(PLAN)))
+    assert seen == [2] * runs and flow_run.load_flow_run(root)["outcome"] == "running"
+
+
+@pytest.mark.parametrize("by", ["owner", "acc_7"])
+def test_the_owners_stop_is_heard_while_a_step_waits_to_run_again(tmp_path, store_root, monkeypatch, by):  # noqa: F811
+    root = tmp_path / "ws"
+    flow_run.start_run(root)
+    monkeypatch.setattr(run_flow, "WAITS_S", (30.0, 30.0))
+
+    def raises(step, *args, **kwargs):
+        build_receipt.request_stop(root, by=by, at=1.0)
+        raise CallTimedOut("slow")
+
+    monkeypatch.setattr(run_flow.runner, "planned_step", raises)
+    record = _drive(root, store_root, RolePost(architect=Scripted(), writer=Scripted(PLAN)))
+    assert record["outcome"] == "owner_stopped"
+
+
+@pytest.mark.parametrize("seconds,stopped,naps", [(3.0, False, 3), (0.0, False, 0), (3.0, True, 0)])
+def test_between_two_runs_of_a_step_the_factory_waits_unless_the_owner_stops_it(tmp_path, monkeypatch, seconds, stopped, naps):
+    clock, slept = [100.0], []
+
+    def sleep(s):
+        slept.append(s)
+        clock[0] += s
+
+    monkeypatch.setattr(run_flow.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(run_flow.time, "sleep", sleep)
+    monkeypatch.setattr(build_receipt, "stop_requested", lambda root: stopped)
+    run_flow._wait(tmp_path, seconds)
+    assert len(slept) == naps and sum(slept) == (0 if stopped else seconds)

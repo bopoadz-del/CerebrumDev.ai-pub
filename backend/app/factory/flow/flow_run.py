@@ -32,6 +32,7 @@ from __future__ import annotations
 import json
 import shutil
 import uuid
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -48,13 +49,21 @@ FIRST_STEP = 2
 LAST_STEP = 9
 #: How a run ends when no step decided it: the owner pressed Stop
 #: (``owner_stopped``), or the server went away while the run was running
-#: (``interrupted``). Only these two are picked up again by Try again.
+#: (``interrupted``).
 STOPPED_OUTCOMES = ("owner_stopped", "interrupted")
-OUTCOMES = ("running", "plan_blocked", "held_qa", "not_built", "not_ready", "store_green", *STOPPED_OUTCOMES)
+#: How a step's own verdict ends a run short of a finished product. The user may
+#: go on from there (``reopen``): the work on disk is kept, the verdict stays in
+#: the record, and the Writer gets what it said.
+UNFINISHED_OUTCOMES = ("plan_blocked", "held_qa", "not_built", "not_ready")
+OUTCOMES = ("running", *UNFINISHED_OUTCOMES, "store_green", *STOPPED_OUTCOMES)
 ENTRY_KEYS = frozenset({"step", "status", "files"})
 FILE_KEYS = frozenset({"file", "sha256"})
 REPLY_RETURNS = 2  # orders section 11 item 11: the run passes 2 to every step
-MAX_ROUNDS = 2  # the step 8 rule (orders sections 11 and 12): HOLD after at most 2 rounds
+MAX_ROUNDS = 2  # the step 8 rule (orders sections 11 and 12): HOLD after at most 2 rounds, and 2 more each time the user goes on
+#: The status of a step 8 whose own tests could not run: it holds the build and is
+#: no round of it. Going on makes the lists again and tells the Writer what was seen:
+#: a product that ends the test process looks the same as tests that are at fault.
+NOT_JUDGED = "NOT_JUDGED"
 RETRY = (8, 7)  # the spec's retry: after step 8, step 7 runs again
 # The most entries a run can hold: steps 2 to 9 once, plus 7 and 8 again for
 # every round after the first.
@@ -107,13 +116,40 @@ def mint_build_id() -> str:
     return uuid.uuid4().hex
 
 
+def goes_on_at(entry: Dict[str, Any]) -> Optional[int]:
+    """The step a run takes up again when the user goes on after ``entry``'s own
+    verdict ended it, or None when ``entry`` ended nothing: the plan is reviewed
+    again, a build that did not close, was held or did not pass the Store gate
+    goes back to the Writer."""
+    ended = {(5, "plan_blocked"): 5, (7, NOT_BUILT): RETRY[1], (8, "HOLD"): RETRY[1], (8, NOT_JUDGED): 6, (LAST_STEP, "NOT_READY"): RETRY[1]}
+    return ended.get((entry["step"], entry["status"]))
+
+
+def is_round(entry: Dict[str, Any]) -> bool:
+    return entry["step"] == RETRY[0] and entry["status"] != NOT_JUDGED
+
+
+def rounds_allowed(steps: List[Dict[str, Any]], max_rounds: int = MAX_ROUNDS) -> int:
+    """How many step-8 rounds the record may hold: ``max_rounds``, and as many
+    again after each verdict on the finished work the user went on from."""
+    allowed, rounds = max_rounds, 0
+    for entry in steps:
+        rounds += is_round(entry)
+        if entry["step"] in (RETRY[0], LAST_STEP) and goes_on_at(entry) == RETRY[1]:
+            allowed = rounds + max_rounds
+    return allowed
+
+
 def check_steps(steps: List[Dict[str, Any]], *, max_rounds: int) -> None:
     """Refuse an entry with a foreign key, or a step that is not the one right
-    after the step before it (the first is step 2). The only step back is the
-    retry 8 -> 7, and it is refused once ``max_rounds`` step-8 rounds ran."""
+    after the step before it (the first is step 2). The steps back are the
+    retry 8 -> 7, refused once ``max_rounds`` step-8 rounds ran, and the one
+    the user takes by going on after a verdict (``goes_on_at``), which gives
+    the build ``max_rounds`` more (``rounds_allowed``)."""
     previous = FIRST_STEP - 1
     rounds = 0
-    for entry in steps:
+    last: Optional[Dict[str, Any]] = None
+    for at, entry in enumerate(steps):
         if set(entry) != ENTRY_KEYS:
             raise FlowRunInvalid(f"step entry keys {sorted(entry)} are not {sorted(ENTRY_KEYS)}")
         files = entry["files"]
@@ -125,12 +161,15 @@ def check_steps(steps: List[Dict[str, Any]], *, max_rounds: int) -> None:
         step = entry["step"]
         if not isinstance(step, int) or not FIRST_STEP <= step <= LAST_STEP:
             raise FlowRunInvalid(f"step {step!r} is not one of {FIRST_STEP} to {LAST_STEP}")
-        if step != previous + 1 and (previous, step) != RETRY:
+        gone_on = last is not None and goes_on_at(last) == step
+        if last is not None and goes_on_at(last) is not None and not gone_on:
+            raise FlowRunInvalid(f"step {step} cannot follow step {previous}, which ended {last['status']}")
+        if step != previous + 1 and (previous, step) != RETRY and not gone_on:
             raise FlowRunInvalid(f"step {step} cannot follow step {previous}: steps run in order, the only step back is 8 -> 7")
-        if (previous, step) == RETRY and rounds >= max_rounds:
+        if (previous, step) == RETRY and not gone_on and rounds >= rounds_allowed(steps[:at], max_rounds):
             raise FlowRunInvalid(f"step 7 cannot run again after {rounds} step-8 rounds: the run holds after {max_rounds}")
-        rounds += step == RETRY[0]
-        previous = step
+        rounds += is_round(entry)
+        previous, last = step, entry
 
 
 def require_running(record: Dict[str, Any], step: int) -> None:
@@ -230,16 +269,19 @@ def record_planned_step(product_root: Path, step: int) -> Dict[str, Any]:
 def next_step(record: Dict[str, Any]) -> Optional[int]:
     """The step a running record takes next, from its own entries: step 2 on
     an empty record, step 7 again after a step-8 RETRY, step 9 after a step-8
-    PASS, the step after the last one otherwise. None when nothing comes next:
-    the run ended, step 5 did not approve the plan, step 8 held, or step 9 ran."""
+    PASS, the step after the last one otherwise. A running record whose last
+    entry is a verdict that ended it was reopened: it goes on where
+    ``goes_on_at`` says. None when nothing comes next: the run ended, or the
+    product passed step 9."""
     if record["outcome"] != "running":
         return None
     if not record["steps"]:
         return FIRST_STEP
     last = record["steps"][-1]
-    if last["step"] == LAST_STEP:
-        return None
-    if last["step"] == 5 and last["status"] != "approved":
+    again = goes_on_at(last)
+    if again is not None:
+        return again
+    if last["step"] == LAST_STEP or (last["step"] == 5 and last["status"] != "approved"):
         return None
     if last["step"] == RETRY[0]:
         return {"RETRY": RETRY[1], "PASS": LAST_STEP}.get(last["status"])
@@ -282,15 +324,17 @@ def write_flow_stop(
 
 
 def reopen(product_root: Path, *, failed: bool) -> Dict[str, Any]:
-    """Try again: set a stopped run (``STOPPED_OUTCOMES``) running again, with
-    the same build id and every recorded step kept. ``failed`` says a step
-    raised and left the run running; such a run is reopened as it is. Any
-    other run is refused (``RunNotStopped``): a step's own verdict is never
-    taken back, and a run that is going is not started twice."""
+    """Try again: set a stopped run (``STOPPED_OUTCOMES``), or one a verdict
+    ended short of a finished product (``UNFINISHED_OUTCOMES``), running again,
+    with the same build id and every recorded step kept, the verdict with them:
+    it is answered, never taken back. ``failed`` says a step raised and left
+    the run running; such a run is reopened as it is. Any other run is refused
+    (``RunNotStopped``): a finished product is done, and a run that is going is
+    not started twice."""
     record = load_flow_run(product_root)
-    stopped = record["outcome"] in STOPPED_OUTCOMES
+    stopped = record["outcome"] in (*STOPPED_OUTCOMES, *UNFINISHED_OUTCOMES)
     if not (stopped or (failed and record["outcome"] == "running")):
-        raise RunNotStopped(f"the run is {record['outcome']}: Try again picks up only a stopped or failed run")
+        raise RunNotStopped(f"the run is {record['outcome']}: there is nothing to go on with")
     if next_step(dict(record, outcome="running")) is None:
         raise RunNotStopped(f"the run is {record['outcome']} after its last step: no step is left to run")
     updated = flow_run_record(record["build_id"], "running", record["steps"])
@@ -364,8 +408,8 @@ def _last_status(record: Dict[str, Any], step: int) -> str:
 
 
 def _rounds(record: Dict[str, Any]) -> int:
-    """How many step-8 rounds the record holds."""
-    return sum(entry["step"] == 8 for entry in record["steps"])
+    """How many step-8 rounds the record holds: one that judged nothing is none."""
+    return sum(is_round(entry) for entry in record["steps"])
 
 
 def _same_build(record: Dict[str, Any], build_id: str, what: str) -> None:
@@ -383,7 +427,7 @@ def record_step7(product_root: Path) -> Dict[str, Any]:
     and is never tested, so it ends the run ``not_built``."""
     record = load_flow_run(product_root)
     require_next(record, 7, max_rounds=MAX_ROUNDS)
-    if record["steps"] and record["steps"][-1]["step"] == 8 and _last_status(record, 8) != "RETRY":
+    if record["steps"] and record["steps"][-1]["step"] == 8 and _last_status(record, 8) not in ("RETRY", "HOLD"):
         raise StepOutOfTurn(f"step 8 ended {_last_status(record, 8)}: step 7 runs again only after a RETRY")
     receipt = build_receipt.load_receipt(Path(product_root))
     _same_build(record, receipt.build_id, "the build receipt")
@@ -448,7 +492,7 @@ def run_step8(
         level_id=order.level,
         llm=llm,
         reply_returns=REPLY_RETURNS,
-        max_rounds=MAX_ROUNDS,
+        max_rounds=rounds_allowed(record["steps"]),
         boot_timeout_s=boot_timeout_s,
         settings=qa_brief.load_start_settings(qa),
         withheld=withheld_texts(root, qa),
@@ -456,7 +500,7 @@ def run_step8(
     keep_round(qa, _rounds(record) + 1)
     entry = {
         "step": 8,
-        "status": outcome.status,
+        "status": NOT_JUDGED if outcome.unjudged else outcome.status,
         "files": _named(qa, *ROUND_RECEIPTS),
     }
     updated = flow_run_record(record["build_id"], "held_qa" if outcome.status == "HOLD" else "running", record["steps"] + [entry])
@@ -466,8 +510,10 @@ def run_step8(
 
 def retry_outcome(product_root: Path, qa_root: Path) -> Optional[qa_round.RoundOutcome]:
     """The step-8 round a step-7 retry answers, decided again from the
-    receipts that round kept (``qa_root/rounds/<n>/``); None when the last
-    recorded step is not a step 8 that asked for a retry.
+    receipts that round kept (``qa_root/rounds/<n>/``); None when no round sent
+    the build back to the Writer. A round that held it counts once the user
+    went on, and so does the round before a Store gate that was not passed:
+    its feedback is then what the gate said (``_gate_feedback``).
 
     The kept receipts must be the ones the record names (same sha256) and of
     this run's build, so a run picked up again after a stop or a restart
@@ -475,11 +521,13 @@ def retry_outcome(product_root: Path, qa_root: Path) -> Optional[qa_round.RoundO
     build's receipt is used."""
     root, qa = Path(product_root), Path(qa_root)
     record = load_flow_run(root)
-    if _last_status(record, 8) != "RETRY":
+    asked = asked_by(record)
+    if asked is None:
         return None
     round_ = _rounds(record)
+    judged = next(entry for entry in reversed(record["steps"]) if is_round(entry))
     kept = qa / ROUNDS_DIR / str(round_)
-    named = {f["file"]: f["sha256"] for f in record["steps"][-1]["files"]}
+    named = {f["file"]: f["sha256"] for f in judged["files"]}
     for name, digest in named.items():
         if not (kept / name).is_file() or plan_review.sha256_of(kept / name) != digest:
             raise StepOutOfTurn(f"round {round_}'s kept {name} is not the receipt the run recorded")
@@ -488,7 +536,7 @@ def retry_outcome(product_root: Path, qa_root: Path) -> Optional[qa_round.RoundO
     boot = qa_receipts.load_boot_receipt(kept)
     _same_build(record, boot.build_id, f"round {round_}'s boot receipt")
     order = architect_order.load_order(root)
-    return qa_round.decide_round(
+    outcome = qa_round.decide_round(
         round_,
         tester,
         grader_receipt,
@@ -496,9 +544,53 @@ def retry_outcome(product_root: Path, qa_root: Path) -> Optional[qa_round.RoundO
         qa_brief.load_grading_list(qa),
         booted=boot.booted,
         targets={t.key: t.text for t in qa_brief.coverage_targets(order, order.level)},
-        max_rounds=MAX_ROUNDS,
+        max_rounds=round_ + 1,
         withheld=withheld_texts(root, qa),
     )
+    if asked["step"] == LAST_STEP:
+        return replace(outcome, status="RETRY", feedback=_gate_feedback(root, qa, asked))
+    return outcome
+
+
+def asked_by(record: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The verdict step 7 answers now: the last entry behind any round of the
+    Writer that did not close, when it sent the build back; else None."""
+    steps = list(record["steps"])
+    while steps and steps[-1]["step"] == RETRY[1] and steps[-1]["status"] == NOT_BUILT:
+        steps.pop()
+    last = steps[-1] if steps else None
+    sent_back = last is not None and (last["step"], last["status"]) in ((8, "RETRY"), (8, "HOLD"), (LAST_STEP, "NOT_READY"))
+    return last if sent_back else None
+
+
+def unjudged_facts(record: Dict[str, Any]) -> List[str]:
+    """For step 7 after a step 8 that judged nothing. What the Tester wrote down is
+    the trace of a sealed test, so it is not for the Writer."""
+    steps = [entry for entry in record["steps"] if entry["step"] != 6]
+    while steps and steps[-1]["step"] == RETRY[1] and steps[-1]["status"] == NOT_BUILT:
+        steps.pop()
+    if not steps or (steps[-1]["step"], steps[-1]["status"]) != (RETRY[0], NOT_JUDGED):
+        return []
+    return [
+        "The Factory's tests could not run on the product, so nothing in it was judged. If importing or starting the product "
+        "ends the process, or never ends, put that right; if it does not, leave the product as it is and close the build again.",
+    ]
+
+
+def _gate_feedback(root: Path, qa: Path, entry: Dict[str, Any]) -> List[str]:
+    """What the Store gate said was wrong, from the result the record names,
+    less any line that carries a text of the sealed lists."""
+    kept = (qa / store_gate.GATE_RELPATH.name, root / store_gate.GATE_RELPATH)
+    recorded = entry["files"][0]["sha256"]
+    path = next((p for p in kept if p.is_file() and plan_review.sha256_of(p) == recorded), None)
+    if path is None:  # the run goes on all the same: the gate looks again at the end
+        return ["The Store gate was not passed"]
+    checks = json.loads(path.read_text(encoding="utf-8"))["checks"]
+    sealed = withheld_texts(root, qa) + [text for item in qa_brief.load_grading_list(qa) for text in (item.criterion, item.evidence)]
+    said = [f"The Store gate, {check['check']}: {reason}" for check in checks if check["state"] != store_gate.PASSED
+            for reason in (check["reasons"] or ["not passed"])]
+    free = [line for line in said if not any(text and text in line for text in sealed)]
+    return free or ["The Store gate was not passed: " + ", ".join(c["check"] for c in checks if c["state"] != store_gate.PASSED)]
 
 
 def keep_round(qa_root: Path, round_: int) -> Path:
@@ -534,6 +626,9 @@ def run_step9(product_root: Path, qa_root: Path, store_root: Path) -> Tuple[Dict
         "status": result.status,
         "files": _named(root, store_gate.GATE_RELPATH),
     }
+    # The Writer may work again after this, and the result quotes the Grader: his
+    # folder loses it then (``build_round``), and this copy stays.
+    shutil.copyfile(root / store_gate.GATE_RELPATH, Path(qa_root) / store_gate.GATE_RELPATH.name)
     outcome = "store_green" if result.status == "STORE_GREEN" else "not_ready"
     updated = flow_run_record(record["build_id"], outcome, record["steps"] + [entry])
     write_flow_run(root, updated)

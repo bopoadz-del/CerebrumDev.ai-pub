@@ -34,7 +34,7 @@ import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Tuple
 
 from app.core import llm_config
 from app.factory.flow import chat as flow_chat
@@ -515,6 +515,7 @@ def run_new_engine(
     tenant_store: Any = None,
     product_id: str = "",
     session_id: str = "",
+    built: Optional[Callable[[], Any]] = None,
 ) -> Dict[str, Any]:
     """Run the build's steps 2-9 through one driver (``run_flow.drive``),
     from the step its run record takes next.
@@ -529,7 +530,8 @@ def run_new_engine(
 
     ``tenant_store`` (the build owner's bound store handle) and ``product_id``
     go to step 7's Writer worker; the worker refuses to run without the
-    handle. ``session_id`` names the run in the server log.
+    handle. ``session_id`` names the run in the server log. ``built`` is called
+    after each step 7.
     """
     merged = flow_role_env(env)
     missing = missing_flow_roles(merged)
@@ -553,6 +555,7 @@ def run_new_engine(
         env=merged,
         tenant_store=tenant_store,
         product_id=product_id,
+        built=built,
     )
 
 

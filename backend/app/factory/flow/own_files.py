@@ -1,0 +1,46 @@
+"""Whether what stands in a product folder is the product's own.
+
+A link, and a file that has a second name, may hold what lies outside the
+product: the sealed QA lists, a file of the server. Nothing of that kind is
+packed or saved, so a product that needs one would be handed over without it.
+Step 7 therefore does not close such a build: the Writer is told which file it
+is and writes the file itself.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+from pathlib import Path
+from typing import Iterable, List
+
+
+def is_its_own(root: Path, rel: Path) -> bool:
+    """The path lies in ``root`` by itself: neither it nor a folder above it is a
+    link, and a file has no second name. ``root`` is a resolved path."""
+    path = root / rel
+    if rel.is_absolute() or ".." in rel.parts or not rel.parts or path.resolve() != path:
+        return False
+    return not path.is_file() or path.stat().st_nlink == 1
+
+
+def not_its_own(product_root: Path, skipped: Iterable[str]) -> List[str]:
+    """Every link and every file with a second name in the product, in path
+    order; ``skipped``: the folders of tools, which are no part of it."""
+    root, away, found = Path(product_root).resolve(), frozenset(skipped), []
+    for folder, dirs, files in os.walk(root):
+        dirs[:] = [name for name in dirs if name not in away]
+        for name in (*dirs, *files):
+            rel = (Path(folder) / name).relative_to(root)
+            if not is_its_own(root, rel):
+                found.append(rel.as_posix())
+    return sorted(found)
+
+
+def make_way(path: Path) -> None:
+    """Take away a link or a folder that stands where the Factory writes a file of
+    its own; what a link points at is not touched."""
+    if path.is_symlink():
+        path.unlink()
+    elif path.is_dir():
+        shutil.rmtree(path)

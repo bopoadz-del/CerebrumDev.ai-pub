@@ -22,6 +22,13 @@ writes, as the spec's workflow says:
 - a step-8 RETRY sends the round's outcome back to step 7;
 - PASS goes on to step 9;
 - HOLD ends the run.
+A step that raises an error of the Factory's own (a model that did not answer,
+a reply no check could take, a file that could not be read) is run again by
+the driver itself, as the user's Try again would run it: the record is as it
+was and the steps before it are kept. Only when it fails after every wait too
+does the run end. A verdict on the product is not an error and is never
+repeated here.
+
 The cap on rounds belongs to the record (``flow_run.require_next``) and to
 the round (``qa_round``), not to this loop.
 
@@ -34,11 +41,14 @@ the in-process boot for the Store gate's environment check.
 from __future__ import annotations
 
 import math
+import time
 from functools import partial
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 
+from app.core.model_ladder import NOT_CONFIGURED, PAYMENT_REFUSED, ModelUnavailable
 from app.factory.flow import build_receipt, build_round, build_selftest, flow_run, roles, runner
+from app.factory.flow.collector import seal_collection
 from app.factory.flow.llm import CallStopped, Post
 from app.factory.flow.step_events import StepEvents
 
@@ -70,6 +80,7 @@ def drive(
     post: Optional[Post] = None,
     tenant_store: Any = None,
     product_id: str = "",
+    built: Optional[Callable[[], Any]] = None,
 ) -> Dict[str, Any]:
     """Run a started run from the step its record takes next
     (``flow_run.next_step``) until no step comes next, and return the last
@@ -81,8 +92,11 @@ def drive(
     stop ends the run as ``owner_stopped`` with the step it stopped in written
     to ``docs/FLOW_STOP.json``; nothing after it runs. Every step start, end,
     refusal and stop is one ledger line and one server log line
-    (``step_events``). A step that raises any other error raises it unchanged
-    after its refusal line, and the record is left as it was.
+    (``step_events``). A step that raises any other error leaves the record as
+    it was and is run again (``_run_until_done``); its last error is raised
+    unchanged after its refusal line.
+
+    ``built`` is called after each step 7 that recorded what it built.
 
     What step 7 installs for the Factory's own runs of the product
     (``build_selftest.install_requirements``) is not kept past this call,
@@ -138,6 +152,8 @@ def drive(
             architect_llm=calls["architect"],
             writer_llm=calls["writer"],
         )
+        if step == runner.COLLECT_STEP:
+            seal_collection(root, qa)
         return flow_run.record_planned_step(root, step)
 
     ran: set[int] = set()
@@ -149,11 +165,13 @@ def drive(
                 break
             before = record
             ran.add(step)
-            record = _run_one(root, step, steps[step], events)
+            record = _run_until_done(root, step, steps[step], events)
             if record["outcome"] in flow_run.STOPPED_OUTCOMES:
                 break
             flow_run.require_progress(before, record, step)
             events.ended(step, record["steps"][-1]["status"])
+            if step == build_round.BUILD_STEP and built is not None:
+                built()
     finally:
         build_selftest.remove_packages(root)
     return record
@@ -173,6 +191,38 @@ def _install_for_step8(root: Path, timeout_s: float) -> None:
             f"the product's requirements did not install before step 8 "
             f"(exit {installed.exit_code}, timed out: {installed.timed_out}): {' '.join(installed.argv)}"
         )
+
+
+#: A step that raised is run again after each of these waits; the error of the run
+#: after the last one ends the build. A provider that is busy or slow needs a moment.
+WAITS_S = (15.0, 90.0)
+
+
+def _is_final(error: BaseException) -> bool:
+    """No repeat helps: a model with no account or key behind it stays so."""
+    kind = error.kind if isinstance(error, ModelUnavailable) else ""
+    return kind in (PAYMENT_REFUSED, NOT_CONFIGURED) or isinstance(error, roles.RoleNotConfigured)
+
+
+def _run_until_done(root: Path, step: int, work: Callable[[], Any], events: StepEvents) -> Dict[str, Any]:
+    """Run one step, and again when it raised, once after each of ``WAITS_S``. Every run
+    is one start and one refusal line, so the ledger shows each. The owner's
+    Stop is heard while waiting."""
+    for wait in WAITS_S:
+        try:
+            return _run_one(root, step, work, events)
+        except Exception as exc:
+            if _is_final(exc):
+                raise
+        build_receipt.set_model_call(root, open=False)
+        _wait(root, wait)
+    return _run_one(root, step, work, events)
+
+
+def _wait(root: Path, seconds: float) -> None:
+    until = time.monotonic() + seconds
+    while time.monotonic() < until and not build_receipt.stop_requested(root):
+        time.sleep(min(1.0, max(0.0, until - time.monotonic())))
 
 
 def _run_one(root: Path, step: int, work: Callable[[], Any], events: StepEvents) -> Dict[str, Any]:

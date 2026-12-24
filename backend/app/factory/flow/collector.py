@@ -317,6 +317,50 @@ def collect(order: ArchitectOrder, store_root: Path, workspace: Path) -> Collect
     return collection
 
 
+#: Beside the QA lists, where no Writer reaches it: the collection as step 3 made it.
+#: The Store moves on while a build runs, and the list and the copies stand in the
+#: product, where a pass of the Writer that never ended may have left them changed.
+SEAL = "STORE_COPIES.json"
+
+
+def kept_sha256(folder: Path) -> str:
+    """One hash over every file of a copy, less the caches the copy rule drops."""
+    folder = Path(folder)
+    digest = hashlib.sha256()
+    for path in sorted((p for p in folder.rglob("*") if p.is_file()), key=lambda p: p.relative_to(folder).as_posix()):
+        relative = path.relative_to(folder)
+        if not copy_rule_drops(PurePosixPath(relative.as_posix()).parts):
+            digest.update(relative.as_posix().encode("utf-8") + b"\0" + path.read_bytes() + b"\0")
+    return digest.hexdigest()
+
+
+def seal_collection(workspace: Path, qa_root: Path) -> None:
+    """Write to the QA root the hash of step 3's list and of every copy it names."""
+    collection = load_collection(workspace)
+    seal = {
+        "list": hashlib.sha256((Path(workspace) / COLLECTION_RELPATH).read_bytes()).hexdigest(),
+        "copies": {
+            entry["path"]: kept_sha256(Path(workspace) / entry["path"])
+            for entry in (*collection.pulled.values(), *collection.packs.values())
+        },
+    }
+    Path(qa_root).mkdir(parents=True, exist_ok=True)
+    (Path(qa_root) / SEAL).write_text(json.dumps(seal, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+
+def load_seal(qa_root: Path) -> Optional[Dict[str, Any]]:
+    """What ``seal_collection`` wrote; None for a build that began before there was a
+    seal. A seal that cannot be read is an error: nothing may pass for its lack."""
+    path = Path(qa_root) / SEAL
+    if not path.is_file():
+        return None
+    try:
+        seal = json.loads(path.read_text(encoding="utf-8"))
+        return {"list": str(seal["list"]), "copies": {str(k): str(v) for k, v in seal["copies"].items()}}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise CollectError(f"the seal of step 3's copies cannot be read: {exc}") from exc
+
+
 def load_collection(workspace: Path) -> Collection:
     """The collection as step 3 wrote it. A missing or unreadable file means
     step 3 has not finished: ``CollectError``."""

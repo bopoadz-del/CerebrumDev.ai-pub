@@ -36,10 +36,11 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from app.factory.flow import build_run, close_declaration, factory_owned, flow_run, writer_continuation
+from app.factory.flow import build_run, close_declaration, factory_owned, flow_run, own_files, store_gate, writer_continuation
 from app.factory.flow.architect_order import load_order
-from app.factory.flow.build_receipt import RECEIPT_RELPATH, BuildReceipt
+from app.factory.flow.build_receipt import RECEIPT_RELPATH, BuildReceipt, load_receipt
 from app.factory.flow.codewhale_worker import WorkerReceipt, WorkerWallTimeout, run_worker_job_with_stall_retry
+from app.factory.flow.grader import WORKSPACE_DIRS
 from app.factory.flow.ledger import Ledger, StepEvent
 from app.factory.flow.prompt import WriterPrompt
 from app.factory.flow.qa_round import RoundOutcome
@@ -77,7 +78,7 @@ class WorkerPassNotBuilt(RuntimeError):
 
 def rounds_run(record: Dict[str, Any]) -> int:
     """How many step-8 rounds the record holds."""
-    return sum(entry["step"] == QA_STEP for entry in record["steps"])
+    return sum(flow_run.is_round(entry) for entry in record["steps"])
 
 
 def _check_outcome(record: Dict[str, Any], retry: Any) -> None:
@@ -106,8 +107,8 @@ def retry_facts(
     failed behaviour. ``[]`` for the first round, which has no QA round before it."""
     if retry is not None:
         _check_outcome(record, retry)
-    last = record["steps"][-1] if record["steps"] else None
-    if last is None or last["step"] != QA_STEP:
+    last = flow_run.asked_by(record) or (record["steps"][-1] if record["steps"] else None)
+    if last is None or last["step"] not in (QA_STEP, flow_run.LAST_STEP):
         if retry is not None:
             raise RetryOutOfTurn(
                 "no step-8 round has run in this build: there is no QA feedback to give"
@@ -116,7 +117,7 @@ def retry_facts(
     done = rounds_run(record)
     if retry is None:
         raise RetryOutOfTurn(f"step 8 round {done} ran last: its outcome must be passed")
-    if last["status"] != "RETRY" or retry.status != "RETRY":
+    if flow_run.asked_by(record) is None or retry.status != "RETRY":
         raise RetryOutOfTurn(
             f"step 8 round {done} is recorded {last['status']} and the outcome is {retry.status}: "
             "step 7 runs again only after a RETRY"
@@ -127,7 +128,7 @@ def retry_facts(
         )
     if not retry.feedback:
         raise RetryOutOfTurn(f"step 8 round {done} asked for a retry with no failed behaviour")
-    lead = json.loads(Path(path).read_text(encoding="utf-8"))["lead"].format(round=done)
+    lead = json.loads(Path(path).read_text(encoding="utf-8"))["gate_lead" if last["step"] == flow_run.LAST_STEP else "lead"].format(round=done)
     return [lead, *retry.feedback]
 
 
@@ -183,6 +184,7 @@ def _close_pass(
         declaration = close_declaration.read_close_declaration(root)
     except close_declaration.CloseDeclarationError as exc:
         raise WorkerPassNotBuilt(close_declaration.declaration_fact(exc)) from exc
+    _refuse_links(root)
     try:
         receipt = build_run.close_build(
             root,
@@ -201,7 +203,18 @@ def _close_pass(
             "the self-test changed Factory-owned files, which were taken back; the "
             "build is not closed: " + "; ".join(refused)
         )
+    _refuse_links(root)
     return receipt
+
+
+def _refuse_links(root: Path) -> None:
+    foreign = own_files.not_its_own(root, WORKSPACE_DIRS)
+    if foreign:
+        (root / RECEIPT_RELPATH).unlink(missing_ok=True)
+        raise WorkerPassNotBuilt(
+            "these are links or second names of a file, and a product is handed over as files of its own; "
+            "write each as a file itself, or take it away: " + ", ".join(foreign[:20])
+        )
 
 
 def _continued(prompt: WriterPrompt, root: Path, label: str) -> WriterPrompt:
@@ -259,7 +272,9 @@ def run_step7_round(
     root, qa = Path(product_root), Path(qa_root)
     record = flow_run.load_flow_run(root)
     flow_run.require_next(record, 7, max_rounds=flow_run.MAX_ROUNDS)
-    facts = retry_facts(record, retry)
+    facts = retry_facts(record, retry) or flow_run.unjudged_facts(record)
+    own_files.make_way(root / store_gate.GATE_RELPATH)
+    (root / store_gate.GATE_RELPATH).unlink(missing_ok=True)  # it quotes the Grader's notes; the QA root keeps it
     instructions = close_declaration.declaration_instructions(load_order(root).level)
     # The Factory-owned files are pinned before the first pass. Any write a pass
     # -- or the declared self-test -- makes to one is taken back, and a pass
@@ -268,7 +283,9 @@ def run_step7_round(
     # CodeWhale pass: CodeWhale writes files, so code polices the Factory's own.
     owned = factory_owned.owned_record(root)
     kept = factory_owned.owned_copy(root, owned)
-    not_closed: List[str] = []
+    # Gone on with after a round that did not close: the facts it ended with come first.
+    unclosed = bool(record["steps"]) and record["steps"][-1]["step"] == BUILD_STEP
+    not_closed: List[str] = [NOT_CLOSED_LEAD, *not_built_facts(load_receipt(root))] if unclosed else []
     for attempt in range(1, CLOSE_PASSES + 1):
         last = attempt == CLOSE_PASSES
         prompt = flow_run.check_blind(

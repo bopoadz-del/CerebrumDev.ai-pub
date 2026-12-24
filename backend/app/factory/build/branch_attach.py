@@ -240,7 +240,7 @@ def _git(args, cwd: Path) -> subprocess.CompletedProcess:
     """Run git. A call that runs out of time is a BuildsPushError naming only
     the git verb: the timeout's own text is the whole command line, which
     carries the authenticated remote URL."""
-    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_HTTP_LOW_SPEED_LIMIT": "1000", "GIT_HTTP_LOW_SPEED_TIME": "30"}  # a line that stands still for 30 s is given up
     try:
         return subprocess.run(["git", *args], cwd=str(cwd), capture_output=True, text=True, env=env, timeout=600)
     except subprocess.TimeoutExpired as exc:
@@ -423,8 +423,12 @@ def checkpoint(
     env: Mapping[str, str] | None = None,
     *,
     stop: bool = False,
+    whole: bool = False,
 ) -> str:
     """Commit the exportable tree onto ``branch`` and push it. Returns the sha.
+
+    ``whole``: the workspace is the whole product, so what the branch holds of
+    it and the workspace does not is taken away in this commit.
 
     Phase-forward only: the branch is fetched and the workspace is laid over
     it, so nothing on the branch is rewritten. Factory-internal files never
@@ -436,6 +440,7 @@ def checkpoint(
     from app.factory.build.builds_push import (
         GIT_EMAIL,
         GIT_NAME,
+        _drop_inherited_product,
         _sync_workspace_onto_tree,
         push_with_retry,
     )
@@ -448,6 +453,8 @@ def checkpoint(
         proc = _git(["clone", "--quiet", "--depth=1", "--branch", branch, _remote_url(env), "."], tmp)
         if proc.returncode != 0:
             raise BuildsPushError(f"checkpoint clone failed: {(proc.stderr or '')[-300:]}")
+        if whole:
+            _drop_inherited_product(tmp)
         _sync_workspace_onto_tree(Path(workspace), tmp)
         if not stop:
             drop_stop_manifest(tmp)

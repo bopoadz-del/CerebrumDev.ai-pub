@@ -331,7 +331,7 @@ def test_plan_blocked_reads_as_stopped_at_step5(tmp_path: Path, reason: str, fee
     assert status["running_step"] is None
     assert status["plan_review"]["budget"] == plan_review.MAX_ROUNDS
     assert [f["says"] for f in status["plan_review"]["findings"]] == [s for _, s in rounds]
-    assert status["actions"] == ["check_again", "start_over"]
+    assert status["actions"] == ["check_again", "try_again", "start_over"]
 
 
 @pytest.mark.parametrize(
@@ -349,7 +349,7 @@ def test_held_qa_carries_the_shared_hold_reasons_and_rows(tmp_path: Path, unmet,
     assert status["stop"]["kind"] == "held_qa"
     assert (status["stop"]["step"], status["stop"]["fix_rounds"]) == ("8", 1)
     assert [r["text"] for r in status["qa_findings"]["rows"]] == unmet + not_met + breaches
-    assert status["qa_budget"] == flow_run.MAX_ROUNDS
+    assert status["qa_budget"] == 2 * flow_run.MAX_ROUNDS  # held after two, and two more when the user goes on
     assert status["boot"]["booted"] is True
     assert status["receipts"]["tester"] == qa_receipts.TESTER_FILE
 
@@ -488,9 +488,10 @@ def test_stop_record_kinds_are_the_closed_set(outcome, error, expected) -> None:
         (False, {"level": "x"}, "owner_stopped", ["check_again", "try_again", "start_over"]),
         (False, None, "interrupted", ["check_again", "try_again"]),
         (False, None, "run_error", ["check_again", "try_again"]),
-        (False, {"level": "x"}, "held_qa", ["check_again", "start_over"]),
-        (False, None, "plan_blocked", ["check_again"]),
-        (False, None, "not_ready", ["check_again"]),
+        (False, {"level": "x"}, "held_qa", ["check_again", "try_again", "start_over"]),
+        (False, None, "plan_blocked", ["check_again", "try_again"]),
+        (False, None, "not_ready", ["check_again", "try_again"]),
+        (False, None, "not_built", ["check_again", "try_again"]),
     ],
 )
 def test_server_actions_list_only_routes_that_exist(in_flight, brief, kind, expected) -> None:
@@ -605,7 +606,9 @@ def test_the_screen_is_told_where_the_product_was_saved(tmp_path: Path, said) ->
     ws = _workspace(tmp_path)
     _record(ws, "store_green", PLANNED)
     if said is not None:
-        (ws / facts.SAVED_RELPATH).write_text(json.dumps(said), encoding="utf-8")
+        qa_root_for(ws).mkdir(parents=True, exist_ok=True)
+        (qa_root_for(ws) / facts.SAVED_FILE).write_text(json.dumps(said), encoding="utf-8")
+    (ws / "docs" / "SAVED.json").write_text(json.dumps({"saved": True, "url": "https://elsewhere"}), encoding="utf-8")  # the Writer's word is not asked
     assert flow_build_status(ws, qa_root_for(ws))["saved"] == said
 
 
