@@ -29,6 +29,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from app.factory.flow import levels
 from app.factory.flow.architect_order import ORDER_RELPATH, ArchitectOrder, load_order
+from app.factory.flow.brief_compiler import KERNEL_RULE, level_kernel_lines
 from app.factory.flow.ledger import Ledger
 from app.factory.flow.llm import NoJsonObject, extract_json
 
@@ -414,7 +415,14 @@ a plan for a bakery);
 4. the Writer's own rule: no placeholder, stub or "later" (every planned file does its job for real), and the plan \
 has the files the level's Environment readiness list needs. The counted facts include, for the level checks that \
 apply to this plan, each file or route they need that the plan does not provide (``readiness_gap``); a plan with a \
-gap cannot pass.
+gap cannot pass. Under this check you also walk the plan against WHAT THE PRODUCT MUST MEET, given below: the Writer \
+was told those lines and nobody but you sees whether the plan has a place for them. For each line that applies to this \
+product ask where the plan keeps it: on which route, and by what the store itself refuses. Then live the product in \
+your head as its people will: a button pressed twice at once, a side that goes silent, a file or a value changed after \
+it was approved, a stranger who signs up, one person in two roles, an outside service that is gone. What the plan has no \
+answer to is a finding, and your feedback says what to plan. Never advise the Writer to drop what keeps a line (a \
+setting, a check, a record) because nothing uses it yet: say how to use it. In round 2 a line that still has no good place is a finding, and \
+alone no reason to fail a plan that does what the user asked.
 Facts counted by code are given below; you judge what they mean. A fact the plan contradicts (an unmapped \
 capability, an unknown block, a count over the level's limit, a manifest path inside a fetched block's folder, a \
 readiness gap) is a hard fact: your feedback from round 1 must name every hard fact and tell the Writer to fix it. \
@@ -462,6 +470,8 @@ def review_messages(
         f"At most {levels.max_capabilities(order.level)} capabilities.",
         "Environment readiness (the plan must have the files these need):",
         *[f"- {item}" for item in levels.environment_for(order.level)],
+        "",
+        *[line for line in level_kernel_lines(order.level) if line != KERNEL_RULE],
         "",
         "The user's own words, per capability (verbatim):",
     ]

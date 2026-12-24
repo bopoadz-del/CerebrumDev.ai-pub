@@ -422,7 +422,7 @@ already cover is marked. Do not write a test of one route: the stories below are
   model can give; expect what the plan says the product answers when none is connected.
 - The product is started for the tests with the deploy settings you list in "settings", each {"name", "value"},
   and with no other. Where the WORK_PLAN says the product reads a setting from the deploy environment that a
-  test stands on (what a sign-in checks a person against, what it signs with, where the product keeps its
+  test stands on (what a sign-in checks a person against, who the first administrator is, what it signs with, where the product keeps its
   store, the country, the currency or a rate a route works a figure out with), give that setting under the name
   the plan gives it, with the value the tests use: a country and a currency are the ones the user stated, in
   the form the plan gives for that setting. You cannot work out

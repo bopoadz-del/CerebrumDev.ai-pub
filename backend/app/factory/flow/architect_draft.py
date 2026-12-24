@@ -18,6 +18,7 @@ from typing import Any, Callable, Dict, List, Sequence
 
 from app.factory.flow import levels
 from app.factory.flow.architect_order import ArchitectOrder, OrderError, Origin, order_from_draft
+from app.factory.flow.brief_compiler import KERNEL_RULE, level_kernel_lines
 
 
 # A reply that fails a check is returned to the LLM at most this many times;
@@ -79,6 +80,12 @@ How to fill it:
 - A block whose purpose reads "(not declared)": judge it from its inputs and
   outputs, and say so in the suggestion.
 - Stay inside the level: draft nothing from its not-at-this-level list.
+- WHAT THE PRODUCT MUST MEET, below, is what a product of this level is held
+  to. The Writer plans it; it is no list of capabilities and you add none for
+  it. Read it so that what you draft can meet it: a description says who does
+  the thing, what a right or a payment rests on and what ends it, and what
+  becomes of it when one side goes silent or the same step comes twice. When
+  two of your descriptions together would break one of its lines, change them.
 """
 
 
@@ -172,6 +179,7 @@ def draft_messages(
         + f"\nBUILD LEVEL: {level_id}\n{levels.specs_text(level_id)}\n"
         + f"Not at this level:\n{outside}\n"
         + f"At most {levels.max_capabilities(level_id)} capabilities; there is no minimum.\n"
+        + "\n" + "\n".join(line for line in level_kernel_lines(level_id) if line != KERNEL_RULE) + "\n"
         + f"\nSTORE BLOCKS:\n{blocks}\n"
     )
     lines = user_lines(chat_brief)

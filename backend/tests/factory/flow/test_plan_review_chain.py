@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 import app.factory.flow.plan_review as plan_review
-from app.factory.flow import levels
+from app.factory.flow import level_checks, levels
 from app.factory.flow.architect_order import load_order
 from app.factory.flow.ledger import Ledger, StepEvent
 
@@ -483,6 +483,9 @@ def test_review_messages_teach_the_writers_rule_and_show_environment_readiness(t
     assert "4. the Writer's own rule: no placeholder, stub or \"later\"" in system and "four checks" in system
     items = levels.environment_for(level)
     assert items and all(f"- {item}" in user for item in items)
+    # The Architect sees the lines the Writer was told, and walks the plan against them.
+    held = [check.requirement for check in level_checks.checks_for(level, frozenset(level_checks.Fact))]
+    assert held and all(f"- {line}" in user for line in held) and "walk the plan against WHAT THE PRODUCT MUST MEET" in " ".join(system.split())
     ok = verdict("feedback", findings=[{"check": "writer_rules", "section": "File manifest", "says": "a stub"}])
     assert plan_review.validate_verdict(ok, 1, _clean_facts()).findings[0].check == "writer_rules"
     with pytest.raises(plan_review.VerdictError):
