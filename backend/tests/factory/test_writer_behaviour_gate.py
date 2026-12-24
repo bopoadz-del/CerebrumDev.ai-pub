@@ -1343,6 +1343,7 @@ _FORWARD_DOMAIN_BODY = """    results = {}
 
 _VET_CAPS = (
     ("automated_reminders", "reminder", ["event_bus"], {"event_bus": "publish"}),
+    ("pet_records_management", "pet_record", ["database"], {"database": "query"}),
     ("role_based_dashboard", "dashboard", ["database"], {"database": "query"}),
     ("veterinarian_availability", "availability", ["team"], {"team": "get_team_context"}),
 )
