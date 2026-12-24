@@ -25,7 +25,7 @@ from typing import Any, Callable, Dict, List, Mapping, Sequence
 from app.factory.flow import levels
 from app.factory.flow.qa_brief import GradingItem
 from app.factory.flow.qa_receipts import GraderReceipt, ItemVerdict, write_grader_receipt
-from app.factory.flow.collector import PACKS_VENDOR_RELPATH, VENDOR_RELPATH
+from app.factory.flow.collector import PACKS_VENDOR_RELPATH, VENDOR_RELPATH, CollectError, load_collection
 from app.factory.flow.qa_ground import BuiltProduct, require_build_ended
 
 Messages = List[Dict[str, str]]
@@ -56,19 +56,30 @@ WORKSPACE_DIRS = frozenset({
 })
 
 
-#: Where the Collector puts what it copied from the Store, and the file that says what each copy is.
-_COPIED = {VENDOR_RELPATH: "block.json", PACKS_VENDOR_RELPATH: "manifest.json"}
 COPIES_ENTRY = "vendor (files copied from the Store)"
 
 
-def _card_of_a_copy(relative: Path) -> bool | None:
-    """None for a file of the product's own; for a file of a copied block or pack,
-    whether it is the card that says what the copy is."""
-    for folder, card in _COPIED.items():
+def _copies(root: Path) -> Dict[Path, str]:
+    """The folders of the blocks and packs the Collector says it copied, each with the
+    name of the card that says what the copy is. They are the folders the Store gate
+    compares; any other folder beside them is somebody's own work and is shown whole."""
+    try:
+        collected = load_collection(root)
+    except CollectError:
+        return {}
+    return {
+        **{VENDOR_RELPATH / block_id: "block.json" for block_id in collected.pulled},
+        **{PACKS_VENDOR_RELPATH / pack_id: "manifest.json" for pack_id in collected.packs},
+    }
+
+
+def _hidden(relative: Path, copies: Mapping[Path, str]) -> bool:
+    """Whether the file belongs to a copy and is not its card."""
+    for folder, card in copies.items():
         depth = len(folder.parts)
-        if relative.parts[:depth] == folder.parts and len(relative.parts) > depth + 1:
-            return relative.parts[depth + 1 :] == (card,)
-    return None
+        if relative.parts[:depth] == folder.parts:
+            return relative.parts[depth:] != (card,)
+    return False
 
 
 def collect_evidence(
@@ -78,10 +89,10 @@ def collect_evidence(
     less the folders that are not the product (``WORKSPACE_DIRS`` by default:
     the coder's 14 MB home sat in the root and no product was ever graded).
 
-    The Store's own files, copied under ``vendor/blocks`` and ``vendor/packs``, are
-    not the Writer's work and the Store gate compares them with the Store byte for
-    byte: of each copy the card is shown and the other files are named. Shown whole,
-    the blocks alone passed the limit and a finished product was not graded.
+    The blocks and packs the Collector copied from the Store (``_copies``) are not
+    the Writer's work and the Store gate compares them with the Store byte for byte:
+    of each copy the card is shown and the other files are named. Shown whole, the
+    blocks alone passed the limit and a finished product was not graded.
 
     A file that is not UTF-8 text is left out. If the text together passes
     ``max_bytes`` the call refuses rather than cut: a Grader that saw half the
@@ -89,14 +100,15 @@ def collect_evidence(
     root = Path(product_root)
     skipped = set(skip_dirs)
     files: Dict[str, str] = {}
-    copies: List[str] = []
+    copies, named = _copies(root), []
     total = 0
     for path in sorted(p for p in root.rglob("*") if p.is_file()):
         relative = path.relative_to(root)
         if skipped.intersection(relative.parts[:-1]):
             continue
-        if _card_of_a_copy(relative) is False:
-            copies.append(relative.as_posix())
+        if _hidden(relative, copies):
+            named.append(relative.as_posix())
+            total += len(named[-1].encode("utf-8")) + 1
             continue
         try:
             text = path.read_text(encoding="utf-8")
@@ -106,10 +118,10 @@ def collect_evidence(
         if total > max_bytes:
             raise EvidenceTooLarge(f"the product's files pass {max_bytes} bytes; nothing was graded")
         files[relative.as_posix()] = text
-    if copies:
+    if named:
         files[COPIES_ENTRY] = (
             "These files are the Store's, copied as they are. The Store gate compares each with the Store; "
-            "only the card of each copy is shown here.\n" + "\n".join(copies)
+            "only the card of each copy is shown here.\n" + "\n".join(named)
         )
     return files
 
@@ -172,7 +184,8 @@ def _check_reply(raw: Any, ids: List[str], files: Mapping[str, str]) -> str:
             f"every Grading List item needs exactly one verdict; missing {missing}, "
             f"unknown {extra}, repeated {repeated}"
         )
-    corpus = [_squash(text) for text in files.values()]
+    # The list of copied files names them; it is no text of the product, so no proof.
+    corpus = [_squash(text) for path, text in files.items() if path != COPIES_ENTRY]
     for v in verdicts_raw:
         if v.get("verdict") not in ("met", "not_met"):
             faults.append(f"the verdict for {v.get('item_id')} must be \"met\" or \"not_met\"")

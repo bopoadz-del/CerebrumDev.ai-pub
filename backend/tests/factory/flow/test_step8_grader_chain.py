@@ -220,6 +220,11 @@ def test_grading_messages_teach_how_to_quote_for_an_absence(index):
     assert ITEMS[index].criterion not in system
 
 
+def _collected(pulled=None, packs=None):
+    """The Collector's own list of what it copied (docs/BLOCKS_COLLECTED.json)."""
+    return {"pulled": pulled or {}, "packs": packs or {}, "from_scratch": [], "manifest": []}
+
+
 @pytest.mark.parametrize("workspace_dir", sorted(grader.WORKSPACE_DIRS))
 @pytest.mark.parametrize("product_file", ["app/main.py", "svc/run.py"])
 def test_the_coders_own_folders_are_not_evidence_and_do_not_count_to_the_limit(tmp_path, workspace_dir, product_file):
@@ -228,15 +233,16 @@ def test_the_coders_own_folders_are_not_evidence_and_do_not_count_to_the_limit(t
     no product was graded. Those folders are not the product; a block copied
     from the Store is named, and its card shown."""
     for rel, text in [(product_file, "V = 1\n"), ("vendor/blocks/b/block.py", "B = 2\n"),
+                      ("docs/BLOCKS_COLLECTED.json", json.dumps(_collected(pulled={"b": {"path": "vendor/blocks/b"}}))),
                       (f"{workspace_dir}/sessions/big.json", "x" * 5000), (f"pkg/{workspace_dir}/deep.txt", "y" * 5000)]:
         path = tmp_path / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
-    got = grader.collect_evidence(tmp_path, max_bytes=100)
-    assert set(got) == {product_file, grader.COPIES_ENTRY} and got[product_file] == "V = 1\n"
+    got = grader.collect_evidence(tmp_path, max_bytes=400)
+    assert set(got) == {product_file, "docs/BLOCKS_COLLECTED.json", grader.COPIES_ENTRY} and got[product_file] == "V = 1\n"
     assert got[grader.COPIES_ENTRY].endswith("\nvendor/blocks/b/block.py")
     with pytest.raises(grader.EvidenceTooLarge):
-        grader.collect_evidence(tmp_path, max_bytes=100, skip_dirs=())
+        grader.collect_evidence(tmp_path, max_bytes=400, skip_dirs=())
 
 
 @pytest.mark.parametrize("worker_list, kept_as_product", [("_NOT_AUTHORED_DIRS", {"vendor"}), ("_TOOL_DIRS", set())])
@@ -264,12 +270,21 @@ def test_the_grader_reads_the_products_own_code_and_the_cards_of_what_was_copied
 
     put("app/main.py", "own code")
     put("vendor/own_notes.txt", "no copy: it stands in no block's folder")
+    beside = f"{folder}_of_the_writer/hidden.py"
+    put(beside, "the Writer's own, in a folder the Collector did not make")
+    kind, name = ("pulled" if "blocks" in folder else "packs"), folder.rsplit("/", 1)[1]
+    put("docs/BLOCKS_COLLECTED.json", json.dumps(_collected(**{kind: {name: {"path": folder}}})))
     put(f"{folder}/{card}", "what the copy is")
     put(f"{folder}/{body}", "x" * 5000)
-    got = grader.collect_evidence(tmp_path, max_bytes=300)
+    got = grader.collect_evidence(tmp_path, max_bytes=900)
+    assert got[beside].startswith("the Writer's own") and beside not in got[grader.COPIES_ENTRY]
     assert got["app/main.py"] == "own code" and got[f"{folder}/{card}"] == "what the copy is"
     assert "vendor/own_notes.txt" in got and f"{folder}/{body}" not in got
     assert f"{folder}/{body}" in got[grader.COPIES_ENTRY] and "copied as they are" in got[grader.COPIES_ENTRY]
-    put("app/large.py", "y" * 400)
+    # Naming a copied file proves nothing about the product.
+    for quote, reason in ((f"{folder}/{body}", "is not an excerpt"), ("own code", "")):
+        reply = {"verdicts": [{"item_id": "g1", "verdict": "met", "evidence": quote, "why": "w"}], "level_breaches": [], "advisory": []}
+        assert (reason in grader._check_reply(reply, ["g1"], got)) if reason else grader._check_reply(reply, ["g1"], got) == ""
+    put("app/large.py", "y" * 900)
     with pytest.raises(grader.EvidenceTooLarge):
-        grader.collect_evidence(tmp_path, max_bytes=300)
+        grader.collect_evidence(tmp_path, max_bytes=900)
