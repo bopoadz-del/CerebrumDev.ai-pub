@@ -407,6 +407,16 @@ def test_a_stopped_run_reads_its_stop_step_and_offers_try_again(tmp_path: Path, 
     assert status["actions"] == ["check_again", "try_again", "start_over"]
 
 
+@pytest.mark.parametrize("built, stop_kind, expected", [
+    (True, "held_qa", ["check_again", "try_again", "download_copy"]),
+    (False, "plan_blocked", ["check_again", "try_again"]),
+    (True, None, ["check_again"]),
+])
+def test_a_copy_is_offered_once_something_is_built_and_the_run_has_stopped(built, stop_kind, expected) -> None:
+    assert facts.server_actions(False, None, stop_kind, built=built) == expected
+    assert "download_copy" not in facts.server_actions(True, None, stop_kind, built=built)
+
+
 @pytest.mark.parametrize("text,named", [("not json", True), ("[1, 2]", False)])
 def test_an_unreadable_stop_file_is_named_not_hidden(tmp_path: Path, text: str, named: bool) -> None:
     ws = _workspace(tmp_path)

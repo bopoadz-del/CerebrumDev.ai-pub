@@ -288,3 +288,12 @@ def test_the_grader_reads_the_products_own_code_and_the_cards_of_what_was_copied
     put("app/large.py", "y" * 900)
     with pytest.raises(grader.EvidenceTooLarge):
         grader.collect_evidence(tmp_path, max_bytes=900)
+
+
+@pytest.mark.parametrize("index", [0, 1])
+def test_grading_messages_teach_what_holds_a_build_and_what_is_a_note(index):
+    """The Grader had no word on when a small thing is a note, and held a finished build for a
+    button whose step the server refused."""
+    said = " ".join(grader.grading_messages(LEVEL, [ITEMS[index]], FILES)[0]["content"].split())
+    for taught in ("holds the whole build", "a rule that the server keeps is kept", "you can name no such harm, the item is \"met\"", "Never lower an item that fails to an advisory"):
+        assert taught in said

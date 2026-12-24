@@ -200,6 +200,14 @@ describe('FlowBuildPanel: the action bar', () => {
     expect(downloadMock.mock.calls).toEqual([['sess_flow']])
   })
 
+  it('a held build whose copy the server offers downloads as not passed', async () => {
+    downloadMock.mockResolvedValue(undefined)
+    const card = await mount({ ...heldQa(['x']), actions: ['check_again', 'try_again', 'download_copy', 'start_over'] })
+    fireEvent.click(within(card).getByTestId('floor-take-copy'))
+    expect(await screen.findByText(W.action_results.download_platform)).toBeInTheDocument()
+    expect(downloadMock.mock.calls).toEqual([['sess_flow', { asIs: true }]])
+  })
+
   it.each([
     [running(4), 'floor-coder-stop', W.actions.stop.disabled_reason],
     [planBlocked('round2_fail'), 'floor-try-again', W.actions.try_again.disabled_reason],

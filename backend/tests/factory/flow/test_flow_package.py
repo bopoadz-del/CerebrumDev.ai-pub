@@ -56,6 +56,15 @@ def _finished(tmp_path: Path, name: str, planned: tuple, outcome: str = "store_g
     return root
 
 
+def _built(root: Path) -> Path:
+    """The same run once the Writer has built."""
+    record = flow_run.load_flow_run(root)
+    proof = {"files": [{"file": "f", "sha256": "0" * 64}]}
+    record["steps"] += [{"step": n, "status": said, **proof} for n, said in ((4, "written"), (5, "approved"), (6, "written"), (7, "BUILT"))]
+    flow_run.write_flow_run(root, {k: record[k] for k in ("build_id", "outcome", "steps")})
+    return root
+
+
 def _client(monkeypatch, root, counted: list) -> TestClient:
     state = SimpleNamespace(product_design=SimpleNamespace(generation={"engine": "flow", "output_dir": str(root)}))
     monkeypatch.setattr(session_product, "_require_session", lambda sid, principal: state)
@@ -87,18 +96,42 @@ def test_a_store_green_product_is_handed_over_whole_and_without_the_factorys_rec
     assert sorted(p.relative_to(root).as_posix() for p in root.rglob("*")) == before
 
 
-@pytest.mark.parametrize("outcome", ["running", "held_qa", "not_ready"])
-@pytest.mark.parametrize("query", ["", "?as_is=1"])
-def test_a_run_that_is_not_store_green_is_never_handed_over_nor_counted(tmp_path, monkeypatch, outcome, query):
-    """The old route judged by the old engine's ledger, which these builds do
-    not have, so it would have served a held build."""
+@pytest.mark.parametrize("outcome, query", [("running", ""), ("running", "?as_is=1"), ("held_qa", ""), ("not_ready", "")])
+def test_a_run_that_is_not_store_green_is_no_finished_platform_and_is_not_counted(tmp_path, monkeypatch, outcome, query):
     root = _finished(tmp_path, "Bakery Orders", ("app/main.py",), outcome)
+    monkeypatch.setattr(flow_package, "flow_build_in_flight", lambda workspace: outcome == "running")
     counted: list = []
     reply = _client(monkeypatch, root, counted).get(f"/v1/sessions/s1/product/package{query}")
-    assert reply.status_code == 409 and "has not passed all its steps" in reply.json()["detail"]
+    assert reply.status_code == 409 and ("still running" if query else "has not passed all its steps") in reply.json()["detail"]
     assert counted == [] and not list(tmp_path.glob("*.zip"))
     with pytest.raises(flow_package.NotStoreGreen):
         flow_package.require_store_green(root)
+
+
+@pytest.mark.parametrize("outcome", ["held_qa", "not_ready"])
+def test_its_user_can_take_a_copy_of_a_build_that_did_not_pass_and_the_copy_says_so(tmp_path, monkeypatch, outcome):
+    """The old engine gave it and the new one refused it, so what a held build had made could not be reached."""
+    root = _built(_finished(tmp_path, "Bakery Orders", ("app/main.py",), outcome))
+    monkeypatch.setattr(flow_package, "flow_build_in_flight", lambda workspace: False)
+    counted: list = []
+    reply = _client(monkeypatch, root, counted).get("/v1/sessions/s1/product/package?as_is=1")
+    assert reply.status_code == 200 and "bakery-orders-not-passed.zip" in reply.headers["content-disposition"]
+    with zipfile.ZipFile(io.BytesIO(reply.content)) as archive:
+        note = archive.read("NOT-PASSED.md").decode("utf-8")
+        assert set(archive.namelist()) == {"NOT-PASSED.md", "server.py", "app/main.py", *BUILT}
+    assert outcome in note and "no certificate" in note and counted == ["acct1"]
+    assert not (root / "NOT-PASSED.md").exists()
+
+
+@pytest.mark.parametrize("name", ["PAYMENTS_API_KEY", "DB_PASSWORD"])
+def test_a_copy_that_holds_a_secret_of_the_server_is_not_given(tmp_path, monkeypatch, name):
+    root = _built(_finished(tmp_path, "Bakery Orders", ("app/main.py",), "held_qa"))
+    monkeypatch.setattr(flow_package, "flow_build_in_flight", lambda workspace: False)
+    monkeypatch.setenv(name, "a-secret-of-the-server-1")
+    (root / "server.py").write_text("KEY = 'a-secret-of-the-server-1'\n", encoding="utf-8")
+    counted: list = []
+    reply = _client(monkeypatch, root, counted).get("/v1/sessions/s1/product/package?as_is=1")
+    assert reply.status_code == 409 and "secret" in reply.json()["detail"] and "a-secret" not in reply.text and counted == []
 
 
 @pytest.mark.parametrize("missing", ["", "gone"])

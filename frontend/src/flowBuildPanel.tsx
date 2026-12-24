@@ -38,6 +38,7 @@ export const FLOW_PRESSES: ReadonlySet<ActionId> = new Set<ActionId>([
   'stop',
   'try_again',
   'download_platform',
+  'download_copy',
 ])
 
 const POLL_MS = 3000
@@ -290,9 +291,9 @@ export function FlowBuildPanel({
           return { tone: 'error', text: humanError(e, results.failed), next: null }
         }
       }
-      if (id === 'download_platform') {
+      if (id === 'download_platform' || id === 'download_copy') {
         try {
-          await downloadProductPackage(sessionId)
+          await (id === 'download_copy' ? downloadProductPackage(sessionId, { asIs: true }) : downloadProductPackage(sessionId))
           return { tone: 'done', text: results.download_platform, next: null }
         } catch (e) {
           return { tone: 'error', text: humanError(e, results.download_failed), next: null }

@@ -1,6 +1,8 @@
 """What a finished build of the new engine hands to its user.
 
-A run is handed over only when its record says ``store_green``. What goes into
+A finished platform is handed over only when its record says ``store_green``; of a
+run that ended without it, its user can take a copy, marked not passed
+(``require_ended``). What goes into
 the zip is the product: every file the approved plan lists, and everything else
 the Writer built, less what is the Factory's or a tool's:
 
@@ -32,7 +34,7 @@ import subprocess
 import tempfile
 from urllib.parse import unquote
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Mapping, Optional
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 from app.factory.build.branch_attach import checkpoint
 from app.factory.build.builds_push import _scrub, builds_token, is_exported, push_workspace
@@ -44,7 +46,7 @@ from app.factory.flow.build_facts import PLAN_JSON_RELPATH, plan_files
 from app.factory.flow.build_round import BUILD_STEP
 from app.factory.flow.grader import WORKSPACE_DIRS
 from app.factory.flow.own_files import is_its_own, make_way, not_its_own
-from app.factory.flow_adapter import qa_root_for
+from app.factory.flow_adapter import flow_build_in_flight, qa_root_for
 
 logger = logging.getLogger("cerebrumdev.factory.flow")
 
@@ -88,6 +90,25 @@ def require_store_green(workspace: Path) -> str:
         raise NotStoreGreen("this build has not passed all its steps, so there is no finished platform to download")
     _refuse_links(workspace)
     return _name(workspace)
+
+
+def require_ended(workspace: Path) -> Tuple[str, bytes]:
+    """The zip's file name and its note, for the copy a user asks for of a build that ended
+    without passing: what the Writer built, said to be not passed and where it stands. A build
+    that still runs, or has built nothing yet, is ``NotStoreGreen``."""
+    record = flow_run.load_flow_run(workspace)
+    steps = [entry["step"] for entry in record["steps"]]
+    if flow_build_in_flight(workspace) or BUILD_STEP not in steps:
+        raise NotStoreGreen("this build is still running or has built nothing yet, so there is no copy to take")
+    _refuse_links(workspace)
+    _refuse_secrets(workspace, product_files(workspace), os.environ)
+    note = (
+        "# A COPY OF A BUILD THAT HAS NOT PASSED ALL ITS STEPS\n\n"
+        f"Product: {load_order(workspace).product_name}\nBuild: {record['build_id']}\n"
+        f"It stands at: {record['outcome']} after step {steps[-1]}\n\n"
+        "It was taken because its owner asked for it. It carries no certificate.\n"
+    )
+    return f"{_name(workspace)}-not-passed", note.encode("utf-8")
 
 
 def _refuse_links(workspace: Path) -> None:

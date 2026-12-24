@@ -161,7 +161,15 @@ def grading_messages(level_id: str, items: Sequence[GradingItem], files: Mapping
         "For a file that is not there, name it in \"why\"; the \"=== path ===\" lines are the frame "
         "around each file, not product text. "
         "List in level_breaches anything the product has that "
-        "the level does not allow; list other findings that no item names in advisory."
+        "the level does not allow; list other findings that no item names in advisory.\n"
+        "How to judge. One \"not_met\" holds the whole build and sends it back, so ask of each item: is the feature "
+        "there, in real code, and does it work? Read the whole path of it, the page and the server together: a rule "
+        "that the server keeps is kept, whatever the page still offers, and one that only the page keeps is not. \"not_met\" is for a feature that is not there, is a stub, "
+        "gives a wrong result, or lets a person do or see what the criterion forbids; \"why\" then says what that "
+        "person loses, gets wrong or gets away with. If the feature works and you can name no such harm, the item is "
+        "\"met\", also when its words ask for a little more than the product shows: write what could be better in "
+        "advisory, where the user reads it as something to fix later. Never lower an item that fails to an advisory, "
+        "and never hold a build for how a thing looks, is worded or is offered while the product does it right."
     )
     user = (
         f"Level specs:\n{levels.specs_text(level_id)}\n\n"
