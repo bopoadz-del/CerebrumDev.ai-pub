@@ -48,7 +48,7 @@ from typing import Any, Callable, Dict, Optional
 
 from app.core.model_ladder import NOT_CONFIGURED, PAYMENT_REFUSED, ModelUnavailable
 from app.factory.flow import build_receipt, build_round, build_selftest, flow_run, roles, runner
-from app.factory.flow.collector import seal_packs
+from app.factory.flow.collector import seal_collection
 from app.factory.flow.llm import CallStopped, Post
 from app.factory.flow.step_events import StepEvents
 
@@ -150,7 +150,7 @@ def drive(
             writer_llm=calls["writer"],
         )
         if step == runner.COLLECT_STEP:
-            seal_packs(root, qa)
+            seal_collection(root, qa)
         return flow_run.record_planned_step(root, step)
 
     ran: set[int] = set()

@@ -19,9 +19,9 @@ import json
 import pytest
 
 import app.factory.flow.collector as collector
-from app.factory.flow.architect_order import ArchitectOrder, OrderBlock, OrderCapability
+from app.factory.flow.architect_order import ArchitectOrder, OrderBlock, OrderCapability, write_order
 from app.factory.flow.store import MANIFEST, PACK_MANIFEST, PACKS, REGISTRY
-from app.factory.flow.store_gate import FAILED, PASSED, StoreGateError, certify_blocks, check_block_certificate
+from app.factory.flow.store_gate import _list_faults, FAILED, PASSED, StoreGateError, certify_blocks, check_block_certificate
 from app.factory.flow.work_plan import CapabilityPlan, PlannedFile, WorkPlan, write_plan
 
 BUILD = "b" * 32
@@ -63,6 +63,7 @@ def _collect(ws, store, block_id, pack_id):
     plan = WorkPlan(files=[PlannedFile(path="app.py", purpose="x")],
                     capabilities=[CapabilityPlan(capability_id="c1", files=["app.py"], approach="a")])
     write_plan(ws, plan, order)
+    write_order(ws, _order(block_id, pack_id))  # step 2 wrote it before step 3 collected
     return ws
 
 
@@ -190,13 +191,14 @@ def test_a_copy_of_an_earlier_day_is_the_stores_own_until_somebody_touches_it(tm
     then = _signed_store(tmp_path / "then", block_id, pack_id, "V = 1\n", PACK_FILES)
     now = _signed_store(tmp_path / "now", block_id, pack_id, "V = 2\n", {**PACK_FILES, "run.py": "print(2)\n"})
     ws, qa = _collect(tmp_path / "ws", then, block_id, pack_id), tmp_path / "qa"
-    collector.seal_packs(ws, qa)
-    sealed = collector.load_sealed_packs(qa)
+    collector.seal_collection(ws, qa)
+    sealed = collector.load_seal(qa)
 
     certificate = certify_blocks(ws, now, BUILD, sealed)
     assert check_block_certificate(certificate).state == PASSED
     assert {e["block_id"]: e["of_another_day"] for e in certificate["fetched"]} == {
-        block_id: "an earlier version, as the Store signed it", pack_id: "an earlier version, as it was copied"}
+        block_id: "as step 3 copied it", pack_id: "as step 3 copied it"}
+    assert next(e for e in certify_blocks(ws, now, BUILD)["fetched"] if e["block_id"] == block_id)["of_another_day"] == "an earlier version, as the Store signed it"
 
     for touched, text in ((collector.VENDOR_RELPATH / block_id / "block.py", "V = 3\n"), (collector.VENDOR_RELPATH / block_id / "more.py", "x"),
                           (collector.PACKS_VENDOR_RELPATH / pack_id / "run.py", "print(3)\n")):
@@ -224,3 +226,71 @@ def test_a_signed_copy_of_a_block_the_store_has_retired_is_still_its_own(tmp_pat
     ws = _collect(tmp_path / "ws", store, block_id, pack_id)
     shutil.rmtree(store / REGISTRY / block_id)
     assert check_block_certificate(certify_blocks(ws, store, BUILD)).state == PASSED
+
+
+@pytest.mark.parametrize("with_seal", [True, False])
+@pytest.mark.parametrize("block_id, pack_id", PAIRS)
+def test_nothing_gets_round_the_gate_by_what_stands_in_the_product(tmp_path, block_id, pack_id, with_seal):
+    """Found in the grade: the list and the cards stand where a pass of the Writer that never
+    ended may have left them changed."""
+    import shutil
+
+    store = _signed_store(tmp_path / "store", block_id, pack_id, "V = 1\n", PACK_FILES)
+    other = _signed_store(tmp_path / "other", "stranger", "odd_pack", "V = 9\n", PACK_FILES)
+    shutil.copytree(other / REGISTRY / "stranger", store / REGISTRY / "stranger")
+    ws, qa = _collect(tmp_path / "ws", store, block_id, pack_id), tmp_path / "qa"
+    collector.seal_collection(ws, qa)
+    seal = collector.load_seal(qa) if with_seal else None
+    gate = lambda: check_block_certificate(certify_blocks(ws, store, BUILD, seal)).state
+    assert gate() == PASSED
+    listed = ws / collector.COLLECTION_RELPATH
+    whole = listed.read_text(encoding="utf-8")
+
+    for kind, name in (("pulled", block_id), ("packs", pack_id)):  # taken off the list, nobody would compare it
+        data = json.loads(whole)
+        del data[kind][name]
+        listed.write_text(json.dumps(data), encoding="utf-8")
+        assert gate() == FAILED, name
+    listed.write_text(whole, encoding="utf-8")
+
+    genuine = store / REGISTRY / "stranger"  # another block's own files, signed, in this one's place
+    for place in (ws / collector.VENDOR_RELPATH / block_id, ws / collector.PACKS_VENDOR_RELPATH / pack_id):
+        kept = tmp_path / "kept"
+        shutil.move(place, kept)
+        shutil.copytree(genuine, place)
+        assert gate() == FAILED, place
+        shutil.rmtree(place)
+        shutil.move(kept, place)
+
+    verdict = ws / collector.PACKS_VENDOR_RELPATH / pack_id / "certificate.json"  # a verdict the Store never gave
+    verdict.write_text('{"verdict": "pass"}', encoding="utf-8")
+    assert gate() == FAILED
+    verdict.unlink()
+    assert gate() == PASSED
+
+
+@pytest.mark.parametrize("block_id, pack_id", PAIRS)
+def test_without_a_seal_an_honest_product_is_not_stopped(tmp_path, block_id, pack_id):
+    """A build whose step 3 is older than the seal: the Writer's own folder and a cache stand
+    beside the copies, and the Store has since got a block the product had to build."""
+    store, ws = _collected_product(tmp_path, block_id, pack_id, PACK_FILES)
+    for own in ("my_helpers", "__pycache__"):
+        (ws / collector.VENDOR_RELPATH / own).mkdir()
+        (ws / collector.VENDOR_RELPATH / own / "own.py").write_text("V = 1\n", encoding="utf-8")
+    order = _order(block_id, pack_id)
+    order.capabilities[0].blocks.append(OrderBlock(block_id="newcomer", usage="whole", suggestion="s"))
+    write_order(ws, order)
+    listed = ws / collector.COLLECTION_RELPATH
+    data = json.loads(listed.read_text(encoding="utf-8"))
+    listed.write_text(json.dumps({**data, "from_scratch": ["newcomer"]}), encoding="utf-8")
+    collection = {**data, "from_scratch": ["newcomer"]}
+    has = {block_id: None, "newcomer": None}
+    assert _list_faults(ws, collection, has, {pack_id: None}, None) == []
+    assert len(_list_faults(ws, data, has, {pack_id: None}, None)) == 1
+
+
+@pytest.mark.parametrize("text", ["{", "[]"])
+def test_a_seal_that_cannot_be_read_lets_nothing_pass(tmp_path, text):
+    (tmp_path / collector.SEAL).write_text(text, encoding="utf-8")
+    with pytest.raises(collector.CollectError):
+        collector.load_seal(tmp_path)

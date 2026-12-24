@@ -26,17 +26,18 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Dict, List, Mapping, Optional
 
 from app.factory.flow import levels
-from app.factory.flow.architect_order import load_order
+from app.factory.flow.architect_order import Usage, load_order
 from app.factory.flow.build_facts import PLAN_JSON_RELPATH, FactsError, derive_facts, on_disk, plan_files
 from app.factory.flow.build_receipt import ReceiptError, load_receipt
 from app.factory.flow.collector import (
     COLLECTION_RELPATH,
     PACKS_VENDOR_RELPATH,
     VENDOR_RELPATH,
+    block_uses,
     copied_files,
     copy_rule_drops,
     kept_sha256,
-    load_sealed_packs,
+    load_seal,
     tree_sha256,
 )
 from app.factory.flow.qa_brief import (
@@ -183,30 +184,49 @@ def later_notes(tester: Any, grader: Any) -> List[str]:
 # ---- check 2: block certificate -------------------------------------------
 
 
-#: What the Store says of an item, beside the item: a certificate given or taken
-#: away changes nothing in the code a product carries.
-_PAPER = "certificate.json"
-
-
 def _kept_files(vendored: Path) -> List[str]:
     return [name for name in _files(vendored) if not copy_rule_drops(PurePosixPath(name).parts)]
 
 
-def _is_the_stores_own(entry: Dict[str, Any], vendored: Path, store_root: Path, sealed: Mapping[str, str]) -> Dict[str, Any]:
-    """A copy that differs from the Store of today is still the Store's when nobody
-    touched it since it was copied: the Store moves on while a build runs. The proof is
-    the Store's signature, or for a pack, which has none, the hash sealed at step 3."""
-    if entry["identical"] or not vendored.is_dir():
+def _is_the_stores_own(entry: Dict[str, Any], vendored: Path, store_root: Path, sealed: Optional[str], is_block: bool) -> Dict[str, Any]:
+    """The Store moves on while a build runs, so a copy may differ from the Store of
+    today and still be the Store's own, untouched since it was copied. ``sealed`` is its
+    hash as step 3 made it, and where there is one nothing else counts. A build that
+    began before there was a seal has the Store's signature: the card is that block's
+    own and signed, and its files are the ones it names. A pack has none; its copy may
+    lack a certificate the Store has given since, and nothing more."""
+    if not vendored.is_dir():
         return entry
-    if set(entry["differs"]) <= {f"{_PAPER}: {how}" for how in ("changed", "missing", "extra")}:
-        why = "only the Store's certificate differs"
-    elif signed_by_the_store(vendored, store_root, _kept_files(vendored)):
+    if sealed is not None:
+        if kept_sha256(vendored) == sealed:
+            return entry if entry["identical"] else {**entry, "identical": True, "differs": [], "of_another_day": "as step 3 copied it"}
+        return {**entry, "identical": False, "differs": entry["differs"] or ["changed since step 3 copied it"]}
+    if entry["identical"]:
+        return entry
+    if is_block and signed_by_the_store(vendored, store_root, _kept_files(vendored)):
         why = "an earlier version, as the Store signed it"
-    elif sealed.get(vendored.relative_to(vendored.parents[2]).as_posix()) == kept_sha256(vendored):
-        why = "an earlier version, as it was copied"
+    elif entry["differs"] == ["certificate.json: missing"]:
+        why = "the Store has certified it since"
     else:
         return entry
     return {**entry, "identical": True, "differs": [], "of_another_day": why}
+
+
+def _list_faults(product_root: Path, collected: Dict[str, Any], store: Mapping[str, Any], packs: Mapping[str, Any], seal: Optional[Mapping[str, Any]]) -> List[str]:
+    """Whether step 3's list is still step 3's. With a seal, its hash says so. Without
+    one, it must name what the Store has of the order and of the folders of copies: what
+    the list leaves out, nobody would look at. A block the Store lacked at step 3 is on
+    the list as one to build, and a folder of the Writer's own is no copy."""
+    if seal is not None:
+        now = _sha256(product_root / COLLECTION_RELPATH)
+        return [] if now == seal["list"] else [f"{COLLECTION_RELPATH.as_posix()} is not as step 3 wrote it"]
+    ours = {*store, *packs}
+    listed = {*collected["pulled"], *(collected.get("packs") or {})}
+    used = {use.block_id for use in block_uses(load_order(product_root)) if use.usage is not Usage.none}
+    there = {f.name for folder in (VENDOR_RELPATH, PACKS_VENDOR_RELPATH) if (product_root / folder).is_dir()
+             for f in (product_root / folder).iterdir() if f.is_dir()}
+    left_out = ((used - set(collected.get("from_scratch") or [])) | there) & ours - listed
+    return [f"{COLLECTION_RELPATH.as_posix()} does not name {name}, which the product has from the Store" for name in sorted(left_out)]
 
 
 def _compare_fetched(block_id: str, vendored: Path, source: Path) -> Dict[str, Any]:
@@ -271,10 +291,25 @@ def _built_new_manifests(product_root: Path) -> List[str]:
         raise StoreGateError(f"the work plan ({PLAN_JSON_RELPATH}) cannot be read: {exc}") from exc
 
 
-def certify_blocks(product_root: Path, store_root: Path, build_id: str, sealed: Mapping[str, str] | None = None) -> Dict[str, Any]:
+def _sealed(seal: Optional[Mapping[str, Any]], folder: Path) -> Optional[str]:
+    """The copy's hash in the seal; a copy the seal does not know is none of step 3's."""
+    return None if seal is None else seal["copies"].get(folder.as_posix(), "not in the seal")
+
+
+def _retired(name: str, vendored: Path, store_root: Path, sealed: Optional[str], recorded: Mapping[str, Any], is_block: bool) -> Dict[str, Any]:
+    """The entry of a copy whose block or pack is no longer in the Store."""
+    entry = {"block_id": name, "pristine_sha256": None, "vendored_sha256": tree_sha256(vendored) if vendored.is_dir() else None,
+             "identical": False, "differs": ["the Store no longer has it"]}
+    entry = _is_the_stores_own(entry, vendored, store_root, sealed, is_block)
+    if not entry["identical"] and sealed is None:
+        raise StoreGateError(f"{'block' if is_block else 'pack'} {name} was pulled but the Store has no such {'block' if is_block else 'pack'}")
+    return {**entry, "recorded_sha256": recorded.get("sha256")}
+
+
+def certify_blocks(product_root: Path, store_root: Path, build_id: str, seal: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
     """Compare every pulled block with the Store, check every scratch block's
-    form, and write ``docs/BLOCK_CERTIFICATE.json``. ``sealed``: the hash of each copy
-    as step 3 made it (``collector.sealed_copies``)."""
+    form, and write ``docs/BLOCK_CERTIFICATE.json``. ``seal``: the list and the
+    copies as step 3 made them (``collector.load_seal``)."""
     product_root = Path(product_root)
     collected = _read_json(product_root / COLLECTION_RELPATH, "the collected-blocks list")
     if not isinstance(collected, dict) or not isinstance(collected.get("pulled"), dict) \
@@ -288,17 +323,14 @@ def certify_blocks(product_root: Path, store_root: Path, build_id: str, sealed: 
     fetched: List[Dict[str, Any]] = []
     for block_id in sorted(collected["pulled"]):
         vendored = product_root / VENDOR_RELPATH / block_id
+        sealed = _sealed(seal, VENDOR_RELPATH / block_id)
         if block_id not in store:
-            if not signed_by_the_store(vendored, Path(store_root), _kept_files(vendored)):
-                raise StoreGateError(f"block {block_id} was pulled but the Store has no such block")
-            fetched.append({"block_id": block_id, "pristine_sha256": None, "vendored_sha256": tree_sha256(vendored),
-                            "identical": True, "differs": [], "of_another_day": "signed by the Store, and no longer in it",
-                            "recorded_sha256": collected["pulled"][block_id].get("sha256")})
+            fetched.append(_retired(block_id, vendored, Path(store_root), sealed, collected["pulled"][block_id], is_block=True))
             continue
         entry = _compare_fetched(block_id, vendored, store[block_id][0]) if vendored.is_dir() else {
             "block_id": block_id, "pristine_sha256": tree_sha256(store[block_id][0]), "vendored_sha256": None,
             "identical": False, "differs": [f"{VENDOR_RELPATH.as_posix()}/{block_id}: folder missing"]}
-        entry = _is_the_stores_own(entry, vendored, Path(store_root), sealed or {})
+        entry = _is_the_stores_own(entry, vendored, Path(store_root), sealed, is_block=True)
         entry["recorded_sha256"] = collected["pulled"][block_id].get("sha256")
         fetched.append(entry)
     # A pulled pack is certified like a pulled block: its vendored copy under
@@ -306,26 +338,30 @@ def certify_blocks(product_root: Path, store_root: Path, build_id: str, sealed: 
     # declares no digests, so ``_compare_fetched`` uses the pack copy's kept
     # files). It joins the same ``fetched`` list the certificate checks.
     for pack_id in sorted(packs_collected):
-        if pack_id not in packs:
-            raise StoreGateError(f"pack {pack_id} was pulled but the Store has no such pack")
         vendored = product_root / PACKS_VENDOR_RELPATH / pack_id
+        sealed = _sealed(seal, PACKS_VENDOR_RELPATH / pack_id)
+        if pack_id not in packs:
+            fetched.append(_retired(pack_id, vendored, Path(store_root), sealed, packs_collected[pack_id], is_block=False))
+            continue
         entry = _compare_fetched(pack_id, vendored, packs[pack_id][0]) if vendored.is_dir() else {
             "block_id": pack_id, "pristine_sha256": tree_sha256(packs[pack_id][0]), "vendored_sha256": None,
             "identical": False, "differs": [f"{PACKS_VENDOR_RELPATH.as_posix()}/{pack_id}: folder missing"]}
-        entry = _is_the_stores_own(entry, vendored, Path(store_root), sealed or {})
+        entry = _is_the_stores_own(entry, vendored, Path(store_root), sealed, is_block=False)
         entry["recorded_sha256"] = packs_collected[pack_id].get("sha256")
         fetched.append(entry)
     form = _store_form()
     keys = _scratch_form_keys({bid: manifest for bid, (_, manifest) in store.items()}, form)
     scratch = [check_scratch_block(product_root, PurePosixPath(rel).parent.name, keys, form)
                for rel in _built_new_manifests(product_root)]
-    certificate = {"schema": CERTIFICATE_SCHEMA, "build_id": build_id, "fetched": fetched, "scratch": scratch}
+    certificate = {"schema": CERTIFICATE_SCHEMA, "build_id": build_id, "fetched": fetched, "scratch": scratch,
+                   "list_faults": _list_faults(product_root, collected, store, packs, seal)}
     _write_json(product_root / CERTIFICATE_RELPATH, certificate)
     return certificate
 
 
 def check_block_certificate(certificate: Dict[str, Any]) -> CheckResult:
     result = CheckResult("block_certificate", PASSED)
+    result.reasons += certificate.get("list_faults") or []
     for entry in certificate["fetched"]:
         if not entry["identical"]:
             result.reasons.append(f"fetched block {entry['block_id']} differs from the Store: {'; '.join(entry['differs'])}")
@@ -482,7 +518,7 @@ def run_store_gate(product_root: Path, qa_root: Path, store_root: Path) -> Store
     level_id = load_order(product_root).level
     build_id = load_qa_brief(qa_root).build_id
     receipts = check_qa_receipts(qa_root)
-    certificate = certify_blocks(product_root, store_root, build_id, load_sealed_packs(qa_root))
+    certificate = certify_blocks(product_root, store_root, build_id, load_seal(qa_root))
     blocks = check_block_certificate(certificate)
     recommendations = write_store_recommendations(product_root, qa_root, certificate) \
         if receipts.state == PASSED else CheckResult("store_recommendations", PASSED,

@@ -46,12 +46,12 @@ def _same(path: Path, sha256: Any) -> bool:
 
 
 def signed_by_the_store(copy: Path, store_root: Path, files: Iterable[str]) -> bool:
-    """True when the card's signature is a publisher's of this Store who is not revoked,
+    """True when the card is this folder's own (its ``id``), its signature is a publisher's of this Store who is not revoked,
     the card is as it was signed, and ``files`` (the copy's, by relative path) are the
     ones the card names, each unchanged, and no more."""
     card = _object(Path(copy) / CARD)
     digests, publisher = card.get("digests"), card.get("publisher_id")
-    if not isinstance(digests, dict) or not card.get("signature"):
+    if not isinstance(digests, dict) or not card.get("signature") or card.get("id") != Path(copy).name:
         return False
     known = [p for p in _object(Path(store_root) / PUBLISHERS).get("publishers") or [] if p.get("publisher_id") == publisher]
     if len(known) != 1 or known[0].get("revoked_at") or known[0].get("tier") == "revoked":

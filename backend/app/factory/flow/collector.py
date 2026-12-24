@@ -317,9 +317,10 @@ def collect(order: ArchitectOrder, store_root: Path, workspace: Path) -> Collect
     return collection
 
 
-#: Beside the QA lists, where no Writer reaches it: each copied pack's hash as step 3
-#: made it. A pack carries no signature, and the Store moves on while a build runs.
-SEALED_PACKS = "STORE_COPIES.json"
+#: Beside the QA lists, where no Writer reaches it: the collection as step 3 made it.
+#: The Store moves on while a build runs, and the list and the copies stand in the
+#: product, where a pass of the Writer that never ended may have left them changed.
+SEAL = "STORE_COPIES.json"
 
 
 def kept_sha256(folder: Path) -> str:
@@ -333,20 +334,31 @@ def kept_sha256(folder: Path) -> str:
     return digest.hexdigest()
 
 
-def seal_packs(workspace: Path, qa_root: Path) -> None:
-    """Write the hash of each pack step 3 copied to the QA root."""
-    copied = {entry["path"]: kept_sha256(Path(workspace) / entry["path"]) for entry in load_collection(workspace).packs.values()}
+def seal_collection(workspace: Path, qa_root: Path) -> None:
+    """Write to the QA root the hash of step 3's list and of every copy it names."""
+    collection = load_collection(workspace)
+    seal = {
+        "list": hashlib.sha256((Path(workspace) / COLLECTION_RELPATH).read_bytes()).hexdigest(),
+        "copies": {
+            entry["path"]: kept_sha256(Path(workspace) / entry["path"])
+            for entry in (*collection.pulled.values(), *collection.packs.values())
+        },
+    }
     Path(qa_root).mkdir(parents=True, exist_ok=True)
-    (Path(qa_root) / SEALED_PACKS).write_text(json.dumps(copied, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    (Path(qa_root) / SEAL).write_text(json.dumps(seal, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
-def load_sealed_packs(qa_root: Path) -> Dict[str, str]:
-    """The hashes ``seal_packs`` wrote; none for a build that began before them."""
+def load_seal(qa_root: Path) -> Optional[Dict[str, Any]]:
+    """What ``seal_collection`` wrote; None for a build that began before there was a
+    seal. A seal that cannot be read is an error: nothing may pass for its lack."""
+    path = Path(qa_root) / SEAL
+    if not path.is_file():
+        return None
     try:
-        data = json.loads((Path(qa_root) / SEALED_PACKS).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    return {str(k): str(v) for k, v in data.items()} if isinstance(data, dict) else {}
+        seal = json.loads(path.read_text(encoding="utf-8"))
+        return {"list": str(seal["list"]), "copies": {str(k): str(v) for k, v in seal["copies"].items()}}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise CollectError(f"the seal of step 3's copies cannot be read: {exc}") from exc
 
 
 def load_collection(workspace: Path) -> Collection:
