@@ -167,7 +167,7 @@ def _signed_store(root, block_id, pack_id, body, pack_files):
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
     from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
-    from app.factory.build.vendored_integrity import _canonical
+    from app.factory.flow.store_signature import _canonical
 
     store = _store(root, block_id, pack_id, pack_files)
     folder = store / REGISTRY / block_id

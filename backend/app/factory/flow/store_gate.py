@@ -25,7 +25,6 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any, Dict, List, Mapping, Optional
 
-from app.factory.build.vendored_integrity import PUBLISHER_REGISTRY_REL, verify_block, verify_signature
 from app.factory.flow import levels
 from app.factory.flow.architect_order import load_order
 from app.factory.flow.build_facts import PLAN_JSON_RELPATH, FactsError, derive_facts, on_disk, plan_files
@@ -49,6 +48,7 @@ from app.factory.flow.qa_brief import (
 )
 from app.factory.flow.qa_receipts import ReceiptMalformed, ReceiptMissing, load_receipts
 from app.factory.flow.store import read_blocks, read_packs
+from app.factory.flow.store_signature import signed_by_the_store
 
 GATE_SCHEMA = "store_gate.v1"
 CERTIFICATE_SCHEMA = "block_certificate.v1"
@@ -188,16 +188,8 @@ def later_notes(tester: Any, grader: Any) -> List[str]:
 _PAPER = "certificate.json"
 
 
-def _signed_by_the_store(vendored: Path, store_root: Path) -> bool:
-    """Whether the copy is a block as the Store signed it, of whatever day: its card's
-    signature is the Store's, and its files are the ones that card names, no more."""
-    registry = store_root / PUBLISHER_REGISTRY_REL
-    if not registry.is_file() or verify_signature(vendored, registry)["verified"] is not True:
-        return False
-    checked = verify_block(vendored)
-    named = json.loads((vendored / "block.json").read_text(encoding="utf-8"))["digests"]
-    have = {name for name in _files(vendored) if not copy_rule_drops(PurePosixPath(name).parts)}
-    return not checked["mismatched"] and not checked["missing"] and have <= {*named, "block.json"}
+def _kept_files(vendored: Path) -> List[str]:
+    return [name for name in _files(vendored) if not copy_rule_drops(PurePosixPath(name).parts)]
 
 
 def _is_the_stores_own(entry: Dict[str, Any], vendored: Path, store_root: Path, sealed: Mapping[str, str]) -> Dict[str, Any]:
@@ -208,7 +200,7 @@ def _is_the_stores_own(entry: Dict[str, Any], vendored: Path, store_root: Path, 
         return entry
     if set(entry["differs"]) <= {f"{_PAPER}: {how}" for how in ("changed", "missing", "extra")}:
         why = "only the Store's certificate differs"
-    elif _signed_by_the_store(vendored, store_root):
+    elif signed_by_the_store(vendored, store_root, _kept_files(vendored)):
         why = "an earlier version, as the Store signed it"
     elif sealed.get(vendored.relative_to(vendored.parents[2]).as_posix()) == kept_sha256(vendored):
         why = "an earlier version, as it was copied"
@@ -297,7 +289,7 @@ def certify_blocks(product_root: Path, store_root: Path, build_id: str, sealed: 
     for block_id in sorted(collected["pulled"]):
         vendored = product_root / VENDOR_RELPATH / block_id
         if block_id not in store:
-            if not _signed_by_the_store(vendored, Path(store_root)):
+            if not signed_by_the_store(vendored, Path(store_root), _kept_files(vendored)):
                 raise StoreGateError(f"block {block_id} was pulled but the Store has no such block")
             fetched.append({"block_id": block_id, "pristine_sha256": None, "vendored_sha256": tree_sha256(vendored),
                             "identical": True, "differs": [], "of_another_day": "signed by the Store, and no longer in it",
