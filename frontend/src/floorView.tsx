@@ -525,6 +525,8 @@ export function Floor({
   // The flow build as the build screen reads it (from the flow panel's reads):
   // it locks the composer while the run runs and settles the card once it ends.
   const [flowState, setFlowState] = useState<BuildStatus['state'] | null>(null)
+  // The features the Architect drafted from the chat; until then the brief lists the chat's own lines.
+  const [flowFeatures, setFlowFeatures] = useState<string[] | null>(null)
   // This page pressed Approve: a first not_started read is the server catching up.
   const [flowStartedHere, setFlowStartedHere] = useState(false)
   // Where the flow build's action bar goes on phones (above the composer).
@@ -1355,7 +1357,7 @@ export function Floor({
       <BriefCard
         intake={{ declared: { build_level: flowSaved.level ?? null }, proposal: null }}
         status={briefStatus({ intake: { declared: {}, proposal: null }, approved: true, buildState: flowState })}
-        features={(flowSaved.features ?? []).map((f) => (f.text ?? '').trim()).filter(Boolean)}
+        features={flowFeatures ?? (flowSaved.features ?? []).map((f) => (f.text ?? '').trim()).filter(Boolean)}
         featuresApproved
         productName={productTitle}
         firstAsk={firstAsk}
@@ -1511,7 +1513,10 @@ export function Floor({
             accessPaused={accessPaused}
             busy={busy}
             startedHere={flowStartedHere}
-            onStatus={(s, b) => setFlowState(flowRunning(s) ? 'building' : b?.state ?? null)}
+            onStatus={(s, b) => {
+              setFlowState(flowRunning(s) ? 'building' : b?.state ?? null)
+              setFlowFeatures(s.order?.capabilities?.map((c) => c.id) ?? null)
+            }}
             onRestarted={() => {
               setFlowStartedHere(true)
               void rereadDesign()

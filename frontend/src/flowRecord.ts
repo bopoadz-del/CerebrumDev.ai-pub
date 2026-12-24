@@ -225,7 +225,8 @@ export function flowActions(input: FlowActionInput, words: FlowWords = FLOW_WORD
     const download = link
       ? { ...make('download_platform', 'primary'), disabled: null, href: link }
       : make('download_platform', 'primary')
-    bar = [download]
+    const saved = status.saved?.saved && /^https:\/\//.test(status.saved.url ?? '') ? status.saved.url : null
+    bar = saved ? [download, { ...make('open_repo', 'secondary'), disabled: null, href: saved }] : [download]
     more = [make('start_over', 'danger', { confirm: START_OVER_CONFIRM }), make('check_again', 'quiet')]
   } else if (status?.stop) {
     bar = [make('try_again', 'primary'), make('download_copy', 'secondary')]

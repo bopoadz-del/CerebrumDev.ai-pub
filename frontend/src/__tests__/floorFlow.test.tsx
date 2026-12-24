@@ -99,6 +99,19 @@ describe('Floor with a flow build', () => {
     },
   )
 
+  it.each([[['job_posting']], [['job_posting', 'bidding', 'invoices']]])(
+    'the brief counts what the Architect drafted once there is an order (%j)',
+    async (ids: string[]) => {
+      getMock.mockResolvedValue(flowDesign(true))
+      flowStatusMock.mockResolvedValue({
+        ...running(7),
+        order: { level: 'pilot', product_name: 'p', capabilities: ids.map((id) => ({ id, description: id, origin: 'user' })) },
+      })
+      render(<Floor sessionId="sess_f" goPlatforms={() => {}} />)
+      await waitFor(() => expect(screen.getByTestId('brief-feature-count')).toHaveTextContent(new RegExp(`^${ids.length} feature`)))
+    },
+  )
+
   it.each([
     [running(7), true],
     [storeGreen(null), false],
