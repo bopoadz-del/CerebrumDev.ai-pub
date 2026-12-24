@@ -94,7 +94,7 @@
       ],
       "not_at_this_level": [],
       "asking": {
-        "idea": "The user tells you what they do. What makes the product theirs is how they decide, and nobody has written that down: what they look at first, what makes them stop, whom they believe when two disagree, what they never guess, who may say yes, what once went wrong. You reach it by asking well. Every question is made from the user's last answer. There is no list to read out, no order and no number of questions.",
+        "idea": "The user tells you what they do. What makes the product theirs is how they decide, and nobody has written that down: what they look at first, what makes them stop, whom they believe when two disagree, what they never guess, who may say yes, what once went wrong. You reach it by asking well. Every question is made from the user's last answer. There is no list to read out and no order. You go on until the user has had enough or the level is full.",
         "steps": [
           "Listen for the decision. A word such as approved, late, good enough, urgent or it depends hides a rule: at that point somebody decides, and it could go two ways.",
           "Do your own homework first. What a book, a law or anyone in the trade could tell you is not a question: say it as what you will build, and let the user correct you.",

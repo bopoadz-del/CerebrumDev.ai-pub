@@ -105,6 +105,8 @@ class Decision:
     answered: List[Citation] = field(default_factory=list)
     features: List[int] = field(default_factory=list)
     out_of_scope: List[int] = field(default_factory=list)
+    #: At a level taught how to ask: how many features the talk has reached, as the model counts them.
+    features_so_far: Optional[int] = None
 
 
 @dataclass
@@ -225,7 +227,12 @@ def _taught_intake(level_id: str, asking: Dict[str, Any], topics: str, outside: 
         "WHAT THE BUILD MUST KNOW IN THE END (not questions to read out: most of it comes up while the user talks; "
         "ask for what is still missing in your own words, where it fits; cite the ids in \"answered\"):\n"
         f"{topics}\n"
-        "The user ends the questions: when they say build now, draft on that turn and say in \"message\" what is still open."
+        "WHEN IT ENDS. The user ends the questions: when they say build, start, enough or the like, draft on that turn and "
+        "say in \"message\" what is still open. The level ends them too: it holds "
+        f"{levels.max_capabilities(level_id)} features. With every ask_user give \"features_so_far\": how many different "
+        "features the talk has reached by now, by your own count (one turn may name several, two turns may speak of one). "
+        f"At {levels.max_capabilities(level_id)} ask no more: draft, and tell the user that the level is full. "
+        "Do not hurry there: a feature with its rules is worth more than another feature."
     )
 
 
@@ -300,6 +307,13 @@ def _whole_numbers(data: Dict[str, Any], key: str) -> List[int]:
     return list(value)
 
 
+def _count(data: Dict[str, Any], key: str) -> Optional[int]:
+    value = data.get(key)
+    if value is not None and (isinstance(value, bool) or not isinstance(value, int) or value < 0):
+        raise DecisionInvalid(f'"{key}" must be a whole number')
+    return value
+
+
 def _citations(data: Dict[str, Any]) -> List[Citation]:
     value = data.get("answered")
     if value is None:
@@ -362,6 +376,7 @@ def read_decision(raw: Any) -> tuple[Optional[Decision], List[str]]:
         answered=_read(faults, _citations, data, "", []),
         features=_read(faults, _whole_numbers, data, "features", []),
         out_of_scope=_read(faults, _whole_numbers, data, "out_of_scope", []),
+        features_so_far=_read(faults, _count, data, "features_so_far", None),
     )
     if action not in Action.__members__:
         return None, faults
@@ -400,6 +415,11 @@ def _check_ask(session: ChatSession, decision: Decision) -> Optional[str]:
             f"all {limit} questions of the {session.level} level have been asked: "
             "draft from what the user said, or reply."
         )
+    if session.level is not None and limit is None:
+        most = levels.max_capabilities(session.level)
+        reached = decision.features_so_far if decision.features_so_far is not None else session.features_so_far
+        if reached is not None and reached >= most:
+            return f"the talk has reached the {most} features the {session.level} level holds: draft, and tell the user that the level is full."
     return _check_says_something(session, decision)
 
 
@@ -605,6 +625,8 @@ def apply_decision(session: ChatSession, message: str, decision: Decision) -> Ch
         reply = ChatReply(kind=ReplyKind.pointer, ok=True, control=Control.approve)
     elif action is Action.ask_user:
         session.questions_asked += 1 if session.level is not None else 0
+        if decision.features_so_far is not None:
+            session.features_so_far = decision.features_so_far
         reply = ChatReply(kind=ReplyKind.ask, ok=True)
     elif action is Action.draft_platform:
         session.chat_brief = brief_of(session, decision)

@@ -257,10 +257,28 @@ def test_a_taught_level_has_the_method_and_no_script_no_order_and_no_number(leve
     assert "carry nothing over from them" in said
     # what the build must know stays there as a guide, with the ids an answer is cited by
     assert all(f"[{q['id']}] {q['text']}" in said for q in levels.questions_for(level_id))
-    session = _session(level_id, "x")
+    session, most = _session(level_id, "x"), levels.max_capabilities(level_id)
+    ask = lambda n: chat.decision_refusal(session, chat.Decision(chat.Action.ask_user, message="next?", features_so_far=n))
     for asked in (0, 15, 90):
         session.questions_asked = asked
-        assert chat.decision_refusal(session, chat.Decision(chat.Action.ask_user, message="next?")) is None
+        assert ask(3) is None
+    # and it does not go on for ever: the user's word ends it, and so does a full level
+    assert "when they say build, start, enough" in said and f"it holds {most} features" in said
+    assert ask(most - 1) is None and f"reached the {most} features" in ask(most) and "draft" in ask(most + 3)
+    # a question without the count is not lost for it; the last count stands
+    assert ask(None) is None
+    session.features_so_far = most
+    assert "draft" in ask(None) and f"Features the talk has reached: {most} of {most}." in cs.session_facts(session)
+
+
+def test_production_holds_forty_features():
+    assert levels.max_capabilities("production") == 40
+
+
+@pytest.mark.parametrize("count,right", [(0, True), (40, True), (None, True), (-1, False), ("4", False), (True, False), (2.5, False)])
+def test_the_count_of_features_is_a_whole_number(count, right):
+    decision, faults = chat.read_decision({"action": "ask_user", "message": "m", "features_so_far": count})
+    assert (faults == []) is right and decision.features_so_far == (count if right else None)
 
 
 @pytest.mark.parametrize("level_id", TAUGHT)

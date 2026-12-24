@@ -49,7 +49,7 @@ class _Interviewer:
         if len(self.asked) < len(questions):
             qid, text = questions[len(self.asked)]
             self.asked.append(qid)
-            return {"action": "ask_user", "message": text}
+            return {"action": "ask_user", "message": text, "features_so_far": len(self.asked)}
         return {
             "action": "draft_platform",
             "message": "Drafting your brief.",
@@ -98,7 +98,7 @@ def test_a_fresh_session_runs_to_a_brief_the_architect_accepts(configured, level
     for n, answer in enumerate(answers):
         assert (reply.kind, reply.message) == (chat.ReplyKind.ask, questions[n]["text"])
         reply = chat.chat_turn(session, answer, model)
-    assert session.questions_asked == len(questions)
+    assert session.questions_asked == session.features_so_far == len(questions)
 
     assert reply.kind is chat.ReplyKind.brief
     brief = reply.chat_brief
