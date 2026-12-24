@@ -25,7 +25,13 @@ from typing import Any, Callable, Dict, List, Mapping, Sequence
 from app.factory.flow import levels
 from app.factory.flow.qa_brief import GradingItem
 from app.factory.flow.qa_receipts import GraderReceipt, ItemVerdict, write_grader_receipt
-from app.factory.flow.collector import PACKS_VENDOR_RELPATH, VENDOR_RELPATH, CollectError, load_collection
+from app.factory.flow.collector import (
+    COLLECTION_RELPATH,
+    PACKS_VENDOR_RELPATH,
+    VENDOR_RELPATH,
+    CollectError,
+    load_collection,
+)
 from app.factory.flow.qa_ground import BuiltProduct, require_build_ended
 
 Messages = List[Dict[str, str]]
@@ -105,6 +111,8 @@ def collect_evidence(
     for path in sorted(p for p in root.rglob("*") if p.is_file()):
         relative = path.relative_to(root)
         if skipped.intersection(relative.parts[:-1]):
+            continue
+        if relative == COLLECTION_RELPATH:  # the Factory's own list, with every card in it once more
             continue
         if _hidden(relative, copies):
             named.append(relative.as_posix())

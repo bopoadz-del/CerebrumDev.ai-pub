@@ -239,7 +239,7 @@ def test_the_coders_own_folders_are_not_evidence_and_do_not_count_to_the_limit(t
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
     got = grader.collect_evidence(tmp_path, max_bytes=400)
-    assert set(got) == {product_file, "docs/BLOCKS_COLLECTED.json", grader.COPIES_ENTRY} and got[product_file] == "V = 1\n"
+    assert set(got) == {product_file, grader.COPIES_ENTRY} and got[product_file] == "V = 1\n"
     assert got[grader.COPIES_ENTRY].endswith("\nvendor/blocks/b/block.py")
     with pytest.raises(grader.EvidenceTooLarge):
         grader.collect_evidence(tmp_path, max_bytes=400, skip_dirs=())

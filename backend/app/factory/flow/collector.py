@@ -317,6 +317,38 @@ def collect(order: ArchitectOrder, store_root: Path, workspace: Path) -> Collect
     return collection
 
 
+#: Beside the QA lists, where no Writer reaches it: each copied pack's hash as step 3
+#: made it. A pack carries no signature, and the Store moves on while a build runs.
+SEALED_PACKS = "STORE_COPIES.json"
+
+
+def kept_sha256(folder: Path) -> str:
+    """One hash over every file of a copy, less the caches the copy rule drops."""
+    folder = Path(folder)
+    digest = hashlib.sha256()
+    for path in sorted((p for p in folder.rglob("*") if p.is_file()), key=lambda p: p.relative_to(folder).as_posix()):
+        relative = path.relative_to(folder)
+        if not copy_rule_drops(PurePosixPath(relative.as_posix()).parts):
+            digest.update(relative.as_posix().encode("utf-8") + b"\0" + path.read_bytes() + b"\0")
+    return digest.hexdigest()
+
+
+def seal_packs(workspace: Path, qa_root: Path) -> None:
+    """Write the hash of each pack step 3 copied to the QA root."""
+    copied = {entry["path"]: kept_sha256(Path(workspace) / entry["path"]) for entry in load_collection(workspace).packs.values()}
+    Path(qa_root).mkdir(parents=True, exist_ok=True)
+    (Path(qa_root) / SEALED_PACKS).write_text(json.dumps(copied, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+
+def load_sealed_packs(qa_root: Path) -> Dict[str, str]:
+    """The hashes ``seal_packs`` wrote; none for a build that began before them."""
+    try:
+        data = json.loads((Path(qa_root) / SEALED_PACKS).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return {str(k): str(v) for k, v in data.items()} if isinstance(data, dict) else {}
+
+
 def load_collection(workspace: Path) -> Collection:
     """The collection as step 3 wrote it. A missing or unreadable file means
     step 3 has not finished: ``CollectError``."""

@@ -216,7 +216,7 @@ def _canonical(payload: object) -> bytes:
     return json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
 
 
-def verify_signature(block_dir: Path) -> Dict[str, object]:
+def verify_signature(block_dir: Path, registry_path: Optional[Path] = None) -> Dict[str, object]:
     """Verify a block's publisher signature against its Store's registry.
 
     ``verified`` is True / False, or None when the block is unsigned or its
@@ -224,6 +224,7 @@ def verify_signature(block_dir: Path) -> Dict[str, object]:
     absence is visible). The check mirrors the Store's own verifier: the
     manifest digest covers every field but ``signature``/``digests``, and the
     signature covers ``{"publisher_id", "digests"}`` in canonical JSON.
+    ``registry_path`` names the registry for a copy that lies outside a Store tree.
     """
     import base64
 
@@ -239,7 +240,7 @@ def verify_signature(block_dir: Path) -> Dict[str, object]:
     if not signature:
         out["reason"] = "unsigned"
         return out
-    registry_path = _publisher_registry(block_dir)
+    registry_path = registry_path or _publisher_registry(block_dir)
     if registry_path is None:
         out["reason"] = "no publisher registry in the source tree"
         return out

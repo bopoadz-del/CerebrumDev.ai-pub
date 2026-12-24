@@ -325,14 +325,14 @@ def test_a_fetched_block_that_differs_from_the_store_is_refused(tmp_path, change
 
 
 @pytest.mark.parametrize("drop", ["acceptance", "inputs"])
-def test_a_scratch_block_without_the_stores_form_is_refused_and_not_recommended(tmp_path, drop):
+def test_a_scratch_block_without_the_stores_form_is_a_note_and_not_recommended(tmp_path, drop):
     store = _store(tmp_path, ["blk_a"])
     product, text = _product(tmp_path, LEVELS[0], store=store, scratch=("made_y",))
     (product / "scratch_blocks" / "made_y" / "block.json").unlink()
     _scratch_replace(product, "made_y", drop)
     _qa(tmp_path / "qa", dockerfile=_sha(text))
     states = _states(run_store_gate(product, tmp_path / "qa", store))
-    assert states["block_certificate"].state == "failed" and drop in states["block_certificate"].reasons[0]
+    assert states["block_certificate"].state == "passed" and drop in states["block_certificate"].advisory[0]
     assert json.loads((product / "docs" / "STORE_RECOMMENDATIONS.json").read_text())["blocks"] == []
 
 
@@ -342,7 +342,7 @@ def _scratch_replace(product, name, drop):
 
 
 @pytest.mark.parametrize("left_out", [("made_y",), ("made_y", "made_z")])
-def test_a_scratch_block_the_plan_leaves_out_needs_no_block_json_and_a_built_one_still_does(tmp_path, left_out):
+def test_a_scratch_block_the_plan_leaves_out_needs_no_block_json_and_a_built_ones_lack_is_told(tmp_path, left_out):
     store = _store(tmp_path, ["blk_a"])
     product, text = _product(tmp_path, LEVELS[0], store=store, scratch=("made_x",), left_out=left_out)
     _qa(tmp_path / "qa", dockerfile=_sha(text))
@@ -351,7 +351,7 @@ def test_a_scratch_block_the_plan_leaves_out_needs_no_block_json_and_a_built_one
     assert res.state == "passed" and [e["block_id"] for e in cert["scratch"]] == ["made_x"]
     (product / "scratch_blocks" / "made_x" / "block.json").unlink()
     res = _states(run_store_gate(product, tmp_path / "qa", store))["block_certificate"]
-    assert res.state == "failed" and "made_x" in res.reasons[0]
+    assert res.state == "passed" and "made_x" in res.advisory[0]
 
 
 def test_an_unreadable_work_plan_raises_with_the_reason(tmp_path):
@@ -439,7 +439,9 @@ def test_a_scratch_block_file_that_is_missing_or_unreadable_is_named(tmp_path, b
         target.write_text("{oops" if breakage == "garbled" else "[]")
     res = _states(run_store_gate(product, qa, store))["block_certificate"]
     cert = json.loads((product / "docs" / "BLOCK_CERTIFICATE.json").read_text())
-    assert res.state == "failed" and cert["scratch"][0]["form_ok"] is False
+    # The product runs without it: the owner's rule of 24 December makes it a note, never a stop.
+    assert res.state == "passed" and res.reasons == [] and cert["scratch"][0]["form_ok"] is False
+    assert any("to fix later" in note and expected in note for note in res.advisory)
     assert expected in cert["scratch"][0]["missing"][0]
     if breakage in ("missing", "a_folder"):  # the path itself, not a read error that happens to quote it
         assert cert["scratch"][0]["missing"] == [expected]
