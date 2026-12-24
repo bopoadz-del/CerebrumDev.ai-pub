@@ -58,15 +58,12 @@ from app.factory.build.domain_acceptance import (
 from app.factory.build.gates import classify_suite_red, suite_assertion_classes
 from app.factory.build.offline_adapters import (
     DOC_PARSE_UNWIRED_MARKER,
-    DOC_PARSERS_PACKAGE_MARKER,
-    DOCUMENT_ENGINE_PARSERS_STUB,
     QUERY_CREATE_MARKER,
     SKLEARN_UNWIRED_MARKER,
     emit_database_query,
     emit_document_engine_parse,
     emit_runtime_module,
     emit_vector_search_sklearn,
-    needs_document_engine_parsers_package,
 )
 from app.factory.build.roles import _constraint_guard, _sample_payload, _sample_value
 
@@ -75,7 +72,7 @@ _VETCARE_CAPS = (
     (
         "pet_records_management",
         "pet_record",
-        ["document_engine", "database", "workflow"],
+        ["pdf", "database", "workflow"],
         {
             "pet_name": "Nala",
             "owner_name": "Lee",
@@ -116,7 +113,7 @@ _VETCARE_CAPS = (
     (
         "pet_record_management",
         "pet_record",
-        ["document_engine", "database"],
+        ["pdf", "database"],
         {
             "pet_name": "Nala",
             "owner_name": "Lee",
@@ -136,7 +133,7 @@ _VETCARE_CAPS = (
     (
         "client_pet_records",
         "pet_record",
-        ["document_engine", "database", "workflow"],
+        ["pdf", "database", "workflow"],
         {
             "pet_name": "Nala",
             "owner_name": "Lee",
@@ -160,7 +157,7 @@ _SESS_5DFB4A3_CAPS = (
     (
         "client_pet_records",
         "pet_record",
-        ["document_engine", "database"],
+        ["pdf", "database"],
         {"pet_name": "Nala", "owner_name": "Lee"},
     ),
     (
@@ -231,10 +228,6 @@ def test_veterinary_product_prepare_repairs_live_product_symptoms():
         assert queued["priority"] == 1
         assert queued["label"] == "id-1"
 
-        doc = prepare_block_input("document_engine", payload)
-        assert Path(doc["pdf_path"]).is_file()
-        assert Path(doc["file_path"]).is_file()
-
         flow = prepare_block_input(
             "workflow",
             payload,
@@ -285,7 +278,7 @@ def test_document_engine_parse_adapter_stubs_pdf_libs():
     # whatever it is called.
     plain = "def parse(self, data):\n    return data\n"
     assert emit_document_engine_parse(plain) == plain
-    assert emit_runtime_module("document_engine", plain) == plain
+    assert emit_runtime_module("pdf", plain) == plain
     reader = "from PyPDF2 import PdfReader\n\ndef parse(self, data):\n    return PdfReader(data)\n"
     src = emit_document_engine_parse(reader)
     assert DOC_PARSE_UNWIRED_MARKER in src
@@ -301,19 +294,12 @@ def test_unrepaired_veterinary_domain_json_still_refused():
     assert not (isinstance(bus.get("topic"), str) and bus.get("topic", "").strip())
     # database without sql/table
     assert not domain.get("sql") and not domain.get("table")
-    # document_engine without a real file
-    assert not any(
-        isinstance(domain.get(k), str) and Path(domain[k]).is_file()
-        for k in ("file_path", "pdf_path", "docx_path", "xlsx_path")
-    )
     # After prepare, the same record is constructible — that is the fix,
     # not a fake ok over a failed block.
     prepared_bus = prepare_block_input("event_bus", domain)
     prepared_db = prepare_block_input("database", domain, entity="appointment")
-    prepared_doc = prepare_block_input("document_engine", domain)
     assert prepared_bus["topic"]
     assert prepared_db["table"] == "appointment"
-    assert Path(prepared_doc["pdf_path"]).is_file()
 
 
 def test_sess_a69c8ce_leftover_records_and_sample_priority():
@@ -338,11 +324,7 @@ def test_sess_a69c8ce_leftover_records_and_sample_priority():
     assert "id" not in queued
 
 
-def test_sess_a69c8ce_parsers_package_and_sklearn_stubs():
-    assert needs_document_engine_parsers_package(
-        "from vendor.cerebrum.blocks.document_engine.parsers import Parser\n"
-    )
-    assert DOC_PARSERS_PACKAGE_MARKER in DOCUMENT_ENGINE_PARSERS_STUB
+def test_sess_a69c8ce_sklearn_stub():
     src = "from sklearn.feature_extraction.text import TfidfVectorizer\n"
     assert SKLEARN_UNWIRED_MARKER in emit_vector_search_sklearn(src)
     assert SKLEARN_UNWIRED_MARKER in emit_runtime_module("vector_search", src)

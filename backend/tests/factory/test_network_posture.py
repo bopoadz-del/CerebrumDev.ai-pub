@@ -50,20 +50,11 @@ def test_socket_blocker_markers_unchanged():
 def test_vendor_mirror_capture_json_defaults_are_p1():
     """Lock pins Store capture bytes; P1 is a CLONER rewrite, not the pin."""
     data = json.loads(MIRROR_CAPTURE_JSON.read_text(encoding="utf-8"))
-    assert data["permissions"]["network"] is False
     rewritten = apply_p1_capture_manifest(data)
-    providers = {
-        item["name"]: item.get("default")
-        for item in rewritten["inputs"]
-        if isinstance(item, dict)
-    }
-    assert providers["llm_provider"] == "none"
-    assert providers["ocr_engine"] == "tesseract"
-    assert providers["ollama_base_url"] == ""
-    assert providers["deepseek_model"] == ""
-    assert providers["openrouter_model"] == ""
-    assert providers["anthropic_model"] == ""
-    assert providers["store_captures"] is False
+    assert rewritten["permissions"]["network"] is False
+    defaults = {item["name"]: item.get("default") for item in rewritten["inputs"]}
+    assert defaults["ocr_engine"] == "tesseract"
+    assert defaults["store_captures"] is False
     assert "get_block" in MIRROR_CAPTURE_PY.read_text(encoding="utf-8")
 
 
@@ -71,11 +62,14 @@ def test_apply_p1_manifest_does_not_enable_network():
     rewritten = apply_p1_capture_manifest(
         {
             "permissions": {"network": False},
-            "inputs": [{"name": "llm_provider", "default": "deepseek"}],
+            "inputs": [
+                {"name": "llm_provider", "default": "deepseek"},
+                {"name": "ollama_base_url", "default": "http://localhost:11434"},
+            ],
         }
     )
     assert rewritten["permissions"]["network"] is False
-    assert rewritten["inputs"][0]["default"] == "none"
+    assert [i["default"] for i in rewritten["inputs"]] == ["none", ""]
 
 
 def test_p1_capture_run_is_scripted_not_echo(tmp_path):

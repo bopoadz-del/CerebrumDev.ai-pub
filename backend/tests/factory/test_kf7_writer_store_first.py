@@ -2,7 +2,7 @@
 order of ORDERS_1900Z -- kernel, then Store, then labelled improvisation.
 
 Store trees are synthetic (tmp_path) and named per test, so every assertion
-is about structure, never a real pack or kit.
+is about structure, never a real pack.
 """
 from __future__ import annotations
 
@@ -32,45 +32,34 @@ class _BP:
         self.capabilities = []
 
 
-def _store(root: Path, packs: dict, kits: dict) -> Path:
+def _store(root: Path, packs: dict) -> Path:
     for pid, (manifest, fids) in packs.items():
         d = root / "domain_packs" / pid
         d.mkdir(parents=True)
         body = {"manifest": manifest, "formulas": [{"formula_id": f} for f in fids]}
         # packs carry a BOM, as some real Store packs do
         (d / "pack.json").write_text("\ufeff" + json.dumps(body), encoding="utf-8")
-    for kid, (serves, iids) in kits.items():
-        d = root / "app" / "blocks" / kid
-        d.mkdir(parents=True)
-        (d / "manifest.yaml").write_text(f"kit: {kid}\nserves_verticals: {json.dumps(serves)}\n", encoding="utf-8")
-        inv = "invariants:\n" + "".join(f"  - id: {i}\n    kind: band\n" for i in iids)
-        (d / "invariants.yaml").write_text(inv, encoding="utf-8")
     return root
 
 
 @pytest.mark.parametrize("vertical, expect", [
-    ("alpha_ops", ["al.f1", "al.f2", "INV-AL-1"]),
-    ("beta", ["be.f1", "INV-BE-1", "INV-BE-2"]),
+    ("alpha_ops", ["al.f1", "al.f2"]),
+    ("beta", ["be.f1"]),
     ("gamma", []),
 ])
 def test_store_coverage_index_reads_the_vertical_off_the_store(tmp_path, vertical, expect):
     root = _store(tmp_path, {
         "alpha_ops": ({"domain_id": "alpha_ops"}, ["al.f1", "al.f2"]),
         "b_pack": ({"domain_id": "b_pack", "serves_verticals": ["beta"]}, ["be.f1"]),
-    }, {
-        "akit": (["alpha-ops"], ["INV-AL-1"]),
-        "bkit": (["beta"], ["INV-BE-1", "INV-BE-2"]),
     })
     rows = _fr().store_coverage_index(vertical, root)
     assert sorted(r["id"] for r in rows) == sorted(expect)
-    kinds = {r["id"]: r["kind"] for r in rows}
-    for i in expect:
-        assert kinds[i] == ("kit_invariant" if i.startswith("INV") else "pack_formula")
+    assert {r["kind"] for r in rows} <= {"pack_formula"}
 
 
 @pytest.mark.parametrize("kernel, store, sha", [
     ([{"id": "kx_v1", "address": "universal:kx_v1"}], [{"id": "p.f9", "kind": "pack_formula", "source": "domain_packs/p/pack.json"}], "a" * 40),
-    ([{"id": "ky_v2", "address": "universal:ky_v2"}], [{"id": "INV-Q", "kind": "kit_invariant", "source": "app/blocks/q/invariants.yaml"}], "b" * 40),
+    ([{"id": "ky_v2", "address": "universal:ky_v2"}], [{"id": "q.f1", "kind": "pack_formula", "source": "domain_packs/q/pack.json"}], "b" * 40),
 ])
 def test_prompt_lists_kernel_then_store_then_improvised(kernel, store, sha):
     try:
@@ -99,7 +88,7 @@ def test_caller_feeds_real_kernel_and_store_to_the_prompt(monkeypatch, tmp_path)
     from app.factory.build import roles_handlers as rh
 
     fr = _fr()
-    root = _store(tmp_path, {"zeta": ({"domain_id": "zeta"}, ["ze.f1"])}, {})
+    root = _store(tmp_path, {"zeta": ({"domain_id": "zeta"}, ["ze.f1"])})
     monkeypatch.setattr(fr, "_store_root", lambda _r: root)
 
     class Ctx:
@@ -114,19 +103,19 @@ def test_caller_feeds_real_kernel_and_store_to_the_prompt(monkeypatch, tmp_path)
 def test_s5_blank_vertical_never_reads_the_store(monkeypatch, tmp_path, vertical, reads):
     fr = _fr()
     calls = []
-    monkeypatch.setattr(fr, "reasoning_kits", lambda root: calls.append(root) or {})
-    root = _store(tmp_path, {"omega": ({"domain_id": "omega"}, ["om.f1"])}, {})
+    monkeypatch.setattr(fr, "_pack_serves", lambda manifest, want: calls.append(want) or True)
+    root = _store(tmp_path, {"omega": ({"domain_id": "omega"}, ["om.f1"])})
     rows = fr.store_coverage_index(vertical, root)
     assert len(calls) == reads
     assert [r["id"] for r in rows] == (["om.f1"] if reads else [])
 
 
 @pytest.mark.parametrize("fids, expect", [
-    (["z.f", "m.f", "a.f"], ["INV-B", "a.f", "m.f", "z.f"]),
-    (["c.f", "b.f"], ["INV-B", "b.f", "c.f"]),
+    (["z.f", "m.f", "a.f"], ["a.f", "m.f", "z.f"]),
+    (["c.f", "b.f"], ["b.f", "c.f"]),
 ])
 def test_s6_index_is_returned_sorted_by_id(tmp_path, fids, expect):
-    root = _store(tmp_path, {"sigma": ({"domain_id": "sigma"}, fids)}, {"skit": (["sigma"], ["INV-B"])})
+    root = _store(tmp_path, {"sigma": ({"domain_id": "sigma"}, fids)})
     assert [r["id"] for r in _fr().store_coverage_index("sigma", root)] == expect
 
 
@@ -135,7 +124,7 @@ def test_s6_index_is_returned_sorted_by_id(tmp_path, fids, expect):
     (["t.f1", "t.f2"], ["t.f1", "t.f2"]),
 ])
 def test_s7_blank_formula_ids_are_dropped(tmp_path, fids, expect):
-    root = _store(tmp_path, {"tau": ({"domain_id": "tau"}, fids)}, {})
+    root = _store(tmp_path, {"tau": ({"domain_id": "tau"}, fids)})
     assert [r["id"] for r in _fr().store_coverage_index("tau", root)] == expect
 
 
@@ -206,44 +195,21 @@ def test_a21_an_empty_store_index_says_none(store, first):
     assert lines[head + 1] == first
 
 
-@pytest.mark.parametrize("iids, expect", [
-    (["INV-K1", "''"], ["INV-K1"]),
-    (["'  '", "INV-K2", "INV-K3"], ["INV-K2", "INV-K3"]),
-])
-def test_a30_blank_kit_invariant_ids_are_dropped(tmp_path, iids, expect):
-    root = _store(tmp_path, {}, {"kk": (["vk"], iids)})
-    rows = [r for r in _index("vk", root) if r["kind"] == "kit_invariant"]
-    assert [r["id"] for r in rows] == expect
-
-
-@pytest.mark.parametrize("pid, kid", [("pa", "ka"), ("pb_two", "kb_two")])
-def test_a22_a23_sources_are_store_relative(tmp_path, pid, kid):
-    root = _store(tmp_path, {pid: ({"domain_id": "vr"}, [f"{pid}.f"])}, {kid: (["vr"], [f"INV-{kid}"])})
+@pytest.mark.parametrize("pid", ["pa", "pb_two"])
+def test_a22_sources_are_store_relative(tmp_path, pid):
+    root = _store(tmp_path, {pid: ({"domain_id": "vr"}, [f"{pid}.f"])})
     src = {r["kind"]: r["source"] for r in _index("vr", root)}
-    assert src == {
-        "pack_formula": f"domain_packs/{pid}/pack.json",
-        "kit_invariant": f"app/blocks/{kid}/invariants.yaml",
-    }
+    assert src == {"pack_formula": f"domain_packs/{pid}/pack.json"}
     assert not any(s.startswith("/") or str(tmp_path) in s for s in src.values())
 
 
 @pytest.mark.parametrize("bad", ["{not json", "\ufeff[1, 2"])
 def test_a27_a_corrupt_pack_is_skipped_not_raised(tmp_path, bad):
-    root = _store(tmp_path, {"good": ({"domain_id": "vc"}, ["g.f1"])}, {})
+    root = _store(tmp_path, {"good": ({"domain_id": "vc"}, ["g.f1"])})
     d = root / "domain_packs" / "broken"
     d.mkdir(parents=True)
     (d / "pack.json").write_text(bad, encoding="utf-8")
     assert [r["id"] for r in _index("vc", root)] == ["g.f1"]
-
-
-@pytest.mark.parametrize("kid", ["km1", "km2"])
-def test_a28_a_kit_without_invariants_gives_no_kit_rows(tmp_path, kid):
-    root = _store(tmp_path, {"pm": ({"domain_id": "vm"}, ["pm.f"])}, {kid: (["vm"], ["INV-X"])})
-    # The kit listing is cached per Store root, so a kit seen once can lose
-    # its invariants.yaml before the next read (a Store update in place).
-    assert ("INV-X", "kit_invariant") in [(r["id"], r["kind"]) for r in _index("vm", root)]
-    (root / "app" / "blocks" / kid / "invariants.yaml").unlink()
-    assert [(r["id"], r["kind"]) for r in _index("vm", root)] == [("pm.f", "pack_formula")]
 
 
 @pytest.mark.parametrize("resolver", ["none", "raise"])
@@ -264,7 +230,7 @@ def test_a29_no_store_gives_no_coverage(monkeypatch, resolver):
     ('"vs"', ["ok.f"]),
 ])
 def test_s9_a_non_object_pack_is_skipped(tmp_path, body, expect):
-    root = _store(tmp_path, {"ok": ({"domain_id": "vs"}, ["ok.f"])}, {})
+    root = _store(tmp_path, {"ok": ({"domain_id": "vs"}, ["ok.f"])})
     d = root / "domain_packs" / "listy"
     d.mkdir(parents=True)
     (d / "pack.json").write_text(body, encoding="utf-8")

@@ -747,7 +747,7 @@ LETTINGS_STORE = {
     "team",
     "workflow",
     "notification",
-    "document_engine",
+    "pdf",
 }
 
 
@@ -767,7 +767,7 @@ class _LettingsReusePlan:
         ),
         _ReuseCap("maintenance_issue_tracking", ["team"], "REUSE"),
         _ReuseCap(
-            "tenancy_application_pipeline", ["team", "document_engine"], "COMPOSE"
+            "tenancy_application_pipeline", ["team", "pdf"], "COMPOSE"
         ),
     )
 
@@ -1260,7 +1260,7 @@ def test_partial_thin_authorship_refuses_success_when_cli_ready(tmp_path, monkey
 @pytest.mark.parametrize(
     "ids",
     [
-        ["audit", "workflow", "team", "document_engine", "validation"],
+        ["audit", "workflow", "team", "pdf", "validation"],
         ["audit", "workflow", "team"],
     ],
 )

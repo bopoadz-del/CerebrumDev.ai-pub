@@ -67,7 +67,7 @@ def test_the_shelf_json_carries_the_field_not_just_the_dataclass():
 
     raw = json.loads(_factory_shelf_path().read_text(encoding="utf-8"))
     tiers = [b.get("trust_tier") for b in raw["blocks"]]
-    assert len(tiers) == 25
+    assert len(tiers) == 24
     assert all(t == "platform" for t in tiers), "shelf entries missing trust_tier in JSON"
 
 

@@ -40,13 +40,6 @@
       "trust_tier": "platform"
     },
     {
-      "id": "document_engine",
-      "version": "1.0.0",
-      "kit": "platform",
-      "description": "Document ingestion and House Manual / SOP processing",
-      "trust_tier": "platform"
-    },
-    {
       "id": "estate_maintenance",
       "version": "1.0.0",
       "kit": "private_estate_operations",

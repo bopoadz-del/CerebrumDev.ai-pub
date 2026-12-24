@@ -22,8 +22,6 @@ from app.factory.build.authority import (
 from app.factory.build.offline_adapters import (
     AIOFILES_MARKER,
     DOC_PARSE_UNWIRED_MARKER,
-    DOC_PARSERS_PACKAGE_MARKER,
-    DOCUMENT_ENGINE_PARSERS_STUB,
     ENSURE_READY_MARKER,
     MCP_OFFLINE_MARKER,
     QUERY_CREATE_MARKER,
@@ -39,7 +37,6 @@ from app.factory.build.offline_adapters import (
     emit_storage_aiofiles,
     emit_store_host_di,
     emit_vector_search_sklearn,
-    needs_document_engine_parsers_package,
 )
 from app.factory.build.roles import RoleContext, run_tester, run_writer
 from app.factory.build.runner import RoleRunner
@@ -157,11 +154,6 @@ def test_document_engine_parse_is_store_unwired_not_a_real_pdf_lib():
     assert "Store-unwired document parse" in out
     assert emit_runtime_module("zorblat_docs", src) == out
     assert emit_document_engine_parse(out) == out
-    assert needs_document_engine_parsers_package(
-        "from vendor.cerebrum.blocks.document_engine.parsers import Parser\n"
-    )
-    assert DOC_PARSERS_PACKAGE_MARKER in DOCUMENT_ENGINE_PARSERS_STUB
-    assert "def parse(" in DOCUMENT_ENGINE_PARSERS_STUB
 
 
 def test_vector_search_sklearn_is_store_unwired_not_a_hard_fail():

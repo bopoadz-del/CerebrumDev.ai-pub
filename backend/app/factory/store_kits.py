@@ -2,12 +2,9 @@
 
 The Factory holds no kit facts. Which kit serves a vertical, whether the
 operator declared it ready to build against, and which of its blocks are
-domain content are fields of the kit's own manifest in the Store:
-
-* domain kits   ``block_store/kits/<kit>/manifest.json``  -- ``serves_verticals``,
-  ``build_ready``, ``blocks``;
-* reasoning kits ``app/blocks/<kit>/manifest.yaml`` (+ ``invariants.yaml``)
-  -- ``serves_verticals``.
+domain content are fields of the kit's own manifest in the Store,
+``block_store/kits/<kit>/manifest.json``: ``serves_verticals``, ``build_ready``,
+``blocks``.
 
 A vertical is served by the kit whose id IS the vertical or whose
 ``serves_verticals`` lists it. Nothing here names a kit or a vertical.
@@ -49,33 +46,9 @@ def _domain_kits(root: str) -> Dict[str, Dict[str, Any]]:
     return out
 
 
-@lru_cache(maxsize=8)
-def _reasoning_kits(root: str) -> Dict[str, Dict[str, Any]]:
-    import yaml
-
-    # A kit is its two declarative files; half a kit is not a kit (the build
-    # names the missing file -- see reasoning_socket.emit).
-    out: Dict[str, Dict[str, Any]] = {}
-    for path in sorted((Path(root) / "app" / "blocks").glob("*/manifest.yaml")):
-        if not (path.parent / "invariants.yaml").is_file():
-            continue
-        try:
-            data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-        except (OSError, yaml.YAMLError):
-            continue
-        if isinstance(data, dict):
-            out[path.parent.name] = data
-    return out
-
-
 def domain_kits(store_root: Any = None) -> Dict[str, Dict[str, Any]]:
     root = _root(store_root)
     return _domain_kits(str(root)) if root else {}
-
-
-def reasoning_kits(store_root: Any = None) -> Dict[str, Dict[str, Any]]:
-    root = _root(store_root)
-    return _reasoning_kits(str(root)) if root else {}
 
 
 def serving_kit(vertical: Any, kits: Dict[str, Dict[str, Any]]) -> Optional[str]:
@@ -179,7 +152,6 @@ def blocks_declaring_read(kind: str, scope: str, store_root: Any = None) -> Froz
 MESSAGING = "messaging"
 ORCHESTRATION = "orchestration"
 MEMBERSHIP = "membership"
-DOCUMENT_EXTRACTION = "document_extraction"
 METRICS = "metrics"
 EVENTS = "events"
 RECORDS = "records"
@@ -187,7 +159,6 @@ JOBS = "jobs"
 LAYOUT = "layout"
 GOVERNANCE = "governance"
 VISION_CAPTURE = "vision_capture"
-SHARED_REASONING = "shared_reasoning"
 CONVERSATION = "conversation"
 
 

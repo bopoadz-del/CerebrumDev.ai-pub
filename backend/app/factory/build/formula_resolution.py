@@ -6,13 +6,13 @@ capability needs:
 
 1. ``kernel``  -- cerebrum_product_kernel universal definitions (by address);
 2. ``store``   -- the Store at ``store.pin``: domain_packs/*/pack.json formula
-   ids and the serving reasoning kit's invariant ids;
+   ids;
 3. ``improvised`` -- only when neither covers it, labelled
    ``IMPROVISED_LABEL``, with a source cited in the definition row and a
    new_domain_candidates.jsonl row naming it.
 
-Nothing here names a vertical, a pack or a kit: which pack or kit covers a
-vertical is read off the Store's own manifests (``domain_id`` /
+Nothing here names a vertical or a pack: which pack covers a vertical is read
+off the Store's own manifests (``domain_id`` /
 ``serves_verticals``), and the kernel ids come from ``definition_index()``.
 """
 
@@ -22,7 +22,7 @@ import json
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence
 
-from app.factory.store_kits import reasoning_kits, serving_kit, slug
+from app.factory.store_kits import slug
 
 IMPROVISED_LABEL = "improvised, no Store coverage"
 LAYER_KERNEL = "kernel"
@@ -59,11 +59,10 @@ def _pack_serves(manifest: Mapping[str, Any], want: str) -> bool:
 
 
 def store_coverage_index(vertical: Any, store_root: Any = None) -> List[Dict[str, str]]:
-    """Store formula/invariant ids that cover ``vertical``, sorted by id.
+    """Store formula ids that cover ``vertical``, sorted by id.
 
     Pack formulas: every ``domain_packs/<p>/pack.json`` whose manifest
-    ``domain_id`` or ``serves_verticals`` is the vertical. Kit invariants: the
-    reasoning kit :func:`serving_kit` picks for the vertical. Empty when the
+    ``domain_id`` or ``serves_verticals`` is the vertical. Empty when the
     Store has nothing -- absence stays absence.
     """
     root = _store_root(store_root)
@@ -83,21 +82,6 @@ def store_coverage_index(vertical: Any, store_root: Any = None) -> List[Dict[str
             fid = str((spec or {}).get("formula_id") or "").strip()
             if fid:
                 rows.append({"id": fid, "kind": "pack_formula", "source": rel})
-    kits = reasoning_kits(root)
-    kit = serving_kit(want, kits)
-    if kit:
-        import yaml
-
-        inv_path = root / "app" / "blocks" / kit / "invariants.yaml"
-        try:
-            inv = yaml.safe_load(inv_path.read_text(encoding="utf-8")) or {}
-        except (OSError, yaml.YAMLError):
-            inv = {}
-        rel = inv_path.relative_to(root).as_posix()
-        for rec in (inv.get("invariants") or []) if isinstance(inv, dict) else []:
-            iid = str((rec or {}).get("id") or "").strip()
-            if iid:
-                rows.append({"id": iid, "kind": "kit_invariant", "source": rel})
     return sorted(rows, key=lambda r: (r["id"], r["kind"]))
 
 

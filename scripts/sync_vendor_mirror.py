@@ -13,7 +13,7 @@ editing the lock.
 
 Usage:
   python3 scripts/sync_vendor_mirror.py
-  python3 scripts/sync_vendor_mirror.py --only document_engine,knowledge
+  python3 scripts/sync_vendor_mirror.py --only pdf_v2,knowledge
   python3 scripts/sync_vendor_mirror.py --blocks-root /path/to/Cerebrum-Blocks
 """
 

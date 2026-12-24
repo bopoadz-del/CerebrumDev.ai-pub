@@ -46,7 +46,7 @@ def load_rag_packs(engine_root: Optional[Path] = None) -> Dict[str, Any]:
     """
     path = _shelf_path(engine_root)
     if not path.exists():
-        raise RagPackLoaderError(f"RAG pack shelf not found at {path}")
+        raise RagPackLoaderError(f"the Store holds no prebuilt RAG packs: shelf not found at {path}")
 
     try:
         with open(path, encoding="utf-8") as f:

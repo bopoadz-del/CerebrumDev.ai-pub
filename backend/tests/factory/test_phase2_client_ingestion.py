@@ -63,12 +63,12 @@ def test_chunk_document_refuses_layer_out_of_range_and_empty_text():
     assert chunk_document("   \n\n  ", source_name="x", layer=1, tenant_id="t") == []
 
 
-def test_render_main_mounts_ingestion_only_outside_exclusion_set():
-    excluded = render_main("Warehouse Platform", vertical="medical")
+def test_render_main_mounts_ingestion_only_outside_exclusion_set(store_with_an_excluded_vertical):
+    excluded = render_main("Warehouse Platform", vertical="veterinary")
     assert "product_ingestion_router" not in excluded
     assert "exclusion set" in excluded
 
-    mounted = render_main("Warehouse Platform", vertical="retail")
+    mounted = render_main("Warehouse Platform", vertical="yards")
     assert "product_ingestion_router" in mounted
     assert "app.include_router(product_ingestion_router)" in mounted
     # The guard keeps a generated product bootable when the kernel
@@ -76,18 +76,18 @@ def test_render_main_mounts_ingestion_only_outside_exclusion_set():
     assert "except ImportError" in mounted
 
 
-def test_render_main_threads_vertical_into_render_main():
+def test_render_main_threads_vertical_into_render_main(store_with_an_excluded_vertical):
     """The _render_main wrapper must not drop the blueprint vertical."""
     from app.factory.inventory import vertical_is_excluded
 
-    retail = _render_main("Retail Platform", "retail")
+    retail = _render_main("Retail Platform", "yards")
     assert "product_ingestion_router" in retail
 
-    medical = _render_main("Clinic Platform", "medical")
+    medical = _render_main("Clinic Platform", "veterinary")
     assert "product_ingestion_router" not in medical
-    assert vertical_is_excluded("medical")
+    assert vertical_is_excluded("veterinary")
     # Sanity: the exclusion set is exactly the content-less verticals.
-    assert vertical_is_excluded("retail") is False
+    assert vertical_is_excluded("yards") is False
 
 
 def _stub_tenancy(monkeypatch, token_to_tenant):

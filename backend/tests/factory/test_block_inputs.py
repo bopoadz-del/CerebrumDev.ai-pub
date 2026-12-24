@@ -7,7 +7,6 @@ Live Platforms card (hash b36090a424db) refused export because
 2. notification — missing channel/message
 3. team — NoneType has no attribute lower
 4. workflow — missing steps
-5. document_engine — expected str/bytes, got dict
 
 These tests lock the shared ``prepare_block_input`` / sample-payload helpers
 so NEW platforms inherit the fix. They do not weaken the pilot suite.
@@ -219,47 +218,6 @@ def test_team_ensure_all_when_resource_id_empty(monkeypatch):
     assert out["team_id"] == "team_deadbeefcafe01"
 
 
-# -- document_engine ------------------------------------------------------
-
-
-def test_document_engine_rejects_dict_path_and_supplies_text():
-    """Live TypeError: expected str/bytes/PathLike, got dict."""
-    domain = {
-        "reference": "A1",
-        "file_path": {"name": "lease.pdf", "meta": True},
-        "attachment_path": {"nested": True},
-    }
-    out = prepare_block_input("document_engine", domain)
-    for key in ("file_path", "pdf_path", "attachment_path", "path"):
-        if key in out:
-            assert isinstance(out[key], (str, bytes)), (key, out[key])
-    assert isinstance(out.get("text"), str) and out["text"]
-    # Live veterinary-care: text alone is refused — a real pdf path is required.
-    assert Path(out["pdf_path"]).is_file()
-    assert Path(out["file_path"]).is_file()
-
-
-def test_document_engine_keeps_existing_attachment_path(tmp_path):
-    real = tmp_path / "lease.pdf"
-    real.write_bytes(b"%PDF-1.1\n")
-    domain = {"attachment_path": str(real), "reference": "A1"}
-    out = prepare_block_input("document_engine", domain)
-    assert out["attachment_path"] == str(real)
-    assert out["file_path"] == str(real)
-    assert out["pdf_path"] == str(real)
-
-
-def test_document_engine_replaces_sample_placeholder_path():
-    """_sample_value emits 'sample' for obligated attachment_path — not a file."""
-    out = prepare_block_input(
-        "document_engine", {"attachment_path": "sample", "reference": "A1"}
-    )
-    assert out["attachment_path"] == "sample"
-    assert Path(out["pdf_path"]).is_file()
-    assert out["pdf_path"] != "sample"
-    assert Path(out["file_path"]).is_file()
-
-
 # -- analytics (historical envelope miss) ---------------------------------
 
 
@@ -275,27 +233,16 @@ def test_analytics_lifts_metric_value_and_defaults():
 # -- veterinary-care CONTRACT record fields (sess_a4aa977d2dff4c55) -------
 
 _LIVE_TOPIC = "RuntimeError: topic required"
-_LIVE_DOC = (
-    "RuntimeError: No input files provided (pdf/docx/xlsx). "
-    "Pass file_path as pdf_path, docx_path, or xlsx_path."
-)
 _LIVE_SQL = "Query failed: missing sql or table"
 _LIVE_TEAM = "Team access denied"
 
 
 def _refuse_like_live(block_id, payload):
-    """The four live Store answers, used to prove prepare repairs them."""
+    """The three live Store answers, used to prove prepare repairs them."""
     data = payload if isinstance(payload, dict) else {}
     if block_id == "event_bus":
         if not (isinstance(data.get("topic"), str) and data["topic"].strip()):
             return {"status": "error", "error": _LIVE_TOPIC}
-    if block_id == "document_engine":
-        paths = [
-            data.get(k)
-            for k in ("file_path", "pdf_path", "docx_path", "xlsx_path")
-        ]
-        if not any(isinstance(p, str) and Path(p).is_file() for p in paths):
-            return {"status": "error", "error": _LIVE_DOC}
     if block_id == "database":
         sql = data.get("sql")
         table = data.get("table") or data.get("table_name")
@@ -569,16 +516,8 @@ def test_database_keeps_caller_sql():
     assert _refuse_like_live("database", out)["status"] == "ok"
 
 
-def test_document_engine_domain_record_is_refused_until_prepared():
-    domain = {"pet_name": "Nala", "notes": "annual exam"}
-    raw = _refuse_like_live("document_engine", domain)
-    assert raw["error"] == _LIVE_DOC
-    out = prepare_block_input("document_engine", domain)
-    assert _refuse_like_live("document_engine", out)["status"] == "ok"
-
-
 def test_emitted_module_matches_factory_for_live_contract_blocks(tmp_path, monkeypatch):
-    """Generated app/block_inputs.py must repair the same four refusals."""
+    """Generated app/block_inputs.py must repair the same three refusals."""
     fake = types.ModuleType("app.preconditions")
     fake.resource_id = lambda block_id: "team_4f473e37589a69bb"
     monkeypatch.setitem(sys.modules, "app.preconditions", fake)
@@ -588,7 +527,7 @@ def test_emitted_module_matches_factory_for_live_contract_blocks(tmp_path, monke
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     domain = {"reference": "V1", "status": "open", "quantity": 1}
-    for bid in ("event_bus", "document_engine", "database", "team"):
+    for bid in ("event_bus", "database", "team"):
         # The handler wrapper always supplies the capability's entity; the
         # database table is that declared table, never an invented default.
         extra = {"entity": "pet_record"} if bid == "database" else {}
@@ -605,9 +544,6 @@ def test_emitted_module_matches_factory_for_live_contract_blocks(tmp_path, monke
             assert event_bus_step_is_store_ready(emitted)
         if bid == "database":
             assert factory["table"] == emitted["table"] == "pet_record"
-        if bid == "document_engine":
-            assert Path(factory["pdf_path"]).is_file()
-            assert Path(emitted["pdf_path"]).is_file()
         if bid == "team":
             assert factory["team_id"] == emitted["team_id"] == "team_4f473e37589a69bb"
     entity_factory = prepare_block_input(
@@ -1274,22 +1210,21 @@ def test_handler_wrapper_lifts_action_out_of_payload_before_dispatch(tmp_path):
 
 
 def test_wrapper_prepares_live_veterinary_care_contract_fields(tmp_path, monkeypatch):
-    """Naive execute(block, payload) must not reach the four live refusals."""
+    """Naive execute(block, payload) must not reach the three live refusals."""
     fake_pre = types.ModuleType("app.preconditions")
     fake_pre.resource_id = lambda block_id: "team_4f473e37589a69bb"
     monkeypatch.setitem(sys.modules, "app.preconditions", fake_pre)
 
     body = _templated_body(
-        ["event_bus", "document_engine", "database", "team"]
+        ["event_bus", "database", "team"]
     )
     module_text = _handler_module(
         "veterinary_care",
-        ["event_bus", "document_engine", "database", "team"],
+        ["event_bus", "database", "team"],
         body,
         "deterministic contract template",
         {
             "event_bus": "publish",
-            "document_engine": "parse",
             "database": "query",
             "team": "get_team_context",
         },
@@ -1329,11 +1264,10 @@ def test_wrapper_prepares_live_veterinary_care_contract_fields(tmp_path, monkeyp
 
     assert out.get("ok") is True, (out, calls)
     by_block = {c["block_id"]: c for c in calls}
-    assert set(by_block) == {"event_bus", "document_engine", "database", "team"}
+    assert set(by_block) == {"event_bus", "database", "team"}
     for bid, call in by_block.items():
         assert call["answer"]["status"] == "ok", (bid, call)
         assert _LIVE_TOPIC not in str(call["answer"])
-        assert _LIVE_DOC not in str(call["answer"])
         assert _LIVE_SQL not in str(call["answer"])
         assert _LIVE_TEAM not in str(call["answer"])
 

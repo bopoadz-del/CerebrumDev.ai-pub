@@ -15,7 +15,6 @@ from ..core.chain_generator import (
     generate_chain_suggestion,
     validate_chain,
     fetch_block_registry,
-    check_chain_quality,
 )
 from ..core.grounding import (
     VERDICT_OUT_OF_SCOPE,
@@ -304,14 +303,9 @@ async def _stream_response(
         if validate_chain(chain, list(registry.keys())):
             state.proposed_chain = chain
             state.validation_passed = True
-            state.chain_quality = check_chain_quality(state.config.domain, chain, True)
-            chain_payload = {"chain": chain}
-            if state.chain_quality:
-                chain_payload["quality"] = state.chain_quality
-            yield _sse_event("chain", json.dumps(chain_payload))
+            yield _sse_event("chain", json.dumps({"chain": chain}))
         else:
             state.validation_passed = False
-            state.chain_quality = None
             yield _sse_event("error", "Generated chain failed validation")
 
     if rules:
@@ -859,10 +853,7 @@ async def chat(
 async def preview_chain(state: SessionState = Depends(require_owned_session)):
     if not state.proposed_chain:
         raise HTTPException(status_code=404, detail="No chain proposed yet")
-    response = {"chain": state.proposed_chain, "rules": state.extracted_rules}
-    if state.chain_quality:
-        response["quality"] = state.chain_quality
-    return response
+    return {"chain": state.proposed_chain, "rules": state.extracted_rules}
 
 
 @router.post("/{session_id}/chain/approve")

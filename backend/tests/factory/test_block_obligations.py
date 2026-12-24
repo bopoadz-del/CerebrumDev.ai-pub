@@ -40,39 +40,49 @@ def _spec(*names):
 # -- schema obligation ----------------------------------------------------
 
 
-def test_daily_log_without_a_file_field_is_refused_before_codegen():
-    """The live failure: 'document_engine: No input files provided'.
+@pytest.fixture
+def paper_reader(monkeypatch):
+    """A Store with one block that needs a value only the caller has. None of
+    the pinned Store's blocks declares such a need today."""
+    needs = {"name": "attachment_path", "type": "string", "required": False,
+             "satisfied_by": ["file_path", "pdf_path", "attachment_path"], "why": "it reads a paper"}
+    monkeypatch.setattr("app.factory.build.block_obligations.block_manifests",
+                        lambda store_root=None: {"paper_reader": {"requires_inputs": [needs]}, "auth": {}})
+
+
+def test_daily_log_without_a_file_field_is_refused_before_codegen(paper_reader):
+    """The live failure: 'paper_reader: No input files provided'.
 
     Mutation killed: dropping the audit and letting the WRITER proceed.
     """
     with pytest.raises(BlockObligationError) as exc:
         assert_feedable(
             "daily_log_management",
-            ["document_engine", "workflow"],
+            ["paper_reader", "workflow"],
             _spec("log_date", "weather", "crew_count", "notes"),
         )
     message = str(exc.value)
     assert "daily_log_management" in message
-    assert "document_engine" in message
+    assert "paper_reader" in message
     # The point of failing at plan time is that it NAMES the missing field.
     assert "attachment_path" in message
 
 
-def test_a_spec_that_already_carries_any_accepted_field_passes():
+def test_a_spec_that_already_carries_any_accepted_field_passes(paper_reader):
     """any_of, not all_of. A capability that designed pdf_path itself is fed.
 
     Mutation killed: requiring the one canonical name and re-adding a field
     the agent already designed under a different name.
     """
-    for field in schema_obligations()["document_engine"]["any_of"]:
-        assert audit_capability("cap", ["document_engine"], _spec("x", field)) == []
+    for field in schema_obligations()["paper_reader"]["any_of"]:
+        assert audit_capability("cap", ["paper_reader"], _spec("x", field)) == []
 
 
-def test_augment_adds_the_field_and_records_why():
-    spec = augment_model_spec(_spec("log_date", "notes"), ["document_engine"])
+def test_augment_adds_the_field_and_records_why(paper_reader):
+    spec = augment_model_spec(_spec("log_date", "notes"), ["paper_reader"])
     names = [f["name"] for f in spec["fields"]]
     assert "attachment_path" in names
-    assert any("document_engine" in note for note in spec["obligated_fields"])
+    assert any("paper_reader" in note for note in spec["obligated_fields"])
     # Closing the obligation must not disturb the agent's own design.
     assert names[:2] == ["log_date", "notes"]
     # And the added field is optional: an obligation is not a demand that
@@ -81,7 +91,7 @@ def test_augment_adds_the_field_and_records_why():
     assert added["required"] is False
 
 
-def test_augment_then_audit_is_always_clean():
+def test_augment_then_audit_is_always_clean(paper_reader):
     """The two halves must agree, or the WRITER raises on its own output.
 
     Mutation killed: an 'add' whose name is absent from its own any_of.
@@ -91,9 +101,9 @@ def test_augment_then_audit_is_always_clean():
         assert audit_capability("cap", [block_id], spec) == []
 
 
-def test_augment_is_idempotent():
-    once = augment_model_spec(_spec("notes"), ["document_engine"])
-    twice = augment_model_spec(once, ["document_engine"])
+def test_augment_is_idempotent(paper_reader):
+    once = augment_model_spec(_spec("notes"), ["paper_reader"])
+    twice = augment_model_spec(once, ["paper_reader"])
     assert [f["name"] for f in twice["fields"]] == [f["name"] for f in once["fields"]]
 
 
@@ -233,7 +243,7 @@ def test_crew_dashboard_gets_told_where_the_team_id_comes_from():
     after the startup step landed, so two rules contradict each other and
     the coder follows the wrong one.
     """
-    text = describe_resource_obligations(["team", "document_engine"])
+    text = describe_resource_obligations(["team", "workflow"])
     assert "team_id" in text
     assert "get_team_context" in text
     # The instruction that actually prevents the bug, unchanged in substance.
@@ -279,6 +289,17 @@ def test_every_resource_rule_carries_its_id_into_at_least_one_action():
 
 
 # -- dependency obligation ------------------------------------------------
+
+
+@pytest.mark.parametrize("package", ["kledger", "readcore"])
+def test_a_block_s_own_folder_is_not_asked_of_pypi(package):
+    """A block may keep its code in a folder beside its card and import it by
+    name; the same name with no such folder is still refused."""
+    card = {"vendor/blocks/books/block.py": f"import httpx\nfrom {package} import answer\n"}
+    own = {f"vendor/blocks/books/{package}/__init__.py": "import yaml\n"}
+    assert sorted(dependency_obligations({**card, **own})) == ["PyYAML", "httpx"]
+    with pytest.raises(BlockObligationError, match=package):
+        dependency_obligations(card)
 
 
 def test_a_lazy_import_is_found_and_marked_as_action_reach():

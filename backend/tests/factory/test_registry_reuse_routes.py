@@ -30,11 +30,11 @@ def test_registry_blocks_present_event_bus_is_200(client: TestClient):
 
 
 def test_registry_reuse_alias_matches_canonical(client: TestClient):
-    blocks = client.get("/v1/registry/blocks/document_engine").json()
-    reuse = client.get("/v1/registry/reuse/document_engine").json()
+    blocks = client.get("/v1/registry/blocks/vector_search").json()
+    reuse = client.get("/v1/registry/reuse/vector_search").json()
     assert blocks == reuse
     assert reuse["present"] is True
-    assert reuse["id"] == "document_engine"
+    assert reuse["id"] == "vector_search"
 
 
 def test_registry_absent_is_200_not_404(client: TestClient):
@@ -48,10 +48,10 @@ def test_registry_absent_is_200_not_404(client: TestClient):
 
 
 def test_registry_id_is_case_sensitive(client: TestClient):
-    folded = client.get("/v1/registry/blocks/DocumentEngine")
+    folded = client.get("/v1/registry/blocks/VectorSearch")
     assert folded.status_code == 200
     assert folded.json()["present"] is False
-    exact = client.get("/v1/registry/blocks/document_engine")
+    exact = client.get("/v1/registry/blocks/vector_search")
     assert exact.json()["present"] is True
 
 

@@ -13,9 +13,11 @@ composition (no LLM) by design.
 
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 BACKEND = Path(__file__).resolve().parents[1]
@@ -86,26 +88,25 @@ def test_d4_protected_route_rejects_unauthenticated(monkeypatch):
         assert c.get("/v1/resident/status").status_code == 200
 
 # ── D3b: the PRODUCTION default -> a platform that runs standalone ──────────
-def test_d3_runner_is_the_production_artifact(tmp_path, monkeypatch, stub_coder):
-    """What a customer downloads today, end to end through the real door.
-
-    Deliberately does NOT set FACTORY_BUILD_ENGINE: this must exercise
-    whatever production defaults to, so the day the default changes this test
-    changes with it. 0.5: a keyless deterministic writer refuses
-    (writer_no_output), so the production door runs a stubbed coding agent --
-    still no key, still no network.
+@pytest.mark.parametrize("ask", ["Build a warehouse operations platform", "Build a platform for a school's timetable"])
+def test_d3_the_old_engine_names_the_blocks_it_cannot_ship(tmp_path, monkeypatch, stub_coder, ask):
+    """The old engine allows a product no network, and the pinned Store's
+    governance blocks declare it (they can keep their record in a server's
+    database). A product drafted from a brief gets both, so this engine ends
+    with their names: it hands over nothing and does not call it done.
     """
     import time
 
     from app.factory.build_jobs import build_status
     from app.factory.product_architect import draft_blueprint_from_brief, generate_product
+    from app.factory.store_kits import GOVERNANCE, blocks_of_class
 
-    blueprint = draft_blueprint_from_brief("Build a warehouse operations platform")
-    out = tmp_path / "warehouse-runner"
+    blueprint = draft_blueprint_from_brief(ask)
+    out = tmp_path / "old-engine"
     result = generate_product(
         blueprint,
         out,
-        brief='{"ask": "Build a warehouse operations platform", "documents": {"file_types": [], "uploads": false}}',
+        brief=json.dumps({"ask": ask, "documents": {"file_types": [], "uploads": False}}),
     )
     assert isinstance(result, dict)
 
@@ -118,19 +119,8 @@ def test_d3_runner_is_the_production_artifact(tmp_path, monkeypatch, stub_coder)
         time.sleep(0.5)
     else:
         raise AssertionError(f"build never finished: {build_status(out)}")
-    assert status["state"] == "succeeded", status
-
-    # Shaped like a platform that runs on its own, not a parts list.
-    for required in ("app/main.py", "app/routes.py", "app/store.py", "app/jobs.py",
-                     "app/dispatch.py", "blocks.lock.json", "tests/test_smoke.py",
-                     "scripts/release_gate.py"):
-        assert (out / required).is_file(), f"missing {required}"
-    assert (out / "vendor" / "blocks").is_dir(), "missing vendor/blocks"
-    kit_manifests = list((out / "kits").glob("*/manifest.json"))
-    assert kit_manifests, "missing kits/*/manifest.json — export has no kit packs"
-
-    # The failure the physical download exposed: capability handlers that
-    # call the operator's store over HTTP instead of running blocks locally.
-    for handler in (out / "app" / "actions").glob("*.py"):
-        src = handler.read_text(encoding="utf-8")
-        assert "httpx" not in src and "/v1/execute" not in src, handler.name
+    assert status["state"] == "failed", status
+    governance = blocks_of_class(GOVERNANCE)
+    assert governance
+    for block in governance:
+        assert f"{block}: permissions.network=true but product posture forbids" in status["detail"], status

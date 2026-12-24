@@ -9,14 +9,12 @@ shipped handlers that forwarded the domain JSON unchanged, so pilot
 * notification — missing ``channel`` / ``message``
 * workflow — missing ``steps``
 * team — ``NoneType.lower`` on empty name/slug
-* document_engine — dict handed to a path-like opener
 
 Live veterinary-care (sess_a4aa977d2dff4c55, 2026-09-04) then halted
-WRITER on four *different* refusals — required record fields, not
+WRITER on three *different* refusals — required record fields, not
 ``Unknown action: None``:
 
 * event_bus — ``RuntimeError: topic required``
-* document_engine — ``No input files provided (pdf/docx/xlsx)``
 * database — ``Query failed: missing sql or table``
 * team — ``Team access denied`` (domain ``team_id`` / missing minted id)
 
@@ -36,16 +34,12 @@ and a reminder ``channel`` that is not a Store notification channel
 from __future__ import annotations
 
 import ast
-import json
 import keyword
-import os
 import re
-import tempfile
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
 from app.factory.build.reuse_accept import default_block_action
 from app.factory.store_kits import (
-    DOCUMENT_EXTRACTION,
     EVENTS,
     JOBS,
     LAYOUT,
@@ -55,17 +49,6 @@ from app.factory.store_kits import (
     ORCHESTRATION,
     RECORDS,
     block_capability_class,
-)
-
-#: Path-like keys document_engine (and SCHEMA_OBLIGATIONS) accept.
-_DOC_PATH_KEYS = (
-    "file_path",
-    "pdf_path",
-    "docx_path",
-    "xlsx_path",
-    "attachment_path",
-    "document_path",
-    "path",
 )
 
 #: Team fields the Store block lowercases; None must never reach them.
@@ -198,8 +181,6 @@ def prepare_block_input(
         )
     if cls == MEMBERSHIP:
         return _for_team(data, product_name=product_name)
-    if cls == DOCUMENT_EXTRACTION:
-        return _for_document_engine(data)
     if cls == METRICS:
         return _for_analytics(data)
     if cls == EVENTS:
@@ -553,77 +534,6 @@ def _for_team(data: Dict[str, Any], *, product_name: str = "platform") -> Dict[s
             out.pop(key)
         elif key in out and not isinstance(out[key], str):
             out[key] = str(out[key])
-    return out
-
-
-#: Smallest PDF the Store document_engine will open. ``text`` alone is not
-#: enough: the live default parse action answers "No input files provided
-#: (pdf/docx/xlsx). Pass file_path as pdf_path, docx_path, or xlsx_path."
-_MINIMAL_PDF = (
-    b"%PDF-1.1\n"
-    b"1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n"
-    b"2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n"
-    b"3 0 obj<</Type/Page/MediaBox[0 0 3 3]>>endobj\n"
-    b"trailer<</Size 4/Root 1 0 R>>\n"
-)
-
-_SYNTH_DOC_PATH: Optional[str] = None
-
-
-def _existing_file_path(value: Any) -> Optional[str]:
-    if not isinstance(value, str) or not value.strip():
-        return None
-    try:
-        return value if os.path.isfile(value) else None
-    except OSError:
-        return None
-
-
-def _synthesized_document_path() -> str:
-    """Write one reusable temp PDF so path keys point at a real file."""
-    global _SYNTH_DOC_PATH
-    if _SYNTH_DOC_PATH and os.path.isfile(_SYNTH_DOC_PATH):
-        return _SYNTH_DOC_PATH
-    fd, path = tempfile.mkstemp(prefix="platform-doc-", suffix=".pdf")
-    with os.fdopen(fd, "wb") as handle:
-        handle.write(_MINIMAL_PDF)
-    _SYNTH_DOC_PATH = path
-    return path
-
-
-def _for_document_engine(data: Dict[str, Any]) -> Dict[str, Any]:
-    out = dict(data)
-    inner = out.get("input") if isinstance(out.get("input"), dict) else {}
-    # Drop dict values on path keys — that is the live TypeError.
-    for key in _DOC_PATH_KEYS:
-        if isinstance(out.get(key), dict):
-            out.pop(key)
-        elif key not in out and _existing_file_path(inner.get(key)):
-            out[key] = inner[key]
-    existing = None
-    for key in _DOC_PATH_KEYS:
-        existing = _existing_file_path(out.get(key))
-        if existing:
-            out.setdefault("file_path", existing)
-            out.setdefault("pdf_path", existing)
-            break
-    text = out.get("text")
-    if not (isinstance(text, str) and text.strip()):
-        lines = [
-            f"{key}: {value}"
-            for key, value in data.items()
-            if isinstance(value, (str, int, float, bool))
-        ]
-        text = "\n".join(lines) if lines else json.dumps(data, default=str)
-        out["text"] = text
-    if existing:
-        return out
-    # A placeholder path ("sample") or text-only payload still fails the
-    # live parse action. Materialize a real PDF and point the contract keys
-    # at it — do not invent success over a path the block cannot open.
-    path = _synthesized_document_path()
-    out["file_path"] = path
-    out["pdf_path"] = path
     return out
 
 
@@ -1379,10 +1289,7 @@ payloads without requiring the caller to know about channel/steps/paths.
 
 from __future__ import annotations
 
-import json
-import os
 import re
-import tempfile
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 STORE_BLOCK_DEFAULT_ACTIONS = __STORE_BLOCK_DEFAULT_ACTIONS__
@@ -1417,25 +1324,8 @@ _QUEUE_INT_KEYS = (
     "retry_count",
     "item_id",
 )
-_DOC_PATH_KEYS = (
-    "file_path",
-    "pdf_path",
-    "docx_path",
-    "xlsx_path",
-    "attachment_path",
-    "document_path",
-    "path",
-)
 _TEAM_STRING_KEYS = ("user_id", "name", "slug", "role", "email", "plan", "permission")
 _TOPIC_KEYS = ("topic", "event", "event_type", "event_name", "reminder_type")
-_MINIMAL_PDF = (
-    b"%PDF-1.1\\n"
-    b"1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\\n"
-    b"2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\\n"
-    b"3 0 obj<</Type/Page/MediaBox[0 0 3 3]>>endobj\\n"
-    b"trailer<</Size 4/Root 1 0 R>>\\n"
-)
-_SYNTH_DOC_PATH = None
 _SKIP = frozenset(
     {
         "ok",
@@ -1516,8 +1406,6 @@ def prepare_block_input(
         )
     if cls == "membership":
         return _for_team(data, product_name=product_name)
-    if cls == "document_extraction":
-        return _for_document_engine(data)
     if cls == "metrics":
         return _for_analytics(data)
     if cls == "events":
@@ -1773,57 +1661,6 @@ def _for_team(data: Dict[str, Any], *, product_name: str = "platform") -> Dict[s
             out.pop(key)
         elif key in out and not isinstance(out[key], str):
             out[key] = str(out[key])
-    return out
-
-
-def _existing_file_path(value):
-    if not isinstance(value, str) or not value.strip():
-        return None
-    try:
-        return value if os.path.isfile(value) else None
-    except OSError:
-        return None
-
-
-def _synthesized_document_path():
-    global _SYNTH_DOC_PATH
-    if _SYNTH_DOC_PATH and os.path.isfile(_SYNTH_DOC_PATH):
-        return _SYNTH_DOC_PATH
-    fd, path = tempfile.mkstemp(prefix="platform-doc-", suffix=".pdf")
-    with os.fdopen(fd, "wb") as handle:
-        handle.write(_MINIMAL_PDF)
-    _SYNTH_DOC_PATH = path
-    return path
-
-
-def _for_document_engine(data: Dict[str, Any]) -> Dict[str, Any]:
-    out = dict(data)
-    inner = out.get("input") if isinstance(out.get("input"), dict) else {}
-    for key in _DOC_PATH_KEYS:
-        if isinstance(out.get(key), dict):
-            out.pop(key)
-        elif key not in out and _existing_file_path(inner.get(key)):
-            out[key] = inner[key]
-    existing = None
-    for key in _DOC_PATH_KEYS:
-        existing = _existing_file_path(out.get(key))
-        if existing:
-            out.setdefault("file_path", existing)
-            out.setdefault("pdf_path", existing)
-            break
-    text = out.get("text")
-    if not (isinstance(text, str) and text.strip()):
-        lines = [
-            f"{key}: {value}"
-            for key, value in data.items()
-            if isinstance(value, (str, int, float, bool))
-        ]
-        out["text"] = "\\n".join(lines) if lines else json.dumps(data, default=str)
-    if existing:
-        return out
-    path = _synthesized_document_path()
-    out["file_path"] = path
-    out["pdf_path"] = path
     return out
 
 

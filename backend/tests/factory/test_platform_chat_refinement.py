@@ -62,9 +62,9 @@ def test_refinement_remove_capability(state):
 
 def test_refinement_cannot_remove_last_capability(state):
     _draft_retail(state)
-    # remove audit first
-    apply_refinement(state, FloorAction.REMOVE_CAPABILITY, "audit")
-    # now only retail_core remains
+    # remove every other one first (the Store's governance blocks)
+    for cap in [c["id"] for c in state.product_design.blueprint["capabilities"] if c["id"] != "retail_core"]:
+        assert apply_refinement(state, FloorAction.REMOVE_CAPABILITY, cap)["ok"] is True
     result = apply_refinement(state, FloorAction.REMOVE_CAPABILITY, "retail_core")
     assert result["ok"] is False
 

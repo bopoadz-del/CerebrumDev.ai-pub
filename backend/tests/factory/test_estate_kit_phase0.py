@@ -32,7 +32,7 @@ ESTATE_PLATFORM_BLOCKS = [
     "database",
     "storage",
     "validation",
-    "document_engine",
+    "pdf",
     "knowledge",
     "vector_search",
     "formula_executor",
@@ -81,7 +81,7 @@ def test_planner_accepts_expanded_steward():
     assert not plan.unsupported
     cap_ids = {c.capability_id for c in plan.capabilities}
     assert REQUIRED_CAPABILITIES <= cap_ids
-    for bid in ("document_engine", "knowledge", "vector_search", "team", "dashboard"):
+    for bid in ("pdf", "knowledge", "vector_search", "team", "dashboard"):
         assert bid in plan.dual_registered_blocks
 
 

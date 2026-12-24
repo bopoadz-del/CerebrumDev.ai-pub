@@ -1,10 +1,11 @@
 """The universal reasoning socket the Factory emits into every platform it builds.
 
-One kernel, byte-identical in every product. The KIT is data the kernel loads, so
-a hotel build and an airport build get the same socket and differ only in the
-vocabulary vendored beside it. Nothing in the kernel knows what a runway or a
-slab is -- that is the whole point, and it is why there is one file here rather
-than one per vertical.
+One kernel, byte-identical in every product. The KIT is data the kernel loads;
+nothing in the kernel knows what a runway or a slab is.
+
+THE STORE HOLDS NO KIT ANY MORE. What the kits said is now in the Store's
+teaching packs, which a model reads and this kernel cannot load. So the socket is
+emitted without a kit, and the platform refuses every figure its rules need.
 
 Emitted into a product:
 
@@ -12,15 +13,6 @@ Emitted into a product:
     app/reasoning/host.py          the four functions the PRODUCT fills in
     app/reasoning/pending.py       the unanswered interview questions
     app/reasoning/routes.py        where an answer arrives after the build
-    app/reasoning/kit/manifest.yaml     vendored from the Store
-    app/reasoning/kit/invariants.yaml   vendored from the Store
-    app/reasoning/kit/questions.yaml    the domain owner's own question sheet,
-                                        where the Store kit carries one
-    app/reasoning/kit/design_basis.yaml the kit's OWN figure register, where it
-                                        has one. Six Store kits do, and ONE of
-                                        those is already answered -- so a platform
-                                        built on it arrives holding real figures
-                                        rather than an empty interview.
 
 Five hook points, from the portable spec's routing map:
 
@@ -58,17 +50,6 @@ HOST_PATH = "app/reasoning/host.py"
 PENDING_PATH = "app/reasoning/pending.py"
 ROUTES_PATH = "app/reasoning/routes.py"
 INIT_PATH = "app/reasoning/__init__.py"
-KIT_MANIFEST = "app/reasoning/kit/manifest.yaml"
-KIT_INVARIANTS = "app/reasoning/kit/invariants.yaml"
-#: The domain owner's own question sheet. Optional: two Store kits have no sheet
-#: yet, and a platform built on one of those runs on the kit's derived questions
-#: and SAYS SO rather than reporting an un-interviewed domain as ready.
-KIT_QUESTIONS = "app/reasoning/kit/questions.yaml"
-#: The kit's OWN figure register, where it has one: domain figure names, the
-#: qualifiers each is meaningless without, and its own declared scope. Six Store
-#: kits have one and one of those is filled in, so a platform built on it starts
-#: with real answers rather than an empty interview.
-KIT_DESIGN_BASIS = "app/reasoning/kit/design_basis.yaml"
 
 
 def render_init() -> str:
@@ -1243,28 +1224,10 @@ def answer_question(question_id: str, answer: Any, **fields: Any) -> Dict[str, A
 
 
 def emit(ctx: Any) -> list:
-    """Write the socket into the product under build, AND vendor its kit.
+    """Write the socket into the product under build and return the paths written.
 
-    The socket without its kit is a socket that refuses everything. Emitting the
-    five code files and leaving the kit directory empty was the state this was in:
-    correct by the fail-closed rule, and useless, because the built platform gated
-    nothing and could answer nothing either. So the kit is vendored here, from the
-    Store, exactly as a block is.
-
-    Three outcomes, all of them stated rather than silent:
-
-      * a vertical with no kit          -> no kit vendored. The platform runs; the
-                                          kernel refuses any figure. Logged as a
-                                          warning, because it is a real limitation
-                                          and not an error in this build.
-      * a kit named, Store unreachable  -> no kit vendored, logged as an ERROR. A
-                                          platform that refuses every figure
-                                          because of an environment problem must
-                                          not be quiet about it.
-      * a kit named and found, broken   -> RAISES. Shipping a product whose gate is
-                                          disabled by a typo in the Store is worse
-                                          than failing the build that would ship
-                                          it.
+    No kit is written beside it, because the Store holds none: the kernel then
+    refuses every figure its rules need, and the caller says so in the build log.
     """
     import pathlib
 
@@ -1278,163 +1241,7 @@ def emit(ctx: Any) -> list:
     ):
         ctx.workspace.write_text(pathlib.Path(relative), body)
         written.append(relative)
-    written.extend(vendor_kit(ctx))
     return written
-
-
-def vendor_kit(ctx: Any) -> list:
-    """Copy this vertical's kit out of the Store and into the product.
-
-    Returns the paths written, which is empty when there is no kit to vendor --
-    and an empty return is a platform whose reasoning layer refuses every figure,
-    which the caller logs.
-    """
-    import logging
-    import pathlib
-
-    import yaml
-
-    logger = logging.getLogger(__name__)
-
-    plan = getattr(ctx, "plan", None)
-    blueprint = getattr(ctx, "blueprint", None)
-    resolved = getattr(plan, "__dict__", None) if plan is not None else None
-
-    # Resolve the Store BEFORE the kit, so the kit can be resolved against what
-    # the Store actually publishes. Only a build does this: resolving the root
-    # can clone the Store, and ``kit_for_vertical`` is also called per message by
-    # the Floor's chat leg, which must not pay for a clone to answer a question.
-    root = None
-    unreachable = None
-    if vertical_of(blueprint, resolved):
-        try:
-            from app.factory.blocks_source import resolve_blocks_root
-
-            root = resolve_blocks_root()
-        except Exception as exc:  # noqa: BLE001 -- an unreachable Store is not a crash
-            unreachable = exc
-
-    if vertical_of(blueprint, resolved) and root is None:
-        logger.error(
-            "reasoning socket: Store unreachable (%s); no kit vendored, so this "
-            "platform will refuse every figure it needs", unreachable or "no root")
-        return []
-
-    kit = kit_for_vertical(blueprint, resolved, store_root=root)
-    if not kit:
-        # Half a kit named for this vertical is a broken Store kit, not an
-        # absent one: fail the build and name the missing file.
-        vertical = vertical_of(blueprint, resolved)
-        half = pathlib.Path(root) / "app" / "blocks" / vertical if root and vertical else None
-        if half is not None and half.is_dir() and half.resolve().parent == (pathlib.Path(root) / "app" / "blocks").resolve():
-            for name in ("manifest.yaml", "invariants.yaml"):
-                if not (half / name).is_file() and any(
-                        (half / other).is_file()
-                        for other in ("manifest.yaml", "invariants.yaml")):
-                    raise FileNotFoundError(
-                        f"Store kit {half.name} is missing {name}; refusing to "
-                        "build a platform on half a kit")
-        logger.warning(
-            "reasoning socket: no kit for this vertical. The platform will refuse "
-            "every figure its rules need — that is fail-closed, not a gate.")
-        return []
-
-    if unreachable is not None:
-        logger.error("reasoning socket: Store unreachable (%s); kit '%s' NOT vendored, "
-                     "so this platform will refuse every figure", unreachable, kit)
-        return []
-    if root is None:
-        logger.error(
-            "reasoning socket: Store unreachable; kit '%s' NOT vendored, so this "
-            "platform will refuse every figure it needs", kit)
-        return []
-
-    source = pathlib.Path(root) / "app" / "blocks" / kit
-    required = {"manifest.yaml": KIT_MANIFEST, "invariants.yaml": KIT_INVARIANTS}
-    #: The domain owner's question sheet. Optional -- two Store kits have none, and
-    #: a platform built on one of those runs on the kit's derived questions and says
-    #: so, rather than reporting an un-interviewed domain as ready.
-    optional = {"questions.yaml": KIT_QUESTIONS,
-                "design_basis.yaml": KIT_DESIGN_BASIS}
-
-    for name in required:
-        if not (source / name).is_file():
-            raise FileNotFoundError(
-                f"reasoning kit '{kit}' is missing {name} at {source}. The product "
-                f"would ship with its reasoning gate disabled, which is worse than "
-                f"failing this build")
-
-    # Parse before vendoring. A kit that does not load disables the kernel, and a
-    # product that refuses every figure because of a typo in the Store must not be
-    # something we discover after deployment.
-    manifest = yaml.safe_load((source / "manifest.yaml").read_text(encoding="utf-8")) or {}
-    records = yaml.safe_load((source / "invariants.yaml").read_text(encoding="utf-8")) or {}
-    if not (records.get("invariants") if isinstance(records, dict) else records):
-        raise ValueError(
-            f"reasoning kit '{kit}' declares no invariants; it would gate nothing and "
-            f"disable the kernel in the built product")
-    if str(manifest.get("kit") or "") != kit:
-        raise ValueError(
-            f"reasoning kit at {source} names kit '{manifest.get('kit')}', not '{kit}'. "
-            f"Vendoring it would give this platform one domain's vocabulary under "
-            f"another domain's name")
-
-    paths = []
-    for name, destination in list(required.items()) + list(optional.items()):
-        if not (source / name).is_file():
-            continue
-        ctx.workspace.write_text(
-            pathlib.Path(destination), (source / name).read_text(encoding="utf-8"))
-        paths.append(destination)
-
-    sheet = source / "questions.yaml"
-    if sheet.is_file():
-        logger.info("reasoning socket: vendored kit '%s' with the domain owner's "
-                    "question sheet", kit)
-    else:
-        logger.warning(
-            "reasoning socket: vendored kit '%s', but it has NO owner question sheet. "
-            "Its questions are derived from its quantity names; the platform reports "
-            "them as derived and never as an interview that has been done.", kit)
-    return paths
-
-
-def kit_for_vertical(blueprint: Any, resolved: Optional[Dict[str, Any]] = None,
-                     store_root: Any = None) -> Optional[str]:
-    """Which kit this build gets, from the blueprint's own vertical.
-
-    Nothing is guessed from a product name: the blueprint states its vertical, and
-    a vertical with no kit gets None -- which the socket reports as a refusal
-    rather than as a pass.
-
-    ``store_root``, when a caller has already resolved one, lets a vertical that
-    names a Store kit outright resolve without an entry in the alias table below.
-    """
-    vertical = vertical_of(blueprint, resolved)
-    if not vertical:
-        return None
-    # The Store's reasoning kits say which verticals they serve
-    # (``serves_verticals`` in app/blocks/<kit>/manifest.yaml). The Factory
-    # kept a copy of that list, and the copy went stale: ``stadium_venue``
-    # shipped in the Store, was absent here, and every stadium build took the
-    # no-kit path and refused every figure -- reported as fail-closed, the one
-    # way for a missing kit to look correct. No Store root, no kit: the caller's
-    # no-kit path refuses, which is honest.
-    if store_root is None:
-        return None
-    from app.factory.store_kits import reasoning_kits, serving_kit
-
-    return serving_kit(vertical, reasoning_kits(store_root))
-
-
-def vertical_of(blueprint: Any, resolved: Optional[Dict[str, Any]] = None) -> str:
-    """The blueprint's stated vertical, normalised. "" when it states none."""
-    for attribute in ("vertical", "domain", "industry"):
-        value = getattr(blueprint, attribute, None) or (
-            (resolved or {}).get(attribute) if resolved else None)
-        if value:
-            return str(value).strip().lower().replace(" ", "_").replace("-", "_")
-    return ""
 
 
 def render_routes() -> str:

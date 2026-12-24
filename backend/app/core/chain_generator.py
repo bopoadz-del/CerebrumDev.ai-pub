@@ -1,10 +1,9 @@
 import json
 import httpx
 import logging
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any
 
 from .feature_mapper import fetch_block_registry
-from .block_taxonomy import BUILTIN_BLOCKS, OPTIONAL_BLOCKS
 from .llm_config import (
     OPENAI_WIRE_PROVIDERS,
     get_factory_fallback_leg,
@@ -12,44 +11,8 @@ from .llm_config import (
     _is_cursor_chat_host,
     _is_openrouter_base,
 )
-from .source_pack_loader import get_source_pack
 
 logger = logging.getLogger(__name__)
-
-
-def _build_source_pack_context(domain: str) -> str:
-    """Return a source-pack guidance section for the system prompt.
-
-    Returns an empty string when the domain has no source pack or when the
-    shelf cannot be loaded, so chain generation never breaks because of
-    metadata issues.
-    """
-    try:
-        pack = get_source_pack(domain)
-    except Exception:
-        logger.exception("Failed to load source pack for domain=%s", domain)
-        return ""
-
-    if not pack:
-        return ""
-
-    blocks = ", ".join(pack.get("blocks", []))
-
-    return (
-        f"\nDomain guidance for {domain}:\n"
-        f"Expert role: {pack.get('expert_prompt', '')}\n"
-        f"Workflow: {pack.get('workflow', '')}\n"
-        f"Recommended blocks: {blocks}\n"
-        "Prefer the recommended source-pack blocks when proposing a chain for this domain. "
-        "The domain v2 block is the primary domain-specific analysis block. "
-        "For domain-specific analysis, prefer the domain v2 block over generic built-in blocks "
-        "such as llm_enhancer, knowledge, memory, vector_search, or validation_pipeline. "
-        "Use generic built-ins only to support ingestion, retrieval, validation, memory, or UI behavior. "
-        "Do not replace the domain v2 block with generic built-ins when the user's request is clearly domain-specific. "
-        "Include chat when the user needs a conversational interface or Q&A. "
-        "Use recommended blocks only if they are present in the available block registry. "
-        "Never invent block IDs.\n"
-    )
 
 
 def _build_system_prompt(
@@ -58,9 +21,8 @@ def _build_system_prompt(
     docs_summary: str,
     session_state: str = "",
 ) -> str:
-    optional_available = [b for b in available_blocks if b.get("name") in OPTIONAL_BLOCKS]
-    optional_list = "\n".join(
-        f"- {b.get('name')}: {b.get('description', 'No description')}" for b in optional_available
+    block_list = "\n".join(
+        f"- {b.get('name')}: {b.get('description', 'No description')}" for b in available_blocks
     ) or "- (none)"
     docs_section = f"\nUploaded documents summary:\n{docs_summary}\n" if docs_summary else ""
     state_section = (
@@ -69,24 +31,18 @@ def _build_system_prompt(
         if session_state
         else ""
     )
-    source_pack_section = _build_source_pack_context(domain)
     return (
         "You are an AI solution architect for CerebrumDev.ai. "
         "Your job is to help users configure and optionally extend their sovereign AI instance.\n\n"
         f"Domain: {domain}\n"
-        "The platform already includes these built-in blocks automatically: "
-        f"{', '.join(BUILTIN_BLOCKS)}.\n"
-        "You do NOT need to propose these in the chain; they are always available.\n\n"
-        "Optional Fork primitives the user can add on top:\n"
-        f"{optional_list}\n"
-        f"{source_pack_section}"
+        "Blocks of the Store the user can add:\n"
+        f"{block_list}\n"
         f"{state_section}"
         f"{docs_section}\n"
         "When responding:\n"
         "1. Be concise and conversational.\n"
         "2. Ask clarifying questions if the request is vague.\n"
-        "3. If the user asks what blocks are available, tell them the domain kit + built-ins are already included, "
-        "and list the optional primitives they can add.\n"
+        "3. If the user asks what blocks are available, list the blocks above and no others.\n"
         "4. Only propose optional blocks in the chain when the user explicitly asks for that capability.\n"
         "5. When you have enough information, propose a chain in the exact JSON format below.\n"
         "6. Also extract any business rules the user mentions (e.g., 'always flag urgent RFIs') as a list of strings.\n\n"
@@ -446,62 +402,3 @@ def validate_chain(chain: Dict[str, Any], available_block_names: List[str]) -> b
         if not isinstance(conn.get("from"), int) or not isinstance(conn.get("to"), int):
             return False
     return True
-
-
-def check_chain_quality(
-    domain: str, chain: Optional[Dict[str, Any]], validation_passed: bool
-) -> Optional[Dict[str, Any]]:
-    """Soft post-validation quality check returning metadata only.
-
-    This function never rejects a chain or mutates it. It inspects the
-    domain source pack and reports whether the primary domain v2 block is
-    present in the proposed chain.
-    """
-    if not validation_passed:
-        return None
-    if not chain or not isinstance(chain, dict):
-        return None
-
-    try:
-        pack = get_source_pack(domain)
-    except Exception:
-        logger.exception("Failed to load source pack for domain=%s", domain)
-        return None
-
-    if not pack:
-        return None
-
-    from app.factory.store_kits import SHARED_REASONING, block_capability_class
-
-    domain_v2_block = None
-    for block_id in pack.get("blocks", []):
-        # A block that declares itself shared reasoning support is not the
-        # primary domain-specific v2 block we want to enforce here.
-        if (
-            isinstance(block_id, str)
-            and block_id.endswith("_v2")
-            and block_capability_class(block_id) != SHARED_REASONING
-        ):
-            domain_v2_block = block_id
-            break
-
-    if not domain_v2_block:
-        return None
-
-    proposed_ids = {block.get("id") for block in chain.get("blocks", [])}
-    if domain_v2_block in proposed_ids:
-        return {"status": "ok", "warnings": []}
-
-    return {
-        "status": "needs_review",
-        "warnings": [
-            {
-                "code": "missing_domain_v2_block",
-                "message": (
-                    f"This {domain} chain does not include {domain_v2_block}, "
-                    f"the primary {domain} analysis block."
-                ),
-                "suggested_block": domain_v2_block,
-            }
-        ],
-    }

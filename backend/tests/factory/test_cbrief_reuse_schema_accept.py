@@ -237,11 +237,7 @@ def test_empty_block_default_actions_is_reuse_accept_miss():
     filled = apply_default_actions_to_handler(
         empty, harvest_block_default_actions(["database", "validation"])
     )
-    assert parse_handler_default_actions(filled)["database"] == "query"
-    assert parse_handler_default_actions(filled)["validation"] in {
-        "validate",
-        "validate_pipeline",
-    }
+    assert parse_handler_default_actions(filled) == harvest_block_default_actions(["database", "validation"])
     assert reuse_accept_handler_errors(filled, ["database", "validation"]) == []
     ghost = apply_default_actions_to_handler(empty, {"database": "query"})
     errors = reuse_accept_handler_errors(

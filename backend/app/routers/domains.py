@@ -41,14 +41,6 @@ from ..core.rag_source_acquisition import (
     AcquisitionError,
     run_acquisition_preview,
 )
-from ..core.source_pack_loader import (
-    SourcePackLoaderError,
-    list_source_packs,
-)
-from ..core.virgin_shelf_loader import (
-    VirginShelfLoaderError,
-    list_virgin_domains,
-)
 from ..models.rag_ingestion import RagSourceRecord, SourceClass
 
 router = APIRouter()
@@ -193,34 +185,6 @@ async def get_domains():
     return {"domains": domains}
 
 
-@router.get("/virgin")
-async def get_virgin_domains():
-    """List Domain Virgin Edition manifests from the Cerebrum-Blocks shelf.
-
-    Read-only: exposes what the store engine advertises as its minimal clean
-    domain editions. Does not affect runtime block availability.
-    """
-    try:
-        editions = list_virgin_domains()
-    except VirginShelfLoaderError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
-    return {"shelf_id": "virgin_domains", "editions": editions}
-
-
-@router.get("/source-packs")
-async def get_source_packs():
-    """List Domain Source Pack metadata from the Cerebrum-Blocks shelf.
-
-    Read-only: exposes how each domain should think, respond, and wire blocks.
-    Does not affect runtime chain generation.
-    """
-    try:
-        packs = list_source_packs()
-    except SourcePackLoaderError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
-    return {"shelf_id": "source_packs", "packs": packs}
-
-
 @router.get("/rag-packs")
 async def get_rag_packs():
     """List Prebuilt Domain RAG Pack metadata from the Cerebrum-Blocks shelf.
@@ -283,7 +247,10 @@ async def create_rag_ingestion_job(
     # Persist the source record before validation so duplicate checks work.
     save_source_record(record)
 
-    job = create_ingestion_job(record, dry_run=request.dry_run, queue=request.queue)
+    try:
+        job = create_ingestion_job(record, dry_run=request.dry_run, queue=request.queue)
+    except RagPackLoaderError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
     save_job(job)
     return job.model_dump(mode="json")
 

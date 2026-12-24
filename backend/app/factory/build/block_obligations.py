@@ -49,7 +49,7 @@ not discovered by running the platform.
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, Iterable, List, Optional, Sequence
 
 from app.factory.store_kits import block_manifests
 
@@ -530,6 +530,7 @@ DISTRIBUTIONS: Dict[str, str] = {
     # The marker block reads the PDF text layer with pypdfium2 since
     # Cerebrum-Blocks #144 (marker-pdf pinned pillow<11).
     "pypdfium2": "pypdfium2",
+    "pymupdf": "PyMuPDF",
     # Legacy import name still used by Store document_engine (Cerebrum-Blocks
     # #105). Live sess_d1cb9d51c5354bea / CEREBRUMDEV-BACKEND-A crashed CLONER
     # because only the modern ``pypdf`` key was recorded.
@@ -538,6 +539,7 @@ DISTRIBUTIONS: Dict[str, str] = {
     "sentence_transformers": "sentence-transformers",
     "shapely": "shapely",
     "sklearn": "scikit-learn",
+    "snowballstemmer": "snowballstemmer",
     "speech_recognition": "SpeechRecognition",
     "stripe": "stripe",
     "sympy": "sympy",
@@ -658,6 +660,13 @@ def distribution_for(module: str) -> str:
         ) from None
 
 
+def own_packages(files: Iterable[str]) -> frozenset:
+    """The folders that stand beside a vendored block's card: the block's own
+    code, which it puts on the import path itself. None is a PyPI project."""
+    parts = (rel.split("/") for rel in files)
+    return frozenset(p[3] for p in parts if p[:2] == ["vendor", "blocks"] and len(p) > 4)
+
+
 def dependency_obligations(files: Dict[str, str]) -> Dict[str, Dict[str, Any]]:
     """Distributions the vendored files oblige the platform to declare.
 
@@ -666,8 +675,11 @@ def dependency_obligations(files: Dict[str, str]) -> Dict[str, Dict[str, Any]]:
     means the block cannot import without it, ``lazy`` means one action dies.
     """
     out: Dict[str, Dict[str, Any]] = {}
+    own = own_packages(files)
     for rel in sorted(files):
         for module, reach in sorted(third_party_imports(files[rel]).items()):
+            if module in own:
+                continue
             dist = distribution_for(module)
             row = out.setdefault(
                 dist, {"module": module, "reach": reach, "files": []}
