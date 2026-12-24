@@ -16,6 +16,7 @@ What is proven:
 
 from __future__ import annotations
 
+import hashlib
 import json
 import threading
 from pathlib import Path
@@ -28,6 +29,7 @@ import app.factory.flow.flow_run as flow_run
 import app.factory.flow.run_flow as run_flow
 import app.factory.flow_adapter as flow_adapter
 from app.core.model_ladder import ModelUnavailable
+from app.factory.flow.collector import COLLECTION_RELPATH, load_seal
 from app.factory.flow.ledger import Ledger
 from app.factory.flow.llm import CallTimedOut, NoJsonObject
 from tests.factory.flow.role_post import RolePost, role_env
@@ -268,6 +270,8 @@ def test_a_step_that_raised_is_run_again_by_the_factory_itself(tmp_path, store_r
     assert seen == [2, 3] + [4] * (times + 1)
     assert [e["step"] for e in record["steps"]][:3] == [2, 3, 4] and record["outcome"] == "owner_stopped"
     assert [d for s, e, d in _events(root) if e == "STEP_REFUSED"] == [type(error).__name__] * times
+    # Step 3 left its seal beside the QA lists: without it the gate falls back to what it can tell of an older build.
+    assert load_seal(root.parent / "qa")["list"] == hashlib.sha256((root / COLLECTION_RELPATH).read_bytes()).hexdigest()
 
 
 @pytest.mark.parametrize("error,runs", [

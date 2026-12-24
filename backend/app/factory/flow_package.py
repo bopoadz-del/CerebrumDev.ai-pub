@@ -11,7 +11,9 @@ the Writer built, less what is the Factory's or a tool's:
 * what neither exporter has ever shipped (``builds_push.is_exported``).
 
 The same files are saved to the builds repository (``save_to_builds``), on the
-platform's own branch ``build/<platform_id>``. That repository can be read by
+platform's own branch ``build/<platform_id>``: a finished product, and what was
+built of one that was held or stopped, whose commit message says how it ended.
+That repository can be read by
 anyone, so nothing but the product goes, and a product that holds one of this
 server's own secrets does not go at all.
 """
@@ -19,6 +21,7 @@ server's own secrets does not go at all.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import shutil
@@ -27,13 +30,16 @@ import tempfile
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional
 
-from app.factory.build.builds_push import BuildsPushError, builds_token, is_exported, push_workspace
-from app.factory.build.platform_branch import PlatformBranchError, archive_branch, builds_remote
+from app.factory.build.builds_push import _scrub, builds_token, is_exported, push_workspace
+from app.factory.build.platform_branch import archive_branch, builds_remote
 from app.factory.build.platform_identity import branch_of_record
 from app.factory.flow import flow_run
 from app.factory.flow.architect_order import load_order
 from app.factory.flow.build_facts import PLAN_JSON_RELPATH, plan_files
+from app.factory.flow.build_round import BUILD_STEP
 from app.factory.flow.grader import WORKSPACE_DIRS
+
+logger = logging.getLogger("cerebrumdev.factory.flow")
 
 STORE_GREEN = "store_green"
 RECORDS_DIR = "docs"
@@ -61,6 +67,10 @@ def require_store_green(workspace: Path) -> str:
     record = flow_run.load_flow_run(workspace)
     if record["outcome"] != STORE_GREEN:
         raise NotStoreGreen("this build has not passed all its steps, so there is no finished platform to download")
+    return _name(workspace)
+
+
+def _name(workspace: Path) -> str:
     words = re.sub(r"[^a-z0-9]+", "-", load_order(workspace).product_name.lower()).strip("-")
     return words or PLAIN_NAME
 
@@ -95,7 +105,12 @@ def _refuse_secrets(workspace: Path, files: List[Path], env: Mapping[str, str]) 
 
 
 def _save(workspace: Path, platform_id: str, env: Mapping[str, str]) -> Dict[str, Any]:
-    name = require_store_green(workspace)
+    record = flow_run.load_flow_run(workspace)
+    steps = [entry["step"] for entry in record["steps"]]
+    if record["outcome"] != STORE_GREEN and BUILD_STEP not in steps:
+        return {"saved": False, "why": "nothing was built yet"}
+    name = _name(workspace)
+    ended = "passed all its steps" if record["outcome"] == STORE_GREEN else f"not finished: {record['outcome']} after step {steps[-1]}"
     if not builds_token(env):
         return {"saved": False, "why": "no builds repository is set up on this server"}
     files = product_files(workspace)
@@ -109,21 +124,26 @@ def _save(workspace: Path, platform_id: str, env: Mapping[str, str]) -> Dict[str
         # so the branch holds this product and nothing left over from that one.
         archive_branch(builds_remote(env), platform_id)
         ref = push_workspace(
-            tree, env=env, session_id="", branch=branch_of_record(platform_id), message=f"{name}: passed all its steps"
+            tree, env=env, session_id="", branch=branch_of_record(platform_id), message=f"{name}: {ended}"
         )
     return {"saved": True, "url": f"{ref.repository_url}/tree/{ref.branch}", "sha": ref.seed_sha}
 
 
 def save_to_builds(workspace: Path, platform_id: str, env: Optional[Mapping[str, str]] = None) -> Dict[str, Any]:
-    """Save a store-green product to the builds repository and write what came
-    of it to ``SAVED_RELPATH``. A save that fails never touches the build's own
-    result: the product stays on the server and can be downloaded. Only the
-    error's class is written, as git's own words may hold the repository's key."""
+    """Save what a run built to the builds repository and write what came of it
+    to ``SAVED_RELPATH``. A save that fails never touches the build's own
+    result, so no error leaves here. Only the error's class is written for the
+    page; git's own words, without the repository's key, go to the server's log."""
+    env = os.environ if env is None else env
     try:
-        outcome = _save(Path(workspace), platform_id, os.environ if env is None else env)
+        outcome = _save(Path(workspace), platform_id, env)
     except SecretInProduct as exc:
         outcome = {"saved": False, "why": f"{exc} holds a secret of the server"}
-    except (BuildsPushError, PlatformBranchError, NotStoreGreen, OSError, ValueError, subprocess.SubprocessError) as exc:
+    except Exception as exc:  # noqa: BLE001 - see above
+        # A timed-out git call prints its whole command, address and key in it.
+        said = "" if isinstance(exc, subprocess.SubprocessError) else _scrub(str(exc), builds_token(env))
+        logger.warning("a build was not saved to the builds repository: %s %s", type(exc).__name__, said[:2000])
         outcome = {"saved": False, "why": type(exc).__name__}
+    (Path(workspace) / SAVED_RELPATH).parent.mkdir(parents=True, exist_ok=True)
     (Path(workspace) / SAVED_RELPATH).write_text(json.dumps(outcome, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     return outcome

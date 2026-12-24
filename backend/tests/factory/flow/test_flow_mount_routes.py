@@ -174,10 +174,16 @@ def test_run_flow_build_success(
     assert calls and calls[0][1]["run_started"] is True
 
 
-@pytest.mark.parametrize("outcome,saves", [("store_green", 1), ("held_qa", 0), ("owner_stopped", 0)])
-def test_only_a_store_green_build_is_saved_and_on_its_own_platforms_branch(tmp_path, monkeypatch, outcome, saves):
+@pytest.mark.parametrize("outcome", ["store_green", "held_qa", "owner_stopped", None])
+def test_a_build_is_saved_however_it_ended_and_on_its_own_platforms_branch(tmp_path, monkeypatch, outcome):
     seen = []
-    monkeypatch.setattr(flow_build_router, "run_new_engine", lambda *a, **k: {"outcome": outcome})
+
+    def run(*args, **kwargs):
+        if outcome is None:
+            raise RuntimeError("a step broke")
+        return {"outcome": outcome}
+
+    monkeypatch.setattr(flow_build_router, "run_new_engine", run)
     monkeypatch.setattr(flow_build_router, "flow_config_defaults", lambda: {})
     monkeypatch.setattr(flow_build_router.flow_package, "save_to_builds", lambda ws, pid: seen.append((ws, pid)))
     monkeypatch.setattr(flow_build_router, "update_session", lambda sid, st: None)
@@ -187,8 +193,8 @@ def test_only_a_store_green_build_is_saved_and_on_its_own_platforms_branch(tmp_p
     pid = state.product_design.platform_id
     assert pid.startswith("plt_")
     flow_build_router._run_flow_build(brief, workspace, tmp_path, "s1", state)
-    assert seen == [(workspace, pid)] * saves
-    assert not (workspace / "docs" / "FLOW_ERROR.json").exists()
+    assert seen == [(workspace, pid)]
+    assert (workspace / "docs" / "FLOW_ERROR.json").exists() is (outcome is None)
 
 
 @pytest.mark.parametrize("held", [None, "plt_0123456789abcdef"])

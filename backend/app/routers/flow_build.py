@@ -151,18 +151,20 @@ def _run_flow_build(
         # This thread is the run's worker while it runs: Try again and the
         # restart sweep read that, so a live run is never picked up twice.
         with live_run(workspace):
-            record = run_new_engine(
-                chat_brief,
-                workspace=workspace,
-                store_root=store_root,
-                qa_root=qa_root_for(workspace),
-                run_started=True,
-                tenant_store=bind_tenant_store(owner, owner=owner),
-                product_id=session_id,
-                session_id=session_id,
-                **flow_config_defaults(),
-            )
-            if record.get("outcome") == flow_package.STORE_GREEN:
+            try:
+                run_new_engine(
+                    chat_brief,
+                    workspace=workspace,
+                    store_root=store_root,
+                    qa_root=qa_root_for(workspace),
+                    run_started=True,
+                    tenant_store=bind_tenant_store(owner, owner=owner),
+                    product_id=session_id,
+                    session_id=session_id,
+                    **flow_config_defaults(),
+                )
+            finally:
+                # However it ended: a held or stopped build is looked at on its branch.
                 flow_package.save_to_builds(workspace, platform_id_of(getattr(state, "product_design", None)) or "")
     except Exception as exc:  # noqa: BLE001 — a build failure is a product fact, not a crash
         (workspace / "docs").mkdir(parents=True, exist_ok=True)

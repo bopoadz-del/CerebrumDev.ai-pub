@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import io
 import json
+import logging
 import subprocess
 import zipfile
 from pathlib import Path
@@ -182,16 +183,39 @@ def test_a_product_that_holds_a_secret_of_the_server_is_not_saved(tmp_path, buil
 
 
 @pytest.mark.parametrize("fault,why", [
-    ("no_token", "no builds repository is set up on this server"), ("not_green", "NotStoreGreen"),
+    ("no_token", "no builds repository is set up on this server"), ("nothing_built", "nothing was built yet"),
+    ("no_record", "FlowRunNotFound"),
     ("no_repository", "PlatformBranchError"), ("no_platform", "PlatformIdentityError"),
 ])
-def test_a_save_that_cannot_be_made_is_said_and_never_raises(tmp_path, builds, monkeypatch, fault, why):
-    root = _finished(tmp_path, "Yard Book", ("app/main.py",), "held_qa" if fault == "not_green" else "store_green")
+def test_a_save_that_cannot_be_made_is_said_and_never_raises(tmp_path, builds, monkeypatch, caplog, fault, why):
+    root = _finished(tmp_path, "Yard Book", ("app/main.py",), "owner_stopped" if fault == "nothing_built" else "store_green")
+    if fault == "no_record":
+        (root / flow_run.FLOW_RUN_RELPATH).unlink()
     if fault == "no_token":
         monkeypatch.delenv("CEREBRUM_BUILDS_GITHUB_TOKEN")
     if fault == "no_repository":
         monkeypatch.setenv("GIT_CONFIG_KEY_0", f"url.{(tmp_path / 'gone.git').as_posix()}.insteadOf")
-    said = flow_package.save_to_builds(root, "" if fault == "no_platform" else mint_platform_id())
+    with caplog.at_level(logging.WARNING, logger="cerebrumdev.factory.flow"):
+        said = flow_package.save_to_builds(root, "" if fault == "no_platform" else mint_platform_id())
     assert said == {"saved": False, "why": why}
+    # The page gets the error's name; the log says what git said, and never the key.
+    assert (why in caplog.text) is why.endswith(("Error", "NotFound")) and TOKEN not in caplog.text
+    assert fault != "no_repository" or "gone.git" in caplog.text
     assert _git(builds, "branch", "--format=%(refname:short)").split() == ["main"]
 
+
+@pytest.mark.parametrize("outcome,step", [("held_qa", 8), ("not_ready", 9), ("owner_stopped", 7), ("running", 7)])
+def test_a_build_that_was_held_or_stopped_is_on_its_branch_too_and_says_so(tmp_path, builds, outcome, step):
+    """A held build stayed on the server's disk, where nobody could look at what was built."""
+    root, pid = _finished(tmp_path, "Yard Book", ("app/main.py",), outcome), mint_platform_id()
+    record = flow_run.load_flow_run(root)
+    proof = {"files": [{"file": "f", "sha256": "0" * 64}]}
+    record["steps"] += [{"step": n, "status": "done", **proof} for n in range(7, step + 1)]
+    flow_run.write_flow_run(root, {k: record[k] for k in ("build_id", "outcome", "steps")})
+    said = flow_package.save_to_builds(root, pid)
+    branch = branch_of_record(pid)
+    assert said["saved"] is True and said["url"].endswith(branch)
+    assert _held(builds, branch) == {"server.py", "app/main.py", *BUILT, ".github/workflows/store-gate.yml"}
+    assert _git(builds, "log", "-1", "--format=%s", branch).strip() == f"yard-book: not finished: {outcome} after step {step}"
+    with pytest.raises(flow_package.NotStoreGreen):  # and it is still no finished platform to download
+        flow_package.require_store_green(root)
