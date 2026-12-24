@@ -251,3 +251,24 @@ def test_the_evidence_skip_list_is_the_writer_workers_own_lists(worker_list, kep
     # vendor, plus the CLI's state folder beside its home.
     assert grader.WORKSPACE_DIRS == (worker._NOT_AUTHORED_DIRS - {"vendor"}) | worker._TOOL_DIRS | {".codewhale"}
     assert "docs" not in grader.WORKSPACE_DIRS
+
+
+@pytest.mark.parametrize("folder,card,body", [("vendor/blocks/reader", "block.json", "kread/core.py"), ("vendor/packs/teaching", "manifest.json", "teaching.json")])
+def test_the_grader_reads_the_products_own_code_and_the_cards_of_what_was_copied(tmp_path, folder, card, body):
+    """The owner's Handy build of 24 December was finished and not graded: the blocks copied
+    from the Store alone passed the limit. The Store gate compares them; the Grader need not."""
+    def put(path, text):
+        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / path).write_text(text, encoding="utf-8")
+
+    put("app/main.py", "own code")
+    put("vendor/own_notes.txt", "no copy: it stands in no block's folder")
+    put(f"{folder}/{card}", "what the copy is")
+    put(f"{folder}/{body}", "x" * 5000)
+    got = grader.collect_evidence(tmp_path, max_bytes=300)
+    assert got["app/main.py"] == "own code" and got[f"{folder}/{card}"] == "what the copy is"
+    assert "vendor/own_notes.txt" in got and f"{folder}/{body}" not in got
+    assert f"{folder}/{body}" in got[grader.COPIES_ENTRY] and "copied as they are" in got[grader.COPIES_ENTRY]
+    put("app/large.py", "y" * 400)
+    with pytest.raises(grader.EvidenceTooLarge):
+        grader.collect_evidence(tmp_path, max_bytes=300)

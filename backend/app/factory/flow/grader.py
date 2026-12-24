@@ -25,6 +25,7 @@ from typing import Any, Callable, Dict, List, Mapping, Sequence
 from app.factory.flow import levels
 from app.factory.flow.qa_brief import GradingItem
 from app.factory.flow.qa_receipts import GraderReceipt, ItemVerdict, write_grader_receipt
+from app.factory.flow.collector import PACKS_VENDOR_RELPATH, VENDOR_RELPATH
 from app.factory.flow.qa_ground import BuiltProduct, require_build_ended
 
 Messages = List[Dict[str, str]]
@@ -55,6 +56,21 @@ WORKSPACE_DIRS = frozenset({
 })
 
 
+#: Where the Collector puts what it copied from the Store, and the file that says what each copy is.
+_COPIED = {VENDOR_RELPATH: "block.json", PACKS_VENDOR_RELPATH: "manifest.json"}
+COPIES_ENTRY = "vendor (files copied from the Store)"
+
+
+def _card_of_a_copy(relative: Path) -> bool | None:
+    """None for a file of the product's own; for a file of a copied block or pack,
+    whether it is the card that says what the copy is."""
+    for folder, card in _COPIED.items():
+        depth = len(folder.parts)
+        if relative.parts[:depth] == folder.parts and len(relative.parts) > depth + 1:
+            return relative.parts[depth + 1 :] == (card,)
+    return None
+
+
 def collect_evidence(
     product_root: Path, *, max_bytes: int, skip_dirs: Sequence[str] = tuple(sorted(WORKSPACE_DIRS))
 ) -> Dict[str, str]:
@@ -62,16 +78,25 @@ def collect_evidence(
     less the folders that are not the product (``WORKSPACE_DIRS`` by default:
     the coder's 14 MB home sat in the root and no product was ever graded).
 
+    The Store's own files, copied under ``vendor/blocks`` and ``vendor/packs``, are
+    not the Writer's work and the Store gate compares them with the Store byte for
+    byte: of each copy the card is shown and the other files are named. Shown whole,
+    the blocks alone passed the limit and a finished product was not graded.
+
     A file that is not UTF-8 text is left out. If the text together passes
     ``max_bytes`` the call refuses rather than cut: a Grader that saw half the
     product would be guessing."""
     root = Path(product_root)
     skipped = set(skip_dirs)
     files: Dict[str, str] = {}
+    copies: List[str] = []
     total = 0
     for path in sorted(p for p in root.rglob("*") if p.is_file()):
         relative = path.relative_to(root)
         if skipped.intersection(relative.parts[:-1]):
+            continue
+        if _card_of_a_copy(relative) is False:
+            copies.append(relative.as_posix())
             continue
         try:
             text = path.read_text(encoding="utf-8")
@@ -81,6 +106,11 @@ def collect_evidence(
         if total > max_bytes:
             raise EvidenceTooLarge(f"the product's files pass {max_bytes} bytes; nothing was graded")
         files[relative.as_posix()] = text
+    if copies:
+        files[COPIES_ENTRY] = (
+            "These files are the Store's, copied as they are. The Store gate compares each with the Store; "
+            "only the card of each copy is shown here.\n" + "\n".join(copies)
+        )
     return files
 
 
