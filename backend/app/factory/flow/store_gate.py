@@ -119,7 +119,6 @@ def _files(folder: Path) -> Dict[str, Path]:
 
 def _write_json(path: Path, data: Dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    make_way(path)
     path.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
@@ -355,6 +354,7 @@ def certify_blocks(product_root: Path, store_root: Path, build_id: str, seal: Op
                for rel in _built_new_manifests(product_root)]
     certificate = {"schema": CERTIFICATE_SCHEMA, "build_id": build_id, "fetched": fetched, "scratch": scratch,
                    "list_faults": _list_faults(product_root, collected, store, packs, seal)}
+    make_way(product_root / CERTIFICATE_RELPATH)
     _write_json(product_root / CERTIFICATE_RELPATH, certificate)
     return certificate
 
@@ -525,5 +525,6 @@ def run_store_gate(product_root: Path, qa_root: Path, store_root: Path) -> Store
                                                      advisory=["no recommendations: the QA receipts did not pass"])
     environment = check_environment(product_root, qa_root, level_id)
     outcome = StoreGateResult(build_id, level_id, [receipts, blocks, recommendations, environment])
+    make_way(product_root / GATE_RELPATH)
     _write_json(product_root / GATE_RELPATH, outcome.as_json())
     return outcome
