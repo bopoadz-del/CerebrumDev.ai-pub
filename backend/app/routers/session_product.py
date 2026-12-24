@@ -516,21 +516,31 @@ def _tag_certified_release(state: Any, status: Dict[str, Any]) -> Optional[tuple
         return None
 
 
-def _flow_package(generation: Dict[str, Any], principal: Principal) -> FileResponse:
-    """The finished platform of the new engine as a zip. Only a store-green run
-    is served; anything else is refused by its own outcome, as-is copies too.
-    The export is counted once there is something to hand over."""
+def _flow_package(generation: Dict[str, Any], principal: Principal, as_is: bool = False) -> FileResponse:
+    """The finished platform of the new engine as a zip: a store-green run, or, on
+    the explicit ask (``as_is``), a copy of one that ended without passing, with a note
+    in the zip that says so. The export is counted once there is something to hand over."""
     from app.factory import flow_package
 
     out = Path(str(generation.get("output_dir") or ""))
     if not generation.get("output_dir") or not out.is_dir():
         raise HTTPException(status_code=404, detail="generated product not found on disk — build again")
+    extra = {}
     try:
-        name = flow_package.require_store_green(out)
+        try:
+            name = flow_package.require_store_green(out)
+        except flow_package.NotItsOwnFile:
+            raise
+        except flow_package.NotStoreGreen:
+            if not as_is:
+                raise
+            name, extra["NOT-PASSED.md"] = flow_package.require_ended(out)
     except flow_package.NotStoreGreen as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except flow_package.SecretInProduct as exc:
+        raise HTTPException(status_code=409, detail=f"{exc} holds a secret of the server, so no copy is given") from exc
     _enforce_export_quota(principal.account_id)
-    archive = zip_generated_product(out, out.parent / f"{out.name}-export", ships=flow_package.ships(out))
+    archive = zip_generated_product(out, out.parent / f"{out.name}-{'copy' if extra else 'export'}", extra=extra, ships=flow_package.ships(out))
     return FileResponse(archive, filename=f"{name}.zip", media_type="application/zip")
 
 
@@ -543,7 +553,7 @@ def download_product_package(
     """Export the generated platform as a zip — the factory's deliverable."""
     state = _require_session(session_id, principal)
     if (state.product_design.generation or {}).get("engine") == "flow":
-        return _flow_package(state.product_design.generation, principal)
+        return _flow_package(state.product_design.generation, principal, as_is)
     _enforce_export_quota(principal.account_id)
     gen = state.product_design.generation
     if not gen or not gen.get("output_dir"):

@@ -103,7 +103,7 @@
     "download_copy": {
       "label": "Download copy",
       "sub": "The unfinished code as a zip, marked not passed.",
-      "disabled_reason": "Not available yet: a copy of an unfinished build cannot be downloaded from this build engine."
+      "disabled_reason": "Not available now: nothing is built yet, or the build is running."
     },
     "download_platform": {
       "label": "Download platform (.zip)",
