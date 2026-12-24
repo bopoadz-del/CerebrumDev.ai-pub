@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -86,6 +87,14 @@ def test_a_default_change_changes_the_module_hash_and_a_body_change_does_not(def
     assert cm.source_fingerprint(body)["module"] == cm.source_fingerprint(with_default)["module"]
 
 
+@pytest.mark.parametrize("decorator,counts", [("@lru_cache(maxsize=1)", True), ("@functools.cache", True), ("@app.get('/x')", False)])
+def test_a_cached_functions_body_counts_as_import_time_code(decorator, counts):
+    """It runs once a process, so the trace knows only its first caller."""
+    text = SRC.replace("def tax", f"{decorator}\ndef tax")
+    before, after = cm.source_fingerprint(text), cm.source_fingerprint(text.replace("x * 2", "x * 3"))
+    assert (before["module"] != after["module"]) is counts
+
+
 TWO_CLASSES = "class A:\n    def run(self):\n        return 1\n\n\nclass B:\n    def run(self):\n        return 2\n"
 
 
@@ -120,6 +129,23 @@ BASE_FP = _fp(
     {"src/m.py": "b1", "src/n.py": "b2", "README.md": "b3", "store.pin": "b4", **{t: "x" for t in TESTS}},
     {"src/m.py": SRC, "src/n.py": "def go():\n    return 1\n"},
 )
+
+
+#: Head texts: what each file imports or names.
+TEXTS = {
+    "src/m.py": SRC,
+    "src/n.py": "from src import m\n\ndef go():\n    return 1\n",
+    "t/test_a.py": "from src.m import fee\n",
+    "t/test_b.py": "from src import m\n\ndef test_b():\n    m.tax(1)\n",
+    "t/test_c.py": "import src.m as mm\n",
+    "t/test_d.py": "from src.n import go\n",
+    "t/test_e.py": "PIN = 'rates.json'\n",
+}
+MANY = [*TESTS, *(f"t/test_z{i}.py" for i in range(20))]
+
+
+def _pick(head, texts=None, targets=(), tests=MANY, mapping=MAP, base=None):
+    return cm.select_tests(mapping, base or BASE_FP, head, targets, tests, TEXTS | (texts or {}), ["t"])
 
 
 def _head(files: dict | None = None, sources: dict | None = None, drop: tuple = ()) -> dict:
@@ -184,7 +210,7 @@ def test_who_names_a_test_module_is_read_from_both_fingerprints(on, user):
     assert cm.select_tests(MAP, base, head, [], TESTS)[0] == sorted([user, "t/test_e.py"])
 
 
-@pytest.mark.parametrize("user", ["src/m.py", "t/conftest.py"])
+@pytest.mark.parametrize("user", ["t/helpers.py", "t/conftest.py"])
 def test_a_test_module_named_by_a_non_test_runs_full(user):
     head = _head({"t/test_e.py": "new"}) | {"uses": {"t/test_e.py": ["t/test_a.py", user]}}
     picked, why = cm.select_tests(MAP, BASE_FP, head, [], TESTS)
@@ -193,33 +219,198 @@ def test_a_test_module_named_by_a_non_test_runs_full(user):
 
 
 @pytest.mark.parametrize(
-    "head",
+    "path",
     [
-        _head({"store.pin": "new"}),  # a data / pin file
-        _head({"README.md": "new"}),  # product code can read a .md
-        _head({"t/test_e.py": "y", "src/BRIEF.md": "z"}),  # next to a test change
-        _head({"t/conftest.py": "new"}),  # a conftest is not a test file
-        _head({"scripts/x.py": "new"}),  # a .py outside the source roots
+        "store.pin",
+        "t/conftest.py",
+        "t/deep/conftest.py",
+        "t/helpers.py",  # shared by the tests, not a test module
+        "backend/requirements.txt",
+        "backend/requirements.lock",
+        "backend/pytest.ini",
+        ".github/workflows/ci.yml",
+        "scripts/coverage_test_map.py",
+        "scripts/mutation_gate.py",
+        "scripts/targeted_pytest.py",
     ],
 )
-def test_a_change_the_selection_cannot_follow_runs_full(head):
-    picked, why = cm.select_tests(MAP, BASE_FP, head, [], TESTS)
+def test_what_every_test_depends_on_runs_full(path):
+    picked, why = _pick(_head({path: "new"}))
     assert picked is None
-    assert "is not a source function or a test module" in why
+    assert why.startswith(f"{path} changed and ")
+
+
+@pytest.mark.parametrize("path", ["README.md", "frontend/src/App.tsx", "docs/plan.md", "scripts/x.py"])
+def test_a_file_nothing_names_outside_the_code_and_the_tests_picks_nothing(path):
+    assert _pick(_head({path: "new"}))[0] == []
 
 
 @pytest.mark.parametrize(
-    "head",
+    "path,texts,want",
     [
-        _head({"src/m.py": "new"}, {"src/m.py": "import os\n" + SRC}),  # import added
-        _head({"src/o.py": "new"}, {"src/o.py": "def z():\n    return 0\n"}),  # new source file
-        _head(drop=("src/n.py",)) | {"sources": {"src/m.py": BASE_FP["sources"]["src/m.py"]}},  # removed
+        ("docs/rates.json", {}, ["t/test_e.py"]),  # a test names it, wherever it is
+        # its reader is src/n.py: the tests that ran it or import it
+        ("src/limits.json", {"src/n.py": "P = HERE / 'limits.json'\n\ndef go():\n    return 1\n"}, ["t/test_d.py"]),
+        # read by a name made at run time: found by its folder
+        ("src/cards/fire.json", {"src/n.py": "P = HERE / 'cards'\n"}, ["t/test_d.py"]),
+        ("t/data/one.txt", {"t/test_c.py": "D = HERE / 'data'\n"}, ["t/test_c.py"]),
     ],
 )
-def test_import_time_change_in_a_source_runs_full(head):
-    picked, why = cm.select_tests(MAP, BASE_FP, head, [], TESTS)
-    assert picked is None
-    assert "import-time code of src/" in why
+def test_a_data_file_picks_the_tests_that_reach_it(path, texts, want):
+    assert _pick(_head({path: "new"}), texts)[0] == want
+
+
+@pytest.mark.parametrize("path", ["src/cards/fire.json", "t/data/one.txt"])
+def test_a_data_file_of_the_code_that_nothing_names_runs_full(path):
+    picked, why = _pick(_head({path: "new"}))
+    assert picked is None and why == f"{path} changed and nothing names it"
+
+
+@pytest.mark.parametrize(
+    "path,named,want",
+    [
+        ("one/x.json", "D = R / 'one' / 'x.json'\n", ["t/test_a.py"]),
+        ("two/x.json", "D = R / 'one' / 'x.json'\n", []),  # another file of that name
+    ],
+)
+def test_a_file_name_two_files_share_counts_only_beside_its_folder(path, named, want):
+    head = _head({"one/x.json": "a", "two/x.json": "b"})
+    base = json.loads(json.dumps(head))
+    base["files"][path] = "old"
+    assert _pick(head, {"t/test_a.py": named}, base=base)[0] == want
+
+
+NEW_FN = SRC + "\n\ndef extra():\n    return 0\n"
+
+
+@pytest.mark.parametrize(
+    "path,text,want",
+    [
+        # import-time code of m.py: every test that ran any of its functions
+        ("src/m.py", "import os\n" + SRC, ["t/test_a.py", "t/test_b.py", "t/test_c.py"]),
+        ("src/m.py", NEW_FN, ["t/test_a.py", "t/test_b.py", "t/test_c.py"]),
+        ("src/n.py", "LIMIT = 2\n\ndef go():\n    return 1\n", ["t/test_d.py"]),
+        # a new file: who imports it
+        ("src/o.py", "def z():\n    return 0\n", ["t/test_e.py"]),
+    ],
+)
+def test_import_time_code_picks_the_files_tests_and_its_importers(path, text, want):
+    head = _head({path: "new"}, {path: text})
+    picked, why = _pick(head, {path: text, "t/test_e.py": "from src.o import z\n"})
+    assert picked == want
+    assert f"{len(want)} of 25" in why
+
+
+@pytest.mark.parametrize("imports,want", [("from src.o import z\n", ["t/test_e.py"]), ("import json\n", [])])
+def test_a_test_that_imports_a_changed_module_is_picked_though_the_map_is_silent(imports, want):
+    base = json.loads(json.dumps(BASE_FP))
+    base["files"]["src/o.py"], base["sources"]["src/o.py"] = "b", cm.source_fingerprint("def z():\n    return 0\n")
+    head = _head({"src/o.py": "new"}, {"src/o.py": "def z():\n    return 9\n"})
+    assert _pick(head, {"src/o.py": "", "t/test_e.py": imports}, base=base)[0] == want
+
+
+@pytest.mark.parametrize("path,want", [("src/values.py", ["t/test_d.py"]), ("src/other.py", [])])
+def test_a_file_of_values_picks_the_tests_of_the_code_that_imports_it(path, want):
+    text = "LIMIT = 3\n"
+    head = _head({path: "new"}, {path: text})
+    texts = {path: text, "src/n.py": "from .values import LIMIT\n\ndef go():\n    return LIMIT\n"}
+    assert _pick(head, texts)[0] == want
+
+
+@pytest.mark.parametrize("body,want", [("return Card(1)", ["t/test_d.py"]), ("return 1", [])])
+def test_only_a_function_that_uses_the_value_brings_its_tests(body, want):
+    text = "class Card:\n    pass\n\n\nRATE: int = 4\n"
+    head = _head({"src/o.py": "new"}, {"src/o.py": text})
+    texts = {"src/o.py": text, "src/n.py": f"from src.o import Card\n\ndef go():\n    {body}\n"}
+    assert _pick(head, texts)[0] == want
+
+
+@pytest.mark.parametrize(
+    "fn_edit,want",
+    [
+        # test_c imports the module and names the function in another file than the map's
+        (("x + 1", "x + 2"), ["t/test_a.py", "t/test_c.py"]),
+        (("x * 2", "x * 3"), ["t/test_b.py", "t/test_c.py"]),
+    ],
+)
+def test_a_changed_function_also_picks_the_tests_that_import_and_name_it(fn_edit, want):
+    head = _head({"src/m.py": "new"}, {"src/m.py": SRC.replace(*fn_edit)})
+    assert _pick(head, {"t/test_c.py": "import src.m as mm\nmm.fee\nmm.tax\n"})[0] == want
+
+
+@pytest.mark.parametrize("gone", ["src/m.py", "src/n.py"])
+def test_a_removed_source_file_picks_the_tests_that_ran_it(gone):
+    head = _head(drop=(gone,))
+    head["sources"].pop(gone)
+    want = {"src/m.py": ["t/test_a.py", "t/test_b.py", "t/test_c.py"], "src/n.py": ["t/test_d.py"]}[gone]
+    assert _pick(head)[0] == want
+
+
+@pytest.mark.parametrize("red,want", [(["t/test_c.py"], ["t/test_c.py"]), ([], [])])
+def test_a_test_file_that_was_red_in_the_baseline_is_always_picked(red, want):
+    assert _pick(_head(), base=BASE_FP | {"red": red})[0] == want
+
+
+LISTS_REPO = "ROOT = Path(__file__).parents[1]\n\ndef test_a():\n    list((ROOT / 'src').rglob('*.py'))\n"
+
+
+@pytest.mark.parametrize(
+    "text,walks",
+    [
+        (LISTS_REPO, True),
+        ("def tracked(root=ROOT):\n    run(['git', 'ls-files'], cwd=root)\n\nROOT = Path(__file__).parent\n", True),
+        ("for d in (Path(__file__).parent, X):\n    d.iterdir()\n", True),
+        ("tests_dir = Path('tests')\nfor p in tests_dir.rglob('*.py'):\n    pass\n", True),  # a relative path
+        ("import os\nfor r, d, f in os.walk('.'):\n    pass\n", True),
+        ("def test_a(tmp_path):\n    list(tmp_path.rglob('*'))\n", False),  # a folder it made
+        ("def test_a(tmp_path):\n    p = Path('a.txt')\n    list(tmp_path.iterdir())\n", False),
+        ("import ast\nT = ast.parse(Path(__file__).read_text())\nN = list(ast.walk(T))\n", False),
+        ("ROOT = Path(__file__).parent\n(ROOT / 'a.py').read_text()\n", False),
+    ],
+)
+def test_which_tests_list_the_repositorys_own_folders(text, walks):
+    assert cm.walks_the_repository(text) is walks
+
+
+@pytest.mark.parametrize(
+    "changed,want",
+    [
+        ({"src/data/x.json": "n"}, ["t/test_a.py", "t/test_b.py", "t/test_d.py"]),
+        ({"t/test_e.py": "n"}, ["t/test_a.py", "t/test_b.py", "t/test_e.py"]),  # they may list the tests too
+        ({}, []),
+    ],
+)
+def test_a_test_that_lists_the_repository_is_picked_by_any_change(changed, want):
+    """Itself (a), or through a script it names (b)."""
+    texts = {
+        "t/test_a.py": LISTS_REPO,
+        "t/test_b.py": "load('scan')\n",
+        "scripts/scan.py": "import os\nfor r, d, f in os.walk('.'):\n    pass\n",
+        "src/n.py": "D = HERE / 'data'\n",
+    }
+    assert _pick(_head(changed), texts)[0] == want
+
+
+@pytest.mark.parametrize(
+    "text,named",
+    [
+        ("from app.flow import grader\n", True),
+        ("from app.flow import (\n    chat,\n    grader,\n)\n", True),  # over several lines
+        ("import app.flow.grader as g\n", True),
+        ("monkeypatch.setattr('app.flow.grader.run', x)\n", True),
+        ("P = ROOT / 'flow' / 'grader.py'\n", True),
+        ("role = 'grader'\n", False),  # a word, not the module
+        ("from app.build import grader_notes\n", False),
+        ("from app.flow import (\n    chat,\n)\ngrader = 1\n", False),
+    ],
+)
+def test_what_names_a_module(text, named):
+    assert bool(cm.names_file("backend/app/flow/grader.py").search(text)) is named
+
+
+@pytest.mark.parametrize("text,named", [("load('scan')\n", True), ("import scan\n", True), ("we scan it\n", False)])
+def test_a_script_is_named_by_its_bare_name(text, named):
+    assert bool(cm.names_file("scripts/scan.py", True, True).search(text)) is named
 
 
 @pytest.mark.parametrize(
@@ -360,7 +551,7 @@ def test_main_saves_a_baseline_only_from_a_full_run(repo, tmp_path_factory, monk
     gh_out = out_dir / "gh_output"
     monkeypatch.setenv("GITHUB_OUTPUT", str(gh_out))
     monkeypatch.chdir(repo)
-    monkeypatch.setattr(cm, "collect", lambda repo, src, tests, args, workdir=".": [(tests[0], "src/m.py", "fee")])
+    monkeypatch.setattr(cm, "collect", lambda repo, src, tests, args, workdir=".": ([("t/test_a.py", "src/m.py", "fee")], [], 0))
     base = _git(repo, "rev-parse", "HEAD")
     args = ["--src", "src", "--tests", "t", "--out", str(out_dir / "map.json"), "--save-dir", str(out_dir / "save")]
     if save:
@@ -378,6 +569,22 @@ def test_main_saves_a_baseline_only_from_a_full_run(repo, tmp_path_factory, monk
         assert json.loads((out_dir / "map.json").read_text("utf-8")) == {"src/m.py": {"fee": ["t/test_a.py"]}}
     else:
         assert json.loads((out_dir / "map.json").read_text("utf-8")) == {}
+
+
+@pytest.mark.parametrize("body,code,red", [("assert 1", 0, []), ("assert 0", 1, ["t/test_b.py"])])
+def test_a_full_suite_run_fails_on_a_red_test_and_still_saves_its_map(repo, tmp_path_factory, body, code, red):
+    """The real tracer, in its own process (this one may be traced itself)."""
+    out = tmp_path_factory.mktemp("out")
+    _commit(repo, "t/test_b.py", f"import sys\nsys.path.insert(0, 'src')\nfrom m import tax\n\n\ndef test_b():\n    tax(1)\n    {body}\n")
+    done = subprocess.run(
+        [sys.executable, str(ROOT / "scripts" / "coverage_test_map.py"), "--src", "src", "--tests", "t", "--out", str(out / "map.json"),
+         "--save-dir", str(out / "save"), "--fail-on-red", "--summary", str(out / "s.md")],
+        cwd=repo, capture_output=True, text=True, check=False, env={k: v for k, v in os.environ.items() if k != "GITHUB_OUTPUT"},
+    )
+    assert done.returncode == code, done.stdout + done.stderr
+    assert json.loads((out / "save" / cm.MAP_FILE).read_text("utf-8"))["src/m.py"]["tax"] == ["t/test_b.py"]
+    assert json.loads((out / "save" / cm.FINGERPRINT_FILE).read_text("utf-8"))["red"] == red
+    assert [ln for ln in (out / "s.md").read_text("utf-8").splitlines() if ln.startswith("- ")] == [f"- `{t}`" for t in red]
 
 
 # --- the faults a selection must not hide, on a real git repository ------------
@@ -453,14 +660,55 @@ def test_plan_traces_the_tests_that_use_a_changed_helper(repo, a_names_b, want):
 
 
 @pytest.mark.parametrize("data", ["src/flag.md", "src/rates.json"])
-def test_plan_runs_full_when_a_data_file_changes_with_a_function(repo, data):
+def test_plan_runs_full_when_the_codes_own_data_changes_and_nothing_names_it(repo, data):
     base = _git(repo, "rev-parse", "HEAD")
     baseline = _save_baseline(repo, REPO_MAP)
     (repo / data).write_text("on\n", "utf-8")
     _commit(repo, "src/m.py", SRC.replace("x + 1", "x + 3"))
-    mode, selected, why = cm.plan_run(repo, ["src"], TEST_FILES, base, str(baseline), cm.repo_fingerprint(repo, ["src"]))
+    mode, selected, why = cm.plan_run(repo, ["src"], TEST_FILES, base, str(baseline), cm.repo_fingerprint(repo, ["src"]), ["t"])
     assert (mode, selected) == ("full", TEST_FILES)
-    assert why == f"{data} changed and is not a source function or a test module"
+    assert why == f"{data} changed and nothing names it"
+
+
+@pytest.mark.parametrize("importer,want", [("t/test_a.py", ["t/test_a.py"]), ("t/test_b.py", ["t/test_b.py"])])
+def test_plan_traces_the_files_the_gate_would_fall_back_to_for_a_new_function(repo, importer, want):
+    base = _git(repo, "rev-parse", "HEAD")
+    baseline = _save_baseline(repo, {"src/other.py": {"x": []}})
+    (repo / importer).write_text("from m import extra\n\n\ndef test_x():\n    extra()\n", "utf-8")
+    _commit(repo, "src/m.py", NEW_FN)
+    known = [*TEST_FILES, "t/test_c.py", "t/test_d.py"]
+    mode, selected, _ = cm.plan_run(repo, ["src"], known, base, str(baseline), cm.repo_fingerprint(repo, ["src"]), ["t"])
+    assert (mode, selected) == ("selective", want)
+
+
+@pytest.mark.parametrize(
+    "red,want",
+    [
+        ([], ["t/test_a.py", "t/test_b.py"]),
+        # test_b fails with no mutant at all: it would "kill" any mutant
+        (["t/test_b.py"], ["t/test_a.py"]),
+        (["t/test_a.py", "t/test_b.py"], []),  # nobody is left: the gate says uncovered, red
+    ],
+)
+def test_a_silent_function_gets_the_healthy_files_that_import_its_module(repo, red, want):
+    for t in ("a", "b"):
+        (repo / "t" / f"test_{t}.py").write_text("from m import fee, tax\n", "utf-8")
+    mapping = {"src/m.py": {"fee": ["t/test_b.py"]}}
+    silent = cm.answer_silent(mapping, [("src/m.py", "fee"), ("src/m.py", "tax")], repo, ["src"], ["t"], red)
+    assert silent == [("src/m.py", "tax")]
+    assert mapping == {"src/m.py": {"fee": ["t/test_b.py"], "tax": want}}
+    gate = _load("mutation_gate")
+    assert gate.tests_for("src/m.py", "tax", repo, ["t"], ["src"], mapping) == want
+
+
+@pytest.mark.parametrize("roots,want", [
+    (["t"], ["t/deep/test_z.py", "t/test_a.py", "t/test_b.py"]),
+    (["t/deep"], ["t/deep/test_z.py"]),
+])
+def test_the_deepest_test_folder_comes_first(repo, roots, want):
+    (repo / "t" / "deep").mkdir()
+    (repo / "t" / "deep" / "test_z.py").write_text("", "utf-8")
+    assert cm.find_tests(repo, roots) == want
 
 
 @pytest.mark.parametrize("other_dir", ["t2", "t/deep"])

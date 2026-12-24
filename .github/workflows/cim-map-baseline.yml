@@ -1,28 +1,37 @@
 name: CI-M map baseline
 
-# Builds the full coverage-derived test map on master and stores it in the
-# Actions cache, so the Mutation gate (CI-M) on a pull request traces only the
-# tests its change can reach (scripts/coverage_test_map.py, select_tests).
-# Caches written on master are readable by every pull request into master.
-# This job only builds the map: it runs no gate and deploys nothing. If it has
-# never run, or its cache was evicted, CI-M traces the full map as before.
+# The whole backend suite, on master after each merge. A pull request runs only
+# the tests its change can affect (scripts/coverage_test_map.py, select_tests);
+# this run is what covers the rest. It traces while it runs, and stores the map
+# and the fingerprint in the Actions cache: that is the baseline the next pull
+# requests select against, in "Backend (pytest)" and in "Mutation gate (CI-M)".
+# Caches written on master are readable by every pull request into master. If
+# it has never run, or its cache was evicted, a pull request runs everything.
+#
+# A red run is told where CI already tells: this run is red, its summary names
+# the files, and the merged pull request gets the same text as a comment.
 on:
   push:
     branches: [master]
   workflow_dispatch:
 
+# A run in progress is left to finish: merges close together would otherwise
+# cancel each other and leave master untested and without a baseline. The
+# newest merge waits and is run next; it holds the ones before it.
 concurrency:
   group: cim-map-baseline
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 permissions:
   contents: read
+  pull-requests: write
 
 jobs:
   baseline:
-    name: Full coverage map
+    name: Full test suite and coverage map
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    # The factory tests alone took 35 to 53 min under the tracer.
+    timeout-minutes: 120
     env:
       ENV: test
     steps:
@@ -33,6 +42,23 @@ jobs:
           python-version: "3.11"
           cache: pip
           cache-dependency-path: backend/requirements*.txt
+
+      # F-8b: the UI grader tests execute the generated Playwright spec under
+      # node (type-stripped .mts, node >= 23.6) and FAIL -- never skip -- when
+      # node is missing, so the runner must have it, plus Playwright itself.
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+      - name: Use the public Ubuntu archive (Azure mirror DNS outage 11 Nov)
+        run: |
+          printf 'http://archive.ubuntu.com/ubuntu/\n' | sudo tee /etc/apt/apt-mirrors.txt >/dev/null
+          sudo sed -i 's#azure\.archive\.ubuntu\.com#archive.ubuntu.com#g' /etc/apt/sources.list /etc/apt/sources.list.d/*.sources /etc/apt/sources.list.d/*.list 2>/dev/null || true
+          sudo apt-get update -qq
+      - name: Install Playwright (F-8b UI grader tests)
+        run: |
+          npm install -g @playwright/test@1
+          npx playwright install --with-deps chromium
+          node --version
 
       - name: Install Python deps
         working-directory: backend
@@ -58,18 +84,64 @@ jobs:
           test -d block_registry
           echo "CEREBRUM_BLOCKS_ROOT=$RUNNER_TEMP/Cerebrum-Blocks" >> "$GITHUB_ENV"
 
-      - name: Build the full map
+      - name: Run the full suite and build the map
         id: cim_map
         run: |
           set -euo pipefail
           python3 scripts/coverage_test_map.py \
-            --src backend/app --tests backend/tests/factory \
+            --src backend/app --tests backend/tests \
             --out "$RUNNER_TEMP/mutation_test_map.json" --workdir backend \
-            --save-dir "$RUNNER_TEMP/cim-save"
+            --save-dir "$RUNNER_TEMP/cim-save" \
+            --fail-on-red --summary "$RUNNER_TEMP/full_suite.md" --pytest-arg=-rfs
 
+      # Saved after a red run too: the files that were red are marked in it,
+      # and every pull request runs those until they are green on master.
       - name: Store it as the baseline
-        if: steps.cim_map.outputs.mode == 'full'
+        if: ${{ !cancelled() && steps.cim_map.outputs.mode == 'full' }}
         uses: actions/cache/save@v4
         with:
           path: ${{ runner.temp }}/cim-save
-          key: cim-map-v1-${{ github.sha }}
+          key: cim-map-v2-master-${{ github.sha }}
+
+      - name: Tell the result
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [ -f "$RUNNER_TEMP/full_suite.md" ] || echo "## Full test suite: it did not finish" > "$RUNNER_TEMP/full_suite.md"
+          cat "$RUNNER_TEMP/full_suite.md" >> "$GITHUB_STEP_SUMMARY"
+          if [ "${{ job.status }}" != "success" ]; then
+            printf '\nThe full suite is red on master after this merge: %s\n' "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" >> "$RUNNER_TEMP/full_suite.md"
+            PR="$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" --jq '.[0].number // empty')"
+            [ -z "$PR" ] || gh pr comment "$PR" --body-file "$RUNNER_TEMP/full_suite.md"
+          fi
+
+  # A pull request audits the dependencies only when it changes them. An
+  # advisory published since then shows here, after the next merge.
+  audits:
+    name: Dependency audits
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: backend/requirements*.txt
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "lts/*"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r backend/requirements.txt -r backend/requirements-dev.txt
+          npm ci --prefix frontend
+
+      - name: pip-audit and npm audit + dated adjudications
+        run: python3 scripts/dep_audit.py --python --npm

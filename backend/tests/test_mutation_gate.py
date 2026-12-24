@@ -127,6 +127,30 @@ def test_run_tests_maps_returncode(tmp_path, monkeypatch, rc, want):
     assert mg.run_tests(tmp_path, ["t"], ".", []) == want
 
 
+@pytest.mark.parametrize("paths,groups", [
+    (["t/f/test_a.py", "t/test_b.py", "t/f/test_c.py"], [["t/f/test_a.py", "t/f/test_c.py"], ["t/test_b.py"]]),
+    (["t/test_b.py", "t/test_a.py"], [["t/test_b.py", "t/test_a.py"]]),  # the killers-first order is kept
+    ([], []),
+])
+def test_one_group_per_folder(paths, groups):
+    assert mg.by_folder(paths) == groups
+
+
+@pytest.mark.parametrize("red_folder,want,runs", [("t/f", "killed", 1), ("t", "killed", 2), ("none", "survived", 2)])
+def test_each_folder_runs_in_its_own_process_until_one_fails(tmp_path, monkeypatch, red_folder, want, runs):
+    """Files of a folder, its parent and the folder again in ONE process lose
+    the folder's fixtures in pytest 9, and the error would count as a kill."""
+    calls = []
+
+    def fake(cmd, **k):
+        calls.append([a for a in cmd if a.endswith(".py")])
+        return subprocess.CompletedProcess(cmd, int(calls[-1][0].rsplit("/", 1)[0] == red_folder), "", "")
+
+    monkeypatch.setattr(mg.subprocess, "run", fake)
+    assert mg.run_tests(tmp_path, ["t/f/test_a.py", "t/test_b.py", "t/f/test_c.py"], ".", []) == want
+    assert calls == [["t/f/test_a.py", "t/f/test_c.py"], ["t/test_b.py"]][:runs]
+
+
 @pytest.mark.parametrize("name,is_test", [
     ("test_calc.py", True), ("calc_test.py", True), ("conftest.py", True), ("calc.py", False), ("testing.py", False),
 ])
