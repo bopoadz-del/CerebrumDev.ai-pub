@@ -8,6 +8,7 @@ import json
 import pytest
 
 import app.factory.flow.architect_draft as architect_draft
+import app.factory.flow.level_checks as level_checks
 import app.factory.flow.levels as levels
 from app.factory.flow import collector, factory_stamp
 from app.factory.flow.architect_order import DraftOverLimit, InvalidRequirementRef, load_order, write_order
@@ -101,6 +102,8 @@ def test_prompt_carries_the_levels_specs_limit_and_outside_list(level_id):
     for rule in levels.golden_rules():
         assert rule in system
     assert "- blk_a: for: x" in system
+    held = [check.requirement for check in level_checks.checks_for(level_id, frozenset(level_checks.Fact))]
+    assert held and all(f"- {line}" in system for line in held)
 
 
 @pytest.mark.parametrize("lines", BRIEFS)
