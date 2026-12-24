@@ -236,9 +236,10 @@ SCRIPTED = [level_id for level_id in LEVELS if levels.asking_for(level_id) is No
 TAUGHT = [level_id for level_id in LEVELS if level_id not in SCRIPTED]
 
 
-def test_only_production_is_taught_how_to_ask():
+@pytest.mark.parametrize("level_id,taught", [("prototype", False), ("pilot", False), ("production", True)])
+def test_only_production_is_taught_how_to_ask(level_id, taught):
     """The owner, 24 December: the teaching goes to production only, the script stays on prototype and pilot."""
-    assert (SCRIPTED, TAUGHT) == (["prototype", "pilot"], ["production"])
+    assert (level_id in TAUGHT) is taught and (level_id in SCRIPTED) is not taught
 
 
 @pytest.mark.parametrize("level_id", SCRIPTED)
@@ -293,8 +294,9 @@ def test_another_level_begins_the_count_again():
     assert session.features_so_far is None
 
 
-def test_production_holds_forty_features():
-    assert levels.max_capabilities("production") == 40
+@pytest.mark.parametrize("level_id,most", [("prototype", 10), ("pilot", 20), ("production", 40)])
+def test_how_many_features_a_level_holds(level_id, most):
+    assert levels.max_capabilities(level_id) == most
 
 
 @pytest.mark.parametrize("count,right", [(0, True), (40, True), (None, True), (-1, False), ("4", False), (True, False), (2.5, False)])

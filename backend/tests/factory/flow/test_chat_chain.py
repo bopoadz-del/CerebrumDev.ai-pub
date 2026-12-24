@@ -244,17 +244,16 @@ def test_another_level_keeps_the_description(configured, first, second):
     assert [line.split("\n")[0] for line in architect_draft.user_lines(brief)] == ["A jobs board for plumbers", f"make it {second}"]
 
 
-def test_the_count_of_features_and_the_whole_talk_are_there_after_a_restart(configured):
+@pytest.mark.parametrize("reached,goes_on", [(39, False), (12, True)])
+def test_the_count_of_features_is_there_after_a_restart(configured, reached, goes_on):
     from types import SimpleNamespace
 
     from app.factory import flow_adapter
 
     pd = SimpleNamespace(build_level="production", features_reached=None, generation=None, blueprint=None)
     state = SimpleNamespace(chat_history=[{"role": "user", "content": "A diary for one gardener"}], product_design=pd)
-    session = flow_adapter.flow_chat_session_from_state(state)
-    session.features_so_far = 39
-    pd.features_reached = 39
+    pd.features_reached = reached
     again = flow_adapter.flow_chat_session_from_state(state)
-    assert again.features_so_far == 39
+    assert again.features_so_far == reached
     ask = chat.Decision(chat.Action.ask_user, message="next?")
-    assert "draft" in chat.decision_refusal(again, ask)
+    assert (chat.decision_refusal(again, ask) is None) is goes_on
