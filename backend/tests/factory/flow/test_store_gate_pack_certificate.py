@@ -196,8 +196,8 @@ def test_a_copy_of_an_earlier_day_is_the_stores_own_until_somebody_touches_it(tm
 
     certificate = certify_blocks(ws, now, BUILD, sealed)
     assert check_block_certificate(certificate).state == PASSED
-    assert {e["block_id"]: e["of_another_day"] for e in certificate["fetched"]} == {
-        block_id: "as step 3 copied it", pack_id: "as step 3 copied it"}
+    assert {e["block_id"]: e.get("of_another_day") for e in certificate["fetched"]} == {
+        block_id: "as step 3 copied it", pack_id: "as step 3 copied it", "vendor/store": None}  # compared with step 3's list alone
     assert next(e for e in certify_blocks(ws, now, BUILD)["fetched"] if e["block_id"] == block_id)["of_another_day"] == "an earlier version, as the Store signed it"
 
     for touched, text in ((collector.VENDOR_RELPATH / block_id / "block.py", "V = 3\n"), (collector.VENDOR_RELPATH / block_id / "more.py", "x"),

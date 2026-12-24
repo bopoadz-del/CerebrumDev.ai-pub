@@ -39,7 +39,8 @@ NOT_THE_PRODUCT = (
     ".pytest_cache/README.md", "app/__pycache__/main.cpython-311.pyc", "node_modules/x/index.js",
 )
 #: What the Writer built beside the planned files.
-BUILT = ("README.md", ".github/workflows/ci.yml", "factory_stamped/constraints.txt", "vendor/blocks/b/block.py")
+BUILT = ("README.md", ".github/workflows/ci.yml", "factory_stamped/constraints.txt", "factory_stamped/store_blocks.py",
+         "vendor/blocks/b/block.py", "vendor/store/app/data/fees.json", "vendor/store/block_registry/b/block.py")
 
 
 def _finished(tmp_path: Path, name: str, planned: tuple, outcome: str = "store_green") -> Path:

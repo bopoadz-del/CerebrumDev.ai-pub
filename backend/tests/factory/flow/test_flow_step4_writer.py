@@ -15,7 +15,7 @@ from tests.factory.flow.role_post import RolePost, role_env
 import app.factory.flow.levels as levels
 from app.factory.flow.architect_draft import MAX_RETRIES
 from app.factory.flow.brief_compiler import BRIEF_RELPATH
-from app.factory.flow.collector import COLLECTION_RELPATH
+from app.factory.flow.collector import COLLECTION_RELPATH, shown
 from app.factory.flow.chat_brief import Citation, build_chat_brief
 from app.factory.flow.ledger import Ledger
 from app.factory.flow.runner import (
@@ -139,7 +139,7 @@ def test_step4_writes_the_work_plan_after_steps_2_and_3(tmp_path, store_root, le
     # The Writer reads the single source step 3 wrote: the brief and the collection verbatim.
     user = writer.seen[0][1]["content"]
     assert user.startswith((ws / BRIEF_RELPATH).read_text(encoding="utf-8").rstrip("\n"))
-    assert (ws / COLLECTION_RELPATH).read_text(encoding="utf-8").rstrip("\n") in user
+    assert shown((ws / COLLECTION_RELPATH).read_text(encoding="utf-8")).rstrip("\n") in user
     assert '"description": "keeps records"' in user
 
 

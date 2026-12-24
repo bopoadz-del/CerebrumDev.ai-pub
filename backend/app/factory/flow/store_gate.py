@@ -3,7 +3,8 @@
 1. QA receipts: the Tester and the Grader both passed, for this build.
 2. Block certificate: every fetched block under ``vendor/blocks/<id>/`` and
    every fetched pack under ``vendor/packs/<id>/`` is byte-identical to the
-   Store's copy; every block built from scratch ships a ``block.json`` that
+   Store's copy; each file under ``vendor/store/`` that step 3 copied is as it
+   was copied; every block built from scratch ships a ``block.json`` that
    follows the Store's form.
 3. ``STORE_RECOMMENDATIONS.json``: the scratch blocks of a build that passed,
    each with its receipts. It never blocks.
@@ -47,6 +48,7 @@ from app.factory.flow.qa_brief import (
     load_qa_brief,
     load_testing_manifest,
 )
+from app.factory.flow.factory_stamp import STORE_RELPATH
 from app.factory.flow.qa_receipts import ReceiptMalformed, ReceiptMissing, load_receipts
 from app.factory.flow.own_files import make_way
 from app.factory.flow.store import read_blocks, read_packs
@@ -248,6 +250,17 @@ def _compare_fetched(block_id: str, vendored: Path, source: Path) -> Dict[str, A
             "vendored_sha256": tree_sha256(vendored), "identical": not differs, "differs": differs}
 
 
+def _compare_store_files(product_root: Path, copied: Mapping[str, str]) -> Dict[str, Any]:
+    """The files the blocks run on against their hashes in step 3's list. What a
+    block wrote beside them when it ran is named, and is no difference."""
+    have = {name: path for name, path in _files(product_root / STORE_RELPATH).items()
+            if not copy_rule_drops(PurePosixPath(name).parts)}
+    differs = [f"{name}: {'changed' if name in have else 'missing'}" for name in sorted(copied)
+               if name not in have or _sha256(have[name]) != copied[name]]
+    return {"block_id": STORE_RELPATH.as_posix(), "identical": not differs, "differs": differs,
+            "written_beside": sorted(have.keys() - copied.keys())}
+
+
 def _store_form() -> Dict[str, List[str]]:
     form = _read_json(FORM_PATH, "the scratch block form")
     return {k: list(form[k]) for k in ("store_issued", "required", "non_empty")}
@@ -315,8 +328,10 @@ def certify_blocks(product_root: Path, store_root: Path, build_id: str, seal: Op
             or not isinstance(collected.get("from_scratch"), list):
         raise StoreGateError(f"{COLLECTION_RELPATH.as_posix()} has no pulled / from_scratch")
     packs_collected = collected.get("packs") or {}
-    if not isinstance(packs_collected, dict):
-        raise StoreGateError(f"{COLLECTION_RELPATH.as_posix()} has a packs that is not an object")
+    store_files = collected.get("store_files") or {}
+    for name, part in (("packs", packs_collected), ("store_files", store_files)):
+        if not isinstance(part, dict):
+            raise StoreGateError(f"{COLLECTION_RELPATH.as_posix()} has a {name} that is not an object")
     store = read_blocks(Path(store_root))
     packs = read_packs(Path(store_root))
     fetched: List[Dict[str, Any]] = []
@@ -348,6 +363,8 @@ def certify_blocks(product_root: Path, store_root: Path, build_id: str, seal: Op
         entry = _is_the_stores_own(entry, vendored, Path(store_root), sealed, is_block=False)
         entry["recorded_sha256"] = packs_collected[pack_id].get("sha256")
         fetched.append(entry)
+    if store_files:  # a list from before there were any has none
+        fetched.append(_compare_store_files(product_root, store_files))
     form = _store_form()
     keys = _scratch_form_keys({bid: manifest for bid, (_, manifest) in store.items()}, form)
     scratch = [check_scratch_block(product_root, PurePosixPath(rel).parent.name, keys, form)
@@ -365,6 +382,8 @@ def check_block_certificate(certificate: Dict[str, Any]) -> CheckResult:
     for entry in certificate["fetched"]:
         if not entry["identical"]:
             result.reasons.append(f"fetched block {entry['block_id']} differs from the Store: {'; '.join(entry['differs'])}")
+        if entry.get("written_beside"):
+            result.advisory.append(f"to know: beside the Store's files in {entry['block_id']} stand {', '.join(entry['written_beside'][:20])}")
     for entry in certificate["scratch"]:
         if not entry["form_ok"]:
             # The form is for the Store that may take the block one day; the product runs without it.

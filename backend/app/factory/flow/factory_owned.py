@@ -2,16 +2,17 @@
 (spec W5 point 2).
 
 The Factory owns what it stamps and what it pulls: ``factory_stamped/``, the
-pulled Store blocks and the pulled packs. ``owned_record`` takes the record
-before the Writer's first turn and ``owned_copy`` keeps what each file held;
-``refuse_changes`` compares the product with the record after a pass, names
-every file created, modified or deleted there and takes the change back: a
-created file is removed, any other is written as it was. Left in place, the
+pulled Store blocks, the pulled packs and the Store files the blocks run on.
+``owned_record`` takes the record before the Writer's first turn and
+``owned_copy`` keeps what each file held; ``refuse_changes`` compares the product
+with the record after a pass, names every file created, modified or deleted there
+and takes the change back: a created file is removed, any other is written as it was. Left in place, the
 change would be part of the next round's record and pass as the Factory's own.
 Record and copy stay with the caller and are not written into the product, so a
 pass cannot rewrite what it is compared with.
 
-Python's own byte-code cache is not counted: running a test writes it.
+Python's own byte-code cache is not counted: running a test writes it. Nor is a
+file beside the Store files the blocks run on: a block may write one when it runs.
 """
 
 from __future__ import annotations
@@ -22,10 +23,11 @@ import shutil
 from pathlib import Path
 from typing import Dict, List, Tuple, Union
 
-from app.factory.flow.collector import PACKS_VENDOR_RELPATH, VENDOR_RELPATH
-from app.factory.flow.factory_stamp import STAMPED_RELPATH
+from app.factory.flow.collector import PACKS_VENDOR_RELPATH, VENDOR_RELPATH, CollectError, load_collection
+from app.factory.flow.factory_stamp import STAMPED_RELPATH, STORE_RELPATH
 
-OWNED_RELPATHS = (STAMPED_RELPATH, VENDOR_RELPATH, PACKS_VENDOR_RELPATH)
+OWNED_RELPATHS = (STAMPED_RELPATH, VENDOR_RELPATH, PACKS_VENDOR_RELPATH, STORE_RELPATH)
+_BESIDE = STORE_RELPATH.as_posix() + "/"
 CACHE_DIR = "__pycache__"
 
 
@@ -36,6 +38,17 @@ def _mark(path: Path) -> str:
 
 
 def owned_record(workspace: Path) -> Dict[str, str]:
+    """``{relative path: hash}`` of every file the Factory owns: those under its
+    folders, and of the Store files the blocks run on the ones step 3 copied."""
+    try:
+        copied = load_collection(workspace).store_files
+    except CollectError:
+        copied = {}
+    return {rel: mark for rel, mark in _marks(workspace).items()
+            if not rel.startswith(_BESIDE) or rel.removeprefix(_BESIDE) in copied}
+
+
+def _marks(workspace: Path) -> Dict[str, str]:
     """``{relative path: hash}`` of every file under the Factory-owned folders;
     a link is recorded as a link, never followed."""
     root = Path(workspace)
@@ -65,11 +78,13 @@ def owned_copy(workspace: Path, record: Dict[str, str]) -> Dict[str, Union[bytes
 
 
 def _changed(workspace: Path, record: Dict[str, str]) -> List[Tuple[str, str]]:
-    now = owned_record(workspace)
+    now = _marks(workspace)
     changed: List[Tuple[str, str]] = []
     for rel in sorted(set(record) | set(now)):
         if record.get(rel) == now.get(rel):
             continue
+        if rel.startswith(_BESIDE) and rel not in record and not any(kept.startswith(rel + "/") for kept in record):
+            continue  # beside the Store's files, and not where a folder of theirs was
         how = "created" if rel not in record else "deleted" if rel not in now else "modified"
         changed.append((rel, how))
     return changed

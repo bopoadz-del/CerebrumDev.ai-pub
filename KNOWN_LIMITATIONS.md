@@ -17,9 +17,16 @@ corpus-blind questions hit a relevant KB entry at 0.25 hit@5
 
 ## What a product gets from the pinned Store (2ba7431, 25 Dec 2026)
 
-- 150 of the 174 blocks import the Store's `app` package, which is not copied
-  into a product; the Writer is told so on the block's line. (In the Store before
-  it was 234 of 235.)
+- A block runs from its copy in the product. The Store files it runs on (150 of the
+  174 blocks import the Store's `app` package) are copied with it into
+  `vendor/store/`, and the product calls it through `factory_stamped/store_blocks.py`,
+  also when its own package is called `app`. Whether the Writer uses a block is his
+  choice; no finished build has shown it yet.
+- What a block needs installed is read from its code. A module it imports by a name
+  put together while it runs is not seen, and packs are not covered: their line still
+  says what they import from outside.
+- A block that writes a file beside its own code (`piping_digital_thread`, when it is
+  given no output folder) leaves it in the product. The gate names it and goes on.
 - `construction_v2` runs in a product and answers as the Shovel does, and its
   certificate is a fail: it takes figures that make no sense (140 percent of the
   work done, a negative quantity) and answers with success. The product has to

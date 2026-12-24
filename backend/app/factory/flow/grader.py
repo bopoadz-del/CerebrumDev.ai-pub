@@ -30,8 +30,10 @@ from app.factory.flow.collector import (
     PACKS_VENDOR_RELPATH,
     VENDOR_RELPATH,
     CollectError,
+    Collection,
     load_collection,
 )
+from app.factory.flow.factory_stamp import STORE_RELPATH
 from app.factory.flow.qa_ground import BuiltProduct, require_build_ended
 
 Messages = List[Dict[str, str]]
@@ -65,14 +67,17 @@ WORKSPACE_DIRS = frozenset({
 COPIES_ENTRY = "vendor (files copied from the Store)"
 
 
-def _copies(root: Path) -> Dict[Path, str]:
+def _collected(root: Path) -> Collection:
+    try:
+        return load_collection(root)
+    except CollectError:
+        return Collection(uses=[])
+
+
+def _copies(collected: Collection) -> Dict[Path, str]:
     """The folders of the blocks and packs the Collector says it copied, each with the
     name of the card that says what the copy is. They are the folders the Store gate
     compares; any other folder beside them is somebody's own work and is shown whole."""
-    try:
-        collected = load_collection(root)
-    except CollectError:
-        return {}
     return {
         **{VENDOR_RELPATH / block_id: "block.json" for block_id in collected.pulled},
         **{PACKS_VENDOR_RELPATH / pack_id: "manifest.json" for pack_id in collected.packs},
@@ -98,7 +103,9 @@ def collect_evidence(
     The blocks and packs the Collector copied from the Store (``_copies``) are not
     the Writer's work and the Store gate compares them with the Store byte for byte:
     of each copy the card is shown and the other files are named. Shown whole, the
-    blocks alone passed the limit and a finished product was not graded.
+    blocks alone passed the limit and a finished product was not graded. The Store
+    files the blocks run on are counted; what stands beside them is named, and shown
+    when it is code.
 
     A file that is not UTF-8 text is left out. If the text together passes
     ``max_bytes`` the call refuses rather than cut: a Grader that saw half the
@@ -106,7 +113,8 @@ def collect_evidence(
     root = Path(product_root)
     skipped = set(skip_dirs)
     files: Dict[str, str] = {}
-    copies, named = _copies(root), []
+    collected = _collected(root)
+    copies, named, beside = _copies(collected), [], []
     total = 0
     for path in sorted(p for p in root.rglob("*") if p.is_file()):
         relative = path.relative_to(root)
@@ -114,6 +122,12 @@ def collect_evidence(
             continue
         if relative == COLLECTION_RELPATH:  # the Factory's own list, with every card in it once more
             continue
+        if collected.store_files and relative.is_relative_to(STORE_RELPATH):
+            copied = relative.relative_to(STORE_RELPATH).as_posix() in collected.store_files
+            if not copied:
+                beside.append(relative.as_posix())
+            if copied or relative.suffix != ".py":
+                continue
         if _hidden(relative, copies):
             named.append(relative.as_posix())
             total += len(named[-1].encode("utf-8")) + 1
@@ -126,11 +140,15 @@ def collect_evidence(
         if total > max_bytes:
             raise EvidenceTooLarge(f"the product's files pass {max_bytes} bytes; nothing was graded")
         files[relative.as_posix()] = text
+    if collected.store_files:
+        named.append(f"{STORE_RELPATH.as_posix()}/: {len(collected.store_files)} files the blocks run on")
     if named:
         files[COPIES_ENTRY] = (
             "These files are the Store's, copied as they are. The Store gate compares each with the Store; "
             "only the card of each copy is shown here.\n" + "\n".join(named)
         )
+        if beside:
+            files[COPIES_ENTRY] += "\nNot the Store's, put there since: " + ", ".join(beside[:20])
     return files
 
 

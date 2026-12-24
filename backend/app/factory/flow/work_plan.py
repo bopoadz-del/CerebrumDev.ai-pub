@@ -34,8 +34,9 @@ from app.factory.flow.collector import (
     Collection,
     block_uses,
     load_collection,
+    shown,
 )
-from app.factory.flow.factory_stamp import writer_lines
+from app.factory.flow.factory_stamp import STORE_RELPATH, writer_lines
 from app.factory.flow.llm import NoJsonObject
 from app.factory.flow.paths import inside_root
 from app.factory.flow.rules import BLIND_SENTENCE, FACTORY_FILES_HEADER, RULES_BLOCK
@@ -283,11 +284,12 @@ def _duplicates(values: List[str]) -> List[str]:
 
 
 def _inside_block_folder(path: str) -> bool:
-    """True for a path under vendor/blocks/<block>/ or vendor/packs/<pack>/: a
-    fetched block's or pack's own folder, whose source is never edited and
-    whose files are not listed in the plan."""
+    """True for a path under vendor/blocks/<block>/, vendor/packs/<pack>/ or
+    vendor/store/: a fetched block's or pack's own folder, or the Store files the
+    blocks run on, whose source is never edited and whose files are not listed in
+    the plan."""
     parts = PurePosixPath(path.replace("\\", "/")).parts
-    return len(parts) >= 3 and parts[:2] in (VENDOR_RELPATH.parts, PACKS_VENDOR_RELPATH.parts)
+    return len(parts) >= 3 and parts[:2] in (VENDOR_RELPATH.parts, PACKS_VENDOR_RELPATH.parts, STORE_RELPATH.parts)
 
 
 def _check_files(plan: WorkPlan) -> Iterator[str]:
@@ -734,8 +736,8 @@ def plan_messages(
     rules: str = RULES_BLOCK,
 ) -> Messages:
     """The one Writer prompt: the shared rules block, the Factory's stamped files,
-    the level kernel and the readiness items (system), then the single source
-    verbatim — ``docs/BUILD_BRIEF.md`` and ``docs/BLOCKS_COLLECTED.json`` (user).
+    the level kernel and the readiness items (system), then the single source —
+    ``docs/BUILD_BRIEF.md`` and ``docs/BLOCKS_COLLECTED.json`` (``shown``; user).
     ``rules`` is the whole block for the plan pass (the default) and the build
     envelope (``rules.BUILD_RULES_BLOCK``) for step 7's handoff."""
     if not isinstance(brief, str) or not brief.strip():
@@ -753,7 +755,7 @@ def plan_messages(
     user = (
         brief.rstrip("\n")
         + "\n\n## Blocks collected (docs/BLOCKS_COLLECTED.json)\n"
-        + blocks_collected.rstrip("\n")
+        + shown(blocks_collected).rstrip("\n")
         + "\n"
     )
     return [{"role": "system", "content": "\n".join(parts)}, {"role": "user", "content": user}]
