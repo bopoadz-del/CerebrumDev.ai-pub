@@ -148,7 +148,7 @@ def asked_before(session: ChatSession) -> List[str]:
     said, last = [], ""
     for turn in session.conversation:
         if turn.role is Role.user:
-            said.append(last)
+            said.append("\n".join(last.splitlines()))
             last = ""
         else:
             last = turn.text

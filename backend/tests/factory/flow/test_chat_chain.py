@@ -98,7 +98,8 @@ def test_a_fresh_session_runs_to_a_brief_the_architect_accepts(configured, level
     for n, answer in enumerate(answers):
         assert (reply.kind, reply.message) == (chat.ReplyKind.ask, questions[n]["text"])
         reply = chat.chat_turn(session, answer, model)
-    assert session.questions_asked == session.features_so_far == len(questions)
+    assert session.questions_asked == len(questions)
+    assert session.features_so_far == (len(questions) if levels.asking_for(level_id) else None)
 
     assert reply.kind is chat.ReplyKind.brief
     brief = reply.chat_brief
@@ -241,3 +242,19 @@ def test_another_level_keeps_the_description(configured, first, second):
     brief = chat.chat_turn(session, f"make it {second}", _Drafts(second)).chat_brief
     assert brief["level"] == second
     assert [line.split("\n")[0] for line in architect_draft.user_lines(brief)] == ["A jobs board for plumbers", f"make it {second}"]
+
+
+def test_the_count_of_features_and_the_whole_talk_are_there_after_a_restart(configured):
+    from types import SimpleNamespace
+
+    from app.factory import flow_adapter
+
+    pd = SimpleNamespace(build_level="production", features_reached=None, generation=None, blueprint=None)
+    state = SimpleNamespace(chat_history=[{"role": "user", "content": "A diary for one gardener"}], product_design=pd)
+    session = flow_adapter.flow_chat_session_from_state(state)
+    session.features_so_far = 39
+    pd.features_reached = 39
+    again = flow_adapter.flow_chat_session_from_state(state)
+    assert again.features_so_far == 39
+    ask = chat.Decision(chat.Action.ask_user, message="next?")
+    assert "draft" in chat.decision_refusal(again, ask)

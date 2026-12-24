@@ -265,10 +265,32 @@ def test_a_taught_level_has_the_method_and_no_script_no_order_and_no_number(leve
     # and it does not go on for ever: the user's word ends it, and so does a full level
     assert "when they say build, start, enough" in said and f"it holds {most} features" in said
     assert ask(most - 1) is None and f"reached the {most} features" in ask(most) and "draft" in ask(most + 3)
-    # a question without the count is not lost for it; the last count stands
-    assert ask(None) is None
+    # what was refused at the number stays refused, without a count and with a lower one
+    assert "draft" in ask(None) and "draft" in ask(12)
+    assert f"Features the talk has reached: {most} of {most}." in cs.session_facts(session)
+
+
+@pytest.mark.parametrize("level_id", TAUGHT)
+def test_a_model_that_never_counts_is_stopped_too(level_id):
+    session, most = _session(level_id, "x"), levels.max_capabilities(level_id)
+    ask = chat.Decision(chat.Action.ask_user, message="next?")
+    assert [chat.decision_refusal(session, ask) is None for _ in range(most + 2)] == [True] * (most - 1) + [False] * 3
+
+
+@pytest.mark.parametrize("level_id", TAUGHT)
+def test_at_a_full_level_the_user_is_told_so_when_the_model_will_not_stop(configured, level_id):
+    session = _session(level_id, "x")
+    most = levels.max_capabilities(level_id)
     session.features_so_far = most
-    assert "draft" in ask(None) and f"Features the talk has reached: {most} of {most}." in cs.session_facts(session)
+    reply = chat.chat_turn(session, "and another thing", lambda messages: {"action": "ask_user", "message": "what else?", "features_so_far": 3})
+    assert reply.kind is chat.ReplyKind.refused and str(most) in reply.message and "build now" in reply.message
+
+
+def test_another_level_begins_the_count_again():
+    session = _session("production", "x")
+    session.features_so_far = 40
+    cs.set_level(session, "pilot")
+    assert session.features_so_far is None
 
 
 def test_production_holds_forty_features():

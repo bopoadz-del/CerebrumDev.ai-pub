@@ -406,6 +406,23 @@ def _check_says_something(session: ChatSession, decision: Decision) -> Optional[
     return None
 
 
+def level_is_full(session: ChatSession) -> bool:
+    """The talk has reached the number of features a level taught how to ask holds."""
+    return (
+        session.level is not None
+        and levels.asking_for(session.level) is not None
+        and (session.features_so_far or 0) >= levels.max_capabilities(session.level)
+    )
+
+
+def features_reached(session: ChatSession, said: Optional[int]) -> int:
+    """How many features the talk has reached. It never goes down, so what was refused
+    at the level's number stays refused; and a question that comes without a count is
+    one more, so the talk ends also with a model that never counts."""
+    before = session.features_so_far or 0
+    return max(before, said) if said is not None else before + 1
+
+
 def _check_ask(session: ChatSession, decision: Decision) -> Optional[str]:
     if blueprint_pending(session) or frozen(session) or session.build is not BuildState.none:
         return "a blueprint exists or a build exists: the intake questions are over."
@@ -417,8 +434,8 @@ def _check_ask(session: ChatSession, decision: Decision) -> Optional[str]:
         )
     if session.level is not None and limit is None:
         most = levels.max_capabilities(session.level)
-        reached = decision.features_so_far if decision.features_so_far is not None else session.features_so_far
-        if reached is not None and reached >= most:
+        session.features_so_far = reached = min(most, features_reached(session, decision.features_so_far))
+        if reached >= most:
             return f"the talk has reached the {most} features the {session.level} level holds: draft, and tell the user that the level is full."
     return _check_says_something(session, decision)
 
@@ -625,8 +642,6 @@ def apply_decision(session: ChatSession, message: str, decision: Decision) -> Ch
         reply = ChatReply(kind=ReplyKind.pointer, ok=True, control=Control.approve)
     elif action is Action.ask_user:
         session.questions_asked += 1 if session.level is not None else 0
-        if decision.features_so_far is not None:
-            session.features_so_far = decision.features_so_far
         reply = ChatReply(kind=ReplyKind.ask, ok=True)
     elif action is Action.draft_platform:
         session.chat_brief = brief_of(session, decision)
@@ -695,7 +710,10 @@ def chat_turn(session: ChatSession, message: str, llm: Optional[LlmCall]) -> Cha
     except ChatModelError as exc:
         return _unanswered(session, ReplyKind.model_error, str(exc))
     except DecisionRefused as exc:
-        return _unanswered(session, ReplyKind.refused, str(exc))
+        reply = _unanswered(session, ReplyKind.refused, str(exc))
+        if level_is_full(session):
+            reply.message = levels.asking_for(session.level or "")["full"].format(most=levels.max_capabilities(session.level or ""))
+        return reply
     reply = apply_decision(session, message, decision)
     record_turn(session, Role.floor, reply.message)
     return reply

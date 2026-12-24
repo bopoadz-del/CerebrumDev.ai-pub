@@ -219,7 +219,7 @@ def test_a_proof_is_passed_on_only_where_the_data_gives_one(monkeypatch, environ
                                     {"idea": "x", "steps": [], "examples": [{"business": "b", "talk": [["User", "a"]], "reached": "r"}]},
                                     {"idea": "x", "steps": ["s"], "examples": [{"business": "b", "talk": [], "reached": "r"}]}])
 def test_a_half_teaching_of_how_to_ask_is_malformed_data(monkeypatch, asking):
-    monkeypatch.setattr(ls, "level", lambda level_id: {"id": level_id, "asking": asking})
+    monkeypatch.setattr(ls, "level", lambda level_id: {"id": level_id, "asking": asking})  # none of these has all of it
     with pytest.raises(ls.LevelDataError, match="how to ask"):
         ls.asking_for("production")
     monkeypatch.setattr(ls, "level", lambda level_id: {"id": level_id})

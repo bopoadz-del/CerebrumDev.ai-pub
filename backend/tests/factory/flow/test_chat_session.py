@@ -171,6 +171,7 @@ def test_one_turn_over_the_budget_keeps_its_start_and_end(size, budget, tail):
     ([], []),
 ])
 def test_what_the_chat_said_before_each_turn_of_the_user(said, before):
+    assert cs.asked_before(cs.ChatSession(conversation=[cs.Turn(cs.Role.floor, "a\r\nb"), cs.Turn(cs.Role.user, "c")])) == ["a\nb"]
     session = cs.ChatSession()
     for who, text in said:
         cs.record_turn(session, cs.Role.user if who == "user" else next(r for r in cs.Role if r is not cs.Role.user), text)

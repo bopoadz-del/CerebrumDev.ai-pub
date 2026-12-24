@@ -67,15 +67,16 @@ def questions_for(level_id: str) -> list[dict[str, str]]:
 def asking_for(level_id: str) -> dict[str, Any] | None:
     """How the chat asks at this level, for a level whose data teaches it
     (``asking``); None for a level whose questions are asked as they are written.
-    A teaching without its idea, a step or a worked talk is malformed data."""
+    A teaching without its idea, a step, its word at a full level or a worked talk is
+    malformed data."""
     asking = level(level_id).get("asking")
     if asking is None:
         return None
-    whole = isinstance(asking, dict) and asking.get("idea") and asking.get("steps") and all(
+    whole = isinstance(asking, dict) and asking.get("idea") and asking.get("full") and asking.get("steps") and all(
         example.get("business") and example.get("talk") and example.get("reached") for example in asking.get("examples") or [{}]
     )
     if not whole:
-        raise LevelDataError(f"build level {level_id!r} teaches how to ask without its idea, its steps or a worked talk")
+        raise LevelDataError(f"build level {level_id!r} teaches how to ask without its idea, its steps, its last word or a worked talk")
     return dict(asking)
 
 
