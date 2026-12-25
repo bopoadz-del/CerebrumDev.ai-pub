@@ -433,7 +433,7 @@
       "version": "1.0.0"
     },
     "kernel_harness": {
-      "content_hash": "sha256:13af79c40101bc113b621bdbf8345ab7f962edd9a7c2e5ecf512a44a60424071",
+      "content_hash": "sha256:9ee714e1fb7513ea0de60468772a43c72e2234d0d1426fb6a2ba17713acf519e",
       "id": "kernel_harness",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
@@ -1030,6 +1030,6 @@
   "schema": "factory.blocks.lock.v1",
   "store": {
     "repo": "https://github.com/bopoadz-del/Cerebrum-Blocks-pub",
-    "sha": "2ba7431ed09db2161392dd76cacf0b2331747170"
+    "sha": "14e99701bb785118ed04d1d43406b94329f2b079"
   }
 }

@@ -15,7 +15,7 @@ from the store side applies to every generated product's retrieval:
 corpus-blind questions hit a relevant KB entry at 0.25 hit@5
 (Cerebrum-Blocks `KNOWN_LIMITATIONS.md`).
 
-## What a product gets from the pinned Store (2ba7431, 25 Dec 2026)
+## What a product gets from the pinned Store (14e9970, 25 Dec 2026)
 
 - A block runs from its copy in the product. The Store files it runs on (150 of the
   174 blocks import the Store's `app` package) are copied with it into
@@ -32,6 +32,9 @@ corpus-blind questions hit a relevant KB entry at 0.25 hit@5
   work done, a negative quantity) and answers with success. The product has to
   check them before it calls. The certificate that travels with the copy lists
   this and the other limits.
+- `kernel_harness` carries harness 0.4.0: a figure the model worked out itself or
+  assumed is kept and labelled. An assumed number put into a registered formula
+  still comes back as an ordinary calculation, with no label.
 - The old build engine refuses a product that brings a block whose card declares
   the network. `audit` and `multi_tenant_rbac` now do, and a product drafted
   from a brief gets both.
