@@ -15,6 +15,7 @@ POST /v1/sessions/{id}/product/mode
 from __future__ import annotations
 
 import logging
+import stat
 import time
 import zipfile
 from pathlib import Path
@@ -417,6 +418,8 @@ def zip_generated_product(
             mtime = max(path.stat().st_mtime, _ZIP_MIN_EPOCH)
             info = zipfile.ZipInfo(rel.as_posix(), date_time=_time.localtime(mtime)[:6])
             info.compress_type = zipfile.ZIP_DEFLATED
+            can_run = path.stat().st_mode & stat.S_IXUSR  # a script that can be run stays one
+            info.external_attr = (stat.S_IFREG | (0o755 if can_run else 0o644)) << 16
             zf.writestr(info, path.read_bytes())
     return zip_path
 

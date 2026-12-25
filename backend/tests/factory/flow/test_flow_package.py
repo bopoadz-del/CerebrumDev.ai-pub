@@ -14,6 +14,7 @@ from __future__ import annotations
 import io
 import json
 import logging
+import os
 import subprocess
 import zipfile
 from pathlib import Path
@@ -335,3 +336,19 @@ def test_where_it_was_saved_cannot_be_written_and_the_build_goes_on(tmp_path, bu
         monkeypatch.setattr(Path, "write_text", lambda self, *a, **k: full(self) if self.name == flow_package.SAVED_FILE else real(self, *a, **k))
     assert flow_package.save_to_builds(root, pid)["saved"] is True
     assert not flow_package.saved_path(root).is_file()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="this system keeps no mark that a file can be run")
+@pytest.mark.parametrize("name, script, plain", [("Bakery Orders", "bin/serve", "app/main.py"), ("Yard Book", "scripts/nightly", "docs/GUIDE.md")])
+def test_a_script_that_can_be_run_is_still_one_on_the_branch_and_in_the_zip(tmp_path, builds, monkeypatch, name, script, plain):
+    """Both copies lost the mark, so a delivered script did not start."""
+    root, pid = _finished(tmp_path, name, (script, plain)), mint_platform_id()
+    (root / script).chmod(0o755)
+    (root / plain).chmod(0o644)
+    assert flow_package.save_to_builds(root, pid)["saved"]
+    listed = {line.split("\t")[1]: line.split()[0] for line in _git(builds, "ls-tree", "-r", branch_of_record(pid)).splitlines()}
+    assert (listed[script], listed[plain]) == ("100755", "100644")
+    reply = _client(monkeypatch, root, []).get("/v1/sessions/s1/product/package")
+    with zipfile.ZipFile(io.BytesIO(reply.content)) as archive:
+        modes = {i.filename: (i.external_attr >> 16) & 0o777 for i in archive.infolist()}
+    assert (modes[script], modes[plain]) == (0o755, 0o644)

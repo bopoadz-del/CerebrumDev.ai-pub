@@ -183,7 +183,7 @@ def _save(workspace: Path, platform_id: str, env: Mapping[str, str]) -> Dict[str
         tree = Path(tmp) / name
         for rel in files:
             (tree / rel).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(Path(workspace) / rel, tree / rel)
+            shutil.copy(Path(workspace) / rel, tree / rel)  # with its mark that it can be run
         tree.mkdir(exist_ok=True)
         branch, message = branch_of_record(platform_id), f"{name}: {stands}"
         head, last = branch_head(builds_remote(env), platform_id), _last_saved(workspace)

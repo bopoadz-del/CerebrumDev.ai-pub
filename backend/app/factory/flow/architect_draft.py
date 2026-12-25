@@ -50,6 +50,15 @@ Return ONLY a JSON object with this shape:
          "suggestion": "<how the block could serve this capability>"}
       ]
     }
+  ],
+  "records": [
+    {
+      "record": "<a kind of record this user's work turns on, in the user's own word>",
+      "once_only": ["<what may happen to one of them only once>"],
+      "only_forward": ["<what of it only goes up, or only moves on>"],
+      "needs_first": ["<what must exist, or be agreed, before it>"],
+      "ends": ["<each way it can end, and what must be done before it is closed>"]
+    }
   ]
 }
 
@@ -68,6 +77,10 @@ How to fill it:
 - locale is the country and the currency the USER LINES state, as their
   standard codes in capitals. The product is shipped with them. It is null
   when the user did not state both, or when the level has no money.
+- records are the rules of this user's business, in the user's words: for each
+  kind of record their work, goods or money turns on, what someone who runs such
+  a business would never let happen to it. Each line is one rule that can be tried
+  on the finished product. Leave a list empty where the business has no such rule.
 - Documents the user uploaded, when there are any, stand at the end of the
   BRIEF. Draft from what they say too, and name the document in the
   description of a capability that comes from one.

@@ -10,7 +10,7 @@ import pytest
 import app.factory.flow.architect_draft as architect_draft
 import app.factory.flow.level_checks as level_checks
 import app.factory.flow.levels as levels
-from app.factory.flow import collector, factory_stamp
+from app.factory.flow import brief_compiler, collector, factory_stamp
 from app.factory.flow.architect_order import DraftOverLimit, InvalidRequirementRef, load_order, write_order
 from app.factory.flow.architect_draft import MAX_RETRIES
 from app.factory.flow.store import REGISTRY
@@ -309,3 +309,37 @@ def test_a_turn_without_turn_index_is_refused_typed_before_any_call(index):
         architect_draft.draft_order(brief, "pilot", [], llm)
     assert "turn_index" in str(info.value)
     assert llm.seen == []
+
+
+RECORDS = [
+    [{"record": "loaf order", "once_only": ["an order is paid once"], "only_forward": [], "needs_first": ["a customer"], "ends": ["collected", "cancelled, and the deposit is given back"]}],
+    [{"record": "library card", "once_only": [], "only_forward": ["its number of loans"], "needs_first": [], "ends": ["handed in"]},
+     {"record": "loan", "once_only": ["a book is lent to one reader at a time"], "only_forward": [], "needs_first": ["a card"], "ends": ["returned"]}],
+]
+
+
+@pytest.mark.parametrize("records", RECORDS)
+def test_the_rules_of_each_record_go_from_the_reply_to_the_writers_brief(tmp_path, records):
+    """The Architect says what must stay true of this user's records; the order keeps
+    it on disk and the Writer is told every line of it."""
+    llm = _Llm([{**_draft("pilot", 1), "records": records}])
+    write_order(tmp_path, architect_draft.draft_order(_brief(BRIEFS[0]), "pilot", [], llm))
+    order = load_order(tmp_path)
+    assert [r.model_dump() for r in order.records] == records
+    assert '"once_only"' in llm.seen[0][0]["content"] and "- records are the rules of this user's business" in llm.seen[0][0]["content"]
+    told = brief_compiler.compile_brief(order, collector.Collection(uses=[])).split("## The rules of each record")[1].split("\n\n")[0]
+    lines = [(r["record"], line) for r in records for kind in ("once_only", "only_forward", "needs_first", "ends") for line in r[kind]]
+    assert len(told.splitlines()) == 1 + len(lines)
+    assert all(any(t.startswith(f"- {name}, ") and t.endswith(f": {line}") for t in told.splitlines()) for name, line in lines)
+
+
+@pytest.mark.parametrize("bad, why", [
+    ([{"record": ""}], "records.0.record"),
+    ([{"record": "loan", "ends": [""]}], "records.0.ends.0"),
+    ([{"record": "loan"}, {"record": "loan"}], "more than once"),
+])
+def test_records_that_cannot_be_read_go_back_to_the_architect(bad, why):
+    llm = _Llm([{**_draft("pilot", 1), "records": bad}, _draft("pilot", 1)])
+    order = architect_draft.draft_order(_brief(BRIEFS[1]), "pilot", [], llm)
+    assert order.records == [] and len(llm.seen) == 2 and why in llm.seen[1][-1]["content"]
+    assert "rules of each record" not in brief_compiler.compile_brief(order, collector.Collection(uses=[]))
