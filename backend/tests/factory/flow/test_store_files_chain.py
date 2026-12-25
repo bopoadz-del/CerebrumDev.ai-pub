@@ -337,6 +337,7 @@ def test_the_writer_reads_how_to_call_them_and_a_count_of_the_files_not_their_na
     brief = compile_brief(_order(ids), got)
     system, user = (m["content"] for m in plan_messages(brief, text, _order(ids), got, "prototype", factory_files=writer_lines(root)))
     assert "from factory_stamped.store_blocks import run, load" in system and "DATA_DIR" in system
+    assert "read the block's code in the file it imports, under vendor/store/" in system
     assert "- Copy factory_stamped/ and the whole of vendor/store/ into the product image.\n- No .dockerignore" in system
     assert f'"store_files": "{len(got.store_files)} files in vendor/store/, the Store\'s own"' in user
     assert "app/core/places.py" not in user and shown(text).rstrip("\n") in user

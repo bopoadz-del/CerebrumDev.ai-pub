@@ -145,7 +145,8 @@ def writer_lines(workspace: Path) -> List[str]:
         lines += [
             f"A pulled Store block runs from this product's own copy: `from {STAMPED_RELPATH.as_posix()}."
             f"{Path(BLOCKS_NAME).stem} import run, load`, then `run(\"<block id>\", input={{...}}, ...)`. Its card names its "
-            "inputs, and the top of vendor/blocks/<block id>/block.py says how it is called. When it refuses it raises, "
+            "inputs, and the top of vendor/blocks/<block id>/block.py says how it is called. Where that file only passes the "
+            f"call on, read the block's code in the file it imports, under {STORE_RELPATH.as_posix()}/. When it refuses it raises, "
             "or answers with status `error`, and gives its reason. `load(\"<block id>\")` is the block's module, for the classes it offers. A call "
             "waits until the block is done: from an `async def` route use `asyncio.to_thread`. Never import from vendor/.",
             "For each block you use, put in requirements.txt the packages its line names, and the known package that "
