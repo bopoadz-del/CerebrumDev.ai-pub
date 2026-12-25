@@ -26,7 +26,6 @@ from app.factory.flow import levels
 from app.factory.flow.qa_brief import GradingItem
 from app.factory.flow.qa_receipts import GraderReceipt, ItemVerdict, write_grader_receipt
 from app.factory.flow.collector import (
-    COLLECTION_RELPATH,
     PACKS_VENDOR_RELPATH,
     VENDOR_RELPATH,
     CollectError,
@@ -62,6 +61,26 @@ WORKSPACE_DIRS = frozenset({
     ".codewhale-home", ".codewhale", ".git", "node_modules", "__pycache__",
     ".pytest_cache", ".mypy_cache", ".ruff_cache", ".venv", "venv",
 })
+
+
+RECORDS_DIR = "docs"
+STOPS_DIR = "flow_stops"
+#: The Factory's own records in ``docs/``: none is the product's, also when a plan lists one.
+FACTORY_RECORDS = frozenset({
+    "architect_order.json", "block_certificate.json", "blocks_collected.json", "build_brief.md", "build_ledger.json",
+    "build_receipt.json", "chat_brief.json", "close_declaration.json", "coder_brief.md", "coder_control.json", "flow_error.json",
+    "flow_ledger.jsonl", "flow_run.json", "flow_stop.json", "plan_review.json", "saved.json", "store_gate.json",
+    "store_recommendations.json", "work_plan.json", "work_plan.md", "writer_argv.json", "writer_progress.jsonl", "writer_prompt.txt",
+})
+
+
+def _factory_record(relative: Path) -> bool:
+    """The Factory's own paper of the build: the plan, the brief, the reviews. What a plan
+    says is no proof of the product, and with three of them a finished product passed the limit."""
+    parts = relative.parts
+    return parts[0] == RECORDS_DIR and (
+        (len(parts) == 2 and relative.name.lower() in FACTORY_RECORDS) or (len(parts) > 2 and parts[1] == STOPS_DIR)
+    )
 
 
 COPIES_ENTRY = "vendor (files copied from the Store)"
@@ -107,6 +126,8 @@ def collect_evidence(
     files the blocks run on are counted; what stands beside them is named, and shown
     when it is code.
 
+    The Factory's own papers in ``docs/`` are no evidence (``_factory_record``).
+
     A file that is not UTF-8 text is left out. If the text together passes
     ``max_bytes`` the call refuses rather than cut: a Grader that saw half the
     product would be guessing."""
@@ -120,7 +141,7 @@ def collect_evidence(
         relative = path.relative_to(root)
         if skipped.intersection(relative.parts[:-1]):
             continue
-        if relative == COLLECTION_RELPATH:  # the Factory's own list, with every card in it once more
+        if _factory_record(relative):
             continue
         if collected.store_files and relative.is_relative_to(STORE_RELPATH):
             copied = relative.relative_to(STORE_RELPATH).as_posix() in collected.store_files

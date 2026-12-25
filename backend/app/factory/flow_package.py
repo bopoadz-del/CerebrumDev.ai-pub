@@ -44,26 +44,18 @@ from app.factory.flow import flow_run
 from app.factory.flow.architect_order import load_order
 from app.factory.flow.build_facts import PLAN_JSON_RELPATH, plan_files
 from app.factory.flow.build_round import BUILD_STEP
-from app.factory.flow.grader import WORKSPACE_DIRS
+from app.factory.flow.grader import FACTORY_RECORDS, RECORDS_DIR, WORKSPACE_DIRS
 from app.factory.flow.own_files import is_its_own, make_way, not_its_own
 from app.factory.flow_adapter import flow_build_in_flight, qa_root_for
 
 logger = logging.getLogger("cerebrumdev.factory.flow")
 
 STORE_GREEN = "store_green"
-RECORDS_DIR = "docs"
 #: The zip's name when the product's name holds no letter or digit.
 PLAIN_NAME = "platform"
 #: Where the save, or why there was none, is written for the build screen: in the
 #: QA root, where no Writer reaches it.
 SAVED_FILE = "SAVED.json"
-#: The Factory's own records in ``docs/``: none is the product's, also when a plan lists one.
-FACTORY_RECORDS = frozenset({
-    "architect_order.json", "block_certificate.json", "blocks_collected.json", "build_brief.md", "build_ledger.json",
-    "build_receipt.json", "chat_brief.json", "close_declaration.json", "coder_brief.md", "coder_control.json", "flow_error.json",
-    "flow_ledger.jsonl", "flow_run.json", "flow_stop.json", "plan_review.json", "saved.json", "store_gate.json",
-    "store_recommendations.json", "work_plan.json", "work_plan.md", "writer_argv.json", "writer_progress.jsonl", "writer_prompt.txt",
-})
 #: The server's settings whose value is a secret, by a word of their name.
 _SECRET_NAME = re.compile(r"(^|_)((API)?KEY|TOKENS?|SECRETS?|PASS|PASSWD|PASSWORD|PWD|DSN|CREDENTIALS?|SALT|PRIVATE)(_|\d|$)|(DATABASE|REDIS|BROKER|WEBHOOK)_URL$", re.I)
 #: A shorter value is an ordinary word as often as a secret.

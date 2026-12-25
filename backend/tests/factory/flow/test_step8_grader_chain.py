@@ -245,6 +245,20 @@ def test_the_coders_own_folders_are_not_evidence_and_do_not_count_to_the_limit(t
         grader.collect_evidence(tmp_path, max_bytes=400, skip_dirs=())
 
 
+@pytest.mark.parametrize("paper", ["docs/WORK_PLAN.md", "docs/WORK_PLAN.json", "docs/PLAN_REVIEW.json", "docs/flow_stops/1.json"])
+def test_the_factorys_own_papers_are_no_evidence_and_the_products_own_guide_is(tmp_path, paper):
+    """The owner's maintenance pilot of 25 December was finished and not graded: the product was
+    under the limit and the plan, the brief and the reviews took it over."""
+    for rel, text in [("app/main.py", "V = 1\n"), ("docs/GUIDE.md", "how to use it"), (paper, "a reset link is mailed " * 100)]:
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text(text, encoding="utf-8")
+    got = grader.collect_evidence(tmp_path, max_bytes=100)
+    assert set(got) == {"app/main.py", "docs/GUIDE.md"}
+    # What only a plan says proves nothing about the product.
+    said = {"verdicts": [{"item_id": "g1", "verdict": "met", "evidence": "a reset link is mailed", "why": "w"}], "level_breaches": [], "advisory": []}
+    assert "is not an excerpt" in grader._check_reply(said, ["g1"], got)
+
+
 @pytest.mark.parametrize("worker_list, kept_as_product", [("_NOT_AUTHORED_DIRS", {"vendor"}), ("_TOOL_DIRS", set())])
 def test_the_evidence_skip_list_is_the_writer_workers_own_lists(worker_list, kept_as_product):
     from app.factory.flow import codewhale_worker as worker
