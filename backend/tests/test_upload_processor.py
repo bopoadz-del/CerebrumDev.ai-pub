@@ -772,3 +772,17 @@ async def test_the_server_answers_others_while_a_big_file_is_read(tmp_path, monk
     state = get_session(f"sess_aside_{kind}")
     assert ran == used and on_the_loop == [] and answered > 5
     assert state.upload.status == "completed" and state.chunks == ["a loaf is 4"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("chunks, asked", [([], []), (["a loaf is 4", "late after 14 days"], [2])])
+async def test_only_a_document_with_words_in_it_is_indexed(monkeypatch, chunks, asked):
+    seen = []
+
+    async def block(name, given, params):
+        seen.append(len(params["texts"]))
+        return {"result": {"embeddings": [[0.1, 0.2]] * len(params["texts"]), "backend": "b", "dimensions": 2, "model": "m"}}
+
+    monkeypatch.setattr(upload_processor, "_execute_block", block)
+    embeddings, meta = await upload_processor.embed_chunks(chunks)
+    assert (len(embeddings), meta is None, seen) == (len(chunks), not chunks, asked)
