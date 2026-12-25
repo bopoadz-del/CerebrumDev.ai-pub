@@ -110,7 +110,7 @@ def clean_process_fact() -> str:
         "result. Nothing of your own shell reaches the command (no activated environment, no variable you "
         "exported, no package you installed, no other working directory): what it imports is the product's "
         f"own files, what {REQUIREMENTS_NAME} names and what Python itself comes with. A bare "
-        f"interpreter of the Factory's stands first on PATH under the name python: what your tests need (the test runner too) is in {REQUIREMENTS_NAME}, or the "
+        f"interpreter of the Factory's stands first on PATH under the name python, and the programs of the packages in {REQUIREMENTS_NAME} next: what your tests need (the test runner too) is in {REQUIREMENTS_NAME}, or the "
         "command fails here as it does on the user's computer."
     )
 
@@ -144,9 +144,16 @@ def run_selftest(root: Path, argv: list[str], timeout_s: float) -> SelfTestResul
     if not root.is_dir():
         raise ValueError(f"the product root {root} is not a directory")
     with tempfile.TemporaryDirectory(prefix="flow_clean_python_") as folder:
-        env = {**minimal_env(root), "PATH": os.pathsep.join([bare_python(Path(folder)), os.environ.get("PATH", os.defpath)])}
+        env = {**minimal_env(root), "PATH": clean_path(root, Path(folder))}
         result = _run(root, on_bare_python(argv, env["PATH"]), timeout_s, env)
     return result.model_copy(update={"argv": list(argv)})
+
+
+def clean_path(root: Path, folder: Path) -> str:
+    """Where a product's own runs look for a program: the bare interpreter made in
+    *folder* first, then the programs of the packages the product lists."""
+    programs = str(packages_dir(root) / "bin")
+    return os.pathsep.join([bare_python(folder), programs, os.environ.get("PATH", os.defpath)])
 
 
 def bare_python(folder: Path) -> str:

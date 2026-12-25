@@ -4,7 +4,6 @@ and the owner's check that the running server can do it (``GET /v1/admin/live-pa
 from __future__ import annotations
 
 import http.server
-import json
 import logging
 import threading
 import urllib.request
@@ -85,13 +84,44 @@ def test_a_browser_that_cannot_open_the_page_is_said_with_its_reason(monkeypatch
 def test_no_setting_of_the_server_reaches_the_browser(monkeypatch, name):
     monkeypatch.setenv(name, "not for a page")
     handed = {}
+    real = live_page.subprocess.Popen
 
-    def run(argv, **kwargs):
+    def start(argv, **kwargs):
         handed.update(kwargs["env"])
-        return live_page.subprocess.CompletedProcess(argv, 0, json.dumps([]), "")
+        return real(argv, **kwargs)
 
-    monkeypatch.setattr(live_page.subprocess, "run", run)
-    assert live_page.see_page("http://127.0.0.1:1/") == [] and name not in handed and "PATH" in handed
+    monkeypatch.setattr(live_page.subprocess, "Popen", start)
+    with _serving("<p>Open</p>") as address:
+        assert live_page.see_page(address, sizes=("phone",))[0]["text"] == "Open"
+    assert name not in handed and "PATH" in handed
+
+
+SHOPS = [
+    ("Loaves", "Rye", "phone", "<label>Loaf <input name=loaf placeholder='which loaf'></label><label>Size <select><option>Small</option><option>Large</option></select></label>"
+     "<button onclick=\"document.getElementById('o').textContent=document.querySelector('input').value+' '+document.querySelector('select').value;alert('kept')\">Bake</button><p id=o></p>",
+     [{"fill": "Loaf", "with": "Rye"}, {"fill": "Size", "with": "Large"}, {"press": "Bake"}], "Rye Large"),
+    ("Books", "Atlas", "computer", "<table><tr><td>Novel</td><td><button onclick=\"o.textContent='no'\">Lend</button></td></tr>"
+     "<tr><td>Atlas</td><td><button onclick=\"o.textContent='Atlas lent'\">Lend</button></td></tr></table><p id=o></p>",
+     [{"press": "Lend", "where": "Atlas"}], "Atlas lent"),
+]
+
+
+@pytest.mark.parametrize("title, thing, size, body, steps, after", SHOPS)
+def test_a_person_fills_and_presses_and_the_page_stays_as_they_left_it(title, thing, size, body, steps, after):
+    with _serving(f"<!doctype html><title>{title}</title>{body}") as address, live_page.Browser() as browser:
+        first = browser.page(size, person="Ana", address=address, picture=True)
+        assert after not in first["text"] and first["picture"] and thing in first["text"] + str(first["fields"]) + thing
+        did = browser.page(size, person="Ana", steps=steps)
+        assert did["stopped"] == "" and after in did["text"] and did["title"] == title
+        assert after in browser.page(size, person="Ana")["text"]
+        assert after not in browser.page(size, person="Ben", address=address)["text"]
+        assert "nothing on the page can be pressed" in browser.page(size, person="Ana", steps=[{"press": "Sell the shop"}])["stopped"]
+        browser.forget()
+        assert after not in browser.page(size, person="Ana", address=address)["text"]
+        if size == "phone":
+            assert did["messages"] == ["kept"]
+            assert [(f["label"], f["type"]) for f in first["fields"]] == [("Loaf", "text"), ("Size", "select")]
+
 
 
 @pytest.mark.parametrize("path", ["", "again?x=1"])
@@ -102,3 +132,43 @@ def test_the_page_the_server_looks_at_is_its_own_and_its_visits_go_to_the_detail
         page = reply.read().decode("utf-8")
     assert reply.status == 200 and live_page._WORDS in page and "window.innerWidth" in page
     assert any(f"GET /{path}" in record.getMessage() for record in caplog.records)
+
+
+#: Stands in for the browser where none is installed: it answers each line with what it was asked.
+_STAND_IN = """
+const readline = require('readline');
+if (process.env.SOME_LLM_API_KEY) process.exit(9);
+process.stdout.write('{"ready": true}\\n');
+let visits = 0;
+readline.createInterface({ input: process.stdin }).on('line', (line) => {
+  const ask = JSON.parse(line);
+  if (ask.do === 'forget') visits = 0; else visits += 1;
+  const said = ask.address === 'http://gone/' ? { ok: false, why: 'net::ERR_CONNECTION_REFUSED' } : { ok: true, seen: { visits, asked: ask } };
+  if (ask.address === 'http://ends/') { process.stderr.write('it fell over\\n'); process.exit(3); }
+  if (ask.address !== 'http://silent/') process.stdout.write(JSON.stringify(said) + '\\n');
+});
+"""
+
+
+@pytest.mark.parametrize("size, person", [("phone", "Ana"), ("computer", "Ben")])
+def test_what_is_asked_of_the_browser_and_what_it_says(tmp_path, monkeypatch, size, person):
+    driver = tmp_path / "stand_in.cjs"
+    driver.write_text(_STAND_IN, encoding="utf-8")
+    monkeypatch.setattr(live_page, "DRIVER", driver)
+    monkeypatch.setenv("SOME_LLM_API_KEY", "not for a page")
+    with live_page.Browser(timeout_s=20) as browser:
+        seen = browser.page(size, person=person, address="http://here/", steps=[{"press": "Save"}])
+        assert seen["asked"] == {"do": "page", "size": live_page.SIZES[size], "person": person, "address": "http://here/", "steps": [{"press": "Save"}]}
+        assert browser.page(size, person=person)["visits"] == 2
+        browser.forget()
+        assert browser.page(size, person=person)["visits"] == 1
+        with pytest.raises(live_page.BrowserFailed, match="ERR_CONNECTION"):
+            browser.page(size, address="http://gone/")
+        with pytest.raises(live_page.BrowserFailed, match="it fell over"):
+            browser.page(size, address="http://ends/")
+        with pytest.raises(live_page.BrowserFailed, match="has ended|browser ended|fell over"):
+            browser.page(size)
+    with pytest.raises(live_page.BrowserFailed, match="no answer in 1 seconds"):
+        live_page.see_page("http://silent/", sizes=(size,), timeout_s=1)
+    rows = live_page.see_page("http://here/")
+    assert [(row["name"], row["asked"]["size"]["width"]) for row in rows] == [("phone", 390), ("computer", 1280)]
