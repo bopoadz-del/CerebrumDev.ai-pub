@@ -215,7 +215,9 @@ def test_what_the_writer_is_told_about_the_self_test_is_how_it_is_run(tmp_path, 
     # the environment run_selftest hands the process is exactly what the fact names:
     # the passed-through names the Factory's own environment holds, and the names it sets
     assert set(handed) == {name for name in PASSTHROUGH if name in os.environ} | set(SET_BY_START)
-    assert all(handed[name] == os.environ[name] for name in PASSTHROUGH if name in os.environ)
+    assert all(handed[name] == os.environ[name] for name in PASSTHROUGH if name in os.environ and name != "PATH")
+    first, rest = handed["PATH"].split(os.pathsep, 1)
+    assert rest == os.environ["PATH"] and "flow_clean_python_" in first and "first on PATH" in fact
     for name in SET_BY_START:
         assert name in fact and seen[name] == str(tmp_path)
     for name in PASSTHROUGH:

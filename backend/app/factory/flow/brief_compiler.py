@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, Dict, List
 
 from app.factory.flow import levels
-from app.factory.flow.architect_order import ArchitectOrder, Origin, OrderCapability, Usage
+from app.factory.flow.architect_order import RECORD_RULES, ArchitectOrder, Origin, OrderCapability, Usage
 from app.factory.flow.collector import Collection
 from app.factory.flow.store import index_line, pack_index_line
 
@@ -157,6 +157,17 @@ def scratch_lines(order: ArchitectOrder, collection: Collection) -> List[str]:
     return lines
 
 
+def record_lines(order: ArchitectOrder) -> List[str]:
+    """The rules of each kind of record, one line each; nothing when the order has none."""
+    told = [
+        f"- {rule.record}, {said}: {line}"
+        for rule in order.records
+        for kind, said in RECORD_RULES.items()
+        for line in getattr(rule, kind)
+    ]
+    return ["## The rules of each record (each is tried on the finished product)", *told, ""] if told else []
+
+
 def compile_brief(order: ArchitectOrder, collection: Collection) -> str:
     rules = [f"{n}. {rule}" for n, rule in enumerate(levels.golden_rules(), 1)]
     capabilities = [line for cap in order.capabilities for line in _capability(cap)]
@@ -181,6 +192,7 @@ def compile_brief(order: ArchitectOrder, collection: Collection) -> str:
         "",
         "## Capabilities",
         *capabilities,
+        *record_lines(order),
         "## The user's lines no capability carries",
         *unassigned,
         "",

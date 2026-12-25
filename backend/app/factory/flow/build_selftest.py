@@ -17,6 +17,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import venv
 from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict
@@ -108,7 +109,9 @@ def clean_process_fact() -> str:
         "folder of its own that follows the product root on PYTHONPATH; an install that fails is the red "
         "result. Nothing of your own shell reaches the command (no activated environment, no variable you "
         "exported, no package you installed, no other working directory): what it imports is the product's "
-        f"own files, what {REQUIREMENTS_NAME} names and what that interpreter already has."
+        f"own files, what {REQUIREMENTS_NAME} names and what Python itself comes with. A bare "
+        f"interpreter of the Factory's stands first on PATH under the name python: what your tests need (the test runner too) is in {REQUIREMENTS_NAME}, or the "
+        "command fails here as it does on the user's computer."
     )
 
 
@@ -140,7 +143,34 @@ def run_selftest(root: Path, argv: list[str], timeout_s: float) -> SelfTestResul
     root = Path(root)
     if not root.is_dir():
         raise ValueError(f"the product root {root} is not a directory")
-    return _run(root, argv, timeout_s, minimal_env(root))
+    with tempfile.TemporaryDirectory(prefix="flow_clean_python_") as folder:
+        env = {**minimal_env(root), "PATH": os.pathsep.join([bare_python(Path(folder)), os.environ.get("PATH", os.defpath)])}
+        result = _run(root, on_bare_python(argv, env["PATH"]), timeout_s, env)
+    return result.model_copy(update={"argv": list(argv)})
+
+
+def bare_python(folder: Path) -> str:
+    """Make an interpreter in *folder* that has nothing installed, and return the
+    folder its programs are in. The Factory's own interpreter has a test runner and a
+    web framework of its own: a product that forgot to list one passed here and failed
+    on every other computer."""
+    venv.EnvBuilder(with_pip=False, symlinks=os.name != "nt").create(folder)
+    return str(folder / ("Scripts" if os.name == "nt" else "bin"))
+
+
+def on_bare_python(argv: list[str], path: str) -> list[str]:
+    """The declared command as it is started: a program given by its name is looked
+    for on *path*, where the bare interpreter stands first, and a Python program the
+    Factory has installed for itself runs on the bare interpreter too. A program
+    that is not found, or is given by its whole path, is left as it was declared."""
+    found = shutil.which(argv[0], path=path)
+    if found is None or os.path.dirname(argv[0]):
+        return list(argv)
+    with open(found, "rb") as program:
+        first = program.readline(200)
+    if first.startswith(b"#!") and b"python" in first:
+        return [str(shutil.which("python", path=path)), found, *argv[1:]]
+    return [found, *argv[1:]]
 
 
 def _run(root: Path, argv: list[str], timeout_s: float, env: dict[str, str]) -> SelfTestResult:

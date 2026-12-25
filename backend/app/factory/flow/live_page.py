@@ -1,0 +1,112 @@
+"""A page of a running product, seen in a real browser at the size of a phone and of a
+computer.
+
+``page_driver.cjs`` drives the browser that is in the server image; this module starts it
+and reads what it saw. The browser gets a plain environment: no setting of the server
+reaches it, and so no key does.
+
+``prove_browser`` opens one page of its own at both sizes and says what was seen. It is
+asked on the live server, where it was never tried (``GET /v1/admin/live-page``): that a
+browser is in the image does not say that it opens a page there.
+"""
+
+from __future__ import annotations
+
+import http.server
+import json
+import logging
+import os
+import shutil
+import subprocess
+import threading
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any, Dict, Iterator, List, Sequence
+
+logger = logging.getLogger(__name__)
+
+DRIVER = Path(__file__).with_name("page_driver.cjs")
+#: What is meant by a phone and by a computer: the part of the page seen at once.
+SIZES: Dict[str, Dict[str, int]] = {"phone": {"width": 390, "height": 844}, "computer": {"width": 1280, "height": 900}}
+#: What a browser needs of the server's environment to start at all; none is a secret.
+PASSED_ON = ("PATH", "HOME", "SYSTEMROOT", "TEMP", "TMP", "TMPDIR", "USERPROFILE", "LOCALAPPDATA", "NODE_PATH", "PLAYWRIGHT_BROWSERS_PATH")
+TIMEOUT_S = 90.0
+
+_WORDS = "The browser opened this page."
+_PAGE = (
+    '<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><title>page</title></head>'
+    f"<body><p>{_WORDS}</p><p id='w'></p><script>document.getElementById('w').textContent = 'width ' + window.innerWidth</script></body></html>"
+).encode("utf-8")
+
+
+class BrowserFailed(RuntimeError):
+    """The browser did not open the page; the message is its own reason."""
+
+
+def _browser_env(node: str) -> Dict[str, str]:
+    env = {name: os.environ[name] for name in PASSED_ON if name in os.environ}
+    beside = str(Path(node).resolve().parent.parent / "lib" / "node_modules")  # where npm puts what is installed for all
+    env["NODE_PATH"] = os.pathsep.join(filter(None, (beside, env.get("NODE_PATH", ""))))
+    return env
+
+
+def see_page(address: str, sizes: Sequence[str] = tuple(SIZES), timeout_s: float = TIMEOUT_S) -> List[Dict[str, Any]]:
+    """Open *address* at each of *sizes*; one row of facts for each, in that order."""
+    node = shutil.which("node")
+    if node is None:
+        raise BrowserFailed("node is not on this server, and the browser is started by it")
+    asked = [{"name": name, **SIZES[name]} for name in sizes]
+    try:
+        done = subprocess.run(
+            [node, str(DRIVER), address, json.dumps(asked)],
+            env=_browser_env(node), capture_output=True, text=True, encoding="utf-8", timeout=timeout_s,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise BrowserFailed(f"the browser gave no answer in {timeout_s:g} seconds") from exc
+    if done.returncode != 0:
+        raise BrowserFailed(" ".join(done.stderr.split())[:600] or f"the browser ended with {done.returncode}")
+    return json.loads(done.stdout)
+
+
+class _OnePage(http.server.BaseHTTPRequestHandler):
+    def do_GET(self) -> None:  # noqa: N802 - the name http.server calls
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(_PAGE)))
+        self.end_headers()
+        self.wfile.write(_PAGE)
+
+    def log_message(self, format: str, *args: Any) -> None:  # noqa: A002 - the name http.server gives it
+        """To the server's own log, and only when it is asked for detail."""
+        logger.debug("own page: " + format, *args)
+
+
+@contextmanager
+def _own_page() -> Iterator[str]:
+    """One small page on a free port of this machine, for as long as it is looked at."""
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _OnePage)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        yield f"http://127.0.0.1:{server.server_address[1]}/"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def prove_browser() -> Dict[str, Any]:
+    """Whether a page opens here at both sizes: ``ok``, what was seen, and why not."""
+    try:
+        with _own_page() as address:
+            seen = see_page(address)
+    except BrowserFailed as exc:
+        return {"ok": False, "seen": [], "why": str(exc)}
+    wrong = [
+        f"{row['name']}: status {row['status']}, {row['width']} wide, {row['picture_bytes']} bytes of picture"
+        for row in seen
+        if not (
+            row["status"] == 200 and row["width"] == SIZES[row["name"]]["width"]
+            and _WORDS in row["text"] and f"width {row['width']}" in row["text"] and row["picture_bytes"] > 0
+        )
+    ]
+    ok = not wrong and [row["name"] for row in seen] == list(SIZES)
+    return {"ok": ok, "seen": seen, "why": "; ".join(wrong)}

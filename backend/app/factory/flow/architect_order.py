@@ -29,9 +29,11 @@ from __future__ import annotations
 import json
 from enum import Enum
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, ValidationError
+
+RuleLine = Annotated[str, Field(min_length=1)]
 
 ORDER_SCHEMA = "architect_order.v1"
 ORDER_RELPATH = "docs/ARCHITECT_ORDER.json"
@@ -77,6 +79,28 @@ class Locale(BaseModel):
     currency: str = Field(pattern=r"^[A-Z]{3}$")
 
 
+class RecordRule(BaseModel):
+    """What must stay true of one kind of record of this user's business, said by
+    the Architect: the Writer builds to it, and it is tried on the running product."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    record: str = Field(min_length=1)
+    once_only: list[RuleLine] = Field(default_factory=list)
+    only_forward: list[RuleLine] = Field(default_factory=list)
+    needs_first: list[RuleLine] = Field(default_factory=list)
+    ends: list[RuleLine] = Field(default_factory=list)
+
+
+#: The kinds of rule a record has, in the order they are told, and how each is said.
+RECORD_RULES = {
+    "once_only": "happens only once",
+    "only_forward": "only goes up or on",
+    "needs_first": "must exist first",
+    "ends": "how it ends",
+}
+
+
 class ArchitectDraft(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
@@ -85,6 +109,7 @@ class ArchitectDraft(BaseModel):
     summary: str = ""
     locale: Locale | None = None
     capabilities: list[DraftCapability]
+    records: list[RecordRule] = Field(default_factory=list)
 
 
 class OrderCapability(BaseModel):
@@ -105,6 +130,7 @@ class ArchitectOrder(BaseModel):
     summary: str = ""
     locale: Locale | None = None
     capabilities: list[OrderCapability]
+    records: list[RecordRule] = Field(default_factory=list)
     unassigned_requirements: list[str] = Field(default_factory=list)
     out_of_scope: list[str] = Field(default_factory=list)
 
@@ -164,6 +190,14 @@ def _unique_ids(capabilities: list[Any]) -> None:
         seen.add(cap.id)
 
 
+def _unique_records(records: list[RecordRule]) -> None:
+    """One entry per kind of record: two would leave open which rules hold for it."""
+    names = [rule.record for rule in records]
+    twice = sorted({name for name in names if names.count(name) > 1})
+    if twice:
+        raise OrderError(f"records names {', '.join(map(repr, twice))} more than once: give each kind of record one entry")
+
+
 def validate_draft(raw: Any) -> ArchitectDraft:
     """Parse the LLM's JSON (text or dict) into a draft, or say why not."""
     try:
@@ -171,6 +205,7 @@ def validate_draft(raw: Any) -> ArchitectDraft:
     except ValidationError as exc:
         raise OrderError(_reason(exc)) from exc
     _unique_ids(draft.capabilities)
+    _unique_records(draft.records)
     return draft
 
 
@@ -181,6 +216,7 @@ def validate_order(raw: Any) -> ArchitectOrder:
     except ValidationError as exc:
         raise OrderError(_reason(exc)) from exc
     _unique_ids(order.capabilities)
+    _unique_records(order.records)
     return order
 
 
@@ -229,6 +265,7 @@ def attach_requirements(draft: ArchitectDraft, user_lines: list[str]) -> Archite
         summary=draft.summary,
         locale=draft.locale,
         capabilities=caps,
+        records=list(draft.records),
         unassigned_requirements=[
             line for n, line in enumerate(user_lines, start=1) if n not in cited
         ],

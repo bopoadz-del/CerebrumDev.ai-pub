@@ -118,6 +118,16 @@ def reboot(_admin: Principal = Depends(require_master_key)) -> Dict[str, Any]:
     }
 
 
+@router.get("/live-page")
+def get_live_page(_admin: Principal = Depends(require_master_key)) -> Dict[str, Any]:
+    """Open one page in the browser of THIS running server, at the size of a phone
+    and of a computer, and say what was seen. A product's pages are looked at with
+    it before the product is passed; a server where it fails cannot do that."""
+    from app.factory.flow.live_page import prove_browser
+
+    return prove_browser()
+
+
 @router.get("/builds-hygiene")
 def get_builds_hygiene(_admin: Principal = Depends(require_master_key)) -> Dict[str, Any]:
     """cerebrum-builds at a glance: repo size and the nightly hygiene ledger.

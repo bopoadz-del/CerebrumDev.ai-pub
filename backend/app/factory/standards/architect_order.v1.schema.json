@@ -93,6 +93,54 @@
       "title": "Origin",
       "type": "string"
     },
+    "RecordRule": {
+      "additionalProperties": false,
+      "description": "What must stay true of one kind of record of this user's business, said by\nthe Architect: the Writer builds to it, and it is tried on the running product.",
+      "properties": {
+        "ends": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Ends",
+          "type": "array"
+        },
+        "needs_first": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Needs First",
+          "type": "array"
+        },
+        "once_only": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Once Only",
+          "type": "array"
+        },
+        "only_forward": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Only Forward",
+          "type": "array"
+        },
+        "record": {
+          "minLength": 1,
+          "title": "Record",
+          "type": "string"
+        }
+      },
+      "required": [
+        "record"
+      ],
+      "title": "RecordRule",
+      "type": "object"
+    },
     "Usage": {
       "enum": [
         "whole",
@@ -140,6 +188,13 @@
       "minLength": 1,
       "title": "Product Name",
       "type": "string"
+    },
+    "records": {
+      "items": {
+        "$ref": "#/$defs/RecordRule"
+      },
+      "title": "Records",
+      "type": "array"
     },
     "summary": {
       "default": "",

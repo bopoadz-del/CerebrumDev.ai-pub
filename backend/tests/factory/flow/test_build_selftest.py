@@ -7,7 +7,7 @@ import sys
 
 import pytest
 
-from app.factory.flow.build_selftest import minimal_env, run_selftest
+from app.factory.flow.build_selftest import minimal_env, packages_dir, run_selftest
 
 
 def _script(tmp_path, body):
@@ -71,3 +71,38 @@ def test_only_the_tail_is_kept(tmp_path):
     result = run_selftest(tmp_path, [sys.executable, "-c", "print('x' * 9000 + 'END')"], 30)
     assert len(result.output_tail) <= 4000
     assert result.output_tail.strip().endswith("END")
+
+
+@pytest.mark.parametrize("package, argv", [("pytest", ["python", "-m", "pytest", "-q"]), ("fastapi", ["python", "check.py"])])
+def test_what_the_product_forgot_to_list_is_not_there_when_its_tests_run(tmp_path, package, argv):
+    """The Factory's own interpreter has a test runner and a web framework. A product
+    that lists neither passed here and failed on every other computer; with the package
+    installed as the product's own, the same command finds it."""
+    __import__(package)  # the Factory has it: that is what hid it
+    root = tmp_path / "product"
+    root.mkdir()
+    (root / "check.py").write_text(f"import {package}\nprint('found', {package}.ANSWER)\n", encoding="utf-8")
+    (root / "test_check.py").write_text("def test_it():\n    pass\n", encoding="utf-8")
+    result = run_selftest(root, argv, 60)
+    assert result.exit_code not in (0, None) and f"No module named '{package}'" in result.output_tail.replace(f"named {package}", f"named '{package}'")
+    assert result.argv == argv
+    listed = packages_dir(root) / package
+    listed.mkdir(parents=True)
+    (listed / "__init__.py").write_text("ANSWER = 42\n", encoding="utf-8")
+    (listed / "__main__.py").write_text("print('found 42')\n", encoding="utf-8")
+    again = run_selftest(root, argv, 60)
+    assert again.exit_code == 0 and "found 42" in again.output_tail
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a program is started by its first line on the server's system only")
+@pytest.mark.parametrize("name", ["runner-one", "checker"])
+def test_a_program_the_factory_has_installed_runs_on_the_bare_interpreter_too(tmp_path, monkeypatch, name):
+    bin_dir = tmp_path / "factory_bin"
+    bin_dir.mkdir()
+    program = bin_dir / name
+    program.write_text(f"#!{sys.executable}\nimport sys\nprint(sys.prefix, sys.argv[1:])\nimport pytest\n", encoding="utf-8")
+    program.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    result = run_selftest(tmp_path, [name, "-q"], 60)
+    assert "flow_clean_python_" in result.output_tail and "['-q']" in result.output_tail
+    assert result.exit_code == 1 and "No module named 'pytest'" in result.output_tail
