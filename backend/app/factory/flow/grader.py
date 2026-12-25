@@ -73,7 +73,7 @@ FACTORY_RECORDS = frozenset({
 })
 
 
-def _factory_record(relative: Path) -> bool:
+def is_factory_record(relative: Path) -> bool:
     """The Factory's own paper of the build: the plan, the brief, the reviews. What a plan
     says is no proof of the product."""
     parts = relative.parts
@@ -121,7 +121,7 @@ def _planned(root: Path) -> Set[str]:
         return set()
 
 
-def _found(root: Path, skipped: Set[str]) -> List[Path]:
+def product_tree(root: Path, skipped: Set[str]) -> List[Path]:
     """Every file under *root*, as a path under it, in path order. A folder that is not
     the product is not entered: the coder's own, and one a tool installed packages into."""
     found: List[Path] = []
@@ -143,8 +143,8 @@ def collect_evidence(
     were not graded because something beside them had filled the limit, each time something
     else (the coder's home, the copied blocks, the Factory's papers).
 
-    No evidence are the folders of tools (``_found``), the Factory's own papers
-    (``_factory_record``) and a file that is not UTF-8 text. The blocks and packs the
+    No evidence are the folders of tools (``product_tree``), the Factory's own papers
+    (``is_factory_record``) and a file that is not UTF-8 text. The blocks and packs the
     Collector copied (``_copies``) are the Store gate's to compare: of each copy the card
     is shown and the other files are named. The Store files the blocks run on are counted;
     what stands beside them is named, and shown when it is code."""
@@ -152,9 +152,9 @@ def collect_evidence(
     collected, planned = _collected(root), _planned(root)
     copies, named, beside = _copies(collected), [], []
     waiting: List[Tuple[int, int, str, str]] = []
-    for relative in _found(root, set(skip_dirs)):
+    for relative in product_tree(root, set(skip_dirs)):
         rel = relative.as_posix()
-        if _factory_record(relative):
+        if is_factory_record(relative):
             continue
         if collected.store_files and relative.is_relative_to(STORE_RELPATH):
             copied = relative.relative_to(STORE_RELPATH).as_posix() in collected.store_files

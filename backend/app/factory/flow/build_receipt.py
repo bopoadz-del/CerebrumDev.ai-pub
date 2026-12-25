@@ -127,6 +127,9 @@ class BuildReceipt(BaseModel):
     start: StartSpec | None
     dispatches: list[Dispatch] = Field(default_factory=list)
     takeovers: list[Takeover] = Field(default_factory=list)
+    #: What the Writer's sheet leaves open (``close_declaration.sheet_notes``): notes for
+    #: the user, to fix later. They change no status.
+    sheet_open: list[str] = Field(default_factory=list)
 
     @field_validator("schema_id")
     @classmethod

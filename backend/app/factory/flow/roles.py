@@ -20,9 +20,13 @@ from typing import Any, Callable, Dict, Mapping, Optional
 from app.core.llm_config import HTTP_CALL_PROVIDERS
 from app.core.model_ladder import ModelUnavailable
 
-from .llm import JsonCall, Messages, Post
+from .llm import JsonCall, Messages, Post, retry_allowance
 
 ROLES = ("architect", "writer", "grader")
+#: The roles whose answer is a whole plan. It was cut at the shared allowance, thrown away
+#: and written again from the start (7 of the 14 minutes of step 4, 25 December), so
+#: their first answer has the room that the second one had.
+LONG_ANSWERS = frozenset({"writer"})
 REQUIRED = ("PROVIDER", "BASE_URL", "MODEL", "API_KEY")
 
 
@@ -72,6 +76,10 @@ class RoleCall(JsonCall):
     def __init__(self, role: str, config: Mapping[str, Any], **kwargs: Any) -> None:
         super().__init__(config=config, **kwargs)
         self.role = role
+
+    def first_allowance(self) -> int:
+        shared = super().first_allowance()
+        return retry_allowance(shared) if self.role in LONG_ANSWERS else shared
 
     def __call__(self, messages: Messages) -> Dict[str, Any]:
         try:

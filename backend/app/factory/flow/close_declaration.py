@@ -9,7 +9,10 @@ file, ``docs/CLOSE_DECLARATION.json``, read once after the pass:
 - ``environment``: the level's environment items and the files that make each
   one present (the ``EnvironmentEntry`` list the receipt records);
 - ``test_command``: the declared self-test command code runs once in a clean
-  process (``build_run.close_build`` -> ``run_selftest``).
+  process (``build_run.close_build`` -> ``run_selftest``);
+- ``sheet``: for each row of the build's sheet the tests that show it, or why it
+  cannot be kept (``build_run.sheet_rows``). It is read apart from the rest
+  (``sheet_gaps``): a sheet that is missing or malformed closes no build and stops none.
 
 Code validates the file; a missing or malformed declaration is returned to the
 Writer as a named fact (``declaration_fact``), never a raw error. This module
@@ -20,14 +23,17 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any, Sequence
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from app.factory.flow.build_receipt import EnvironmentEntry, StartSpec, declared_environment_items
 from app.factory.flow.build_selftest import clean_process_fact
+from app.factory.flow.paths import inside_root
 
 #: Where the Writer writes its close declaration, relative to the product root.
 CLOSE_DECLARATION_RELPATH = Path("docs") / "CLOSE_DECLARATION.json"
+SHEET = "sheet"
 
 
 class CloseDeclaration(BaseModel):
@@ -87,6 +93,7 @@ def read_close_declaration(root: Path | str) -> CloseDeclaration:
         raise CloseDeclarationError(
             f"the close declaration must be one JSON object, not a {type(data).__name__}"
         )
+    data.pop(SHEET, None)
     try:
         declaration = CloseDeclaration.model_validate(data)
     except ValidationError as exc:
@@ -102,6 +109,58 @@ def read_close_declaration(root: Path | str) -> CloseDeclaration:
             f"the close declaration does not meet the form (test_command): {exc}"
         ) from exc
     return declaration
+
+
+def _named_test(root: Path, test: Any) -> bool:
+    """The test's file is in the product and holds the name it was given
+    (``<file>::<test>``, or the file alone)."""
+    if not isinstance(test, str):
+        return False
+    file, *names = test.split("::")
+    if not inside_root(file) or not (root / file).is_file():
+        return False
+    text = (root / file).read_text(encoding="utf-8", errors="replace")
+    return all(name.split("[", 1)[0] in text for name in names)
+
+
+def read_sheet(root: Path | str) -> dict[str, dict[str, Any]]:
+    """The filled sheet by row id, as the Writer wrote it; empty when there is none to read."""
+    try:
+        data = json.loads(_relpath(Path(root)).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    entries = data.get(SHEET) if isinstance(data, dict) else None
+    return {str(e.get("row")): e for e in entries if isinstance(e, dict)} if isinstance(entries, list) else {}
+
+
+def sheet_gaps(root: Path | str, rows: Sequence[tuple[str, str]], uncalled: Sequence[str] = ()) -> list[str]:
+    """What the filled sheet does not show, as facts: a row with neither a test nor a
+    reason, a named test that is not in the product, and a block's row that no code of the
+    product calls (``build_run.uncalled_rows``) and that has no reason. Whether a test really tries its
+    row is not for code to say."""
+    root, sheet = Path(root), read_sheet(root)
+    empty, gaps = [], []
+    for row, text in rows:
+        entry = sheet.get(row, {})
+        tests = entry.get("tests")
+        tests = [tests] if isinstance(tests, str) else tests if isinstance(tests, list) else []
+        lost = [str(test) for test in tests if not _named_test(root, test)]
+        reason = str(entry.get("cannot") or "").strip()
+        if row in uncalled and not reason:
+            gaps.append(f"Row {row}, no code of the product makes this call; call the block for its work, or say why not: {text}")
+        elif lost:
+            gaps.append(f"Row {row} names a test that is not in the product: {', '.join(lost)}")
+        elif not tests and not reason:
+            empty.append(f"Row {row} has no test: {text}")
+    return gaps + empty
+
+
+def sheet_notes(root: Path | str, rows: Sequence[tuple[str, str]], uncalled: Sequence[str] = ()) -> list[str]:
+    """What the user reads of the sheet when the build is closed: its gaps, and each row the
+    Writer says cannot be kept, with his reason."""
+    sheet = read_sheet(root)
+    said = [(row, text, str(sheet.get(row, {}).get("cannot") or "").strip()) for row, text in rows]
+    return sheet_gaps(root, rows, uncalled) + [f"Not kept, says the Writer ({why}): {text}" for _, text, why in said if why]
 
 
 def declaration_fact(exc: CloseDeclarationError) -> str:
@@ -145,6 +204,14 @@ def start_instruction() -> str:
     )
 
 
+def sheet_instruction() -> str:
+    return (
+        'In the same file fill in the sheet: "sheet" [{"row": "<row id>", "tests": ["<test file>::<test>", ...]}, ...], '
+        'one entry for each row, or {"row": "<row id>", "cannot": "<why>"} for a row that cannot be kept inside the plan. '
+        "The sheet closes no build and stops none: a row left empty comes back to you once."
+    )
+
+
 def declaration_instructions(level_id: str) -> list[str]:
     """The lines the step-7 prompt carries so the Writer knows where and what to
     write (the prompt says where and what; code validates it). Factory text
@@ -155,6 +222,7 @@ def declaration_instructions(level_id: str) -> list[str]:
         '"start" {"argv": [...], "port": <int>, "health": "/<path>"}, '
         '"environment" [{"id": "<item>", "paths": ["<repo-relative file>", ...]}, ...], '
         'and "test_command" [<argv of the self-test to run once>].',
+        sheet_instruction(),
         start_instruction(),
         environment_instruction(level_id),
         selftest_instruction(),

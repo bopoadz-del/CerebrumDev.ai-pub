@@ -11,7 +11,8 @@ at the product root; nothing here asks a model.
   the build envelope of the shared rules block (``rules.BUILD_RULES_BLOCK``: no
   plan-pass text), followed by the approved ``docs/WORK_PLAN.md``
   (``approved_plan_section``), what the review that approved it still found
-  (``open_points_section``), one two-fails alert per closed work item (keyed
+  (``open_points_section``), the sheet the Writer fills in when he closes
+  (``sheet_section``), one two-fails alert per closed work item (keyed
   on the item), and the ``facts`` (failure facts, declaration instructions).
 - ``close_build``: the Writer says the round is done. The self-test is run
   HERE (the caller cannot hand in a result), the receipt is made from the
@@ -31,12 +32,13 @@ from app.factory.flow.build_receipt import BuildReceipt, EnvironmentEntry, Start
 from app.factory.flow.build_referee import LEDGER_RELPATH, FailLedger
 from app.factory.flow.build_selftest import install_requirements, run_selftest
 from app.factory.flow.collector import COLLECTION_RELPATH, load_collection
-from app.factory.flow.factory_stamp import writer_lines
+from app.factory.flow.factory_stamp import BLOCKS_NAME, STAMPED_RELPATH, writer_lines
+from app.factory.flow.grader import WORKSPACE_DIRS, product_tree
 from app.factory.flow.level_checks import Fact, ProductIntake, facts_of, requirement_lines
-from app.factory.flow.plan_review import PLAN_RELPATH, PlanReview, open_points, require_approved
+from app.factory.flow.plan_review import PLAN_RELPATH, PlanReview, load_review, open_points, require_approved
 from app.factory.flow.prompt import WriterPrompt
 from app.factory.flow.rules import BUILD_RULES_BLOCK
-from app.factory.flow.work_plan import parse_plan, plan_messages
+from app.factory.flow.work_plan import Decision, parse_plan, plan_messages
 
 APPROVED_PLAN_HEADER = "APPROVED WORK PLAN (build these files and routes):"
 APPROVED_PLAN_RULE = "Build the approved plan's files and routes; a change to a route is a change to the plan."
@@ -44,6 +46,11 @@ OPEN_POINTS_HEADER = "THE ARCHITECT'S OPEN POINTS (the plan is approved; close e
 OPEN_POINTS_RULE = (
     "Each is closed in the code, inside the plan's files, routes and fields, and shown by a test of yours. Where one asks "
     "for a file, a route or a field the plan does not have, the plan stands: do what can be done without it."
+)
+SHEET_HEADER = "THE SHEET (what this product is to meet; you fill it in when you close the build):"
+SHEET_RULE = (
+    "For each row name the test of yours that shows it, or say in one line why it cannot be kept inside the plan. "
+    "A row you cannot name a test for is work that is not done yet."
 )
 # Facts the plan does not show: only the user's intake knows them.
 INTAKE_FACTS = frozenset({Fact.DOCUMENTS, Fact.STATED_SIZE})
@@ -75,6 +82,51 @@ def open_points_section(review: PlanReview) -> list[str]:
     return ["\n".join([OPEN_POINTS_HEADER, OPEN_POINTS_RULE, "", *(f"- {p}" for p in points)])] if points else []
 
 
+def sheet_rows(root: Path | str) -> list[tuple[str, str]]:
+    """What the product is to meet, as ``(row id, text)``: the order's capabilities, the
+    lines of the level that this plan brings in, what the plan's review left open, and the
+    blocks the plan uses. Every text is one the Writer already holds."""
+    root = Path(root)
+    order = load_order(root)
+    rows = [("C", f"{cap.id}: {cap.description}") for cap in order.capabilities]
+    rows += [("M", line) for line in level_check_lines(root, order.level)]
+    rows += [("P", point) for point in open_points(load_review(root))]
+    rows += [("B", f"the product calls the block {block}: {how}") for block, how in used_blocks(root)]
+    counts: dict[str, int] = {}
+    numbered = []
+    for kind, text in rows:
+        counts[kind] = counts.get(kind, 0) + 1
+        numbered.append((f"{kind}{counts[kind]}", " ".join(text.split())))
+    return numbered
+
+
+def used_blocks(root: Path | str) -> list[tuple[str, str]]:
+    """The pulled blocks the plan uses and how, where the product has the loader to call them."""
+    root = Path(root)
+    if not (root / STAMPED_RELPATH / BLOCKS_NAME).is_file():
+        return []
+    pulled = load_collection(root).pulled
+    plan = parse_plan((root / PLAN_JSON_RELPATH).read_bytes())
+    return [(b.block_id, b.how) for b in plan.blocks
+            if b.block_id in pulled and b.decision in (Decision.use_whole, Decision.use_part)]
+
+
+def uncalled_rows(root: Path | str) -> list[str]:
+    """The sheet's rows of the blocks that no code of the product calls: no Python file of
+    its own that uses the loader names the block. A fact; why it is so is the Writer's to say."""
+    root = Path(root)
+    aside = {"vendor", STAMPED_RELPATH.as_posix(), "tests"}
+    code = [(root / rel).read_text(encoding="utf-8", errors="replace") for rel in product_tree(root, set(WORKSPACE_DIRS))
+            if rel.suffix == ".py" and rel.parts[0] not in aside]
+    calling = [text for text in code if Path(BLOCKS_NAME).stem in text]
+    return [f"B{n}" for n, (block, _) in enumerate(used_blocks(root), 1)
+            if not any(quote + block + quote in text for text in calling for quote in ("'", '"'))]
+
+
+def sheet_section(root: Path | str) -> str:
+    return "\n".join([SHEET_HEADER, SHEET_RULE, "", *(f"- {row}: {text}" for row, text in sheet_rows(root))])
+
+
 def open_ledger(root: Path | str) -> FailLedger:
     root = Path(root)
     manifest, _scratch = plan_files((root / PLAN_JSON_RELPATH).read_bytes())
@@ -89,7 +141,7 @@ def execution_handoff(root: Path | str, *, facts: list[str]) -> str:
     under the build envelope of the shared rules block, which tells the coder
     this pass writes the code and carries no plan-pass instruction, followed by
     the approved WORK_PLAN.md block (hash-matched
-    to ``approved_plan_sha256``), the review's open points, one two-fails alert per closed work item, and
+    to ``approved_plan_sha256``), the review's open points, the sheet, one two-fails alert per closed work item, and
     the facts. Self-contained because the CodeWhale Writer is stateless. Only
     for an approved plan (``require_approved``)."""
     root = Path(root)
@@ -101,7 +153,7 @@ def execution_handoff(root: Path | str, *, facts: list[str]) -> str:
     system, user = plan_messages(
         brief, blocks, order, collection, order.level, factory_files=writer_lines(root), rules=BUILD_RULES_BLOCK
     )
-    sections = [system["content"], user["content"], approved_plan_section(root, review), *open_points_section(review)]
+    sections = [system["content"], user["content"], approved_plan_section(root, review), *open_points_section(review), sheet_section(root)]
     alerts = [two_fails_alert(item["agent"], item["work_item_id"]) for item in open_ledger(root).takeovers()]
     if alerts:
         sections.append("\n".join(alerts))

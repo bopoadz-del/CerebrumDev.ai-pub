@@ -608,6 +608,8 @@ def test_what_the_grader_saw_beside_his_list_is_shown_and_fails_nothing(tmp_path
     _record(ws, "store_green", PLANNED + [(5, "approved"), (6, "written"), (7, "BUILT"), (8, "PASS"), (9, "STORE_GREEN")])
     status = flow_build_status(ws, qa)
     assert status["qa_findings"]["notes"] == notes
+    # what the Writer's sheet leaves open is read beside them
+    assert facts.qa_findings(*qa_receipts.load_receipts(qa), sheet_open=["Row M1 has no test: a line"])["notes"] == [*notes, "Row M1 has no test: a line"]
     assert (status["qa_findings"]["rows"], status["hold_reasons"], status["stop"]) == ([], [], None)
 
 

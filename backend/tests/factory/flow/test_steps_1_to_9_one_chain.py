@@ -37,6 +37,7 @@ from app.factory.flow.codewhale_worker import WorkerReceipt
 
 from .plan_review_fixtures import Reviser, Scripted, plan_text, verdict, write_inputs
 from .test_flow_run_step6 import _reply
+from tests.factory.flow.build_root import whole_sheet
 
 GREEN = [sys.executable, "-c", "print('ok')"]
 START = {"argv": ["run"], "port": 8000, "health": "/health"}
@@ -54,7 +55,7 @@ def _fake_codewhale(seen, ids):
         (root / "app").mkdir(parents=True, exist_ok=True)
         for cap in ids:
             (root / "app" / f"{cap}.py").write_text("# built by the Writer\n", encoding="utf-8")
-        declaration = {"start": START, "environment": [], "test_command": GREEN}
+        declaration = {"start": START, "environment": [], "test_command": GREEN, close_declaration.SHEET: whole_sheet(root)}
         path = root / close_declaration.CLOSE_DECLARATION_RELPATH
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(declaration), encoding="utf-8")

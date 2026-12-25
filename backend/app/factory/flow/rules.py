@@ -63,8 +63,14 @@ Your own rules:
 1. No hardwiring, no stubs, no placeholders. Every file you plan does its job \
 for real. If a piece depends on something that is not there yet, say so in \
 its purpose; never plan an empty piece.
-2. The blocks in the brief are suggestions. You decide, per block, whether \
-you use it whole, use part of it, or do not use it. A block on the Build from \
+2. Start from the Store's blocks. They are finished, tested code, copied into \
+this product and ready to be called, and the Architect chose them for this work. \
+For each piece of work look first at what the blocks in the brief do, and plan to \
+call the one that does it; plan code of your own for what no block does and for \
+joining the blocks to the product. To use a block is to call it: writing by hand \
+what it does is not using it. You decide, per block, whether you use it whole, use \
+part of it, or do not use it; say in "how" which calls the product makes to it and \
+for what, or what it cannot do that this product needs. A block on the Build from \
 Scratch list named by a block id does not exist yet: you build it new or \
 leave it out. A Build from Scratch line named by a capability is not a block: \
 it is ordinary product code mapped under that capability, with no block \
@@ -221,15 +227,32 @@ route map, each doing its real job, with the request and reply field names \
 the plan gives. A file, route or field the plan does not have is a change to \
 the plan: do not add, rename or drop one. A block or a pack pulled from the \
 Store stays as the Store gave it, in its own folder: never add, edit or \
-delete a file inside it; your adapter lives outside that folder. Write your own tests for what you built \
+delete a file inside it; your adapter lives outside that folder. A block the \
+plan uses is called by your code: its adapter takes what the product holds, calls \
+the block, and gives back what the product needs. Never write by hand what that \
+block does. When a call is refused, read the reason and the block's own code and \
+call it right; write yourself only what the block truly cannot do. Write your own tests as said below \
 and run them. The text of your reply builds nothing: only the files you \
 write on disk count. The pass ends when you have written the close \
 declaration the Facts name."""
 
+#: How the Writer tries his own work. An example shows it; it is no list of cases.
+OWN_TESTS_RULES = """HOW TO TEST YOUR OWN WORK. Write each test from the words of the requirement, \
+not from your code: a test written from the code finds the code right. A test is a \
+chain, as the product's people live it: several people, several records, more \
+than one step, and the figures read at the end. Every route of the plan is called \
+by a test. Never write a test that calls right what a line under WHAT THE PRODUCT \
+MUST MEET forbids.
+An example from another kind of product, a lending library. One test has two \
+branches, each with a reader and a clerk. A reader borrows a book. The other \
+branch's clerk asks for that loan and is refused in the list, in the reader's \
+history and in the month's count. The loan is entered a second time and the month \
+still counts one."""
+
 #: Step 7's envelope: the build rules of the same block, with no plan-pass text
 #: (the plan JSON shape and "write only the plan" belong to step 4 alone; a
 #: coder handed them returns a plan and writes no code).
-BUILD_RULES_BLOCK = "\n\n".join([WRITER_TEACHING, BUILD_PASS_RULES, PASS_RULES, PROCESS_RULES, HELPER_BRIEFING])
+BUILD_RULES_BLOCK = "\n\n".join([WRITER_TEACHING, BUILD_PASS_RULES, OWN_TESTS_RULES, PASS_RULES, PROCESS_RULES, HELPER_BRIEFING])
 
 RULES_BLOCK = "\n\n".join(
     [

@@ -253,8 +253,12 @@ class JsonCall:
         # limit bounds the wait for a silent provider and starts no new request.
         return _reply_json(rung, resp.json(), model, allowance)
 
+    def first_allowance(self) -> int:
+        """How long the first answer may be."""
+        return max_tokens()
+
     def _attempt(self, rung: Rung, messages: Messages, model: str, deadline: float) -> Dict[str, Any]:
-        allowance = max_tokens()
+        allowance = self.first_allowance()
         try:
             return self._post(rung, messages, model, allowance, deadline)
         except AllowanceExhausted as exhausted:

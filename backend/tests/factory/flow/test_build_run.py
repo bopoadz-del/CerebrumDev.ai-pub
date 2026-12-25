@@ -307,7 +307,7 @@ def test_the_handoff_is_the_step_four_source_under_the_build_envelope_plus_the_a
     from app.factory.flow import collector as col
     from app.factory.flow import plan_review as pr
     from app.factory.flow import work_plan as wp
-    from app.factory.flow.build_run import APPROVED_PLAN_HEADER, APPROVED_PLAN_RULE, approved_plan_section
+    from app.factory.flow.build_run import APPROVED_PLAN_HEADER, APPROVED_PLAN_RULE, approved_plan_section, sheet_section
     from app.factory.flow.factory_stamp import writer_lines
 
     make_root(tmp_path, paths)
@@ -323,7 +323,7 @@ def test_the_handoff_is_the_step_four_source_under_the_build_envelope_plus_the_a
         brief, blocks, order, collection, order.level, factory_files=writer_lines(tmp_path)
     )
     review = pr.require_approved(tmp_path)
-    expected = system["content"] + "\n\n" + user["content"] + "\n\n" + approved_plan_section(tmp_path, review) + "\n"
+    expected = system["content"] + "\n\n" + user["content"] + "\n\n" + approved_plan_section(tmp_path, review) + "\n\n" + sheet_section(tmp_path) + "\n"
     handoff = execution_handoff(tmp_path, facts=[])
     assert handoff == expected
     assert handoff.count(brief.rstrip("\n")) == 1
@@ -339,7 +339,7 @@ def test_the_handoff_is_the_step_four_source_under_the_build_envelope_plus_the_a
                            "Write no production code", "no production code is written in this pass"):
         assert plan_pass_text in plan_system["content"]
         assert plan_pass_text not in handoff
-    for build_rule in (rules.WRITER_TEACHING, rules.PASS_RULES, rules.PROCESS_RULES, rules.HELPER_BRIEFING,
+    for build_rule in (rules.WRITER_TEACHING, rules.PASS_RULES, rules.PROCESS_RULES, rules.HELPER_BRIEFING, rules.OWN_TESTS_RULES,
                        rules.BLIND_SENTENCE):
         assert handoff.count(build_rule) == 1
     assert APPROVED_PLAN_HEADER in handoff and APPROVED_PLAN_RULE in handoff
