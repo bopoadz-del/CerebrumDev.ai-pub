@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import http.server
 import json
+import logging
 import os
 import shutil
 import subprocess
@@ -21,6 +22,8 @@ import threading
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Sequence
+
+logger = logging.getLogger(__name__)
 
 DRIVER = Path(__file__).with_name("page_driver.cjs")
 #: What is meant by a phone and by a computer: the part of the page seen at once.
@@ -73,8 +76,9 @@ class _OnePage(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(_PAGE)
 
-    def log_message(self, *args: Any) -> None:
-        """Nothing of this page goes to the server's log."""
+    def log_message(self, format: str, *args: Any) -> None:  # noqa: A002 - the name http.server gives it
+        """To the server's own log, and only when it is asked for detail."""
+        logger.debug("own page: " + format, *args)
 
 
 @contextmanager

@@ -45,11 +45,12 @@ def _serving(body: str, status: int = 200):
         server.server_close()
 
 
-def test_the_server_says_that_its_browser_opened_a_page_at_both_sizes(monkeypatch):
-    monkeypatch.setenv("CEREBRUM_DEV_API_KEY", "the-owners")
+@pytest.mark.parametrize("key, header", [("the-owners", "X-API-Key"), ("another-owners", "Authorization")])
+def test_the_server_says_that_its_browser_opened_a_page_at_both_sizes(monkeypatch, key, header):
+    monkeypatch.setenv("CEREBRUM_DEV_API_KEY", key)
     client = _client()
     assert client.get(ROUTE).status_code == 401
-    said = client.get(ROUTE, headers={"X-API-Key": "the-owners"}).json()
+    said = client.get(ROUTE, headers={header: key if header == "X-API-Key" else f"Bearer {key}"}).json()
     assert said["ok"] is True and said["why"] == ""
     assert [(row["name"], row["width"]) for row in said["seen"]] == [("phone", 390), ("computer", 1280)]
 
