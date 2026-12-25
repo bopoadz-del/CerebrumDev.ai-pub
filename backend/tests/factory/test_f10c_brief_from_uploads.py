@@ -122,3 +122,17 @@ def test_draft_persists_brief_diag_on_product_design(chunks, names, exp_digest, 
     assert s.product_design.brief_diag == res["_brief_diag"]
     assert s.product_design.brief_diag["digest_folded"] is exp_digest
     assert s.product_design.brief_diag["source_files"] == exp_files
+
+
+@pytest.mark.parametrize("sizes, given", [
+    ({"rates.md": 900, "contract.pdf": 1_293_905}, {"rates.md": 900, "contract.pdf": 59_100}),
+    ({"a.pdf": 50_000, "b.xlsx": 90_000, "c.docx": 10_000}, {"c.docx": 10_000, "a.pdf": 25_000, "b.xlsx": 25_000}),
+    ({"small.md": 40, "note.docx": 60}, {"small.md": 40, "note.docx": 60}),
+])
+def test_a_big_document_leaves_room_for_the_others_and_says_it_was_not_read_whole(sizes, given):
+    signs = dict(zip(sizes, "xyz"))
+    digest = uploaded_docs_digest(_state([signs[name] * size for name, size in sizes.items()], list(sizes)))
+    for name, size in sizes.items():
+        assert digest.count(signs[name] * 40) and max(map(len, __import__("re").findall(signs[name] + "+", digest))) == given[name]
+        said = f"Only the first {given[name]:,} of the {size:,} characters of {name} are here"
+        assert (said in digest) is (given[name] < size)
