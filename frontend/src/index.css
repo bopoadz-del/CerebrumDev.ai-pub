@@ -667,7 +667,7 @@ main { flex: 1; min-width: 0; overflow: hidden; display: flex; flex-direction: c
    (and the whole page) wider than a phone screen, which is exactly the
    sideways-panning bug. The "+" and Send never shrink. */
 .composer { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 16px 0 20px; border-top: 1px solid var(--line); flex-shrink: 0; }
-.composer input { flex: 1 1 140px; min-width: 0; }
+.composer input { flex: 1 1 140px; min-width: 0; text-overflow: ellipsis; }
 .composer button[type='submit'] { flex-shrink: 0; }
 .floor-upload { display: inline-flex; align-items: center; flex-shrink: 0; }
 /* Attach is a secondary control, not a gold primary: one gold button per
@@ -965,6 +965,7 @@ main { flex: 1; min-width: 0; overflow: hidden; display: flex; flex-direction: c
 /* blueprint card in chat */
 .blueprint-card {
   margin-top: 12px;
+  overflow-wrap: anywhere;
   background: var(--surface-1);
   border: 1px solid var(--divider);
   border-radius: var(--radius);
@@ -1508,6 +1509,10 @@ button.action-secondary:disabled, button.action-danger:disabled, button.action-q
   background: var(--surface-3);
   color: var(--dim);
 }
+/* The name and its tags: a tag that does not fit goes to the next line whole. */
+.bp-cap-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+.bp-cap-head .bp-cap-id { overflow-wrap: anywhere; min-width: 0; }
+.bp-cap-head .bp-strategy { margin-left: 0; }
 .bp-cap-desc {
   margin: 6px 0 0;
   font-size: var(--text-sm); line-height: var(--lh-sm);
