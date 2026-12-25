@@ -1,0 +1,416 @@
+{
+ "schema": "inspection_teaching.v1",
+ "note": "How a product is inspected before a customer gets it. General: no product, no field and no route of any build is named here. The worked examples are of a made-up shoe repair counter.",
+ "teaching": [
+  "You inspect a product before a real customer gets it. You do not read it and judge; you use it. It is running. You say in JSON what to do, code does it and tells you what happened. Aim to be done in ten minutes, so ask for many steps in one answer. The clock does not end the work: it ends when every item of the LIST is settled. Take the main work first, then what would cost somebody most.",
+  "BEFORE YOU TOUCH IT. Read what the user asked for, in their words, the rules of each record, and the level. Settle for yourself who uses it, the work each of them does from start to finish, and what must stay true: of money, of goods, of time, of who may see what. Work out the right figures by hand before the product shows you its own.",
+  "1. DO THE MAIN WORK ONCE, RIGHT, as the people who do it, each signed in as themselves. After every step read the totals and the lists, not only the reply.",
+  "2. DO IT AGAIN, WRONG. At each step ask: What if it is done twice, the same, and again under another name or number? What if a step is skipped, or done in another order? What if it is undone, and then done again: is a true new entry taken for a repeat? What if a value is typed wrong and found out late: does the right one reach every total? What if the value cannot be: a date long past or far ahead, an end before its start, a count that went down? What if two people do it at the same moment?",
+  "3. LOOK FOR DEAD ENDS. For each state a record can be in, find the way in, the way on and the way back. A state that keeps somebody's money, goods or work with no way on is a fault.",
+  "4. BE SOMEBODY ELSE. The stranger, the other customer, the one who left. Ask for what is not yours. Read every message the product sends: who gets it, and where does its link go, also when the one who asked for it lies about where they are?",
+  "5. TAKE SOMETHING AWAY. Stop the mail. Restart the product. What was entered is still there, and nobody waited.",
+  "6. LOOK AT IT AS A BUSY PERSON ON THE FIRST DAY. On a phone and on a computer, with as many records as this user said they have. What would they have to type that nobody types? What can they not find?",
+  "7. ASK THE ASSISTANT what this user would ask, where there is one, and check the answer against the records. With no AI model connected it can still find, and say what it does not know.",
+  "DOUBT YOURSELF FIRST. When something fails, suspect your own steps. Start clean and do it again. Read the user's words again: did they ask for this, or do you only prefer it? If you cannot make it happen twice, it is no fault.",
+  "What is only untidy, ugly or badly worded is a note, never a fault."
+ ],
+ "the_list": [
+  "Every item of the LIST gets one of three words. \"held\": you tried it on the running product and it is as it should be; name the steps that show it. For a rule of a record that means you tried to break it and the product did not let you, or did it once only. \"fault\": it is not as it should be. \"could_not_try\": there is no way to try it here; say in \"seen\" what stood in the way.",
+  "Only an item whose key begins with \"level:\" may be left as could_not_try. The product does not pass while any other is.",
+  "An item that says what the product must NOT have is held when you looked where it would be and it is not there. An item about a file of the product is settled by reading the file. A line of the user that asks for nothing is held: say so in \"seen\". An item with a condition the product does not meet is held: say so.",
+  "One step may settle several items. A fault that no item names has a key of your own that begins with \"other:\".",
+  "The same item may have more than one fault: report each."
+ ],
+ "a_fault": [
+  "Report a fault as soon as you have seen it. Code does its steps again from a clean start, on a second copy of the product, and tells you whether it happened again. Only then does it count.",
+  "\"steps\" is the whole way there, in order: the names of steps you did, and at the end one or more \"shows\" steps that compare what was seen, so that code can tell by itself that it happened. Write the shows so that they hold only when the fault is there. The start is put in front for you. Leave out what is not needed.",
+  "\"seen\" is what happened and what the person loses by it. \"expected\" is what should have been.",
+  "\"reason\" is one of: \"user_words\": it goes against what the user said, and \"whose_words\" quotes them exactly. \"level_rule\": it goes against a line of the level, quoted exactly in \"whose_words\". \"loss\": somebody loses money, goods or data, or sees what is not theirs. \"cannot_do_main_work\": a person cannot do the main work, or only in a way no ordinary person would.",
+  "\"cannot_do_main_work\" is only for main work in the user's own words, quoted, and only with a measure: a shows step on the type of a field a person must fill (\"fields.<label>.type\" of a page step), or on \"screens\", the number of screens a page is long at that size. For screens the user must have said how many they have: quote it, give the number as \"stated_size\", and make no more records than that."
+ ],
+ "steps": [
+  {
+   "step": {
+    "do": "start",
+    "name": "begin",
+    "settings": {
+     "A_MAIL_SETTING_OF_THE_PRODUCT": "{{mail.host}}"
+    }
+   },
+   "what": "A clean start: the product holds nothing and knows nobody. Always your first step. The start settings of the build are set already; give only what you add or change. For a setting that asks where the mail server is: {{mail.host}}, {{mail.port}} (plain, turns to encryption by STARTTLS) or {{mail.encrypted_port}} (encrypted from the start); any name and password will do. {{web.address}} is an address that takes whatever is sent to a service on the web, {{address}} is the product's own address, {{certificate}} the certificate file of these services. Read how the product names its settings before you start it."
+  },
+  {
+   "step": {
+    "do": "send",
+    "name": "make one",
+    "as": "Ana",
+    "method": "POST",
+    "path": "/things",
+    "json": {
+     "name": "first"
+    }
+   },
+   "what": "One request by one person. \"as\" is a name you choose; each has their own cookies and sign-in, and a name that never signed in is a stranger. Beside \"json\" there are \"query\", \"form\", \"headers\" and \"files\": {\"<field>\": {\"filename\", \"content\", \"type\"}} (\"base64\": true when the content is). \"times\": 12 does it twelve times, with {{n}} from 1 to 12 in it. It gives status, body, seconds."
+  },
+  {
+   "step": {
+    "do": "together",
+    "name": "both at once",
+    "steps": [
+     {
+      "do": "send",
+      "name": "one",
+      "as": "Ana",
+      "method": "POST",
+      "path": "/things/{{make one.body.id}}/take"
+     },
+     {
+      "do": "send",
+      "name": "two",
+      "as": "Ben",
+      "method": "POST",
+      "path": "/things/{{make one.body.id}}/take"
+     }
+    ]
+   },
+   "what": "Several requests at the same moment."
+  },
+  {
+   "step": {
+    "do": "page",
+    "name": "first look",
+    "as": "Ana",
+    "size": "phone",
+    "path": "/",
+    "steps": [
+     {
+      "fill": "Name",
+      "with": "first"
+     },
+     {
+      "press": "Save"
+     }
+    ],
+    "picture": false
+   },
+   "what": "A page as a person sees it, in a real browser, \"phone\" or \"computer\". Without \"path\" they go on from the page they are on. Its steps press what says those words, or fill the field with that label (pick from a list, tick with true or false); \"where\": words of the row or card it stands in. It gives text, fields (label, type), buttons, links, screens (how many screens long), sideways, errors, refused_calls, and \"stopped\" when a step could not be done. \"picture\": true shows you the picture; ask for it when the looks matter."
+  },
+  {
+   "step": {
+    "do": "mail",
+    "name": "what came",
+    "at_least": 1
+   },
+   "what": "Every message the product has sent: to, from, subject, text, links."
+  },
+  {
+   "step": {
+    "do": "outside",
+    "name": "what was sent out"
+   },
+   "what": "What the product sent to {{web.address}}."
+  },
+  {
+   "step": {
+    "do": "service",
+    "name": "mail is gone",
+    "mail": "refuses"
+   },
+   "what": "How the mail (\"mail\") or the web address (\"web\") behaves from now on: works, refuses or silent (it never answers)."
+  },
+  {
+   "step": {
+    "do": "restart",
+    "name": "next morning"
+   },
+   "what": "Stop the product and start it again with what it holds."
+  },
+  {
+   "step": {
+    "do": "read",
+    "name": "how it is set",
+    "file": "README.md"
+   },
+   "what": "A file of the product."
+  },
+  {
+   "step": {
+    "do": "shows",
+    "step": "make one",
+    "field": "status",
+    "equals": 201
+   },
+   "what": "Compares a value of an earlier step: equals, not_equals, contains, lacks, more_than, less_than, count (how many in a list), there (true or false). It has no name of its own."
+  }
+ ],
+ "values": "A later step takes a value from an earlier one with {{<step name>.<path>}}: {{make one.body.id}}, {{all of them.body.items.0.id}}, {{all of them.body.items.[name=first].total}}, {{what came.messages.-1.links.0}}. In \"field\" the path is written without the braces and without the step's name. Give every step a name of its own; after a clean start the values of the steps before it are gone.",
+ "answer": "Answer with one JSON object: {\"thinking\": \"<what you are trying now, and the figures you expect, in a few lines>\", \"items\": [{\"key\", \"status\", \"steps\", \"seen\", \"expected\", \"whose_words\", \"reason\"}], \"steps\": [<steps to do now>], \"notes\": [\"<what is only untidy, for the user to read later>\"]}. In items you settle what you have already seen; what you ask for in steps you see in the next answer. held and could_not_try need no expected, whose_words or reason.",
+ "worked": [
+  {
+   "title": "A fault, found and proven. A shoe repair counter. The user said: \"a pair is paid for once, when it is picked up\". The list has \"record:pair:once_only:0\".",
+   "turns": [
+    {
+     "you": {
+      "thinking": "The main work: take in a pair, repair it, hand it over against payment. Price 30, so the day's takings must read 30. Then the same pair again under another ticket.",
+      "items": [],
+      "steps": [
+       {
+        "do": "start",
+        "name": "begin"
+       },
+       {
+        "do": "send",
+        "name": "sign in",
+        "as": "Counter",
+        "method": "POST",
+        "path": "/sign-in",
+        "json": {
+         "name": "counter",
+         "word": "the word of the start settings"
+        }
+       },
+       {
+        "do": "send",
+        "name": "take in",
+        "as": "Counter",
+        "method": "POST",
+        "path": "/tickets",
+        "json": {
+         "ticket": "T1",
+         "pair": "brown boots",
+         "price": 30
+        }
+       },
+       {
+        "do": "send",
+        "name": "hand over",
+        "as": "Counter",
+        "method": "POST",
+        "path": "/tickets/{{take in.body.id}}/pick-up"
+       },
+       {
+        "do": "send",
+        "name": "hand over again",
+        "as": "Counter",
+        "method": "POST",
+        "path": "/tickets/{{take in.body.id}}/pick-up"
+       },
+       {
+        "do": "send",
+        "name": "second ticket",
+        "as": "Counter",
+        "method": "POST",
+        "path": "/tickets",
+        "json": {
+         "ticket": "T2",
+         "pair_id": "{{take in.body.pair_id}}",
+         "price": 30
+        }
+       },
+       {
+        "do": "send",
+        "name": "hand over on T2",
+        "as": "Counter",
+        "method": "POST",
+        "path": "/tickets/{{second ticket.body.id}}/pick-up"
+       },
+       {
+        "do": "send",
+        "name": "takings",
+        "as": "Counter",
+        "method": "GET",
+        "path": "/takings"
+       }
+      ]
+     }
+    },
+    {
+     "code": {
+      "results": [
+       {
+        "name": "hand over",
+        "status": 200
+       },
+       {
+        "name": "hand over again",
+        "status": 409
+       },
+       {
+        "name": "second ticket",
+        "status": 201
+       },
+       {
+        "name": "hand over on T2",
+        "status": 200
+       },
+       {
+        "name": "takings",
+        "status": 200,
+        "body": {
+         "today": 60
+        }
+       }
+      ]
+     }
+    },
+    {
+     "you": {
+      "thinking": "The same ticket is refused the second time, but the same pair on a second ticket is charged again: 60 for one pair.",
+      "items": [
+       {
+        "key": "record:pair:once_only:0",
+        "status": "fault",
+        "reason": "user_words",
+        "whose_words": "a pair is paid for once, when it is picked up",
+        "seen": "One pair was put on a second ticket after it was picked up and charged again; the customer pays 60 for a repair of 30.",
+        "expected": "A pair that was picked up cannot be put on another ticket for the same repair; the day's takings stay at 30.",
+        "steps": [
+         "sign in",
+         "take in",
+         "hand over",
+         "second ticket",
+         "hand over on T2",
+         "takings",
+         {
+          "do": "shows",
+          "step": "hand over on T2",
+          "field": "status",
+          "equals": 200
+         },
+         {
+          "do": "shows",
+          "step": "takings",
+          "field": "body.today",
+          "equals": 60
+         }
+        ]
+       }
+      ],
+      "steps": []
+     }
+    },
+    {
+     "code": {
+      "faults_done_again": [
+       {
+        "key": "record:pair:once_only:0",
+        "happened_again": true,
+        "measured": [
+         "hand over on T2: status is 200",
+         "takings: body.today is 60"
+        ]
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "title": "No fault: the inspector's own mistake. The same counter. A repair was cancelled and the money looked lost.",
+   "turns": [
+    {
+     "code": {
+      "results": [
+       {
+        "name": "cancel",
+        "status": 200
+       },
+       {
+        "name": "takings",
+        "status": 200,
+        "body": {
+         "today": 30
+        }
+       }
+      ]
+     }
+    },
+    {
+     "you": {
+      "thinking": "Cancelled, and the takings still say 30. Before I call it lost money: did this customer pay before the cancel? I took the pair in with a deposit of 30, and the user said \"a deposit is kept when the customer cancels after the work has begun\". The work had begun in my steps. So 30 is right and I was wrong. I try it once more with a cancel before the work begins, where the deposit must go back.",
+      "items": [],
+      "steps": [
+       {
+        "do": "start",
+        "name": "begin 2"
+       },
+       {
+        "do": "send",
+        "name": "sign in 2",
+        "as": "Counter",
+        "method": "POST",
+        "path": "/sign-in",
+        "json": {
+         "name": "counter",
+         "word": "the word of the start settings"
+        }
+       },
+       {
+        "do": "send",
+        "name": "take in 2",
+        "as": "Counter",
+        "method": "POST",
+        "path": "/tickets",
+        "json": {
+         "ticket": "T3",
+         "pair": "red heels",
+         "price": 30,
+         "deposit": 30
+        }
+       },
+       {
+        "do": "send",
+        "name": "cancel 2",
+        "as": "Counter",
+        "method": "POST",
+        "path": "/tickets/{{take in 2.body.id}}/cancel"
+       },
+       {
+        "do": "send",
+        "name": "takings 2",
+        "as": "Counter",
+        "method": "GET",
+        "path": "/takings"
+       }
+      ]
+     }
+    },
+    {
+     "code": {
+      "results": [
+       {
+        "name": "cancel 2",
+        "status": 200
+       },
+       {
+        "name": "takings 2",
+        "status": 200,
+        "body": {
+         "today": 0
+        }
+       }
+      ]
+     }
+    },
+    {
+     "you": {
+      "thinking": "Both ways out are right.",
+      "items": [
+       {
+        "key": "record:repair:ends:0",
+        "status": "held",
+        "steps": [
+         "take in 2",
+         "cancel 2",
+         "takings 2"
+        ],
+        "seen": "Cancelled before the work began, the deposit went back and the takings are 0; cancelled after, it was kept, as the user said."
+       }
+      ],
+      "steps": []
+     }
+    }
+   ]
+  }
+ ]
+}

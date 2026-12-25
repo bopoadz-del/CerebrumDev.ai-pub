@@ -1,0 +1,122 @@
+"""A built product running as its user would run it (live_product, outside)."""
+
+from __future__ import annotations
+
+import smtplib
+import ssl
+
+import pytest
+
+from app.factory.flow import live_product, outside
+from app.factory.flow.work_plan import Credential
+from tests.factory.flow.small_products import BOTH, write_product
+
+
+def _live(root, small, **more):
+    credential = Credential(reply_field="card", header="X-Reader", scheme="Card") if small.token else None
+    return live_product.LiveProduct(
+        root, small.start, data_dir_setting="DATA_DIR", sign_in_path="/sign-in", credential=credential, **more
+    )
+
+
+def _mail(live):
+    return {"MAIL_SERVER": live.places()["mail.host"], "MAIL_PORT": str(live.places()["mail.port"])}
+
+
+@pytest.mark.parametrize("small", BOTH, ids=lambda s: s.things)
+def test_people_use_the_product_and_it_starts_again_with_what_it_holds(tmp_path, small):
+    root = write_product(tmp_path / "product", small)
+    before = {p.name: p.read_bytes() for p in root.iterdir()}
+    with _live(root, small) as live:
+        assert live.port != 8000 and live.clean_start()["started"] is True
+        assert live.send("Ana", "GET", f"/{small.things}")["status"] == 401
+        assert live.send("Ana", "POST", "/sign-in", body={"name": "ana"})["status"] == 200
+        made = live.send("Ana", "POST", f"/{small.things}", body={"ref": "R-1"})
+        assert made["status"] == 201 and made["body"]["by"] == "ana"
+        live.send("Ben", "POST", "/sign-in", body={"name": "ben"})
+        assert live.send("Ben", "GET", f"/{small.things}")["body"]["items"] == []
+        act = f"/{small.things}/{made['body']['id']}/{small.act}"
+        assert live.send("Ana", "POST", act)["status"] == 200 and live.send("Ana", "POST", live.address + act)["status"] == 409
+        assert live.restart()["started"] is True
+        assert [r["ref"] for r in live.send("Ana", "GET", f"/{small.things}")["body"]["items"]] == ["R-1"]
+        phone = live.page("Ana", "phone", "/")
+        assert "R-1" in phone["text"] and [f["type"] for f in phone["fields"]] == ["date"]
+        assert live.clean_start()["started"] is True
+        assert live.send("Ana", "GET", f"/{small.things}")["status"] == 401
+        with pytest.raises(live_product.NotAsked, match="only the product itself"):
+            live.send("Ana", "GET", "http://elsewhere.example/")
+        holder = live.ground.parent
+    assert not holder.exists() and {p.name: p.read_bytes() for p in root.iterdir()} == before
+
+
+@pytest.mark.parametrize("small", BOTH, ids=lambda s: s.things)
+def test_the_products_mail_is_read_and_the_mail_can_be_taken_away(tmp_path, small):
+    with _live(write_product(tmp_path / "product", small), small) as live:
+        live.clean_start(_mail(live))
+        live.send("Ana", "POST", "/sign-in", body={"name": "ana"})
+        assert live.send("Ana", "POST", "/remind", body={"to": "ana@example.test"})["body"] == {"sent": True}
+        message = live.outside.messages(at_least=1, wait_s=5)[0]
+        assert message["to"] == ["ana@example.test"] and message["links"] == ["http://shop.example.test/reset/1"]
+        live.outside.behave(mail=outside.REFUSES)
+        assert live.send("Ana", "POST", "/remind", body={"to": "a@example.test"})["body"]["sent"] is False
+        live.outside.behave(mail=outside.SILENT)
+        waited = live.send("Ana", "POST", "/remind", body={"to": "a@example.test"})
+        assert waited["body"]["sent"] is False and waited["seconds"] > 3
+        live.outside.behave(mail=outside.WORKS)
+        assert live.send("Ana", "POST", "/remind", body={"to": "b@example.test"})["body"] == {"sent": True}
+        assert len(live.outside.messages()) == 2
+
+
+@pytest.mark.parametrize("encrypted", [True, False])
+def test_the_mail_server_speaks_each_way_a_product_may_ask(tmp_path, encrypted):
+    server = outside.Outside(tmp_path)
+    try:
+        trust = ssl.create_default_context(cafile=str(server.certificate["certificate"]))
+        if encrypted:
+            client = smtplib.SMTP_SSL("localhost", server.places["mail.encrypted_port"], context=trust, timeout=5)
+        else:
+            client = smtplib.SMTP("localhost", server.places["mail.port"], timeout=5)
+        with client:
+            client.login("anybody", "any word")
+            client.sendmail("a@x.test", ["b@x.test", "c@x.test"], "Subject: Due\r\nContent-Type: text/html\r\n\r\n<p>Pay <a href='https://x.test/pay?i=1'>here</a></p>\r\n..\r\n")
+        kept = server.messages()[0]
+        assert kept["to"] == ["b@x.test", "c@x.test"] and kept["subject"] == "Due" and "Pay here" in " ".join(kept["text"].split())
+        assert kept["links"] == ["https://x.test/pay?i=1"]
+    finally:
+        server.close()
+
+
+@pytest.mark.parametrize("small, broken", [(BOTH[0], "import nothing_like_it\n"), (BOTH[1], "print('closed today'); raise SystemExit(3)\n")])
+def test_a_product_that_does_not_start_says_what_it_printed(tmp_path, small, broken):
+    root = write_product(tmp_path / "product", small)
+    (root / "main.py").write_text(broken, encoding="utf-8")
+    with _live(root, small) as live, pytest.raises(live_product.DidNotStart, match="nothing_like_it|closed today"):
+        live.clean_start()
+
+
+@pytest.mark.skipif(not live_product.HAS_LOCK, reason="the folder lock is the server's system's")
+@pytest.mark.parametrize("small", BOTH, ids=lambda s: s.things)
+def test_the_product_can_write_in_its_own_copy_and_nowhere_else(tmp_path, small, monkeypatch):
+    monkeypatch.setenv("SOME_LLM_API_KEY", "the server's")
+    root = write_product(tmp_path / "product", small)
+    secret = tmp_path / "of_the_server.txt"
+    secret.write_text("not for a product", encoding="utf-8")
+    tries = f"""
+import os
+from pathlib import Path
+found = []
+for name, act in (("read", lambda: Path({str(secret)!r}).read_text()), ("write", lambda: Path({str(tmp_path / 'left.txt')!r}).write_text("x")),
+                  ("own", lambda: Path("own.txt").write_text("x")), ("data", lambda: (Path(os.environ["DATA_DIR"]) / "d").write_text("x"))):
+    try:
+        act()
+        found.append(name)
+    except PermissionError:
+        pass
+print("could:", ",".join(found), "keys:", [n for n in os.environ if "KEY" in n], flush=True)
+"""
+    main = root / "main.py"
+    main.write_text(tries + main.read_text(encoding="utf-8"), encoding="utf-8")
+    with _live(root, small) as live:
+        live.clean_start()
+        assert "could: own,data keys: []" in live.output()
+    assert not (tmp_path / "left.txt").exists()

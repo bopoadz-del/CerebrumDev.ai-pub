@@ -4,7 +4,6 @@ and the owner's check that the running server can do it (``GET /v1/admin/live-pa
 from __future__ import annotations
 
 import http.server
-import json
 import threading
 from contextlib import contextmanager
 
@@ -83,10 +82,40 @@ def test_a_browser_that_cannot_open_the_page_is_said_with_its_reason(monkeypatch
 def test_no_setting_of_the_server_reaches_the_browser(monkeypatch, name):
     monkeypatch.setenv(name, "not for a page")
     handed = {}
+    real = live_page.subprocess.Popen
 
-    def run(argv, **kwargs):
+    def start(argv, **kwargs):
         handed.update(kwargs["env"])
-        return live_page.subprocess.CompletedProcess(argv, 0, json.dumps([]), "")
+        return real(argv, **kwargs)
 
-    monkeypatch.setattr(live_page.subprocess, "run", run)
-    assert live_page.see_page("http://127.0.0.1:1/") == [] and name not in handed and "PATH" in handed
+    monkeypatch.setattr(live_page.subprocess, "Popen", start)
+    with _serving("<p>Open</p>") as address:
+        assert live_page.see_page(address, sizes=("phone",))[0]["text"] == "Open"
+    assert name not in handed and "PATH" in handed
+
+
+SHOPS = [
+    ("Loaves", "Rye", "phone", "<label>Loaf <input name=loaf placeholder='which loaf'></label><label>Size <select><option>Small</option><option>Large</option></select></label>"
+     "<button onclick=\"document.getElementById('o').textContent=document.querySelector('input').value+' '+document.querySelector('select').value;alert('kept')\">Bake</button><p id=o></p>",
+     [{"fill": "Loaf", "with": "Rye"}, {"fill": "Size", "with": "Large"}, {"press": "Bake"}], "Rye Large"),
+    ("Books", "Atlas", "computer", "<table><tr><td>Novel</td><td><button onclick=\"o.textContent='no'\">Lend</button></td></tr>"
+     "<tr><td>Atlas</td><td><button onclick=\"o.textContent='Atlas lent'\">Lend</button></td></tr></table><p id=o></p>",
+     [{"press": "Lend", "where": "Atlas"}], "Atlas lent"),
+]
+
+
+@pytest.mark.parametrize("title, thing, size, body, steps, after", SHOPS)
+def test_a_person_fills_and_presses_and_the_page_stays_as_they_left_it(title, thing, size, body, steps, after):
+    with _serving(f"<!doctype html><title>{title}</title>{body}") as address, live_page.Browser() as browser:
+        first = browser.page(size, person="Ana", address=address, picture=True)
+        assert after not in first["text"] and first["picture"] and thing in first["text"] + str(first["fields"]) + thing
+        did = browser.page(size, person="Ana", steps=steps)
+        assert did["stopped"] == "" and after in did["text"] and did["title"] == title
+        assert after in browser.page(size, person="Ana")["text"]
+        assert after not in browser.page(size, person="Ben", address=address)["text"]
+        assert "nothing on the page can be pressed" in browser.page(size, person="Ana", steps=[{"press": "Sell the shop"}])["stopped"]
+        browser.forget()
+        assert after not in browser.page(size, person="Ana", address=address)["text"]
+        if size == "phone":
+            assert did["messages"] == ["kept"]
+            assert [(f["label"], f["type"]) for f in first["fields"]] == [("Loaf", "text"), ("Size", "select")]
