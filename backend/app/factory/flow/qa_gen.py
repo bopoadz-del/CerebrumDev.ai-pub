@@ -210,6 +210,8 @@ def _spec(
         "capability_count": len(plan.capabilities),
         "level": level_id,
         "refusal_statuses": [401, 403],
+        # The person is signed in: a rule may keep them from acting on their own record (409).
+        "person_refusal_statuses": [401, 403, 409],
         "seed": seed,
         "stories": qa_story.story_specs(stories),
     }
@@ -478,7 +480,7 @@ def _exercise(client, key):
     body = _body(route, ids)
     reply = _send(client, route, ids, body, headers)
     if route["refuses_sample_person"]:
-        assert reply.status_code in SPEC["refusal_statuses"], (
+        assert reply.status_code in SPEC["person_refusal_statuses"], (
             f"{key} did not refuse the signed-in sample person ({reply.status_code})"
         )
         client.cookies.clear()

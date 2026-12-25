@@ -459,6 +459,16 @@ def test_a_correct_product_passes_every_generated_test(tmp_path, name):
     assert not _not_run(receipt)
 
 
+@pytest.mark.parametrize("status,held", [(409, "PASS"), (401, "PASS"), (422, "FAIL")])
+def test_a_rule_that_keeps_a_person_from_their_own_record_is_a_refusal(tmp_path, status, held):
+    """The maintenance pilot of 25 December was held for a right answer: 409, a budget is locked by somebody else."""
+    product = PRODUCTS["sites"]
+    said = 'raise HTTPException(status_code=403, detail="the chief only")'
+    assert said in product.files["main.py"]
+    receipt = _run(tmp_path, product, files={**product.files, "main.py": product.files["main.py"].replace(said, said.replace("403", str(status)))})
+    assert receipt.status == held and _failed(receipt) == (set() if held == "PASS" else {"test_route_post_sites_site_id_seal"})
+
+
 # Each fault sits in one route. (product, file, old, new, the one test that fails)
 _FAULTS = {
     "a reply field of the wrong type": (
