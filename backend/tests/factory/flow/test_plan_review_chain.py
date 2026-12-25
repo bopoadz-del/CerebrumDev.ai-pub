@@ -52,19 +52,20 @@ def test_feedback_then_pass_is_approved(tmp_path, level):
 @pytest.mark.parametrize("level", ["prototype", "production"])
 def test_feedback_then_fail_blocks_with_the_llms_restart(tmp_path, level):
     write_inputs(tmp_path, level)
-    _, reviewer, _, disk = run(tmp_path, [verdict("feedback"), verdict("fail")], [plan_text()])
+    _, reviewer, _, disk = run(tmp_path, [verdict("feedback"), verdict("feedback"), verdict("fail")], [plan_text()] * 2)
     assert disk["decision"] == "plan_blocked" and disk["blocked_reason"] == "round2_fail"
     assert disk["restart_suggestion"] == "start again with a smaller scope"
     assert disk["approved_plan_sha256"] is None
-    assert len(reviewer.prompts) == 2 and len(disk["rounds"]) == 2
+    assert len(reviewer.prompts) == 3 and len(disk["rounds"]) == 3
     with pytest.raises(plan_review.PlanNotApproved):
         plan_review.require_approved(tmp_path)
 
 
-@pytest.mark.parametrize("replies,rounds", [([verdict("off_track")], 1), ([verdict("feedback"), verdict("off_track")], 2)])
+@pytest.mark.parametrize("replies,rounds", [([verdict("off_track")], 1), ([verdict("feedback"), verdict("off_track")], 2),
+                                            ([verdict("feedback"), verdict("feedback"), verdict("off_track")], 3)])
 def test_off_track_blocks_at_any_round(tmp_path, replies, rounds):
     write_inputs(tmp_path)
-    _, reviewer, reviser, disk = run(tmp_path, replies, [plan_text()])
+    _, reviewer, reviser, disk = run(tmp_path, replies, [plan_text()] * 2)
     assert disk["decision"] == "plan_blocked" and disk["blocked_reason"] == "off_track"
     assert len(disk["rounds"]) == rounds and len(reviewer.prompts) == rounds
     assert len(reviser.feedback) == rounds - 1
@@ -78,6 +79,24 @@ def test_round_one_cannot_pass_or_fail_and_the_reason_goes_back(tmp_path, early)
     assert disk["decision"] == "approved" and len(disk["rounds"]) == 2
 
 
+@pytest.mark.parametrize("asked", ["the way back in has no route", "a closed record cannot be found again"])
+def test_round_two_sends_the_plan_back_once_more_and_round_three_judges_that_plan(tmp_path, asked):
+    write_inputs(tmp_path)
+    again = verdict("feedback", feedback_to_writer=asked,
+                    findings=[{"check": "writer_rules", "section": "Route map", "says": asked}])
+    last = plan_text(extra_files=["app/last.py"])
+    review, reviewer, reviser, disk = run(
+        tmp_path, [verdict("feedback"), again, verdict("pass")],
+        [plan_text(extra_files=["app/first.py"]), last],
+    )
+    assert reviser.feedback == ["fix the capability mapping", asked] and len(disk["rounds"]) == plan_review.MAX_ROUNDS == 3
+    third = reviewer.prompts[2][1]["content"]
+    assert "Round 3 of 3. Allowed decisions: pass, fail, off_track" in third
+    assert f"Round 2 feedback sent to the Writer: {asked}" in third and "app/last.py" in third and "app/first.py" not in third
+    assert disk["decision"] == "approved" and disk["approved_plan_sha256"] == hashlib.sha256(last.encode()).hexdigest()
+    assert plan_review.open_points(review) == [], "a point the last round no longer finds is settled"
+
+
 @pytest.mark.parametrize(
     "bad_plan,fact",
     [
@@ -87,10 +106,11 @@ def test_round_one_cannot_pass_or_fail_and_the_reason_goes_back(tmp_path, early)
 )
 def test_a_pass_against_a_hard_fact_goes_back_and_the_llm_decides_again(tmp_path, bad_plan, fact):
     write_inputs(tmp_path)
-    _, reviewer, _, disk = run(tmp_path, [verdict("feedback"), verdict("pass"), verdict("fail")], [bad_plan])
-    assert fact in reviewer.prompts[2][-1]["content"]
+    replies = [verdict("feedback"), verdict("pass"), verdict("feedback"), verdict("pass"), verdict("fail")]
+    _, reviewer, _, disk = run(tmp_path, replies, [bad_plan] * 2)
+    assert fact in reviewer.prompts[2][-1]["content"] and fact in reviewer.prompts[4][-1]["content"]
     assert disk["decision"] == "plan_blocked" and disk["blocked_reason"] == "round2_fail"
-    assert len(reviewer.prompts) == 3
+    assert len(reviewer.prompts) == 5
 
 
 @pytest.mark.parametrize("section", ["Route map", "Block execution"])
@@ -104,14 +124,14 @@ def test_a_malformed_plan_costs_a_round_and_the_writer_gets_the_reason(tmp_path,
 
 
 @pytest.mark.parametrize("bad", ["pass", "feedback"])
-def test_a_plan_malformed_in_round_two_asks_the_llm_for_the_restart(tmp_path, bad):
+def test_a_plan_malformed_to_the_last_round_asks_the_llm_for_the_restart(tmp_path, bad):
     write_inputs(tmp_path, plan=plan_text(drop="Route map"))
     broken = plan_text(drop="Capability mapping")
-    _, reviewer, _, disk = run(tmp_path, [verdict(bad), verdict("fail")], [broken])
+    _, reviewer, _, disk = run(tmp_path, [verdict(bad), verdict("fail")], [broken] * 2)
     assert "could not be read" in reviewer.prompts[0][1]["content"]
-    assert "not allowed in round 2" in reviewer.prompts[1][-1]["content"]
+    assert "not allowed in round 3" in reviewer.prompts[1][-1]["content"]
     assert disk["decision"] == "plan_blocked" and disk["blocked_reason"] == "round2_fail"
-    assert "Capability mapping" in disk["rounds"][1]["malformed"]
+    assert "Capability mapping" in disk["rounds"][1]["malformed"] and "Capability mapping" in disk["rounds"][2]["malformed"]
     assert disk["restart_suggestion"] == "start again with a smaller scope"
 
 
@@ -280,9 +300,10 @@ def test_a_path_inside_a_block_folder(path, inside):
         ({"decision": "maybe"}, 2, "verdict shape"),
         ({"decision": "pass", "extra": 1}, 2, "verdict shape"),
         ({"decision": "pass"}, 1, "not allowed in round 1"),
-        ({"decision": "feedback", "feedback_to_writer": "x"}, 2, "not allowed in round 2"),
+        ({"decision": "feedback", "feedback_to_writer": "x"}, 3, "not allowed in round 3"),
+        ({"decision": "fail", "restart_suggestion": "x"}, 2, "not allowed in round 2"),
         ({"decision": "feedback", "feedback_to_writer": "  "}, 1, "needs feedback_to_writer"),
-        ({"decision": "fail"}, 2, "needs restart_suggestion"),
+        ({"decision": "fail"}, 3, "needs restart_suggestion"),
         ({"decision": "off_track"}, 1, "needs restart_suggestion"),
         ({"decision": "pass", "findings": [{"check": "level", "section": "Nowhere", "says": "x"}]}, 2, "verdict shape"),
     ],
@@ -306,7 +327,9 @@ def _clean_facts():
     [
         (verdict("feedback"), 1, "feedback"),
         (verdict("pass"), 2, "pass"),
-        ("```json\n" + verdict("fail") + "\n```", 2, "fail"),
+        (verdict("feedback"), 2, "feedback"),
+        (verdict("pass"), 3, "pass"),
+        ("```json\n" + verdict("fail") + "\n```", 3, "fail"),
         ({"decision": "off_track", "restart_suggestion": "r"}, 1, "off_track"),
     ],
 )
@@ -327,7 +350,7 @@ def test_a_pass_against_a_count_over_the_limit_is_refused(count):
     with pytest.raises(plan_review.VerdictError) as err:
         plan_review.validate_verdict(verdict("pass"), 2, over)
     assert f"{count} capabilities against the level's limit of 10" in str(err.value)
-    assert plan_review.validate_verdict(verdict("fail"), 2, over).decision == "fail"
+    assert plan_review.validate_verdict(verdict("fail"), 3, over).decision == "fail"
 
 
 @pytest.mark.parametrize("garbage", ["garbage", "[1, 2]"])

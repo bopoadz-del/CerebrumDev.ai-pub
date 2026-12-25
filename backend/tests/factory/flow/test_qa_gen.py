@@ -73,6 +73,11 @@ def _sites_plan() -> WorkPlan:
             _route("POST", "/login", request=["email", "password"], required=["email", "password"],
                    request_types={"email": "text", "password": "text"}, sample=dict(who),
                    reply=["token"], reply_types={"token": "text"}, needs_first=["POST /users"]),
+            _route("POST", "/forgot", request=["email"], required=["email"], request_types={"email": "text"},
+                   sample={"email": who["email"]}, reply=["sent"], reply_types={"sent": "boolean"}, needs_first=["POST /users"]),
+            _route("POST", "/reset/{link}", request=["code", "password"], required=["code", "password"],
+                   request_types={"code": "text", "password": "text"}, sample={"code": "000000", "password": "another-long-one"},
+                   reply=["email"], reply_types={"email": "text"}, needs_first=["POST /forgot"], sent_to_person=["link", "code"]),
             _route("POST", "/sites", request=["name", "floors"], required=["name", "floors"],
                    request_types={"name": "text", "floors": "whole_number"}, sample={"name": "North yard", "floors": 3},
                    reply=["site_id", "name", "floors"],
@@ -99,14 +104,15 @@ def _sites_plan() -> WorkPlan:
                    id_sources={"site_id": site}, refuses_sample_person=True),
         ],
         capabilities=[
-            CapabilityPlan(capability_id="people", routes=["POST /users", "POST /login"], approach="x"),
+            CapabilityPlan(capability_id="people", approach="x",
+                           routes=["POST /users", "POST /login", "POST /forgot", "POST /reset/{link}"]),
             CapabilityPlan(capability_id="sealing", routes=["POST /sites/{site_id}/seal"], approach="x"),
             CapabilityPlan(capability_id="sites", routes=["POST /sites", "GET /sites", "GET /sites/{site_id}"], approach="x"),
             CapabilityPlan(capability_id="visits", approach="x",
                            routes=["POST /sites/{site_id}/visits", "GET /sites/{site_id}/visits/{visit_id}"]),
         ],
         readiness={"sign_in_route": "POST /login", "health_route": "GET /health",
-                   "open_routes": ["GET /health", "POST /users", "POST /login"]},
+                   "open_routes": ["GET /health", "POST /users", "POST /login", "POST /forgot", "POST /reset/{link}"]},
         data_dir_setting="SITES_HOME", app_entry="main:app",
         credential=Credential(reply_field="token", header="X-Key", scheme="key"),
     )
@@ -161,6 +167,21 @@ def login(b: Who):
     if not user or user["password"] != b.password:
         raise HTTPException(status_code=401, detail="wrong")
     return {"token": user["token"]}
+class Mail(BaseModel):
+    email: str
+@app.post("/forgot")
+def forgot(b: Mail):
+    store.save("mailed", {"link-9f": {"email": b.email, "code": "481516"}})
+    return {"sent": True}
+class New(BaseModel):
+    code: str
+    password: str
+@app.post("/reset/{link}")
+def reset(link: str, b: New):
+    held = store.load("mailed").get(link)
+    if not held or held["code"] != b.code:
+        raise HTTPException(status_code=410, detail="this link is not good")
+    return {"email": held["email"]}
 class Site(BaseModel):
     name: str
     floors: int
@@ -475,6 +496,11 @@ _FAULTS = {
     "a route for another person that anyone can call with no sign-in": (
         "shelf", "shelf.py", '    _reader(seat)\n    if seat != "seat-of-Keeper":\n', '    if seat == "seat-of-Rana":\n',
         "test_route_post_papers_paper_id_shred"),
+    "a way back in that takes any link and code": (
+        "sites", "main.py", '    if not held or held["code"] != b.code:\n        raise HTTPException(status_code=410, detail="this link is not good")\n    return {"email": held["email"]}',
+        '    return {"email": "anyone"}', "test_route_post_reset_link"),
+    "a way back in that breaks on a link it does not know": (
+        "sites", "main.py", '    if not held or held["code"] != b.code:', '    if held["code"] != b.code:', "test_route_post_reset_link"),
     "an upload whose size is not counted": (
         "shelf", "shelf.py", "    return PAPERS[pid]\n@app.get", '    return {**PAPERS[pid], "size": "big"}\n@app.get',
         "test_route_post_papers"),
@@ -616,6 +642,12 @@ _PLAN_FAULTS = [
      "another route needs it first or takes an id"),
     ("shelf", lambda p: setattr(_by_key(p, "POST /papers"), "refuses_sample_person", True),
      "another route needs it first or takes an id"),
+    ("sites", lambda p: setattr(_by_key(p, "POST /reset/{link}"), "sent_to_person", ["code"]), "goes in sent_to_person"),
+    ("sites", lambda p: _by_key(p, "POST /reset/{link}").sent_to_person.append("colour"), "neither a path parameter nor a request field"),
+    ("sites", lambda p: _by_key(p, "GET /sites/{site_id}").sent_to_person.append("site_id"), "both an id source and sent_to_person"),
+    ("sites", lambda p: _by_key(p, "POST /reset/{link}").id_sources.update(link=ReplyId(from_route="POST /forgot", field="sent")),
+     "name it in sent_to_person instead"),
+    ("sites", lambda p: _by_key(p, "POST /sites").needs_first.append("POST /reset/{link}"), "which no test holds"),
     ("sites", lambda p: setattr(p, "data_dir_setting", None), "names no data-folder setting"),
     ("shelf", lambda p: setattr(p, "app_entry", "shelf"), "is not of the form 'module:attr'"),
     ("tides", lambda p: _by_key(p, "GET /readings/{reading_id}").id_sources.clear(), "names no id source for it"),

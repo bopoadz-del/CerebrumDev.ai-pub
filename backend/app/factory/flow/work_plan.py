@@ -184,6 +184,11 @@ class PlannedRoute(_Strict):
     sent_as: Optional[Literal["json", "form", "query", "multipart"]] = None
     needs_first: List[str] = Field(default_factory=list)
     refuses_sample_person: bool = False
+    # ``sent_to_person`` names each path parameter or request field whose value
+    # reaches the person in a message (a one-time link or code) and is in no
+    # reply. No test can hold the real one, so the test of such a route checks
+    # that a made-up one is refused.
+    sent_to_person: List[str] = Field(default_factory=list)
 
     def key(self) -> str:
         return f"{self.method.value} {self.path}"
@@ -551,8 +556,16 @@ def _check_field_facts(plan: WorkPlan) -> Iterator[str]:
                         f"not one of {', '.join(sorted(FIELD_TYPES))}"
                     )
         for name in params:
-            if name not in route.id_sources:
-                yield f"route {route.key()!r} has path parameter {name!r} but names no id source for it"
+            if name not in route.id_sources and name not in route.sent_to_person:
+                yield (
+                    f"route {route.key()!r} has path parameter {name!r} but names no id source for it "
+                    "(a value that reaches the person in a message goes in sent_to_person)"
+                )
+        for name in route.sent_to_person:
+            if name not in params and name not in request:
+                yield f"route {route.key()!r} names {name!r} in sent_to_person, which is neither a path parameter nor a request field"
+            if name in route.id_sources:
+                yield f"route {route.key()!r} gives {name!r} both an id source and sent_to_person: a value sent in a message is in no reply"
         for name, ref in route.id_sources.items():
             if name not in params and name not in request:
                 yield f"route {route.key()!r} names an id source for {name!r}, which is neither a path parameter nor a request field"
@@ -561,7 +574,8 @@ def _check_field_facts(plan: WorkPlan) -> Iterator[str]:
             elif ref.field not in id_fields_of[ref.from_route]:
                 yield (
                     f"route {route.key()!r} id source {name!r} comes from {ref.from_route!r} field "
-                    f"{ref.field!r}, which that route does not return as an id (id_ref)"
+                    f"{ref.field!r}, which that route does not return as an id (id_ref); a value that reaches the "
+                    "person in a message is returned by no route: name it in sent_to_person instead"
                 )
         yield from _check_sample(route)
         for first in route.needs_first:
@@ -625,9 +639,14 @@ def _check_refusals(plan: WorkPlan) -> Iterator[str]:
     open_routes = set(opened) if isinstance(opened, list) else set()
     waited_on = {k for r in plan.routes for k in (*r.needs_first, *(ref.from_route for ref in r.id_sources.values()))}
     for route in plan.routes:
+        key = route.key()
+        if route.sent_to_person and key in waited_on:
+            yield (
+                f"route {key!r} takes what reaches a person in a message (sent_to_person), which no test holds, "
+                "but another route needs it first or takes an id from it"
+            )
         if not route.refuses_sample_person:
             continue
-        key = route.key()
         if not sign_in or key == sign_in or key in open_routes:
             yield (
                 f"route {key!r} is marked refuses_sample_person, but nobody is signed in when it is called "
@@ -868,6 +887,11 @@ def _fields(route: PlannedRoute) -> str:
         out += f" Needs first: {', '.join(_one_line(k) for k in route.needs_first)}."
     if route.refuses_sample_person:
         out += " Refuses the sample person: the test checks the refusal only."
+    if route.sent_to_person:
+        out += (
+            f" Sent to the person in a message, in no reply: {', '.join(_one_line(n) for n in route.sent_to_person)}; "
+            "the test checks that a made-up one is refused."
+        )
     return out
 
 

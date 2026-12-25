@@ -126,7 +126,7 @@ def _missing(plan: WorkPlan) -> List[str]:
         if bad:
             reasons.append(f"route {route.key()!r} uses unknown field type(s): {', '.join(bad)}")
         for param in _path_params(route.path):
-            if param not in route.id_sources:
+            if param not in route.id_sources and param not in route.sent_to_person:
                 reasons.append(f"route {route.key()!r} has path parameter {param!r} with no id source")
         for name, ref in route.id_sources.items():
             if ref.from_route not in keys:
@@ -179,6 +179,7 @@ def _route_spec(route: PlannedRoute, open_routes: List[str], sign_in: Optional[s
         "sent_as": _sent_as(route),
         "needs_first": list(route.needs_first),
         "refuses_sample_person": route.refuses_sample_person,
+        "sent_to_person": list(route.sent_to_person),
         "open": route.key() in open_routes,
         "is_sign_in": route.key() == sign_in,
         "id_sources": {name: {"from_route": ref.from_route, "field": ref.field}
@@ -230,8 +231,8 @@ def _manifest(
     """One manifest entry per generated test, each naming the targets it covers.
     A route test covers every requirement the order gives the capabilities the
     plan maps that route under; a capability the order gives no requirement is
-    one target of its own, its description. The test of a route that
-    refuses the sample person shows the refusal only, so it covers none. A story
+    one target of its own, its description. The test of a route that refuses the
+    sample person, or takes what only a message carries, shows a refusal only, so it covers none. A story
     covers what the Architect says it stands on."""
     asked = {cap.id: len(cap.requirements) or 1 for cap in order.capabilities}
     caps_of: Dict[str, List[str]] = {}
@@ -242,7 +243,7 @@ def _manifest(
     for route in plan.routes:
         covers = [
             {"capability_id": c, "requirement": index}
-            for c in ([] if route.refuses_sample_person else caps_of.get(route.key(), []))
+            for c in ([] if route.refuses_sample_person or route.sent_to_person else caps_of.get(route.key(), []))
             for index in range(asked.get(c, 0))
         ]
         entries.append({"id": _test_name(route.key()), "covers": covers})
@@ -263,7 +264,8 @@ product-specific data; the test bodies are general. Each route test makes what
 the route needs first (the routes the plan says come first, the sign-in, the
 records whose ids it carries), calls the route with the plan's sample request
 and checks it for real. A route the plan marks as refusing the sample person
-is checked for that refusal only.
+is checked for that refusal only, and so is one that takes a value only a
+message carries: a made-up value must be refused.
 """
 import inspect
 import json
@@ -388,7 +390,7 @@ def _ids_for(client, key, chain):
     route = ROUTES[key]
     for first in route["needs_first"]:
         _made(client, first, chain)
-    ids = {}
+    ids = {name: "qa-made-up" for name in route["sent_to_person"] if name in route["in_path"]}
     for name, source in route["id_sources"].items():
         made = _made(client, source["from_route"], chain)
         value = made.get(source["field"]) if isinstance(made, dict) else None
@@ -483,6 +485,11 @@ def _exercise(client, key):
         no_auth = _send(client, route, ids, body, {})
         assert no_auth.status_code in SPEC["refusal_statuses"], (
             f"{key} did not refuse a request with no sign-in ({no_auth.status_code})"
+        )
+        return
+    if route["sent_to_person"]:
+        assert 400 <= reply.status_code < 500, (
+            f"{key} answered {reply.status_code} to a made-up {', '.join(route['sent_to_person'])}; it must be refused"
         )
         return
     assert reply.status_code < 400, f"{key} answered {reply.status_code} to the plan's sample request"
@@ -592,7 +599,8 @@ def _story_ids(client, route, step, chain, replies, walked):
             if not exc.refused:
                 raise
             walked.append(str(exc))
-    ids = {name: replies[ref["step"]].get(ref["field"]) for name, ref in step["ids"].items()}
+    ids = {name: "qa-made-up" for name in route["sent_to_person"] if name in route["in_path"]}
+    ids.update({name: replies[ref["step"]].get(ref["field"]) for name, ref in step["ids"].items()})
     for name, source in route["id_sources"].items():
         if name not in ids:
             made = _made(client, source["from_route"], chain)

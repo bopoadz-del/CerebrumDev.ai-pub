@@ -13,14 +13,14 @@ import pytest
 from app.factory.flow.brief_compiler import two_fails_alert
 from app.factory.flow.build_receipt import load_receipt
 from app.factory.flow.build_referee import DispatchRefused, work_item_id
-from app.factory.flow.build_run import close_build, execution_handoff, open_ledger
+from app.factory.flow.build_run import OPEN_POINTS_HEADER, close_build, execution_handoff, open_ledger
 from tests.factory.flow.build_root import make_root
 
 START = {"argv": ["run"], "port": 8000, "health": "/health"}
 GREEN = [sys.executable, "-c", "print('ok')"]
 
 
-def _approve(root, *, decision="approved", level="prototype"):
+def _approve(root, *, decision="approved", level="prototype", rounds=()):
     from app.factory.flow import plan_review as pr
 
     ok = decision == "approved"
@@ -31,7 +31,29 @@ def _approve(root, *, decision="approved", level="prototype"):
         approved_plan_json_sha256=pr.sha256_of(root / pr.PLAN_JSON_RELPATH) if ok else None,
         approved_order_sha256=pr.sha256_of(root / pr.ORDER_RELPATH) if ok else None,
         approved_brief_sha256=pr.sha256_of(root / pr.BRIEF_RELPATH) if ok else None,
-        coder_trace="absent", rounds=[]))
+        coder_trace="absent", rounds=list(rounds)))
+
+
+@pytest.mark.parametrize("says,advice", [("a closed record is not in its list", "put each check in one transaction"),
+                                         ("the way back in is not shown on the page", None)])
+def test_what_the_approving_round_still_found_reaches_the_writer_and_what_was_settled_does_not(tmp_path, says, advice):
+    from app.factory.flow import plan_review as pr
+
+    make_root(tmp_path, ["svc/a.py"])
+    _approve(tmp_path)
+    assert OPEN_POINTS_HEADER not in execution_handoff(tmp_path, facts=[])
+    found = {"check": "writer_rules", "section": "Route map"}
+    rounds = [
+        pr.RoundRecord(round=1, plan_sha256="0" * 64, verdict=pr.ReviewVerdict(
+            decision="feedback", feedback_to_writer="revise", findings=[{**found, "says": "settled long ago"}])),
+        pr.RoundRecord(round=2, plan_sha256="1" * 64, verdict=pr.ReviewVerdict(
+            decision="pass", findings=[{**found, "says": says}], advice_on_coder=advice)),
+    ]
+    _approve(tmp_path, rounds=rounds)
+    prompt = execution_handoff(tmp_path, facts=["the form rejects empty input"])
+    told = prompt.split(OPEN_POINTS_HEADER, 1)[1].split("## Facts", 1)[0]
+    assert f"- [Route map] {says}" in told and (advice is None or f"- {advice}" in told)
+    assert "settled long ago" not in prompt and "None" not in told
 
 
 @pytest.mark.parametrize(

@@ -7,10 +7,13 @@ Input: ``docs/WORK_PLAN.md`` (step 4), ``docs/BUILD_BRIEF.md`` (step 3) and
 The LLM leads. Code reads the two files, produces FACTS about the plan
 (unmapped capabilities, unknown blocks, a count over the level's limit, a path
 inside a fetched block's folder) and checks the SHAPE of the verdict. It never
-decides what the plan means and never flips a decision. Round 1 is feedback
-(``feedback`` or ``off_track``); round 2 is a real ``pass`` or ``fail`` (or
-``off_track``). A fail at round 2, or an off-track plan at any round, is
-PLAN_BLOCKED with the LLM's restart suggestion for the user. With no reviewer,
+decides what the plan means and never flips a decision. Two rounds are the
+least: round 1 is feedback (``feedback`` or ``off_track``). Round 2 passes the
+plan or sends it back once more, and only then is there a round 3, a real
+``pass`` or ``fail`` (or ``off_track``). What a passing round still finds goes
+to the Writer with the approved plan (``open_points``). A fail at round 3, or
+an off-track plan at any round, is PLAN_BLOCKED with the LLM's restart
+suggestion for the user. With no reviewer,
 or no valid reply, nothing is written, and no review means not approved.
 
 The reviewer has no tools. The coder's behaviour (the step ledger) reaches it
@@ -39,7 +42,7 @@ PLAN_RELPATH = "docs/WORK_PLAN.md"
 PLAN_JSON_RELPATH = "docs/WORK_PLAN.json"  # step 4 writes it beside WORK_PLAN.md; the build reads it
 BRIEF_RELPATH = "docs/BUILD_BRIEF.md"
 VENDOR_RELPATH = "vendor/blocks"
-MAX_ROUNDS = 2
+MAX_ROUNDS = 3
 
 SECTIONS = ("File manifest", "Route map", "Capability mapping", "Block execution")
 BRIEF_SECTIONS = ("Build from Scratch", "Block manifest")
@@ -345,7 +348,11 @@ def hard_facts(facts: PlanFacts) -> List[str]:
 # ---- the verdict ------------------------------------------------------------------
 
 Decision = Literal["feedback", "pass", "fail", "off_track"]
-ROUND_DECISIONS = {1: ("feedback", "off_track"), 2: ("pass", "fail", "off_track")}
+ROUND_DECISIONS = {
+    1: ("feedback", "off_track"),
+    2: ("pass", "feedback", "off_track"),
+    3: ("pass", "fail", "off_track"),
+}
 MALFORMED_DECISIONS = ("fail", "off_track")
 
 
@@ -421,7 +428,7 @@ product ask where the plan keeps it: on which route, and by what the store itsel
 your head as its people will: a button pressed twice at once, a side that goes silent, a file or a value changed after \
 it was approved, a stranger who signs up, one person in two roles, an outside service that is gone. What the plan has no \
 answer to is a finding, and your feedback says what to plan. Never advise the Writer to drop what keeps a line (a \
-setting, a check, a record) because nothing uses it yet: say how to use it. In round 2 a line that still has no good place is a finding, and \
+setting, a check, a record) because nothing uses it yet: say how to use it. In the last round a line that still has no good place is a finding, and \
 alone no reason to fail a plan that does what the user asked.
 Facts counted by code are given below; you judge what they mean. A fact the plan contradicts (an unmapped \
 capability, an unknown block, a count over the level's limit, a manifest path inside a fetched block's folder, a \
@@ -434,9 +441,15 @@ Reply with ONLY a JSON object:
  "feedback_to_writer": "<what the Writer must change, or say no change is needed>" | null,
  "restart_suggestion": "<for the user: what to do next>" | null,
  "advice_on_coder": "<advice on the coder's behaviour>" | null}
-Decisions: "feedback" (round 1: the Writer revises), "pass" (round 2 only: the plan is approved), "fail" (round 2 only: the \
-plan is not good enough, the build is blocked), "off_track" (any round: the plan is not about what the user asked; the build \
-is blocked). "fail" and "off_track" need restart_suggestion. Round 1 is feedback; round 2 is a real pass or fail."""
+Decisions: "feedback" (rounds 1 and 2: the Writer revises), "pass" (rounds 2 and 3: the plan is approved), "fail" (round 3 \
+only: the plan is not good enough, the build is blocked), "off_track" (any round: the plan is not about what the user asked; \
+the build is blocked). "fail" and "off_track" need restart_suggestion.
+From round 2 on, go through your earlier findings one by one and look in the revised plan itself for the answer to each: the \
+Writer saying it is done is not the answer, and a revision may have dropped what was there before. The Writer builds the \
+approved plan's files, routes and fields and adds none. So where an open point needs one the plan does not have, round 2 is \
+"feedback"; where every open point can be closed inside the files and routes the plan already has, it is "pass". The findings \
+and the advice_on_coder of the round that passes the plan are handed to the Writer with it, to close while building: write \
+them so that they can be acted on, and leave out what is settled."""
 
 
 def coder_trace_text(root: Path) -> str:
@@ -603,6 +616,16 @@ def require_approved(root: str | Path) -> PlanReview:
 # ---- the step-5 loop ------------------------------------------------------------------
 
 
+def open_points(review: PlanReview) -> List[str]:
+    """What the round that approved the plan still found, and its advice to the
+    Writer: the plan is the Writer's to build, and these are closed with it."""
+    if not review.rounds:
+        return []
+    last = review.rounds[-1].verdict
+    points = [f"[{f.section}] {f.says}" for f in last.findings]
+    return points + ([str(last.advice_on_coder)] if _filled(last.advice_on_coder) else [])
+
+
 def _blocked(reason: str, verdict: ReviewVerdict) -> Dict[str, Any]:
     return {"decision": "plan_blocked", "blocked_reason": reason, "restart_suggestion": verdict.restart_suggestion}
 
@@ -617,9 +640,10 @@ def review_plan(
 ) -> PlanReview:
     """Run step 5 and write ``docs/PLAN_REVIEW.json``.
 
-    Round 1: ``feedback`` goes to ``writer_revise`` and the revised file is
-    reviewed in round 2; ``off_track`` blocks. Round 2: ``pass`` approves;
-    ``fail`` or ``off_track`` blocks. A WORK_PLAN.md that cannot be read counts
+    ``feedback`` (rounds 1 and 2) goes to ``writer_revise`` and the revised file
+    is reviewed in the next round; ``pass`` (rounds 2 and 3) approves; ``fail``
+    (round 3) and ``off_track`` (any round) block; ``round2_fail`` is the stored
+    name of a last round's fail. A WORK_PLAN.md that cannot be read counts
     as a round. Nothing is written when the reviewer is missing or refused."""
     base = Path(root)
     (base / REVIEW_RELPATH).unlink(missing_ok=True)

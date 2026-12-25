@@ -11,6 +11,7 @@ call refuses to start once it says stop.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import time
 from typing import Any, Callable, Dict, List, Mapping, Optional
@@ -31,6 +32,8 @@ from app.core.model_ladder import (
     classify,
     run_ladder,
 )
+
+log = logging.getLogger("cerebrumdev.factory.flow")
 
 Messages = List[Dict[str, str]]
 Post = Callable[..., Any]
@@ -258,6 +261,7 @@ class JsonCall:
             retry = retry_allowance(allowance)
             if retry <= allowance:
                 raise
+            log.warning("flow call answered in vain: %s; asked again whole, with max_tokens=%s", exhausted, retry)
             try:
                 return self._post(rung, messages, model, retry, deadline)
             except httpx.HTTPStatusError as refused:
@@ -276,6 +280,7 @@ class JsonCall:
                 fallback = rung.fallback_model
                 if classify(exc)[0] == PAYMENT_REFUSED or not fallback or fallback == rung.model:
                     raise
+                log.warning("flow call failed on %s (%s); asked again whole on %s", rung.model, type(exc).__name__, fallback)
                 return self._attempt(rung, messages, fallback, deadline)
 
         return run_ladder(rungs, _rung)

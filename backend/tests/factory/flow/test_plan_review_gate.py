@@ -46,8 +46,8 @@ def test_an_edit_after_approval_is_refused(tmp_path):
 def test_a_blocked_plan_is_refused(tmp_path, decision, reason):
     write_inputs(tmp_path)
     plan_review.review_plan(
-        tmp_path, build_id="b", reviewer=Scripted([verdict("feedback"), verdict(decision)]),
-        writer_revise=Reviser(tmp_path, [plan_text()]), reply_returns=1,
+        tmp_path, build_id="b", reviewer=Scripted([verdict("feedback"), verdict("feedback"), verdict(decision)]),
+        writer_revise=Reviser(tmp_path, [plan_text()] * 2), reply_returns=1,
     )
     with pytest.raises(plan_review.PlanNotApproved) as err:
         plan_review.require_approved(tmp_path)
@@ -120,8 +120,8 @@ def test_a_rerun_that_cannot_read_its_inputs_leaves_no_approval(tmp_path, lost):
 
 def _door(root, level, change=None, leave_out=()):
     """Round 1 returns feedback; the Writer revises to a plan whose JSON plan
-    *change* has altered (or that leaves *leave_out* unprovided); round 2 the
-    reviewer says pass, and fail only when its pass is sent back."""
+    *change* has altered (or that leaves *leave_out* unprovided); from round 2 the
+    reviewer says pass, and sends the plan back, or fails it, only when its pass is sent back."""
     write_inputs(root, level)
 
     def revise(feedback):
@@ -131,7 +131,7 @@ def _door(root, level, change=None, leave_out=()):
             change(raw)
         (root / "docs" / "WORK_PLAN.json").write_text(json.dumps(raw), encoding="utf-8")
 
-    reviewer = Scripted([verdict("feedback"), verdict("pass"), verdict("fail")])
+    reviewer = Scripted([verdict("feedback"), verdict("pass"), verdict("feedback"), verdict("pass"), verdict("fail")])
     review = plan_review.review_plan(root, build_id="b9", reviewer=reviewer, writer_revise=revise, reply_returns=2)
     return review, reviewer
 
@@ -160,7 +160,7 @@ def _to(item, provider):
 )
 def test_a_plan_that_does_not_provide_what_a_level_check_needs_is_not_approved(tmp_path, level, leave_out, change, fact):
     review, reviewer = _door(tmp_path, level, change, leave_out)
-    assert len(reviewer.prompts) == 3, "the reviewer's pass was not sent back"
+    assert len(reviewer.prompts) == 5, "the reviewer's pass was not sent back"
     assert fact in reviewer.prompts[1][-1]["content"], "the reviewer was not shown the gap"
     assert "contradicts these facts" in reviewer.prompts[2][-1]["content"] and fact in reviewer.prompts[2][-1]["content"]
     assert review.decision == "plan_blocked" and review.blocked_reason == "round2_fail"
@@ -225,7 +225,7 @@ def test_a_json_plan_the_gate_cannot_read_costs_a_round_and_the_writer_gets_the_
 
 
 @pytest.mark.parametrize("damage, reason", DAMAGE)
-def test_a_json_plan_still_unreadable_in_round_two_is_never_approved(tmp_path, damage, reason):
+def test_a_json_plan_still_unreadable_in_the_last_round_is_never_approved(tmp_path, damage, reason):
     write_inputs(tmp_path)
     damage(tmp_path / "docs" / "WORK_PLAN.json")
 
@@ -236,7 +236,7 @@ def test_a_json_plan_still_unreadable_in_round_two_is_never_approved(tmp_path, d
     reviewer = Scripted([verdict("pass"), verdict("fail")])
     review = plan_review.review_plan(tmp_path, build_id="b9", reviewer=reviewer, writer_revise=revise, reply_returns=1)
     assert reason in reviewer.prompts[0][1]["content"]
-    assert "not allowed in round 2" in reviewer.prompts[1][-1]["content"], "a pass on an unreadable plan was accepted"
+    assert "not allowed in round 3" in reviewer.prompts[1][-1]["content"], "a pass on an unreadable plan was accepted"
     assert review.decision == "plan_blocked" and review.rounds[-1].malformed is not None
     with pytest.raises(plan_review.PlanNotApproved):
         plan_review.require_approved(tmp_path)
