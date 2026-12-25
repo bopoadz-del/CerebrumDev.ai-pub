@@ -2537,6 +2537,22 @@ const FLOW_RUNNING_5 = {
   actions: ['check_again'],
 }
 
+// Every tag a feature can carry, a long name and one long unbroken word.
+const FLOW_ORDER = {
+  product_name: 'Bakery Orders and Deliveries Across All Branches',
+  level: 'prototype',
+  summary: 'Orders from every branch in one place.',
+  capabilities: [
+    {
+      id: 'record_corrections_with_history',
+      description: 'A date, an amount or a wrong branch can be corrected where it was entered, and the old value is kept.',
+      origin: 'architect',
+      blocks: [{ block_id: 'a', usage: 'partial' }, { block_id: 'b', usage: 'whole' }, { block_id: 'c', usage: 'partial' }],
+    },
+    { id: 'orders', description: 'reference '.concat('0123456789'.repeat(12)), origin: 'user', blocks: [{ block_id: 'a', usage: 'whole' }] },
+  ],
+}
+
 const FLOW_PLAN_BLOCKED = {
   ...FLOW_BASE,
   outcome: 'plan_blocked',
@@ -2575,6 +2591,42 @@ const FLOW_RUNS = [
   { title: 'running then blocked at the plan review', end: FLOW_PLAN_BLOCKED, heading: /Stopped at step 5 of 9/ },
   { title: 'running then store green', end: FLOW_STORE_GREEN, heading: /Ready/ },
 ]
+
+for (const width of [320, 360, 390]) {
+  test(`the features of a flow build stay inside the screen at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 780 })
+    await mockVerifiedFactory(page)
+    await page.unroute('**/v1/sessions/sess_e2e_floor/product')
+    const generation = { engine: 'flow', output_dir: '/flow', build_id: FLOW_BASE.build_id, level: 'prototype', chat_brief: FLOW_BASE.chat_brief }
+    const answer = (body: unknown) => ({ status: 200, contentType: 'application/json', body: JSON.stringify(body) })
+    await page.route('**/v1/sessions/sess_e2e_floor/product', (r) => r.fulfill(answer({ build_engine: 'flow', generation })))
+    await page.route('**/v1/sessions/sess_e2e_floor/product/flow-status', (r) =>
+      r.fulfill(answer({ ...FLOW_RUNNING_5, order: FLOW_ORDER })),
+    )
+    await page.goto('/')
+    const card = page.getByTestId('flow-order-card')
+    await expect(card.locator('.bp-strategy')).toHaveCount(5)
+    await card.locator('.bp-cap-desc').first().scrollIntoViewIfNeeded()
+    const seen = await page.evaluate(() => {
+      const wide = document.documentElement.clientWidth
+      const outside = [...document.querySelectorAll('.floor *')]
+        .filter((e) => e.getBoundingClientRect().width > 0 && e.getBoundingClientRect().right > wide + 1)
+        .map((e) => (e as HTMLElement).className || e.tagName)
+      const slides = [document.scrollingElement as Element, document.querySelector('[data-testid="floor-stream"]') as Element]
+        .map((e) => e.scrollWidth - e.clientWidth)
+      const cards = [...document.querySelectorAll('[data-testid="flow-order-cap"]')]
+      const spilled = cards.flatMap((li) =>
+        [...li.querySelectorAll('*')].filter((e) => e.getBoundingClientRect().right > li.getBoundingClientRect().right).map((e) => e.textContent),
+      )
+      const heights = [...document.querySelectorAll('.bp-cap-head .bp-strategy')].map((e) => e.getClientRects().length)
+      return { outside, slides, spilled, heights }
+    })
+    expect(seen.outside).toEqual([])
+    expect(seen.spilled).toEqual([])
+    expect(Math.max(...seen.slides)).toBeLessThanOrEqual(1)
+    expect(seen.heights).toEqual([1, 1, 1, 1, 1])
+  })
+}
 
 for (const run of FLOW_RUNS) {
   test(`a flow build draws the old build screen: ${run.title}`, async ({ page }) => {

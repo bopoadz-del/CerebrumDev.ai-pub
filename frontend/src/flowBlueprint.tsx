@@ -86,13 +86,15 @@ export function FlowOrderCard({ order, words = FLOW_WORDS }: { order: FlowOrder;
           const kinds = Array.from(new Set((c.blocks ?? []).map((blk) => blk.usage))).filter((u) => usage[u])
           return (
             <li key={c.id} data-testid="flow-order-cap" data-origin={c.origin}>
-              <span className="bp-cap-id">{humanizeProductId(c.id)}</span>
-              {origin[c.origin] ? <span className={'bp-strategy ' + c.origin}>{origin[c.origin]}</span> : null}
-              {kinds.map((u) => (
-                <span key={u} className={'bp-strategy ' + u}>
-                  {usage[u]}
-                </span>
-              ))}
+              <div className="bp-cap-head">
+                <span className="bp-cap-id">{humanizeProductId(c.id)}</span>
+                {origin[c.origin] ? <span className={'bp-strategy ' + c.origin}>{origin[c.origin]}</span> : null}
+                {kinds.map((u) => (
+                  <span key={u} className={'bp-strategy ' + u}>
+                    {usage[u]}
+                  </span>
+                ))}
+              </div>
               <p className="bp-cap-desc">{c.description}</p>
             </li>
           )
