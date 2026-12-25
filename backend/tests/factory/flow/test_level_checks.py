@@ -5,10 +5,10 @@ suite_selections, runner_arguments, planned_tests, runner and REGISTRY,
 the six Prototype runners
 run_no_token_401, run_ui_served_200, run_health_fail_closed,
 run_no_token_literal, run_ci_present_and_full_suite and run_docker_health_200,
-and the five Pilot runners run_missing_field_422, run_enum_422,
+the five Pilot runners run_missing_field_422, run_enum_422,
 run_cross_tenant_404, run_postgres_boot_200 and run_one_live_connector with
 their helpers _auth, created_id, _reads_back, received_count and
-_planned_request_routes.
+_planned_request_routes, and the Production runner run_question_answers_with_no_model.
 
 The products under check are tiny real HTTP servers from the standard
 library, started on 127.0.0.1 by the tests; the module never starts one.
@@ -37,12 +37,13 @@ from app.factory.flow.level_checks import (
     ProductIntake,
     RunningProduct,
 )
-from app.factory.flow.work_plan import CapabilityPlan, PlannedFile, PlannedRoute, WorkPlan
+from app.factory.flow.work_plan import BlockPlan, CapabilityPlan, Decision, PlannedFile, PlannedRoute, WorkPlan
 
 JSON = "application/json"
 PROTOTYPE = ["no_token_401", "ui_served_200", "health_fail_closed", "no_token_literal",
              "ci_present_and_full_suite", "docker_health_200"]
 PILOT = ["missing_field_422", "enum_422", "cross_tenant_404", "postgres_boot_200", "one_live_connector"]
+PRODUCTION = ["question_answers_with_no_model"]
 OWED = ["assistant_on_the_operators_model", "rag_roundtrip_hit", "concurrent_writes_hold", "bench_p95", "audit_clean", "metrics_served"]
 TAUGHT = ["used_from_the_page", "locked_record_corrected", "one_reference_one_record", "own_password", "day_of_the_users",
           "two_sides_agree", "held_has_a_way_out", "seen_before_decided", "tax_on_the_whole_price", "parts_add_up", "messages_of_the_product",
@@ -218,12 +219,40 @@ def test_an_unknown_level_is_refused_naming_it(level_id):
 
 
 @pytest.mark.parametrize("plan,intake,expected", [
-    (_plan(), ProductIntake(has_documents=True, stated_size=40), frozenset(Fact)),
+    (_plan(), ProductIntake(has_documents=True, stated_size=40), frozenset(Fact) - {Fact.ASSISTANT}),
     (_plan(routes=False, capabilities=False), ProductIntake(has_documents=False, stated_size=None),
      frozenset({Fact.FILES})),
 ])
 def test_facts_of_reads_the_plan_and_the_intake(plan, intake, expected):
-    assert lc.facts_of(plan, intake) == expected
+    assert lc.facts_of(plan, intake, {}) == expected
+
+
+def _pulled(**classes):
+    return {block_id: {"block": {"id": block_id, **({"capability_class": cls} if cls else {})}}
+            for block_id, cls in classes.items()}
+
+
+def _using(**decisions):
+    blocks = [BlockPlan(block_id=block_id, decision=decision, how="h") for block_id, decision in decisions.items()]
+    return _plan().model_copy(update={"blocks": blocks})
+
+
+@pytest.mark.parametrize("decisions,classes,holds", [
+    ({"talker": Decision.use_whole}, {"talker": "conversation"}, True),
+    ({"ledger": Decision.use_whole, "desk": Decision.use_part}, {"ledger": "records", "desk": " conversation "}, True),
+    ({"talker": Decision.not_used}, {"talker": "conversation"}, False),
+    ({"talker": Decision.build_new}, {"talker": "conversation"}, False),
+    ({"ledger": Decision.use_whole}, {"ledger": "records", "talker": "conversation"}, False),
+    ({"plain": Decision.use_part}, {"plain": None}, False),
+    ({"plain": Decision.use_part}, {"plain": 7}, False),
+    ({"conversation": Decision.use_whole}, {}, False),
+])
+def test_a_product_has_an_assistant_when_its_plan_uses_a_block_whose_card_says_conversation(decisions, classes, holds):
+    facts = lc.facts_of(_using(**decisions), ProductIntake(has_documents=False, stated_size=None), _pulled(**classes))
+    assert (Fact.ASSISTANT in facts) is holds
+    ids = {check.id for check in lc.checks_for("production", facts)}
+    assert ("question_answers_with_no_model" in ids) is holds
+    assert "question_answers_with_no_model" not in {check.id for check in lc.checks_for("pilot", facts)}
 
 
 # ------------------------------------------------------------- the file
@@ -232,7 +261,7 @@ def test_facts_of_reads_the_plan_and_the_intake(plan, intake, expected):
 @pytest.mark.parametrize("index", [0, 18])
 def test_the_file_holds_nineteen_checks_none_universal(index):
     checks = lc.load_checks()
-    assert len(checks) == 35
+    assert len(checks) == 36
     assert checks[index].applies_when != []
     assert all(check.applies_when for check in checks)
 
@@ -269,14 +298,15 @@ def test_a_check_missing_any_required_field_is_refused_naming_it(field):
 def test_a_malformed_file_is_refused_with_the_cause_named(change, cause):
     with pytest.raises(LevelChecksError, match=cause):
         lc.parse_checks(_mutated(change))
-    assert len(lc.parse_checks(_raw())) == 35
+    assert len(lc.parse_checks(_raw())) == 36
 
 
-@pytest.mark.parametrize("check_id,level", [(c, "prototype") for c in PROTOTYPE] + [(c, "pilot") for c in PILOT])
-def test_every_runner_is_a_prototype_or_pilot_check_of_the_file(check_id, level):
+@pytest.mark.parametrize("check_id,level", [(c, "prototype") for c in PROTOTYPE] + [(c, "pilot") for c in PILOT]
+                         + [(c, "production") for c in PRODUCTION])
+def test_every_runner_is_a_check_of_the_file_at_its_level(check_id, level):
     assert _check(check_id).level == level
     assert _check(check_id).runner in lc.REGISTRY
-    assert {check.id for check in lc.load_checks() if check.runner is not None} == set(PROTOTYPE) | set(PILOT)
+    assert {check.id for check in lc.load_checks() if check.runner is not None} == set(PROTOTYPE) | set(PILOT) | set(PRODUCTION)
     assert {check.runner for check in lc.load_checks()} - {None} == set(lc.REGISTRY)
 
 
@@ -292,7 +322,7 @@ def test_runner_registers_a_function_under_its_name_with_its_params(params):
             lc.parse_checks(_raw())
     finally:
         lc.REGISTRY.pop("run_made_up", None)
-    assert len(lc.parse_checks(_raw())) == 35
+    assert len(lc.parse_checks(_raw())) == 36
 
 
 # ------------------------------------------------------------- results
@@ -334,7 +364,7 @@ def test_a_missing_declaration_is_a_failed_check_naming_it(serve, tmp_path, chec
 def test_run_checks_gives_one_result_per_applying_check(serve, tmp_path, level_id, statuses):
     intake = ProductIntake(has_documents=False, stated_size=None)
     product, asked = _running(serve, tmp_path), []
-    results = lc.run_checks(level_id, product.plan, intake, lambda check: asked.append(check.id) or product)
+    results = lc.run_checks(level_id, product.plan, intake, {}, lambda check: asked.append(check.id) or product)
     assert asked == [result.check_id for result in results]  # a product is asked for once per check, in order
     counted = {}
     for result in results:
@@ -1582,3 +1612,81 @@ def test_a_count_that_is_not_an_integer_is_no_count(serve, value):
     assert lc.received_count(url, 2.0) == (None, "the receiver answered no integer delivery count")
     assert lc.count_after(url, 0, 2.0)[0] is None
     assert lc.settled_count(url, 2.0, 0.02)[0] is None
+
+
+# ------------------------------------------------------------- the assistant
+
+ASK = {"question": "which jobs are late"}
+TOKEN = "tok-a"
+
+
+def _asking(shape, status=200, reply=None):
+    """One of two products with an assistant and no AI model connected. ``flat``
+    takes a question as JSON on one address and says so in a word; ``desk`` takes
+    it as a form, on a desk that has to be opened first, and says so in true or
+    false. ``status`` and ``reply`` change what the question is answered with."""
+    desks = []
+
+    def respond(method, path, headers, body):
+        if headers.get("Authorization") != f"Bearer {TOKEN}":
+            return 401, JSON, b"{}"
+        if (method, path) == ("POST", "/desks"):
+            if body != {"name": "front"}:
+                return 422, JSON, b"{}"
+            desks.append(f"d{len(desks) + 1}")
+            return 201, JSON, json.dumps({"id": desks[-1]}).encode()
+        wanted = ("/v1/ask", ASK) if shape == "flat" else (f"/desks/{desks[-1] if desks else None}/questions", {FORM: ASK})
+        if (method, path, body) != ("POST", *wanted):
+            return 422, JSON, b"{}"
+        usual = {"status": "unavailable"} if shape == "flat" else {"connected": False}
+        return status, JSON, json.dumps(usual if reply is None else reply).encode()
+
+    return respond
+
+
+def _asking_product(serve, tmp_path, shape, callers=(TOKEN,), status=200, reply=None, sample=None, **decl_changes):
+    path = "/v1/ask" if shape == "flat" else "/desks/{desk_id}/questions"
+    ask = _route("POST", path, ["question"], required=["question"]).model_copy(update={"sample": ASK if sample is None else sample})
+    plan = WorkPlan(files=[PlannedFile(path="app/main.py", purpose="p")], routes=[ask, _route("POST", "/desks", ["name"])],
+                    capabilities=[CapabilityPlan(capability_id="items", approach="a")])
+    fields = dict(credential_header="Authorization", credential_prefix="Bearer ", question_route=f"POST {path}",
+                  no_model_reply="status=unavailable" if shape == "flat" else "connected=false")
+    if shape == "desk":
+        fields.update(id_field="id", request_samples={"POST /desks": {"name": "front"}},
+                      path_records={f"POST {path}": "POST /desks"}, sent_as={f"POST {path}": "form"})
+    fields.update(decl_changes)
+    return RunningProduct(plan=plan, declaration=CloseDeclaration(**fields), folder=_folder(tmp_path),
+                          base_url=serve(_asking(shape, status, reply)), store_down_url=None, timeout=2.0, callers=callers)
+
+
+@pytest.mark.parametrize("shape", ["flat", "desk"])
+@pytest.mark.parametrize("changes,status,fragment", [
+    ({}, "passed", "answered 200 with "),
+    ({"status": 500}, "failed", "answered 500 with "),
+    ({"status": 503}, "failed", "answered 503 with "),
+    ({"reply": {"status": "done", "connected": True}}, "failed", "answered 200 with "),
+    ({"reply": {"other": "unavailable"}}, "failed", "with no field "),
+    ({"reply": ["unavailable"]}, "failed", "with no field "),
+    ({"sample": {}}, "failed", "answered 422 with no field "),
+    ({"question_route": "POST /v1/nowhere"}, "failed", "declared question route POST /v1/nowhere is not in the plan"),
+    ({"no_model_reply": "status"}, "failed", "declared status"),
+    ({"no_model_reply": None}, "failed", "the close declaration names no no_model_reply"),
+    ({"callers": ()}, "not_checked", "owed: no signed-in caller"),
+])
+def test_an_assistant_answers_and_says_that_no_model_is_connected(serve, tmp_path, shape, changes, status, fragment):
+    result = lc.run_check(_check("question_answers_with_no_model"), _asking_product(serve, tmp_path, shape, **changes))
+    assert result.status == status
+    assert fragment in (result.measured or result.reason)
+    if not changes:
+        assert ("status=unavailable" if shape == "flat" else "connected=false") in result.measured
+
+
+@pytest.mark.parametrize("changes,why", [
+    ({"path_records": None}, "path parameter desk_id"),
+    ({"request_samples": {"POST /desks": {"name": "back"}}}, "no record could be stored on POST /desks"),
+    ({"body_records": {"POST /desks/{desk_id}/questions": {"question": "POST /v1/nowhere"}}}, "POST /v1/nowhere is not a planned"),
+])
+def test_a_question_that_cannot_be_asked_is_owed_and_never_a_pass(serve, tmp_path, changes, why):
+    result = lc.run_check(_check("question_answers_with_no_model"), _asking_product(serve, tmp_path, "desk", **changes))
+    assert result.status == "not_checked"
+    assert result.reason.startswith("owed: POST /desks/{desk_id}/questions could not be called: ") and why in result.reason

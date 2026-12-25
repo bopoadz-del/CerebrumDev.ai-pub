@@ -53,7 +53,7 @@ def json_plan(text: str, level: str, leave_out=()) -> Dict[str, Any]:
         "blocks": [],
     }
     plan = work_plan.parse_plan(raw)
-    facts = level_checks.facts_of(plan, level_checks.ProductIntake(has_documents=False, stated_size=None))
+    facts = level_checks.facts_of(plan, level_checks.ProductIntake(has_documents=False, stated_size=None), {})
     provides = {"file": plan.files[0].path if plan.files else None}
     if plan.routes:
         provides.update({"route": plan.routes[0].key(), "routes": [plan.routes[0].key()]})

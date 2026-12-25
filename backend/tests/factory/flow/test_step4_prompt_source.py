@@ -205,3 +205,16 @@ def test_each_single_source_word_guard_fires_when_the_brief_drops_its_line(order
     # Drop the line, and the guard names the exact fault.
     dropped = brief.replace(quoted(line), "", 1)
     assert [f for f in _source_faults(dropped, blocks, order, COLLECTION) if says in f]
+
+
+@pytest.mark.parametrize("capability,block", [("reads a file", "alpha"), ("answers the crew", "beta")])
+def test_the_step_four_prompt_says_at_production_what_an_assistant_is(capability, block):
+    cap = OrderCapability(id="c1", description=capability, origin="user", requirements=[capability],
+                          blocks=[OrderBlock(block_id=block, usage=Usage.whole)])
+    collection = Collection(uses=[], pulled={block: {"block": {"id": block}, "path": f"vendor/blocks/{block}"}})
+    says = "Code reaches the files and records, runs the checked formulas"
+    told = {level: "\n".join(m["content"] for m in _messages(_order(level=level, capabilities=[cap]), collection, level))
+            for level in ("pilot", "production")}
+    assert says in told["production"] and says not in told["pilot"]
+    assert "- question_route (route): the route that takes a question for the assistant" in told["production"]
+    assert "question_route" not in told["pilot"]

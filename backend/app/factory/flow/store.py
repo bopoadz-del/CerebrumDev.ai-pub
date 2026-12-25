@@ -74,6 +74,17 @@ def read_manifests(store_root: Path) -> Dict[str, Dict[str, Any]]:
     return {bid: manifest for bid, (_, manifest) in read_blocks(store_root).items()}
 
 
+#: The ``capability_class`` a block that holds a conversation with a person declares.
+CONVERSATION = "conversation"
+
+
+def capability_class(manifest: Any) -> str:
+    """What kind of capability a ``block.json`` says its block is, or "". What
+    treats one kind of block differently reads this, never the block's id."""
+    value = manifest.get("capability_class") if isinstance(manifest, dict) else None
+    return value.strip() if isinstance(value, str) else ""
+
+
 def _plain_names(values: Any) -> List[str]:
     """The stripped strings of a plain list, in order; anything that is not
     a list of strings gives the names it has, never a guess."""

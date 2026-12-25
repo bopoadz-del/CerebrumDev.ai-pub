@@ -31,7 +31,7 @@ from app.factory.flow.build_facts import BRIEF_RELPATH, PLAN_JSON_RELPATH, plan_
 from app.factory.flow.build_receipt import BuildReceipt, EnvironmentEntry, StartSpec, make_receipt, write_receipt
 from app.factory.flow.build_referee import LEDGER_RELPATH, FailLedger
 from app.factory.flow.build_selftest import install_requirements, run_selftest
-from app.factory.flow.collector import COLLECTION_RELPATH, load_collection
+from app.factory.flow.collector import COLLECTION_RELPATH, load_collection, pulled_blocks
 from app.factory.flow.factory_stamp import BLOCKS_NAME, STAMPED_RELPATH, writer_lines
 from app.factory.flow.grader import WORKSPACE_DIRS, product_tree
 from app.factory.flow.level_checks import Fact, ProductIntake, facts_of, requirement_lines
@@ -63,7 +63,7 @@ def level_check_lines(root: Path, level_id: str) -> list[str]:
     turns on one of those is listed with that condition named, for the Writer
     to judge; it is neither dropped nor stated as owed outright."""
     plan = parse_plan((root / PLAN_JSON_RELPATH).read_bytes())
-    held = facts_of(plan, ProductIntake(has_documents=False, stated_size=None))
+    held = facts_of(plan, ProductIntake(has_documents=False, stated_size=None), pulled_blocks(root))
     return [text for _, text in requirement_lines(level_id, held, INTAKE_FACTS)]
 
 

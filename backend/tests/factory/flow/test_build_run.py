@@ -6,6 +6,7 @@ Modules: app.factory.flow.build_run, build_referee, build_receipt.
 
 from __future__ import annotations
 
+import json
 import sys
 
 import pytest
@@ -13,8 +14,8 @@ import pytest
 from app.factory.flow.brief_compiler import two_fails_alert
 from app.factory.flow.build_receipt import load_receipt
 from app.factory.flow.build_referee import DispatchRefused, work_item_id
-from app.factory.flow.build_run import OPEN_POINTS_HEADER, close_build, execution_handoff, open_ledger
-from tests.factory.flow.build_root import make_root
+from app.factory.flow.build_run import OPEN_POINTS_HEADER, close_build, execution_handoff, level_check_lines, open_ledger
+from tests.factory.flow.build_root import PULLED, make_root
 
 START = {"argv": ["run"], "port": 8000, "health": "/health"}
 GREEN = [sys.executable, "-c", "print('ok')"]
@@ -344,3 +345,26 @@ def test_the_handoff_is_the_step_four_source_under_the_build_envelope_plus_the_a
         assert handoff.count(build_rule) == 1
     assert APPROVED_PLAN_HEADER in handoff and APPROVED_PLAN_RULE in handoff
     assert handoff.index(brief.rstrip("\n")) < handoff.index(APPROVED_PLAN_HEADER)
+
+
+@pytest.mark.parametrize("card,told", [({"capability_class": "conversation"}, True), ({"capability_class": "records"}, False),
+                                       ({}, False), (None, False)])
+@pytest.mark.parametrize("path", ["svc/a.py", "desk/main.py"])
+def test_the_writer_is_told_of_the_question_route_when_a_block_it_uses_is_an_assistant(tmp_path, path, card, told):
+    """``None`` is a product step 3 left no list for: it holds no block."""
+    from app.factory.flow.collector import COLLECTION_RELPATH, CollectError
+
+    make_root(tmp_path, [path], level="production")
+    listed = tmp_path / COLLECTION_RELPATH
+    if card is None:
+        listed.unlink()
+    else:
+        data = json.loads(listed.read_text(encoding="utf-8"))
+        data["pulled"][PULLED]["block"].update(card)
+        listed.write_text(json.dumps(data), encoding="utf-8")
+    lines = level_check_lines(tmp_path, "production")
+    assert any(line.startswith("While no AI model is connected, the route that takes a question") for line in lines) is told
+    assert any("The assistant is the Store's conversation block" in line for line in lines)
+    listed.write_text("not a list", encoding="utf-8")
+    with pytest.raises(CollectError):
+        level_check_lines(tmp_path, "production")

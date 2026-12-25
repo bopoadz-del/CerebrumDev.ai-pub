@@ -33,6 +33,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from app.factory.flow import levels
 from app.factory.flow.architect_order import ORDER_RELPATH, ArchitectOrder, load_order
 from app.factory.flow.brief_compiler import KERNEL_RULE, level_kernel_lines
+from app.factory.flow.collector import pulled_blocks
 from app.factory.flow.ledger import Ledger
 from app.factory.flow.llm import NoJsonObject, extract_json
 
@@ -314,7 +315,7 @@ def _readiness_review(base: Path, order: ArchitectOrder, reviewed: WorkPlan) -> 
     # Documents and a stated size bring in only checks that need no item of
     # the plan, so the gap is the same whatever the intake says.
     intake = level_checks.ProductIntake(has_documents=False, stated_size=None)
-    needed = level_checks.plan_items(order.level, level_checks.facts_of(plan, intake))
+    needed = level_checks.plan_items(order.level, level_checks.facts_of(plan, intake, pulled_blocks(base)))
     gap = [f"{item} ({declared.kind}: {declared.what})" for item, declared in needed if item not in plan.readiness]
     return gap + list(work_plan.readiness_faults(plan))
 
