@@ -402,6 +402,7 @@ def read_flow_run(workspace: Path) -> Dict[str, Any]:
         data.get("build_id", ""),
         data.get("outcome", ""),
         data.get("steps", []),
+        data.get("not_proven"),
     )
 
 

@@ -41,7 +41,7 @@ from app.factory.build.branch_attach import checkpoint
 from app.factory.build.builds_push import _scrub, builds_token, is_exported, push_workspace
 from app.factory.build.platform_branch import archive_branch, branch_head, builds_remote
 from app.factory.build.platform_identity import branch_of_record
-from app.factory.flow import flow_run
+from app.factory.flow import flow_run, pilot_label
 from app.factory.flow.architect_order import load_order
 from app.factory.flow.build_facts import PLAN_JSON_RELPATH, plan_files
 from app.factory.flow.build_round import BUILD_STEP
@@ -102,6 +102,14 @@ def require_ended(workspace: Path) -> Tuple[str, bytes]:
         "It was taken because its owner asked for it. It carries no certificate.\n"
     )
     return f"{_name(workspace)}-not-passed", note.encode("utf-8")
+
+
+def papers(workspace: Path) -> Dict[str, bytes]:
+    """What goes into the zip of a finished platform beside its files: what it may be
+    called, and what was not proven of it. A prototype has none."""
+    order = load_order(workspace)
+    said = pilot_label.label(flow_run.load_flow_run(workspace), order.level)
+    return {pilot_label.PAPER: pilot_label.paper(order.product_name, said)} if said is not None else {}
 
 
 def _refuse_links(workspace: Path) -> None:
@@ -178,6 +186,8 @@ def _save(workspace: Path, platform_id: str, env: Mapping[str, str]) -> Dict[str
         _refuse_links(workspace)
         name, files = _name(workspace), product_files(workspace)
         stands = "passed all its steps" if record["outcome"] == STORE_GREEN else f"not finished: {record['outcome']} after step {steps[-1]}"
+        said = pilot_label.label(record, load_order(workspace).level)
+        stands += f"\n\n{pilot_label.as_text(said)}" if said is not None else ""
     _refuse_secrets(workspace, files, env)
     with tempfile.TemporaryDirectory(prefix="flow-save-") as tmp:
         tree = Path(tmp) / name

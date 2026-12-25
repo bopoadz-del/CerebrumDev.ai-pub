@@ -37,7 +37,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from app.factory.flow import architect_order, build_facts, build_receipt, build_run, grader, plan_review, qa_brief
-from app.factory.flow import brief_compiler, inspection_round, qa_receipts, qa_round, store_gate, work_plan
+from app.factory.flow import brief_compiler, inspection, inspection_round, pilot_label, qa_receipts, qa_round, store_gate, work_plan
 from app.factory.flow.build_receipt import NOT_BUILT
 from app.factory.flow.prompt import WriterPrompt
 
@@ -194,19 +194,27 @@ def require_current(record: Dict[str, Any], step: int) -> None:
         raise StepNotCurrent(f"the last step of the run is {last}, not {step}: no step-{step} turn")
 
 
-def flow_run_record(build_id: str, outcome: str, steps: List[Dict[str, Any]]) -> Dict[str, Any]:
-    """Build a checked flow_run.v1 record."""
+def flow_run_record(
+    build_id: str, outcome: str, steps: List[Dict[str, Any]], not_proven: Optional[List[str]] = None
+) -> Dict[str, Any]:
+    """Build a checked flow_run.v1 record. ``not_proven`` is what a finished product goes
+    out with that nobody has shown (``pilot_label``); only a finished one has it."""
     if outcome not in OUTCOMES:
         raise FlowRunInvalid(f"outcome {outcome!r} is not one of {OUTCOMES}")
     if not isinstance(build_id, str) or not build_id:
         raise FlowRunInvalid("build_id is missing")
     check_steps(steps, max_rounds=MAX_ROUNDS)
-    return {"schema": SCHEMA, "build_id": build_id, "outcome": outcome, "steps": list(steps)}
+    record = {"schema": SCHEMA, "build_id": build_id, "outcome": outcome, "steps": list(steps)}
+    if not_proven is None:
+        return record
+    if outcome != "store_green" or not isinstance(not_proven, list) or not all(isinstance(line, str) and line for line in not_proven):
+        raise FlowRunInvalid("not_proven is a list of lines, and only a finished product has one")
+    return {**record, "not_proven": list(not_proven)}
 
 
 def write_flow_run(product_root: Path, record: Dict[str, Any]) -> Path:
     """Check the record again and write it to docs/FLOW_RUN.json."""
-    checked = flow_run_record(record.get("build_id", ""), record.get("outcome", ""), record.get("steps", []))
+    checked = flow_run_record(record.get("build_id", ""), record.get("outcome", ""), record.get("steps", []), record.get("not_proven"))
     path = Path(product_root) / FLOW_RUN_RELPATH
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(checked, indent=2, sort_keys=True), encoding="utf-8")
@@ -221,7 +229,7 @@ def load_flow_run(product_root: Path) -> Dict[str, Any]:
     data = json.loads(path.read_text(encoding="utf-8"))
     if data.get("schema") != SCHEMA:
         raise FlowRunInvalid(f"schema {data.get('schema')!r} is not {SCHEMA}")
-    return flow_run_record(data.get("build_id", ""), data.get("outcome", ""), data.get("steps", []))
+    return flow_run_record(data.get("build_id", ""), data.get("outcome", ""), data.get("steps", []), data.get("not_proven"))
 
 
 def start_run(product_root: Path) -> Dict[str, Any]:
@@ -646,9 +654,19 @@ def run_step9(product_root: Path, qa_root: Path, store_root: Path) -> Tuple[Dict
     # folder loses it then (``build_round``), and this copy stays.
     shutil.copyfile(root / store_gate.GATE_RELPATH, Path(qa_root) / store_gate.GATE_RELPATH.name)
     outcome = "store_green" if result.status == "STORE_GREEN" else "not_ready"
-    updated = flow_run_record(record["build_id"], outcome, record["steps"] + [entry])
+    left = _not_proven(root, Path(qa_root), record) if outcome == "store_green" else None
+    updated = flow_run_record(record["build_id"], outcome, record["steps"] + [entry], left)
     write_flow_run(root, updated)
     return updated, result
+
+
+def _not_proven(root: Path, qa: Path, record: Dict[str, Any]) -> List[str]:
+    """What the finished product goes out with that nobody has shown. The record stands in
+    the product's folder, so a sealed value an inspector wrote down is hidden in it."""
+    inspections = load_inspections(qa, record["steps"][-1])
+    left = pilot_label.not_proven(root, architect_order.load_order(root).level, build_receipt.load_receipt(root), inspections)
+    sealed = withheld_texts(root, qa)
+    return [inspection.hidden(line, sealed) for line in left]
 
 
 def held_text(product_root: Path) -> str:

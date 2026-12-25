@@ -467,7 +467,8 @@ NOT_TRIED_LEAD = "Could not be tried on the running product: "
 REDACTED = "(a value of the Factory's own start)"
 
 
-def _hidden(text: str, withheld: Sequence[str]) -> str:
+def hidden(text: str, withheld: Sequence[str]) -> str:
+    """``text`` with every sealed value in it covered."""
     for sealed in sorted((w for w in withheld if w), key=len, reverse=True):
         text = text.replace(sealed, REDACTED).replace(json.dumps(sealed, ensure_ascii=False)[1:-1], REDACTED)
     return text
@@ -478,12 +479,12 @@ def fault_line(item: InspectedItem, withheld: Sequence[str] = ()) -> str:
     words say so, and the exact steps. A sealed value in it is hidden."""
     steps = "\n".join(f"  {n}. {json.dumps(step, ensure_ascii=False, sort_keys=True)}" for n, step in enumerate(item.steps[1:], 1))
     whose = f" It goes against: \"{item.whose_words}\"." if item.whose_words else ""
-    return _hidden(f"{FOUND_LEAD}{item.seen} It should be: {item.expected}{whose} Done again from a clean start, it happens again. The steps:\n{steps}", withheld)
+    return hidden(f"{FOUND_LEAD}{item.seen} It should be: {item.expected}{whose} Done again from a clean start, it happens again. The steps:\n{steps}", withheld)
 
 
 def untried_line(said: str, withheld: Sequence[str] = ()) -> str:
     """What could not be tried, for the Writer: it may be the product's doing or not."""
-    return _hidden(f"{said} If the product causes this, put it right; if it does not, leave the product as it is.", withheld)
+    return hidden(f"{said} If the product causes this, put it right; if it does not, leave the product as it is.", withheld)
 
 
 def fault_reason(item: InspectedItem) -> str:
