@@ -71,7 +71,7 @@ def test_a_finished_build_is_used_on_a_copy_and_stays_as_it_was(tmp_path, monkey
     assert said[qa_receipts.INSPECTION_FILE]["status"] == result and said["INSPECTION_LOG.json"]["used"]["usd"] == pytest.approx(0.004)
     assert "work" not in said["INSPECTION_LOG.json"] and client.get("/v1/admin/inspection/s1?whole=1").json()["INSPECTION_LOG.json"]["work"]
     assert _tree(product) == before and _tree(tmp_path / "product.qa") == qa_before
-    assert not (inspection_trial.folder_of(product) / "product").exists()
+    assert not inspection_trial.build_selftest.packages_dir(product).exists()
 
 
 @pytest.mark.parametrize("small", BOTH, ids=lambda s: s.things)
@@ -145,7 +145,7 @@ def test_one_that_breaks_off_says_why_and_the_next_can_start(tmp_path, monkeypat
     def broken(*args, **kwargs):
         raise OSError("no room is left")
 
-    monkeypatch.setattr(*((inspection_trial.build_selftest, "install_requirements") if fault == "install" else (inspection_trial, "_with_records")), broken)
+    monkeypatch.setattr(*((inspection_trial.build_selftest, "install_requirements") if fault == "install" else (inspection_trial, "_order_with_records")), broken)
     for _ in range(2):
         inspection_trial.start(product, PRICES, 5)
         said = inspection_trial.state(product)

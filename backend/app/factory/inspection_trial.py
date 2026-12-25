@@ -1,9 +1,9 @@
 """An inspection of a product that is already built, asked for by the owner.
 
-It goes the way of step 8 (``flow.inspection_round``), on a copy: the build's own folder,
-its record and its receipts are read and never written. What was found lies beside the
-build, in ``<product folder>.trial``. It is how an inspection is tried out before builds
-depend on it, and how a finished build is looked at again.
+It goes the way of step 8 (``flow.inspection_round``), which runs the product in a copy.
+The build's own folder, its record and its receipts are read and never written: what was
+found lies beside the build, in ``<product folder>.trial``. It is how an inspection is
+tried out before builds depend on it, and how a finished build is looked at again.
 
 It costs money, so the caller says how much it may spend and what a million tokens of
 each kind cost; before each question to the model the cost so far is worked out, and
@@ -87,36 +87,36 @@ def state(product_root: Path, *, whole: bool = False) -> Dict[str, Any]:
     return said
 
 
-def _with_records(product: Path, folder: Path, env: Mapping[str, str]) -> int:
-    """Give the copy's order the rules of its records when it was written before orders had
-    them: the Architect reads the same brief again, as he would for a build of today, and
-    only those rules are taken from what he writes. Returns how many records have rules."""
-    order = architect_order.load_order(product)
-    if not order.records:
-        brief = json.loads((product / "docs" / "CHAT_BRIEF.json").read_text(encoding="utf-8"))
-        again = folder / "order"
-        store = resolve_blocks_root()
-        if store is None:
-            raise TrialRefused("the Store is not on this server")
-        architect = roles.role_call("architect", env=env)
-        runner.planned_step(runner.ARCHITECT_STEP, brief, workspace=again, store_root=store, architect_llm=architect, writer_llm=None)
-        order = order.model_copy(update={"records": architect_order.load_order(again).records})
-        architect_order.write_order(product, order)
-    return len(order.records)
+def _order_with_records(root: Path, folder: Path, env: Mapping[str, str]) -> architect_order.ArchitectOrder:
+    """The build's order. One that was written before orders had rules for their records
+    gets them: the Architect reads the same brief again, as he would for a build of today,
+    and only those rules are taken from what he writes."""
+    order = architect_order.load_order(root)
+    if order.records:
+        return order
+    brief = json.loads((root / "docs" / "CHAT_BRIEF.json").read_text(encoding="utf-8"))
+    store = resolve_blocks_root()
+    if store is None:
+        raise TrialRefused("the Store is not on this server")
+    architect = roles.role_call("architect", env=env)
+    again = folder / "order"
+    runner.planned_step(runner.ARCHITECT_STEP, brief, workspace=again, store_root=store, architect_llm=architect, writer_llm=None)
+    return order.model_copy(update={"records": architect_order.load_order(again).records})
 
 
 def _run(root: Path, folder: Path, prices: Mapping[str, float], limit_usd: float) -> None:
     began, known = time.time(), {"limit_usd": limit_usd}
-    product, qa = folder / "product", folder / "qa"
+    qa = folder / "qa"
     try:
-        shutil.copytree(root, product, symlinks=True)
         shutil.copytree(qa_root_for(root), qa, symlinks=True)
-        for old in qa.glob("*INSPECTION*"):
-            old.unlink()
+        for name in qa_receipts.INSPECTION_FILES:
+            for old in (name, *(inspection.log_name(name, attempt) for attempt in range(1, inspection_round.ATTEMPTS + 1))):
+                (qa / old).unlink(missing_ok=True)
         env = flow_role_env()
-        known["records"] = _with_records(product, folder, env)
+        order = _order_with_records(root, folder, env)
+        known["records"] = len(order.records)
         _say(folder, state="installing", began=began, **known)
-        installed = build_selftest.install_requirements(product, INSTALL_TIMEOUT_S)
+        installed = build_selftest.install_requirements(root, INSTALL_TIMEOUT_S)
         if installed is not None and installed.exit_code != 0:
             raise TrialRefused("what the product needs did not install: " + installed.output_tail[-600:])
         _say(folder, state="inspecting", began=began, **known)
@@ -124,7 +124,7 @@ def _run(root: Path, folder: Path, prices: Mapping[str, float], limit_usd: float
         call.conversation = True
         tester, _ = qa_receipts.load_receipts(qa)
         (look,) = inspection_round.inspectors(
-            product, qa, architect_order.load_order(product), build_receipt.load_receipt(product),
+            root, qa, order, build_receipt.load_receipt(root),
             fingerprint=qa_brief.load_qa_brief(qa).fingerprint, llms=[Metered(call, prices, limit_usd)], before=folder / "none",
         )
         said = look(tester, True)
@@ -133,8 +133,8 @@ def _run(root: Path, folder: Path, prices: Mapping[str, float], limit_usd: float
         logger.warning("an inspection asked for by the owner broke off: %s: %s", type(exc).__name__, exc)
         _say(folder, state="failed", began=began, ended=time.time(), why=f"{type(exc).__name__}: {exc}"[:2000], **known)
     finally:
-        build_selftest.remove_packages(product)
-        shutil.rmtree(product, ignore_errors=True)
+        if not flow_build_in_flight(root):  # a build that was started meanwhile has its own
+            build_selftest.remove_packages(root)
         _ONE.release()
 
 

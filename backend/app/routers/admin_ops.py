@@ -147,8 +147,8 @@ def _built_product(session_id: str, admin: Principal) -> Path:
 
 @router.post("/inspection/{session_id}", status_code=202)
 def start_inspection(session_id: str, body: InspectionBody, admin: Principal = Depends(require_master_key)) -> Dict[str, Any]:
-    """Have the inspector use the finished product of a session, on a copy of it, for no
-    more than ``limit_usd``. The build and its record stay as they are."""
+    """Have the inspector use a copy of the finished product of a session, for no more than
+    ``limit_usd``. The build and its record stay as they are."""
     from app.factory import inspection_trial
 
     try:
