@@ -133,9 +133,10 @@ def read_sheet(root: Path | str) -> dict[str, dict[str, Any]]:
     return {str(e.get("row")): e for e in entries if isinstance(e, dict)} if isinstance(entries, list) else {}
 
 
-def sheet_gaps(root: Path | str, rows: Sequence[tuple[str, str]]) -> list[str]:
+def sheet_gaps(root: Path | str, rows: Sequence[tuple[str, str]], uncalled: Sequence[str] = ()) -> list[str]:
     """What the filled sheet does not show, as facts: a row with neither a test nor a
-    reason, and a named test that is not in the product. Whether a test really tries its
+    reason, a named test that is not in the product, and a block's row that no code of the
+    product calls (``build_run.uncalled_rows``) and that has no reason. Whether a test really tries its
     row is not for code to say."""
     root, sheet = Path(root), read_sheet(root)
     empty, gaps = [], []
@@ -144,19 +145,22 @@ def sheet_gaps(root: Path | str, rows: Sequence[tuple[str, str]]) -> list[str]:
         tests = entry.get("tests")
         tests = [tests] if isinstance(tests, str) else tests if isinstance(tests, list) else []
         lost = [str(test) for test in tests if not _named_test(root, test)]
-        if lost:
+        reason = str(entry.get("cannot") or "").strip()
+        if row in uncalled and not reason:
+            gaps.append(f"Row {row}, no code of the product makes this call; call the block for its work, or say why not: {text}")
+        elif lost:
             gaps.append(f"Row {row} names a test that is not in the product: {', '.join(lost)}")
-        elif not tests and not str(entry.get("cannot") or "").strip():
+        elif not tests and not reason:
             empty.append(f"Row {row} has no test: {text}")
     return gaps + empty
 
 
-def sheet_notes(root: Path | str, rows: Sequence[tuple[str, str]]) -> list[str]:
+def sheet_notes(root: Path | str, rows: Sequence[tuple[str, str]], uncalled: Sequence[str] = ()) -> list[str]:
     """What the user reads of the sheet when the build is closed: its gaps, and each row the
     Writer says cannot be kept, with his reason."""
     sheet = read_sheet(root)
     said = [(row, text, str(sheet.get(row, {}).get("cannot") or "").strip()) for row, text in rows]
-    return sheet_gaps(root, rows) + [f"Not kept, says the Writer ({why}): {text}" for _, text, why in said if why]
+    return sheet_gaps(root, rows, uncalled) + [f"Not kept, says the Writer ({why}): {text}" for _, text, why in said if why]
 
 
 def declaration_fact(exc: CloseDeclarationError) -> str:

@@ -363,7 +363,7 @@ def run_step7_round(
         if receipt.status == "BUILT" or last:
             break
         not_closed = [NOT_CLOSED_LEAD, *not_built_facts(receipt)]
-    gaps = close_declaration.sheet_gaps(root, build_run.sheet_rows(root)) if receipt.status == BUILT else []
+    gaps = close_declaration.sheet_gaps(root, build_run.sheet_rows(root), build_run.uncalled_rows(root)) if receipt.status == BUILT else []
     if gaps:
         told = [*instructions, SHEET_LEAD, *gaps]
         receipt = _look_again(writer_job, root, qa, record, receipt, told, owned, kept, timeout_s)
@@ -373,7 +373,7 @@ def run_step7_round(
 def _recorded(root: Path, qa: Path, receipt: BuildReceipt) -> Tuple[Dict[str, Any], BuildReceipt]:
     """Write on the receipt what the sheet leaves open, record the round and let the copy go."""
     if receipt.status == BUILT:
-        left = close_declaration.sheet_notes(root, build_run.sheet_rows(root))
+        left = close_declaration.sheet_notes(root, build_run.sheet_rows(root), build_run.uncalled_rows(root))
         receipt = receipt.model_copy(update={"sheet_open": left})
         write_receipt(root, receipt)
     record = flow_run.record_step7(root)

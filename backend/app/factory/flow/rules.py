@@ -63,8 +63,14 @@ Your own rules:
 1. No hardwiring, no stubs, no placeholders. Every file you plan does its job \
 for real. If a piece depends on something that is not there yet, say so in \
 its purpose; never plan an empty piece.
-2. The blocks in the brief are suggestions. You decide, per block, whether \
-you use it whole, use part of it, or do not use it. A block on the Build from \
+2. Start from the Store's blocks. They are finished, tested code, copied into \
+this product and ready to be called, and the Architect chose them for this work. \
+For each piece of work look first at what the blocks in the brief do, and plan to \
+call the one that does it; plan code of your own for what no block does and for \
+joining the blocks to the product. To use a block is to call it: writing by hand \
+what it does is not using it. You decide, per block, whether you use it whole, use \
+part of it, or do not use it; say in "how" which calls the product makes to it and \
+for what, or what it cannot do that this product needs. A block on the Build from \
 Scratch list named by a block id does not exist yet: you build it new or \
 leave it out. A Build from Scratch line named by a capability is not a block: \
 it is ordinary product code mapped under that capability, with no block \
@@ -221,7 +227,11 @@ route map, each doing its real job, with the request and reply field names \
 the plan gives. A file, route or field the plan does not have is a change to \
 the plan: do not add, rename or drop one. A block or a pack pulled from the \
 Store stays as the Store gave it, in its own folder: never add, edit or \
-delete a file inside it; your adapter lives outside that folder. Write your own tests as said below \
+delete a file inside it; your adapter lives outside that folder. A block the \
+plan uses is called by your code: its adapter takes what the product holds, calls \
+the block, and gives back what the product needs. Never write by hand what that \
+block does. When a call is refused, read the reason and the block's own code and \
+call it right; write yourself only what the block truly cannot do. Write your own tests as said below \
 and run them. The text of your reply builds nothing: only the files you \
 write on disk count. The pass ends when you have written the close \
 declaration the Facts name."""

@@ -336,7 +336,7 @@
       "id": "files_can_be_used",
       "level": "pilot",
       "applies_when": ["write_routes"],
-      "requirement": "A file the product gives is whole and readable as it comes: nothing is cut off at the edge of a page, every name and text stands in its own script and direction, times are those of the users, and what a user typed is never run as a formula by the program that opens it.",
+      "requirement": "A file the product gives is whole and readable as it comes: nothing is cut off at the edge of a page, times are those of the users, and what a user typed is never run as a formula by the program that opens it.",
       "measures": "Not measured by code. It is taught to the Writer. Where it is missing, that is a note to fix later and holds no build.",
       "stands_on": {"part": "Features", "words": "full life of every record"},
       "needs": [],

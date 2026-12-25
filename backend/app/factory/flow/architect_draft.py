@@ -59,6 +59,9 @@ How to fill it:
   capability no USER LINE asks for is yours only when it stays inside the
   level and no USER LINE rules it out; otherwise drop it.
 - Never draft what an OUT OF SCOPE line rules out.
+- The product speaks the language the USER LINES are written in. Plan another
+  language, or text in another script, only when a USER LINE asks for it: that
+  a block can do it is no reason.
 - A USER LINE that only asks to start or to go on needs no capability.
 - requirement_refs are numbers from the USER LINES list. Do not copy or
   retype the user's words: the Factory attaches them from the numbers.

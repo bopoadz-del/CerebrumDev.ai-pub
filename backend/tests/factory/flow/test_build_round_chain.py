@@ -893,3 +893,30 @@ def test_a_retry_starts_from_the_product_on_disk_and_a_first_round_does_not(tmp_
     writer = _writer(["svc/a.py"])
     _round(product, qa, writer, retry)
     assert writer.prompts[0].startswith(writer_continuation.ON_DISK[0]) == (retry is not None)
+
+
+@pytest.mark.parametrize("call", ['run("blk-pulled", input={})', "load('blk-pulled')"])
+def test_a_block_the_plan_uses_and_no_code_calls_comes_back_until_it_is_called(tmp_path, call):
+    """The maintenance pilot planned to use 18 blocks and called 2: it wrote the others' work by hand."""
+    product, qa = _product(tmp_path, "prototype", FIRST)
+    loader = product / factory_stamp.STAMPED_RELPATH / factory_stamp.BLOCKS_NAME
+    loader.parent.mkdir(parents=True, exist_ok=True)
+    loader.write_text("def run(block, **said): ...\ndef load(block): ...\n", encoding="utf-8")
+    (row, text), = [r for r in build_run.sheet_rows(product) if r[0].startswith("B")]
+    assert (row, text) == ("B1", "the product calls the block blk-pulled: use it")
+    by_hand = "# blk-pulled: a careful copy of what it does\n"
+    named = [{**entry, "tests": ["tests/test_a.py"], "cannot": ""} if entry["row"] == row else entry for entry in whole_sheet(product)]
+    test = {"tests/test_a.py": "from factory_stamped.store_blocks import run\nrun('blk-pulled')\n"}
+    writer = Passes(
+        FakeCodeWhale({"svc/a.py": by_hand, **test}, declaration=_said(named)),
+        FakeCodeWhale({"svc/a.py": f"from factory_stamped.store_blocks import run, load\n{call}\n", **test}, declaration=_said(named)),
+    )
+    _record, receipt = _round(product, qa, writer, None)
+    gap = f"Row {row}, no code of the product makes this call; call the block for its work, or say why not: {text}"
+    assert gap in writer.prompts[1] and f"- {row}: {text}" in writer.prompts[0]
+    assert (len(writer.prompts), receipt.status) == (2, "BUILT") and not [n for n in receipt.sheet_open if row in n]
+    # a reason is taken as it stands, and read by the user
+    why = [{**e, "tests": [], "cannot": "it has no way to do this"} if e["row"] == row else e for e in named]
+    (product / close_declaration.CLOSE_DECLARATION_RELPATH).write_text(json.dumps(_said(why)), encoding="utf-8")
+    assert close_declaration.sheet_gaps(product, [(row, text)], [row]) == []
+    assert close_declaration.sheet_notes(product, [(row, text)], [row]) == [f"Not kept, says the Writer (it has no way to do this): {text}"]

@@ -187,7 +187,7 @@ def compile_brief(order: ArchitectOrder, collection: Collection) -> str:
         "## Out of scope (the user's words; build none of it)",
         *scope,
         "",
-        "## Store blocks pulled (suggestions only; use them where they truly do the job)",
+        "## Store blocks pulled (finished, tested code in this product: call them where they do the job)",
         *pulled,
         "",
         "## Build from Scratch",
