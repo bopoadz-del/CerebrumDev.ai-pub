@@ -405,6 +405,12 @@ def load_collection(workspace: Path) -> Collection:
     )
 
 
+def pulled_blocks(workspace: Path) -> Dict[str, Dict[str, Any]]:
+    """The blocks step 3 pulled, by id, each with its card; none where step 3
+    has left no list. A list that is there and cannot be read is an error."""
+    return load_collection(workspace).pulled if (Path(workspace) / COLLECTION_RELPATH).is_file() else {}
+
+
 def shown(blocks_collected: str) -> str:
     """Step 3's list as the Writer reads it: the files the blocks run on are
     counted, not named one by one. A list without them is given as it stands."""

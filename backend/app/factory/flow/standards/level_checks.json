@@ -21,7 +21,9 @@
     "notify_route": {"kind": "route", "what": "the route that sends one outbound notification"},
     "path_records": {"kind": "value", "what": "which create route's record fills a route's path parameters"},
     "body_records": {"kind": "value", "what": "which create route's record a request field names"},
-    "sent_as": {"kind": "value", "what": "how a route's request fields are sent, where not the usual way"}
+    "sent_as": {"kind": "value", "what": "how a route's request fields are sent, where not the usual way"},
+    "question_route": {"kind": "route", "what": "the route that takes a question for the assistant"},
+    "no_model_reply": {"kind": "value", "what": "the reply field and its value when no AI model is connected, written field=value"}
   },
   "checks": [
     {
@@ -347,12 +349,23 @@
       "id": "assistant_on_the_operators_model",
       "level": "production",
       "applies_when": ["capabilities"],
-      "requirement": "Where the product has an assistant or answers from documents, an AI model does the reasoning, taught by methods, worked examples and formulas the product loads as data; how this user decides, as they told it in the talk (which source wins, what is never guessed, who may say yes, what went wrong once), is part of that data. Code finds the facts, does the arithmetic and takes out a figure that has no source; no list of words in code decides what a person meant. The model's address and key are deploy settings the operator fills in after the product is installed: never asked for while it is built, never shown, stored or logged. With none set the product starts and all else works; the route that takes a question still answers, with a status that says no AI model is connected; and an administrator sees whether one is connected and can try it.",
+      "requirement": "Where the product has an assistant or answers from documents, an AI model does the reasoning and the product's code serves it. The assistant is the Store's conversation block: the product calls it and writes no model loop of its own. Methods, worked examples and formulas are data the product loads; how this user decides, as they told it in the talk (which source wins, what is never guessed, who may say yes, what went wrong once), is part of that data. Code reaches the files and records, runs the checked formulas, keeps the limits and the record of each turn, and takes out a figure that has no source; a figure the model worked out itself or assumed is kept and shown as such. No list of words in code decides what a person meant, which tool runs or what a question is about, and no code changes the wording or the conclusion of an answer. Nothing the model already knows is written into the product as teaching. The model's address and key are deploy settings the operator fills in after the product is installed: never asked for while it is built, never shown, stored or logged. With none set the product starts and all else works; the route that takes a question still answers, with a status that says no AI model is connected; and an administrator sees whether one is connected and can try it.",
       "measures": "Not measured by code. It is taught to the Writer. Where it is missing, that is a note to fix later and holds no build.",
       "stands_on": {"part": "Automations and assistants", "words": "specialist assistants"},
       "needs": [],
       "params": {},
       "runner": null
+    },
+    {
+      "id": "question_answers_with_no_model",
+      "level": "production",
+      "applies_when": ["assistant"],
+      "requirement": "While no AI model is connected, the route that takes a question for the assistant answers a signed-in person, and a field of its reply says that no AI model is connected.",
+      "measures": "The declared question route, asked by a signed-in caller on a product with no AI model connected; its status and the declared field of its reply.",
+      "stands_on": {"part": "Automations and assistants", "words": "specialist assistants"},
+      "needs": ["credential_header", "question_route", "no_model_reply"],
+      "params": {"status": 200},
+      "runner": "run_question_answers_with_no_model"
     },
     {
       "id": "rag_roundtrip_hit",

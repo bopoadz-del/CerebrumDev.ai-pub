@@ -39,7 +39,8 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from app.factory.flow import levels
-from app.factory.flow.work_plan import Method, PlannedRoute, WorkPlan
+from app.factory.flow.store import CONVERSATION, capability_class
+from app.factory.flow.work_plan import Decision, Method, PlannedRoute, WorkPlan
 
 SCHEMA = "level_checks.v1"
 CHECKS_PATH = Path(__file__).resolve().parent / "standards" / "level_checks.json"
@@ -59,6 +60,7 @@ class Fact(str, Enum):
     REQUIRED_FIELDS = "required_fields"
     FIXED_SET_FIELDS = "fixed_set_fields"
     CAPABILITIES = "capabilities"
+    ASSISTANT = "assistant"
     FILES = "files"
     DOCUMENTS = "documents"
     STATED_SIZE = "stated_size"
@@ -128,7 +130,11 @@ class CloseDeclaration(_Strict):
     that names another record (a task's ``project_id`` in its body): route key
     to field name to create route. ``sent_as`` says how a route's request
     fields are sent where that is not the usual way for its method: ``json``,
-    ``form`` or ``query``."""
+    ``form`` or ``query``.
+
+    ``question_route`` is the route that takes a question for the assistant;
+    ``no_model_reply`` is the field of its reply that says no AI model is
+    connected and the value it then has, written ``field=value``."""
 
     sign_in_route: Optional[Text] = None
     credential_header: Optional[Text] = None
@@ -150,6 +156,8 @@ class CloseDeclaration(_Strict):
     path_records: Optional[Dict[Text, Union[Text, Dict[Text, Text]]]] = None
     body_records: Optional[Dict[Text, Dict[Text, Text]]] = None
     sent_as: Optional[Dict[Text, Literal["json", "form", "query"]]] = None
+    question_route: Optional[Text] = None
+    no_model_reply: Optional[Text] = None
 
 
 class ProductIntake(_Strict):
@@ -313,8 +321,10 @@ def plan_items(level_id: str, facts: FrozenSet[Fact]) -> List[Tuple[str, Declare
     return list(found.items())
 
 
-def facts_of(plan: WorkPlan, intake: ProductIntake) -> FrozenSet[Fact]:
-    """The facts that hold for a product, from its plan and the user's intake."""
+def facts_of(plan: WorkPlan, intake: ProductIntake, pulled: Dict[str, Dict[str, Any]]) -> FrozenSet[Fact]:
+    """The facts that hold for a product, from its plan, the user's intake and
+    the blocks step 3 *pulled* for it (``collector.pulled_blocks``): what kind of
+    block one is stands on its card, and the plan says whether it is used."""
     held = {
         Fact.ROUTES: bool(plan.routes),
         Fact.WRITE_ROUTES: any(route.method is not Method.get for route in plan.routes),
@@ -322,6 +332,11 @@ def facts_of(plan: WorkPlan, intake: ProductIntake) -> FrozenSet[Fact]:
         Fact.REQUIRED_FIELDS: any(route.required for route in plan.routes),
         Fact.FIXED_SET_FIELDS: any(route.fixed_set for route in plan.routes),
         Fact.CAPABILITIES: bool(plan.capabilities),
+        Fact.ASSISTANT: any(
+            block.decision in (Decision.use_whole, Decision.use_part)
+            and capability_class(pulled.get(block.block_id, {}).get("block")) == CONVERSATION
+            for block in plan.blocks
+        ),
         Fact.FILES: bool(plan.files),
         Fact.DOCUMENTS: intake.has_documents,
         Fact.STATED_SIZE: intake.stated_size is not None,
@@ -359,12 +374,12 @@ def _result(check: LevelCheck, status: str, measured: Optional[str] = None, reas
     return CheckResult(check_id=check.id, level=check.level, status=status, measured=measured, reason=reason)
 
 
-def run_checks(level_id: str, plan: WorkPlan, intake: ProductIntake,
+def run_checks(level_id: str, plan: WorkPlan, intake: ProductIntake, pulled: Dict[str, Dict[str, Any]],
                product_for: Callable[[LevelCheck], RunningProduct]) -> List[CheckResult]:
     """One result for each check that applies to the product at this level.
     ``product_for`` gives the running product a check is run against: the
     caller starts each one on an empty store."""
-    return [run_check(check, product_for(check)) for check in checks_for(level_id, facts_of(plan, intake))]
+    return [run_check(check, product_for(check)) for check in checks_for(level_id, facts_of(plan, intake, pulled))]
 
 
 def run_check(check: LevelCheck, product: RunningProduct) -> CheckResult:
@@ -1191,3 +1206,30 @@ def run_one_live_connector(check: LevelCheck, product: RunningProduct) -> CheckR
                        reason=f"owed: no delivery count from the receiver after the notification: {why2}")
     measured = f"{decl.notify_route} answered {fired.status}; the receiver observed {after - before} new delivery(ies)"
     return _result(check, "passed" if after > before and _healthy(fired) else "failed", measured=measured)
+
+
+@runner("status")
+def run_question_answers_with_no_model(check: LevelCheck, product: RunningProduct) -> CheckResult:
+    """The product under check has no AI model connected: its question route
+    still answers, and the declared field of the reply says so."""
+    decl = product.declaration
+    if not product.callers:
+        return _result(check, "not_checked", reason="owed: no signed-in caller was given to ask a question")
+    route = _route(product.plan, decl.question_route)
+    if route is None:
+        return _result(check, "failed", measured=f"declared question route {decl.question_route} is not in the plan")
+    headers = _auth(decl, product.callers[0])
+    # A question may be asked in a conversation, or about a record: it is stored first.
+    records = Records(product, product.base_url, headers)
+    path, why_path = records.path(route)
+    asked, why_asked = records.fields(route, route.sample) if path is not None else (None, "")
+    if path is None or why_asked:
+        return _result(check, "not_checked", reason=f"owed: {decl.question_route} could not be called: {why_path or why_asked}")
+    answer = send(product, product.base_url, route, path, headers, asked)
+    field, _, want = decl.no_model_reply.partition("=")
+    body = answer.body if isinstance(answer.body, dict) else {}
+    got = _text(body[field]) if field in body else None
+    good = answer.status == check.params["status"] and got == want
+    said = f"{field}={got}" if got is not None else f"no field {field}"
+    return _result(check, "passed" if good else "failed",
+                   measured=f"{route.key()} answered {answer.status} with {said}; declared {decl.no_model_reply}")

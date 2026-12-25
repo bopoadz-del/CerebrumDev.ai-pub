@@ -11,6 +11,7 @@ from app.factory.flow.brief_compiler import (
     NONE_LINE,
     WriterPromptError,
     compile_brief,
+    level_kernel_lines,
     quoted,
     scratch_lines,
     two_fails_alert,
@@ -150,3 +151,15 @@ def test_the_two_fails_alert_needs_a_name_and_a_work_item(name, item):
 )
 def test_the_teaching_asks_for_a_block_json_only_for_a_block_built_new(words):
     assert words in WRITER_TEACHING
+
+
+@pytest.mark.parametrize("words", [
+    "The assistant is the Store's conversation block: the product calls it and writes no model loop of its own.",
+    "a figure the model worked out itself or assumed is kept and shown as such.",
+    "never asked for while it is built, never shown, stored or logged.",
+])
+def test_what_an_assistant_is_reaches_the_writer_before_the_plan_at_production_only(words):
+    lines = level_kernel_lines("production")
+    assert sum(words in line for line in lines) == 1
+    assert any("says that no AI model is connected. (only if the product has: assistant)" in line for line in lines)
+    assert not any(words in line for level_id in ("prototype", "pilot") for line in level_kernel_lines(level_id))
