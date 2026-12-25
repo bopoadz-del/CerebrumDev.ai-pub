@@ -27,6 +27,7 @@ import os
 import sys
 import time
 from datetime import datetime, timezone
+from types import SimpleNamespace
 
 import pytest
 
@@ -866,7 +867,7 @@ def test_what_stands_in_a_files_place_makes_way_and_the_factorys_papers_go_on(tm
         try:
             (product / "svc/a.py").symlink_to(outside)
         except OSError:
-            pytest.skip("this system makes no links")
+            pytest.skip(reason="this system makes no links")
     record = (product / flow_run.FLOW_RUN_RELPATH).read_bytes()
     second_look.put_back(product, qa)
     assert (product / "svc/a.py").read_text(encoding="utf-8") == "svc/a.py\n" and not (product / "svc/a.py").is_symlink()
@@ -920,3 +921,32 @@ def test_a_block_the_plan_uses_and_no_code_calls_comes_back_until_it_is_called(t
     (product / close_declaration.CLOSE_DECLARATION_RELPATH).write_text(json.dumps(_said(why)), encoding="utf-8")
     assert close_declaration.sheet_gaps(product, [(row, text)], [row]) == []
     assert close_declaration.sheet_notes(product, [(row, text)], [row]) == [f"Not kept, says the Writer (it has no way to do this): {text}"]
+
+
+@pytest.mark.parametrize("exit_code", [1, 124])
+def test_requirements_that_do_not_install_again_leave_the_copy_and_the_next_run_goes_on(tmp_path, monkeypatch, exit_code):
+    """The product is back and cannot be imported yet: the step is run again, and finds the copy."""
+    product, qa = _product(tmp_path, "prototype", FIRST)
+    before = flow_run.load_flow_run(product)
+    writer = Passes(_writer(["svc/a.py"], declaration=_said([])), FakeCodeWhale({"svc/a.py": "broken\n"}, test_command=RED))
+    monkeypatch.setattr(br, "install_requirements", lambda root, timeout_s: SimpleNamespace(exit_code=exit_code))
+    with pytest.raises(br.WorkerPassNotBuilt, match=f"did not install again .exit {exit_code}."):
+        _round(product, qa, writer, None)
+    assert flow_run.load_flow_run(product) == before and second_look.kept(qa, BUILD, 1)
+    monkeypatch.setattr(br, "install_requirements", lambda root, timeout_s: SimpleNamespace(exit_code=0))
+    record, receipt = _round(product, qa, Passes(), None)
+    assert receipt.status == record["steps"][-1]["status"] == "BUILT" and not (qa / second_look.FOLDER).exists()
+    assert (product / "svc/a.py").read_text(encoding="utf-8") == "svc/a.py\n"
+
+
+@pytest.mark.parametrize("named", [[5], [None, "svc/a.py"], ["../outside.py"], ["svc/a.py::no_such_name"]])
+def test_a_test_that_is_no_name_of_a_file_in_the_product_is_a_gap(tmp_path, named):
+    product, _qa = _product(tmp_path, "prototype", FIRST)
+    (product / "svc").mkdir()
+    (product / "svc/a.py").write_text("def test_two_people(): ...\n", encoding="utf-8")
+    (product.parent / "outside.py").write_text("x\n", encoding="utf-8")
+    path = product / close_declaration.CLOSE_DECLARATION_RELPATH
+    path.write_text(json.dumps(_said([{"row": "C1", "tests": named}])), encoding="utf-8")
+    assert close_declaration.sheet_gaps(product, [("C1", "a row")]) == [f"Row C1 names a test that is not in the product: {named[0]}"]
+    path.write_text(json.dumps(_said([{"row": "C1", "tests": ["svc/a.py::test_two_people", "svc/a.py"]}])), encoding="utf-8")
+    assert close_declaration.sheet_gaps(product, [("C1", "a row")]) == []
