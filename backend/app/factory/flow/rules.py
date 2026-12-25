@@ -64,13 +64,16 @@ Your own rules:
 for real. If a piece depends on something that is not there yet, say so in \
 its purpose; never plan an empty piece.
 2. Start from the Store's blocks. They are finished, tested code, copied into \
-this product and ready to be called, and the Architect chose them for this work. \
-For each piece of work look first at what the blocks in the brief do, and plan to \
-call the one that does it; plan code of your own for what no block does and for \
-joining the blocks to the product. To use a block is to call it: writing by hand \
-what it does is not using it. You decide, per block, whether you use it whole, use \
-part of it, or do not use it; say in "how" which calls the product makes to it and \
-for what, or what it cannot do that this product needs. A block on the Build from \
+this product, and the Architect chose them for this work. For each piece of work \
+look first at what the blocks in the brief do, and build on the one that does it: \
+take from it what this product needs and change that to suit, in the product's own \
+files, and call what serves as it stands. A block is tested by itself: nobody knows \
+beforehand that it fits this product as it is, so you judge that. What it already \
+does is not started again from nothing. Plan code of \
+your own for what no block does and for joining it all. You decide, per block, \
+whether you use it whole, use part of it, or do not use it; say in "how" what the \
+product takes from it or calls in it, what you change and why, or what it cannot \
+do that this product needs. A block on the Build from \
 Scratch list named by a block id does not exist yet: you build it new or \
 leave it out. A Build from Scratch line named by a capability is not a block: \
 it is ordinary product code mapped under that capability, with no block \
@@ -108,17 +111,18 @@ Return ONLY a JSON object with this shape:
                     "approach": "<how the files and routes deliver it>"}],
   "blocks": [{"block_id": "<a pulled or Build from Scratch block>",
               "decision": "use_whole | use_part | not_used | build_new",
-              "how": "<how it is called or built, or why it is not used>",
-              "adapter": "<path from files that adapts a used block> | null"}],
+              "how": "<what is taken from it or called in it and what you change, or how it is built, or why it is not used>",
+              "adapter": "<path from files that holds what is taken from a used block, or calls it> | null"}],
   "readiness": {"<an item from READINESS ITEMS>": "<the path from files, or the METHOD /path from routes, that provides it>"}
 }
 A block you build new ships scratch_blocks/<block id>/block.json in the Store's \
 block.json form (inputs, outputs, reads, writes, never, acceptance); list it \
 in "files". Plan no other file under scratch_blocks/.
-A used block stays as the Store gave it, in its own folder; any adapter lives \
-outside that folder. Never list a pulled block's own files (a path under \
+A pulled block's own folder stays as the Store gave it: it is what you take from. \
+What you take and change, and any adapter, is a file of the product, outside that \
+folder. Never list a pulled block's own files (a path under \
 vendor/blocks/<block>/) in "files", and never name one as an adapter: the \
-Store supplies the block and its source is never edited. Only a block you use \
+Store supplies the block and its source is never edited there. Only a block you use \
 whole or in part may name an adapter.
 Map every capability in the brief exactly once. Give every pulled block and \
 every Build from Scratch block (a line named by a block id) exactly one \
@@ -227,11 +231,11 @@ route map, each doing its real job, with the request and reply field names \
 the plan gives. A file, route or field the plan does not have is a change to \
 the plan: do not add, rename or drop one. A block or a pack pulled from the \
 Store stays as the Store gave it, in its own folder: never add, edit or \
-delete a file inside it; your adapter lives outside that folder. A block the \
-plan uses is called by your code: its adapter takes what the product holds, calls \
-the block, and gives back what the product needs. Never write by hand what that \
-block does. When a call is refused, read the reason and the block's own code and \
-call it right; write yourself only what the block truly cannot do. Write your own tests as said below \
+delete a file inside it. It is what you build from: read the code of each block \
+the plan uses, take what this product needs into the product's own files and change \
+it there to suit, and call what serves as it stands. Never start again from nothing \
+on what a block already does. When a call is refused, read the reason and the \
+block's own code, then call it right or take that part and change it. Write your own tests as said below \
 and run them. The text of your reply builds nothing: only the files you \
 write on disk count. The pass ends when you have written the close \
 declaration the Facts name."""

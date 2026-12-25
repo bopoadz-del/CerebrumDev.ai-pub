@@ -71,8 +71,9 @@ How to fill it:
 - Documents the user uploaded, when there are any, stand at the end of the
   BRIEF. Draft from what they say too, and name the document in the
   description of a capability that comes from one.
-- usage "whole": the block does the job as it is. "partial": the Writer wraps
-  or configures it in its own code; the block's source is never edited.
+- usage "whole": the block does the job as it is. "partial": the Writer takes
+  what the product needs from it and changes that to suit, in the product's own
+  files, or calls a part of it; say in the suggestion which part serves.
   "none": you looked at the block and it does not serve this capability.
 - "requires" on a block's line names the blocks it cannot work without.
   Suggest it with them, or say in the suggestion what stands in their place.

@@ -904,7 +904,7 @@ def test_a_block_the_plan_uses_and_no_code_calls_comes_back_until_it_is_called(t
     loader.parent.mkdir(parents=True, exist_ok=True)
     loader.write_text("def run(block, **said): ...\ndef load(block): ...\n", encoding="utf-8")
     (row, text), = [r for r in build_run.sheet_rows(product) if r[0].startswith("B")]
-    assert (row, text) == ("B1", "the product calls the block blk-pulled: use it")
+    assert (row, text) == ("B1", "the product is built on the block blk-pulled: use it")
     by_hand = "# blk-pulled: a careful copy of what it does\n"
     named = [{**entry, "tests": ["tests/test_a.py"], "cannot": ""} if entry["row"] == row else entry for entry in whole_sheet(product)]
     test = {"tests/test_a.py": "from factory_stamped.store_blocks import run\nrun('blk-pulled')\n"}
@@ -913,7 +913,8 @@ def test_a_block_the_plan_uses_and_no_code_calls_comes_back_until_it_is_called(t
         FakeCodeWhale({"svc/a.py": f"from factory_stamped.store_blocks import run, load\n{call}\n", **test}, declaration=_said(named)),
     )
     _record, receipt = _round(product, qa, writer, None)
-    gap = f"Row {row}, no code of the product makes this call; call the block for its work, or say why not: {text}"
+    gap = (f"Row {row}, no code of the product calls this block and the sheet names no file that holds what was taken from it; "
+           f"name the file, or build on the block, or say why not: {text}")
     assert gap in writer.prompts[1] and f"- {row}: {text}" in writer.prompts[0]
     assert (len(writer.prompts), receipt.status) == (2, "BUILT") and not [n for n in receipt.sheet_open if row in n]
     # a reason is taken as it stands, and read by the user
@@ -953,6 +954,24 @@ def test_a_block_named_to_a_helper_of_the_product_is_called(tmp_path, files, cal
         (product / rel).parent.mkdir(parents=True, exist_ok=True)
         (product / rel).write_text(text, encoding="utf-8")
     assert build_run.uncalled_rows(product) == ([] if called else ["B1"])
+
+
+@pytest.mark.parametrize("taken,settled", [
+    (["svc/money.py"], True), ("svc/money.py", True), (["svc/money.py", "desk/rates.py"], True),
+    (["svc/money.py", "svc/gone.py"], False), ([], False), (None, False), (7, False), ([7], False), (["../money.py"], False),
+    # the Store's own copy is what was taken from, not what was made of it
+    (["vendor/blocks/blk-pulled/block.py"], False), (["vendor\\\\blocks\\\\blk-pulled\\\\block.py"], False),
+])
+def test_a_block_whose_code_was_taken_and_changed_is_used_without_a_call(tmp_path, taken, settled):
+    """Owner, 25 Dec: the Writer makes his own changes and takes what he needs from each block."""
+    for rel in ("svc/money.py", "desk/rates.py", "vendor/blocks/blk-pulled/block.py", "tests/test_a.py", "docs/x"):
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text("x = 1\n", encoding="utf-8")
+    sheet = [{"row": "B1", "tests": ["tests/test_a.py"], "taken": taken}, {"row": "B2", "tests": ["tests/test_a.py"]}]
+    (tmp_path / close_declaration.CLOSE_DECLARATION_RELPATH).write_text(json.dumps({"sheet": sheet}), encoding="utf-8")
+    rows = [("B1", "built on one"), ("B2", "built on two")]
+    gaps = close_declaration.sheet_gaps(tmp_path, rows, ["B1", "B2"])
+    assert [gap.split(",")[0] for gap in gaps] == ([] if settled else ["Row B1"]) + ["Row B2"]
 
 
 @pytest.mark.parametrize("exit_code", [1, 124])

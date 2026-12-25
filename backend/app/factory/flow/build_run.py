@@ -92,7 +92,7 @@ def sheet_rows(root: Path | str) -> list[tuple[str, str]]:
     rows = [("C", f"{cap.id}: {cap.description}") for cap in order.capabilities]
     rows += [("M", line) for line in level_check_lines(root, order.level)]
     rows += [("P", point) for point in open_points(load_review(root))]
-    rows += [("B", f"the product calls the block {block}: {how}") for block, how in used_blocks(root)]
+    rows += [("B", f"the product is built on the block {block}: {how}") for block, how in used_blocks(root)]
     counts: dict[str, int] = {}
     numbered = []
     for kind, text in rows:
