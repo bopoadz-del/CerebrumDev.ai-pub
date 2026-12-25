@@ -77,7 +77,7 @@ def test_a_capability_carries_the_users_words_only_when_it_has_them(cap, words):
     [
         ({"alpha": {"path": "vendor/blocks/alpha", "block": {"description": "forms"}}}, [],
          ["- alpha: for: forms", "files: vendor/blocks/alpha", "## Build from Scratch\n- (none)"]),
-        ({}, ["alpha"], ["Store blocks pulled (finished, tested code in this product: call them where they do the job)\n- (none)",
+        ({}, ["alpha"], ["Store blocks pulled (finished, tested code to build from: take and change what this product needs, call what serves as it stands)\n- (none)",
                          "## Build from Scratch\nScratch: alpha. Capability: c1. "
                          "Reason: the Store holds no block alpha.\n\n"]),
     ],

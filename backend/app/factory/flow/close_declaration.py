@@ -22,7 +22,7 @@ reads and shapes only -- it starts nothing and writes no receipt.
 from __future__ import annotations
 
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Sequence
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -133,10 +133,19 @@ def read_sheet(root: Path | str) -> dict[str, dict[str, Any]]:
     return {str(e.get("row")): e for e in entries if isinstance(e, dict)} if isinstance(entries, list) else {}
 
 
+def _taken_into(root: Path, entry: dict[str, Any]) -> bool:
+    """Whether the row names the files of the product that hold what was taken from its
+    block, and each of them is there. What was taken, and how well, is not for code to say."""
+    files = entry.get("taken")
+    files = [files] if isinstance(files, str) else files if isinstance(files, list) else []
+    own = [f for f in files if isinstance(f, str) and inside_root(f) and PurePosixPath(f.replace("\\", "/")).parts[:1] != ("vendor",)]
+    return bool(files) and len(own) == len(files) and all((root / f).is_file() for f in own)
+
+
 def sheet_gaps(root: Path | str, rows: Sequence[tuple[str, str]], uncalled: Sequence[str] = ()) -> list[str]:
     """What the filled sheet does not show, as facts: a row with neither a test nor a
-    reason, a named test that is not in the product, and a block's row that no code of the
-    product calls (``build_run.uncalled_rows``) and that has no reason. Whether a test really tries its
+    reason, a named test that is not in the product, and the row of a block that no code of the
+    product calls (``build_run.uncalled_rows``), with no reason and no file named that holds what was taken from it. Whether a test really tries its
     row is not for code to say."""
     root, sheet = Path(root), read_sheet(root)
     empty, gaps = [], []
@@ -146,8 +155,9 @@ def sheet_gaps(root: Path | str, rows: Sequence[tuple[str, str]], uncalled: Sequ
         tests = [tests] if isinstance(tests, str) else tests if isinstance(tests, list) else []
         lost = [str(test) for test in tests if not _named_test(root, test)]
         reason = str(entry.get("cannot") or "").strip()
-        if row in uncalled and not reason:
-            gaps.append(f"Row {row}, no code of the product makes this call; call the block for its work, or say why not: {text}")
+        if row in uncalled and not reason and not _taken_into(root, entry):
+            gaps.append(f"Row {row}, no code of the product calls this block and the sheet names no file that holds what was "
+                        f"taken from it; name the file, or build on the block, or say why not: {text}")
         elif lost:
             gaps.append(f"Row {row} names a test that is not in the product: {', '.join(lost)}")
         elif not tests and not reason:
@@ -208,6 +218,7 @@ def sheet_instruction() -> str:
     return (
         'In the same file fill in the sheet: "sheet" [{"row": "<row id>", "tests": ["<test file>::<test>", ...]}, ...], '
         'one entry for each row, or {"row": "<row id>", "cannot": "<why>"} for a row that cannot be kept inside the plan. '
+        'In the row of a block whose code you took and changed, name the files of the product that hold it too: "taken": ["<file>", ...]. '
         "The sheet closes no build and stops none: a row left empty comes back to you once."
     )
 

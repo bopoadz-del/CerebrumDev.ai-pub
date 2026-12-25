@@ -87,7 +87,8 @@ def test_the_step_four_prompt_tells_the_writer_never_to_list_a_pulled_blocks_fil
     system = _messages()[0]["content"]
     assert "vendor/blocks/<block>/" in system
     assert 'in "files"' in system
-    assert "its source is never edited" in system
+    assert "its source is never edited there" in system
+    assert "take from it what this product needs and change that to suit" in " ".join(system.split())
 
 
 @pytest.mark.parametrize("factory_files, marker", [

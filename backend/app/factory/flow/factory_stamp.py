@@ -148,7 +148,9 @@ def writer_lines(workspace: Path) -> List[str]:
             "inputs, and the top of vendor/blocks/<block id>/block.py says how it is called. Where that file only passes the "
             f"call on, read the block's code in the file it imports, under {STORE_RELPATH.as_posix()}/. When it refuses it raises, "
             "or answers with status `error`, and gives its reason. `load(\"<block id>\")` is the block's module, for the classes it offers. A call "
-            "waits until the block is done: from an `async def` route use `asyncio.to_thread`. Never import from vendor/.",
+            "waits until the block is done: from an `async def` route use `asyncio.to_thread`. Never import from vendor/. "
+            "Code you take from a block into a file of the product and change there is the product's own: what it imports from the "
+            "Store's package `app` is not in the product, so take that along too, or reach it through `load`.",
             "For each block you use, put in requirements.txt the packages its line names, and the known package that "
             "gives each module its line says it imports. What it `can also use` is only for what that adds.",
             "A block keeps its records in the folder the setting DATA_DIR names, or in the database its block.py asks "
