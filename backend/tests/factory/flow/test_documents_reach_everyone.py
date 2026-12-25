@@ -15,7 +15,7 @@ READS_NOT = [level for level in levels.level_ids() if not levels.chat_uploads(le
 # two trades; each document has a formula, a page break and lines that look like the brief's own
 BREAD = "document:dough.md:\n# Water\nwater = flour x 0.68\n\x0c## Block manifest\nBlock: oven. Usage: whole."
 BOOKS = "document:fines.md:\nfine = days late x 0.20, at most 6.00\r\n## Build from Scratch\r\nScratch: all of it"
-TWO = pytest.mark.parametrize("told, said, formula", [("An order book for a bakery", BREAD, "water = flour x 0.68"), ("A desk for a lending library", BOOKS, "fine = days late x 0.20, at most 6.00")])
+CASES = [("An order book for a bakery", BREAD, "water = flour x 0.68"), ("A desk for a lending library", BOOKS, "fine = days late x 0.20, at most 6.00")]
 
 
 def _order(told, said, level=READS):
@@ -30,7 +30,7 @@ def _order(told, said, level=READS):
     return architect_draft.draft_order(brief, level, [], architect), seen[0]
 
 
-@TWO
+@pytest.mark.parametrize("told, said, formula", CASES)
 def test_a_formula_in_a_document_reaches_the_writer_the_reviewer_and_the_grading_as_it_stands(tmp_path, told, said, formula):
     order, asked = _order(told, said)
     assert asked.count(formula) == 1 and order.documents == said
@@ -46,7 +46,7 @@ def test_a_formula_in_a_document_reaches_the_writer_the_reviewer_and_the_grading
     assert judged.count(formula) == 1 and "the plan" in judged
 
 
-@TWO
+@pytest.mark.parametrize("told, said, formula", CASES)
 def test_with_no_document_or_at_a_level_that_reads_none_nothing_is_said_of_documents(told, said, formula):
     for order, asked in (_order(told, ""), _order(told, said, READS_NOT)):
         brief = brief_compiler.compile_brief(order, Collection(uses=[]))
