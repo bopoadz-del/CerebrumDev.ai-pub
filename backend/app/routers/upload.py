@@ -42,14 +42,15 @@ MAX_UPLOAD_FILE_BYTES_ENV = "MAX_UPLOAD_FILE_BYTES"
 MAX_UPLOAD_FILE_BYTES_DEFAULT = 20 * 1024 * 1024  # 20 MiB
 ALLOWED_EXTENSIONS_ENV = "ALLOWED_UPLOAD_EXTENSIONS"
 
-# PDF / DOCX / XLSX only (owner Oct 4 / Oct 28, restated ORDERS_01NOV_2033Z/
-# 2052Z): every listed format is consumable by core.upload_processor; photos,
-# .doc/.txt/.md/.csv/.json and everything else are refused 415 (a format on the
-# allowlist must be ingestible, and only these three are).
+# PDF / DOCX / XLSX (owner Oct 4 / Oct 28) and Markdown (owner Dec 26): every
+# listed format is consumable by core.upload_processor; photos,
+# .doc/.txt/.csv/.json and everything else are refused 415 (a format on the
+# allowlist must be ingestible, and only these are).
 DEFAULT_ALLOWED_EXTENSIONS = {
     ".pdf",
     ".docx",
     ".xlsx",
+    ".md",
 }
 
 # Declared content types that may legitimately accompany each extension.
@@ -57,6 +58,7 @@ DEFAULT_ALLOWED_EXTENSIONS = {
 # the extension allowlist is the primary control and this only catches an
 # obvious mismatch (an .exe renamed and declared as such).
 _EXT_CONTENT_TYPES = {
+    ".md": ("text/",),
     ".pdf": ("application/pdf", "application/octet-stream"),
     ".docx": (
         "application/vnd.openxmlformats-officedocument.wordprocessingml.document",

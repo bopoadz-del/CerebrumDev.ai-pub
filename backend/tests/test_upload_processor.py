@@ -478,7 +478,7 @@ class TestFileType:
 
     @pytest.mark.parametrize("path", ["/docs/scan.png", "/docs/notes.txt"])
     def test_disallowed_types_are_unknown(self, path):
-        # F-10b: images and .txt/.md/.csv left the allowlist, so _file_type no
+        # F-10b: images and .txt/.csv left the allowlist, so _file_type no
         # longer classifies them (the "image"/"text" branches are gone).
         assert upload_processor._file_type(path) == "unknown"
 
@@ -701,3 +701,74 @@ class TestParseDocumentContract:
         assert "file_path" not in captured["input"]
         assert captured["input"]["filename"] == f"sample.{doc_type}"
         assert base64.b64decode(captured["input"]["content"]) == raw
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name, body, words", [
+    ("rates.md", "\ufeff# Rates\n\n- one loaf: 4\n".encode("utf-8"), "# Rates\n\n- one loaf: 4\n"),
+    ("Règles.MD", "Late after 14 days \u2014 5%".encode("utf-8") + b"\xff", "Late after 14 days \u2014 5%\ufffd"),
+])
+async def test_a_markdown_file_is_read_as_it_is(tmp_path, name, body, words):
+    path = tmp_path / name
+    path.write_bytes(body)
+    assert upload_processor._file_type(str(path)) == "markdown"
+    assert await upload_processor.parse_document(str(path)) == words
+
+
+SLOW = {
+    "_stable_file_hash": "a" * 8, "_content_payload": {}, "_parse_pdf_with_marker": "", "_parse_pdf_local": "a loaf is 4", "_parse_docx_local": "a loaf is 4",
+    "_parse_xlsx_local": "a loaf is 4", "_read_markdown": "a loaf is 4", "chunk_text": ["a loaf is 4"],
+    "_embed_with_onnx": ([[0.1, 0.2]], {"provider": "p", "backend": "b", "model": "m", "dimensions": 2}), "store_chunks": True,
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind, used", [
+    ("pdf", {"_stable_file_hash", "_content_payload", "_parse_pdf_with_marker", "_parse_pdf_local", "chunk_text", "_embed_with_onnx", "store_chunks"}),
+    ("docx", {"_stable_file_hash", "_content_payload", "_parse_docx_local", "chunk_text", "_embed_with_onnx", "store_chunks"}),
+    ("xlsx", {"_stable_file_hash", "_parse_xlsx_local", "chunk_text", "_embed_with_onnx", "store_chunks"}),
+    ("md", {"_stable_file_hash", "_read_markdown", "chunk_text", "_embed_with_onnx", "store_chunks"}),
+])
+async def test_the_server_answers_others_while_a_big_file_is_read(tmp_path, monkeypatch, kind, used):
+    """A 1,711-piece PDF held the one loop for four minutes; the health check got no
+    answer and the whole server was replaced, with whatever was being built on it."""
+    import asyncio
+    import threading
+    import time
+
+    from app.core.session_store import create_session, get_session
+
+    monkeypatch.setenv("STORAGE_PATH", str(tmp_path))
+    loops_own, on_the_loop, ran = threading.get_ident(), [], set()
+
+    def slow(name, result):
+        def work(*args, **kwargs):
+            ran.add(name)
+            if threading.get_ident() == loops_own:
+                on_the_loop.append(name)
+            time.sleep(0.05)
+            return result
+        return work
+
+    async def no_blocks(*args, **kwargs):
+        raise RuntimeError("the block service is away")
+
+    for name, result in SLOW.items():
+        monkeypatch.setattr(upload_processor, name, slow(name, result))
+    monkeypatch.setattr(upload_processor, "_execute_block", no_blocks)
+    monkeypatch.setattr(upload_processor, "MARKER_ENABLED", True)
+    create_session(f"sess_aside_{kind}", "anonymous")
+    answered = 0
+
+    async def others():
+        nonlocal answered
+        while True:
+            await asyncio.sleep(0.005)
+            answered += 1
+
+    asking = asyncio.create_task(others())
+    await upload_processor.process_upload(f"sess_aside_{kind}", [str(tmp_path / f"big.{kind}")], [f"big.{kind}"])
+    asking.cancel()
+    state = get_session(f"sess_aside_{kind}")
+    assert ran == used and on_the_loop == [] and answered > 5
+    assert state.upload.status == "completed" and state.chunks == ["a loaf is 4"]
