@@ -23,6 +23,7 @@ at the product root; nothing here asks a model.
 
 from __future__ import annotations
 
+import ast
 from pathlib import Path
 
 from app.factory.flow.architect_order import load_order
@@ -111,16 +112,59 @@ def used_blocks(root: Path | str) -> list[tuple[str, str]]:
             if b.block_id in pulled and b.decision in (Decision.use_whole, Decision.use_part)]
 
 
+def _imported(tree: ast.AST, modules: set[str]) -> set[str]:
+    """The names a file has from any of *modules*, each known by its last part."""
+    names: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            whole = (node.module or "").rpartition(".")[2] in modules
+            names |= {alias.asname or alias.name for alias in node.names if whole or alias.name in modules}
+        elif isinstance(node, ast.Import):
+            names |= {alias.asname or alias.name.partition(".")[0] for alias in node.names if alias.name.rpartition(".")[2] in modules}
+    return names
+
+
+def _handed_over(tree: ast.AST, names: set[str]) -> set[str]:
+    """The texts a file hands to a call of one of *names*, as they stand or by a name it gave them."""
+    given = {target.id: node.value.value for node in ast.walk(tree)
+             if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant)
+             for target in node.targets if isinstance(target, ast.Name)}
+    texts = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        called = node.func
+        while isinstance(called, ast.Attribute):
+            called = called.value
+        if isinstance(called, ast.Name) and called.id in names:
+            for value in [*node.args, *(word.value for word in node.keywords)]:
+                said = given.get(value.id) if isinstance(value, ast.Name) else getattr(value, "value", None)
+                texts |= {said} if isinstance(said, str) else set()
+    return texts
+
+
 def uncalled_rows(root: Path | str) -> list[str]:
-    """The sheet's rows of the blocks that no code of the product calls: no Python file of
-    its own that uses the loader names the block. A fact; why it is so is the Writer's to say."""
+    """The sheet's rows of the blocks that no code of the product calls. A block is called
+    where a Python file of the product that uses the loader names it, or where a file hands its
+    name to a helper of the product that leads to the loader. A fact; why it is so is the Writer's to say."""
     root = Path(root)
     aside = {"vendor", STAMPED_RELPATH.as_posix(), "tests"}
-    code = [(root / rel).read_text(encoding="utf-8", errors="replace") for rel in product_tree(root, set(WORKSPACE_DIRS))
-            if rel.suffix == ".py" and rel.parts[0] not in aside]
-    calling = [text for text in code if Path(BLOCKS_NAME).stem in text]
+    code = {rel: (root / rel).read_text(encoding="utf-8", errors="replace") for rel in product_tree(root, set(WORKSPACE_DIRS))
+            if rel.suffix == ".py" and rel.parts[0] not in aside}
+    calling = [text for text in code.values() if Path(BLOCKS_NAME).stem in text]
+    trees = []
+    for rel, text in code.items():
+        try:
+            trees.append((rel.parent.name if rel.stem == "__init__" else rel.stem, ast.parse(text)))
+        except (SyntaxError, ValueError):
+            continue  # a file that is not Python hands nothing over; the product's own tests say it is broken
+    leading, handed = {Path(BLOCKS_NAME).stem}, set()
+    while more := {name for name, tree in trees if name not in leading and _imported(tree, leading)}:
+        leading |= more
+    for _, tree in trees:
+        handed |= _handed_over(tree, _imported(tree, leading))
     return [f"B{n}" for n, (block, _) in enumerate(used_blocks(root), 1)
-            if not any(quote + block + quote in text for text in calling for quote in ("'", '"'))]
+            if block not in handed and not any(quote + block + quote in text for text in calling for quote in ("'", '"'))]
 
 
 def sheet_section(root: Path | str) -> str:
