@@ -15,7 +15,7 @@ import os
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 #: The run-state key that is True only while THIS writer pass resumed a kept
 #: checkout (set at every WRITER phase start; ``writer_resumed`` is sticky).
@@ -217,29 +217,42 @@ def failing_tests(checkout: Path) -> Tuple[str, ...]:
     return tuple(sorted(dict.fromkeys(failing)))
 
 
+#: What a pass that goes on where one was cut is told.
+GO_ON = (
+    "ALREADY DONE -- do not redo this work.",
+    "Keep every file below as it is unless a test you run now fails on it. "
+    "Run your existing tests first; fix only what fails, then do the steps "
+    "that are not listed here.",
+)
+#: What a pass that comes back to a finished product is told.
+ON_DISK = (
+    "YOUR PRODUCT IS ON DISK -- you wrote it in an earlier pass; do not write it again.",
+    "Keep what works. Change what the Facts at the end name, and what a test of yours "
+    "shows to be wrong. Run all your tests before you close.",
+)
+
+
 def render_done_section(
     steps: Iterable[str],
     files: Iterable[str],
     *,
     pass_label: str = "",
     failing: Iterable[str] = (),
+    lead: Sequence[str] = GO_ON,
 ) -> str:
     """The ALREADY DONE block a resumed pass reads before the brief: the steps
     it reported, the files on disk and the tests pytest last recorded as
-    failing. Empty when there is nothing to list."""
+    failing. ``lead``: its first line and what to do with the list, for a pass
+    cut in the middle unless said. Empty when there is nothing to list."""
     steps = [s for s in steps if str(s).strip()]
     files = [f for f in files if str(f).strip()]
     failing = [t for t in failing if str(t).strip()]
     if not steps and not files and not failing:
         return ""
-    lines: List[str] = ["ALREADY DONE -- do not redo this work."]
+    lines: List[str] = [lead[0]]
     if pass_label:
         lines.append(f"This is {pass_label}.")
-    lines.append(
-        "Keep every file below as it is unless a test you run now fails on it. "
-        "Run your existing tests first; fix only what fails, then do the steps "
-        "that are not listed here."
-    )
+    lines.append(lead[1])
     if steps:
         lines.append(f"Steps you reported ({len(steps)}):")
         lines.extend(f"  {s}" for s in steps)

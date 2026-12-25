@@ -113,11 +113,11 @@ def test_declaration_fact_wraps_the_reason_for_the_writer(reason):
 
 
 @pytest.mark.parametrize("level_id", ["prototype", "pilot", "production"])
-@pytest.mark.parametrize("key", ['"start"', '"environment"', '"test_command"'])
+@pytest.mark.parametrize("key", ['"start"', '"environment"', '"test_command"', '"sheet"'])
 def test_declaration_instructions_name_where_and_what(key, level_id):
     lines = declaration_instructions(level_id)
     joined = "\n".join(lines)
-    assert len(lines) == 5
+    assert len(lines) == 6
     assert CLOSE_DECLARATION_RELPATH.as_posix() in joined
     assert key in joined
     assert "not closed" in joined

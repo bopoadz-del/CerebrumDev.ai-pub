@@ -11,6 +11,7 @@ from pathlib import Path
 
 from app.factory.flow.architect_order import ArchitectOrder, OrderBlock, OrderCapability, Usage, write_order
 from app.factory.flow.brief_compiler import write_brief
+from app.factory.flow.build_run import sheet_rows
 from app.factory.flow.collector import COLLECTION_RELPATH, Collection, block_uses
 from app.factory.flow.work_plan import (
     BlockPlan,
@@ -24,6 +25,11 @@ from app.factory.flow.work_plan import (
 )
 
 PULLED = "blk-pulled"
+
+
+def whole_sheet(root: Path) -> list[dict]:
+    """The build's sheet with every row answered, so a build that closes is not looked at again."""
+    return [{"row": row, "cannot": "a stand-in has no tests"} for row, _ in sheet_rows(root)]
 
 
 def make_root(root: Path, paths: list[str], *, level: str = "prototype", scratch: list[str] | None = None,

@@ -34,16 +34,18 @@ import app.factory.flow.build_round as br
 import app.factory.flow.flow_run as flow_run
 import app.factory.flow.plan_review as plan_review
 import app.factory.flow.qa_brief as qa_brief
-from app.factory.flow import architect_order, brief_compiler, close_declaration, codewhale_worker, collector, factory_stamp, writer_continuation
+from app.factory.flow import (
+    architect_order, brief_compiler, build_run, close_declaration, codewhale_worker, collector, factory_stamp, second_look, writer_continuation,
+)
 from app.factory.flow.brief_compiler import BLIND_SENTENCE
-from app.factory.flow.build_receipt import RECEIPT_RELPATH
+from app.factory.flow.build_receipt import RECEIPT_RELPATH, OwnerStopped
 from app.factory.flow.codewhale_worker import WorkerReceipt
 from app.factory.flow.ledger import Ledger
 from app.factory.flow.plan_review import sha256_of
 from app.factory.flow.qa_receipts import GraderReceipt, TesterReceipt
 from app.factory.flow.qa_round import RoundOutcome
 from tests.factory.flow import test_flow_run_step8_9 as step8_9
-from tests.factory.flow.build_root import make_root
+from tests.factory.flow.build_root import make_root, whole_sheet
 
 BUILD = "b" * 32
 START = {"argv": ["run"], "port": 8000, "health": "/health"}
@@ -91,6 +93,8 @@ class FakeCodeWhale:
         decl = self.declaration
         if decl is _DEFAULT_DECL:
             decl = {"start": START, "environment": [], "test_command": self.test_command}
+        if isinstance(decl, dict) and close_declaration.SHEET not in decl:
+            decl = {**decl, close_declaration.SHEET: whole_sheet(root)}
         if decl is not None:
             path = root / close_declaration.CLOSE_DECLARATION_RELPATH
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -437,7 +441,7 @@ def _fake_worker_writing(paths, *, declaration=_DEFAULT_DECL, status="completed"
             path.write_text(f"{p}\n", encoding="utf-8")
         decl = declaration
         if decl is _DEFAULT_DECL:
-            decl = {"start": START, "environment": [], "test_command": GREEN}
+            decl = {"start": START, "environment": [], "test_command": GREEN, close_declaration.SHEET: whole_sheet(checkout_dir)}
         if decl is not None:
             path = root / close_declaration.CLOSE_DECLARATION_RELPATH
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -743,3 +747,149 @@ def test_environment_items_with_no_file_declared_are_named_to_the_next_pass(tmp_
     assert receipt.status == "BUILT" and len(writer.prompts) == 2
     named = "Environment items your close declaration names no file for: " + ", ".join(ids)
     assert named in writer.prompts[1] and named not in writer.prompts[0]
+
+
+# ---- the second look: a build that closed with rows of its sheet untested ----
+
+
+def _said(sheet, **kw):
+    return {"start": START, "environment": [], "test_command": GREEN, close_declaration.SHEET: sheet, **kw}
+
+
+def _files(product):
+    return {rel.as_posix(): (product / rel).read_bytes() for rel in second_look._files(product)
+            if rel.as_posix() != RECEIPT_RELPATH}
+
+
+@pytest.mark.parametrize("steps,retry", [(FIRST, None), (AFTER_RETRY, _outcome("RETRY", 1, [ORDER_ONLY]))])
+@pytest.mark.parametrize("first,gap", [([], "Row C1 has no test: "), ([{"row": "C1", "tests": ["tests/test_a.py::test_two_people"]}],
+                                        "Row C1 names a test that is not in the product: tests/test_a.py::test_two_people")])
+def test_a_build_with_untested_rows_is_looked_at_once_more_and_the_better_build_stands(tmp_path, steps, retry, first, gap):
+    product, qa = _product(tmp_path, "prototype", steps)
+    rows = [row for row, _ in build_run.sheet_rows(product)]
+    whole = [{"row": row, "tests": ["tests/test_a.py::test_two_people[x]"]} for row in rows]
+    better = FakeCodeWhale({"svc/a.py": "put right\n", "tests/test_a.py": "def test_two_people(): ...\n"}, declaration=_said(whole))
+    writer = Passes(_writer(["svc/a.py"], declaration=_said(first)), better)
+    record, receipt = _round(product, qa, writer, retry)
+    assert (receipt.status, receipt.sheet_open, len(writer.prompts)) == ("BUILT", [], 2)
+    assert record["steps"][-1]["status"] == "BUILT" and (product / "svc/a.py").read_text(encoding="utf-8") == "put right\n"
+    before, look = writer.prompts
+    assert br.SHEET_LEAD not in before and br.SHEET_LEAD in look and gap in look and gap not in before
+    assert look.startswith(writer_continuation.ON_DISK[0]) and "  svc/a.py" in look and CRITERION not in look
+    assert not (qa / second_look.FOLDER).exists()
+
+
+def _breaks(product):
+    (product / "svc/a.py").write_text("broken\n", encoding="utf-8")
+    (product / "svc/keep.py").unlink()
+    (product / "svc/new.py").write_text("half done\n", encoding="utf-8")
+    raise RuntimeError("the provider refused")
+
+
+@pytest.mark.parametrize("look", [
+    dict(test_command=RED), dict(declaration=None, status="error", error="the CLI crashed"), dict(declaration=_said([], start=None)), None,
+])
+def test_a_look_that_does_not_close_changes_nothing_and_ends_no_build(tmp_path, look):
+    product, qa = _product(tmp_path, "prototype", FIRST)
+    first = _writer(["svc/a.py", "svc/keep.py"], declaration=_said("not a list"))
+    after = {}
+
+    def closing(prompt, root):
+        done = first(prompt, root)
+        after.update(_files(product))
+        return done
+
+    second = (lambda prompt, root: _breaks(root)) if look is None else FakeCodeWhale({"svc/a.py": "broken\n", "svc/new.py": "x\n"}, **look)
+    writer = Passes(closing, second)
+    record, receipt = _round(product, qa, writer, None)
+    assert (receipt.status, record["steps"][-1]["status"], len(writer.prompts)) == ("BUILT", "BUILT", 2)
+    assert _files(product) == after and receipt.selftest.exit_code == 0
+    assert receipt.sheet_open == close_declaration.sheet_gaps(product, build_run.sheet_rows(product)) != []
+    assert br.load_receipt(product) == receipt and not (qa / second_look.FOLDER).exists()
+
+
+@pytest.mark.parametrize("error", [OSError("no space left"), PermissionError("read only")])
+def test_with_no_copy_there_is_no_look_and_the_build_goes_on(tmp_path, monkeypatch, error):
+    product, qa = _product(tmp_path, "prototype", FIRST)
+
+    def full(*_):
+        raise error
+
+    monkeypatch.setattr(second_look, "keep", full)
+    writer = Passes(_writer(["svc/a.py"], declaration=_said([])))
+    record, receipt = _round(product, qa, writer, None)
+    assert len(writer.prompts) == 1 and receipt.status == record["steps"][-1]["status"] == "BUILT" and receipt.sheet_open
+
+
+@pytest.mark.parametrize("cut", [OwnerStopped("stopped by the owner"), KeyboardInterrupt()])
+def test_a_look_that_is_cut_off_leaves_the_closed_build_and_the_next_run_goes_on_from_it(tmp_path, cut):
+    product, qa = _product(tmp_path, "prototype", FIRST)
+    before = flow_run.load_flow_run(product)
+
+    def stopped(prompt, root):
+        (root / "svc/a.py").write_text("half done\n", encoding="utf-8")
+        raise cut
+
+    with pytest.raises(type(cut)):
+        _round(product, qa, Passes(_writer(["svc/a.py"], declaration=_said([])), stopped), None)
+    assert (product / "svc/a.py").read_text(encoding="utf-8") == "svc/a.py\n" and flow_run.load_flow_run(product) == before
+    # a server that died had no time to put anything back
+    (product / "svc/a.py").write_text("half done\n", encoding="utf-8")
+    unused = Passes()
+    record, receipt = _round(product, qa, unused, None)
+    assert unused.prompts == [] and receipt.status == record["steps"][-1]["status"] == "BUILT"
+    assert (product / "svc/a.py").read_text(encoding="utf-8") == "svc/a.py\n" and not (qa / second_look.FOLDER).exists()
+
+
+@pytest.mark.parametrize("build_id,round_", [("c" * 32, 1), (BUILD, 2)])
+def test_a_copy_of_another_build_or_round_and_one_cut_short_are_not_put_back(tmp_path, build_id, round_):
+    product, qa = _product(tmp_path, "prototype", FIRST)
+    _round(product, qa, _writer(["svc/a.py"]), None)
+    second_look.keep(product, qa, br.load_receipt(product))
+    assert second_look.kept(qa, BUILD, 1) and not second_look.kept(qa, build_id, round_)
+    (qa / second_look.FOLDER / second_look.MARK).unlink()
+    assert not second_look.kept(qa, BUILD, 1)
+
+
+@pytest.mark.parametrize("stands", ["a folder", "a link"])
+def test_what_stands_in_a_files_place_makes_way_and_the_factorys_papers_go_on(tmp_path, stands):
+    product, qa = _product(tmp_path, "prototype", FIRST)
+    _round(product, qa, _writer(["svc/a.py"]), None)
+    second_look.keep(product, qa, br.load_receipt(product))
+    outside = tmp_path / "outside.txt"
+    outside.write_text("not the product's\n", encoding="utf-8")
+    (product / "svc/a.py").unlink()
+    if stands == "a folder":
+        (product / "svc/a.py").mkdir()
+        (product / "svc/a.py/x.py").write_text("x\n", encoding="utf-8")
+    else:
+        try:
+            (product / "svc/a.py").symlink_to(outside)
+        except OSError:
+            pytest.skip("this system makes no links")
+    record = (product / flow_run.FLOW_RUN_RELPATH).read_bytes()
+    second_look.put_back(product, qa)
+    assert (product / "svc/a.py").read_text(encoding="utf-8") == "svc/a.py\n" and not (product / "svc/a.py").is_symlink()
+    assert outside.read_text(encoding="utf-8") == "not the product's\n"
+    assert (product / flow_run.FLOW_RUN_RELPATH).read_bytes() == record
+
+
+@pytest.mark.parametrize("why", ["the plan has no route for it", "no such record in this product"])
+def test_the_user_reads_what_the_sheet_leaves_open_and_a_row_with_a_reason_is_no_gap(tmp_path, why):
+    product, qa = _product(tmp_path, "prototype", FIRST)
+    (row, text), *_ = build_run.sheet_rows(product)
+    sheet = [{**entry, "cannot": why if entry["row"] == row else entry["cannot"]} for entry in whole_sheet(product)]
+    writer = Passes(_writer(["svc/a.py"], declaration=_said(sheet)))
+    _record, receipt = _round(product, qa, writer, None)
+    assert len(writer.prompts) == 1 and receipt.sheet_open[0] == f"Not kept, says the Writer ({why}): {text}"
+    assert f"- {row}: {text}" in writer.prompts[0]
+
+
+@pytest.mark.parametrize("steps,retry", [(FIRST, None), (AFTER_RETRY, _outcome("RETRY", 1, [ORDER_ONLY]))])
+def test_a_retry_starts_from_the_product_on_disk_and_a_first_round_does_not(tmp_path, steps, retry):
+    product, qa = _product(tmp_path, "prototype", steps)
+    (product / "svc").mkdir()
+    (product / "svc/a.py").write_text("from the first round\n", encoding="utf-8")
+    writer = _writer(["svc/a.py"])
+    _round(product, qa, writer, retry)
+    assert writer.prompts[0].startswith(writer_continuation.ON_DISK[0]) == (retry is not None)

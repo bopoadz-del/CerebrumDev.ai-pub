@@ -22,7 +22,12 @@ Writer gets only the failed behaviour as facts (``retry_facts``), never the
 tests. The facts come from the round's own ``RoundOutcome.feedback`` (made by
 code in ``qa_round``); its ``reasons`` are never read here. The first round
 takes no QA feedback; a retry takes exactly the outcome of the last step-8
-round. The cap on rounds is the record's (``flow_run.require_next``).
+round. It starts from the product on disk, and says so.
+
+The second look: a build that closed with rows of its sheet untested goes to the
+Writer once more (``_look_again``), after the product is copied (``second_look``).
+A look that does not close the build changes nothing: the copy is put back and the
+build goes on as it closed. It takes none of the ``CLOSE_PASSES`` and ends no build. The cap on rounds is the record's (``flow_run.require_next``).
 
 ``run_step7_from_roles`` builds the Writer from the moved CodeWhale worker; the
 worker reads its own provider/model/key settings, and there is no coder
@@ -32,18 +37,22 @@ sub-agent role -- CodeWhale directs its own helpers.
 from __future__ import annotations
 
 import json
+import logging
 import time
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-from app.factory.flow import build_run, close_declaration, factory_owned, flow_run, own_files, store_gate, writer_continuation
+from app.factory.flow import build_run, close_declaration, factory_owned, flow_run, own_files, second_look, store_gate, writer_continuation
 from app.factory.flow.architect_order import load_order
-from app.factory.flow.build_receipt import RECEIPT_RELPATH, BuildReceipt, load_receipt
+from app.factory.flow.build_receipt import BUILT, RECEIPT_RELPATH, BuildReceipt, load_receipt, write_receipt
+from app.factory.flow.build_selftest import install_requirements
 from app.factory.flow.codewhale_worker import WorkerReceipt, WorkerWallTimeout, run_worker_job_with_stall_retry
 from app.factory.flow.grader import WORKSPACE_DIRS
 from app.factory.flow.ledger import Ledger, StepEvent
 from app.factory.flow.prompt import WriterPrompt
 from app.factory.flow.qa_round import RoundOutcome
+
+logger = logging.getLogger("cerebrumdev.factory.flow")
 
 RETRY_FACTS_PATH = Path(__file__).resolve().parent / "standards" / "retry_facts.json"
 BUILD_STEP = 7
@@ -54,6 +63,7 @@ CLOSE_PASSES = 2
 #: How much of the self-test's output the Writer is shown when it was red.
 NOT_BUILT_TAIL_CHARS = 2000
 NOT_CLOSED_LEAD = json.loads(RETRY_FACTS_PATH.read_text(encoding="utf-8"))["not_closed_lead"]
+SHEET_LEAD = json.loads(RETRY_FACTS_PATH.read_text(encoding="utf-8"))["sheet_lead"]
 
 
 def not_built_restart(path: Path = RETRY_FACTS_PATH) -> str:
@@ -217,14 +227,17 @@ def _refuse_links(root: Path) -> None:
         )
 
 
-def _continued(prompt: WriterPrompt, root: Path, label: str) -> WriterPrompt:
-    """The same brief behind the list of what the cut pass already did. The
+def _continued(
+    prompt: WriterPrompt, root: Path, label: str = "", lead: Sequence[str] = writer_continuation.GO_ON
+) -> WriterPrompt:
+    """The same brief behind the list of what an earlier pass already did. The
     list is the Writer's own files and test record, so he holds it."""
     done = writer_continuation.render_done_section(
         writer_continuation.done_steps(root),
         writer_continuation.done_files(root),
         pass_label=label,
         failing=writer_continuation.failing_tests(root),
+        lead=lead,
     )
     more = WriterPrompt(done + prompt)
     more.held = done + prompt.held
@@ -259,6 +272,43 @@ def _coder_pass(writer_job: WriterJob, prompt: WriterPrompt, root: Path, qa: Pat
             prompt = flow_run.check_blind(_continued(brief, root, label), qa, root)
 
 
+def _put_back(root: Path, qa: Path, timeout_s: float) -> BuildReceipt:
+    """The build as it first closed: its files, its receipt and, for the Factory's own
+    runs of it, its requirements."""
+    second_look.put_back(root, qa)
+    installed = install_requirements(root, timeout_s)
+    if installed is not None and installed.exit_code != 0:
+        raise WorkerPassNotBuilt(f"the product's requirements did not install again (exit {installed.exit_code})")
+    return load_receipt(root)
+
+
+def _look_again(
+    writer_job: WriterJob, root: Path, qa: Path, record: Dict[str, Any], closed: BuildReceipt,
+    facts: List[str], owned: Any, kept: Any, timeout_s: float,
+) -> BuildReceipt:
+    """One more pass of the Writer on a build that closed, with what his sheet lacks.
+    Whatever goes wrong in it, the build is the one that closed before; only the owner's
+    Stop still stops the run, and the next run finds the copy."""
+    try:
+        second_look.keep(root, qa, closed)
+    except OSError as exc:  # no copy, no look: nothing is changed that cannot be put back
+        logger.warning("flow second look not started, no copy: %s", type(exc).__name__)
+        return closed
+    Ledger(root).append(BUILD_STEP, StepEvent.started, "second look: rows of the sheet have no test")
+    try:
+        prompt = build_run.execution_handoff(root, facts=facts)
+        prompt = flow_run.check_blind(_continued(prompt, root, lead=writer_continuation.ON_DISK), qa, root)
+        again = _close_pass(root, record, writer_job(prompt, root), owned, kept, timeout_s)
+        if again.status == BUILT:
+            return again
+    except Exception as exc:  # noqa: BLE001 — a look that fails is no failure of the build
+        logger.warning("flow second look did not close: %s", type(exc).__name__)
+    except BaseException:
+        second_look.put_back(root, qa)
+        raise
+    return _put_back(root, qa, timeout_s)
+
+
 def run_step7_round(
     product_root: Path | str,
     qa_root: Path | str,
@@ -281,6 +331,9 @@ def run_step7_round(
     # that touched one is never closed as built. This is the guard the old
     # JSON loop ran each turn (``factory_owned``), now run around each whole
     # CodeWhale pass: CodeWhale writes files, so code polices the Factory's own.
+    if second_look.kept(qa, record["build_id"], rounds_run(record) + 1):
+        # This round had closed, and its second look was cut off: it goes on as it closed.
+        return _recorded(root, qa, _put_back(root, qa, timeout_s))
     owned = factory_owned.owned_record(root)
     kept = factory_owned.owned_copy(root, owned)
     # Gone on with after a round that did not close: the facts it ended with come first.
@@ -288,9 +341,10 @@ def run_step7_round(
     not_closed: List[str] = [NOT_CLOSED_LEAD, *not_built_facts(load_receipt(root))] if unclosed else []
     for attempt in range(1, CLOSE_PASSES + 1):
         last = attempt == CLOSE_PASSES
-        prompt = flow_run.check_blind(
-            build_run.execution_handoff(root, facts=[*instructions, *facts, *not_closed]), qa, root
-        )
+        prompt = build_run.execution_handoff(root, facts=[*instructions, *facts, *not_closed])
+        if facts:
+            prompt = _continued(prompt, root, lead=writer_continuation.ON_DISK)
+        prompt = flow_run.check_blind(prompt, qa, root)
         # A pass the owner stops still has its writes to the Factory's own
         # files taken back, so a run picked up again starts from the
         # Factory's copies; a pass that returns is checked in ``_close_pass``.
@@ -309,7 +363,22 @@ def run_step7_round(
         if receipt.status == "BUILT" or last:
             break
         not_closed = [NOT_CLOSED_LEAD, *not_built_facts(receipt)]
-    return flow_run.record_step7(root), receipt
+    gaps = close_declaration.sheet_gaps(root, build_run.sheet_rows(root)) if receipt.status == BUILT else []
+    if gaps:
+        told = [*instructions, SHEET_LEAD, *gaps]
+        receipt = _look_again(writer_job, root, qa, record, receipt, told, owned, kept, timeout_s)
+    return _recorded(root, qa, receipt)
+
+
+def _recorded(root: Path, qa: Path, receipt: BuildReceipt) -> Tuple[Dict[str, Any], BuildReceipt]:
+    """Write on the receipt what the sheet leaves open, record the round and let the copy go."""
+    if receipt.status == BUILT:
+        left = close_declaration.sheet_notes(root, build_run.sheet_rows(root))
+        receipt = receipt.model_copy(update={"sheet_open": left})
+        write_receipt(root, receipt)
+    record = flow_run.record_step7(root)
+    second_look.drop(qa)
+    return record, receipt
 
 
 def run_step7_from_roles(
