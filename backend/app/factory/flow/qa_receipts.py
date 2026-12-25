@@ -15,7 +15,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
-from typing import Any, List, Literal, Optional, Tuple
+from typing import Any, Dict, List, Literal, Optional, Tuple
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
@@ -23,6 +23,12 @@ SCHEMA = "qa_receipt.v1"
 BOOT_FILE = "BOOT_RECEIPT.json"
 TESTER_FILE = "TESTER_RECEIPT.json"
 GRADER_FILE = "GRADER_RECEIPT.json"
+INSPECTION_FILE = "INSPECTION_RECEIPT.json"
+SECOND_INSPECTION_FILE = "SECOND_INSPECTION_RECEIPT.json"
+#: The receipts of a round's inspections, the first inspector's first.
+INSPECTION_FILES = (INSPECTION_FILE, SECOND_INSPECTION_FILE)
+#: How the keys of the level's own items begin: one of these may be left untried, and is then named to the user.
+LEVEL_KEY = "level:"
 
 
 class ReceiptMissing(RuntimeError):
@@ -124,6 +130,68 @@ class GraderReceipt(_Form):
         return self
 
 
+class InspectedItem(_Form):
+    """One thing that was tried on the running product. ``steps`` are what code can do
+    again; a fault counts once code did them again from a clean start (``replayed``)."""
+
+    key: str = Field(min_length=1)
+    status: Literal["held", "fault", "could_not_try"]
+    steps: List[Dict[str, Any]] = Field(default_factory=list)
+    seen: str = ""
+    expected: str = ""
+    whose_words: str = ""
+    replayed: bool = False
+    reason: Literal["", "user_words", "level_rule", "loss", "cannot_do_main_work"] = ""
+
+    @model_validator(mode="after")
+    def _says_what_it_stands_on(self) -> "InspectedItem":
+        if not self.seen.strip():
+            raise ValueError(f"item {self.key} does not say what was seen")
+        if self.status != "could_not_try" and not self.steps:
+            raise ValueError(f"item {self.key} is {self.status} and names no step")
+        if self.status == "fault" and not (self.reason and self.expected.strip()):
+            raise ValueError(f"fault {self.key} gives no reason or not what should have been")
+        if self.replayed and self.status != "fault":
+            raise ValueError(f"item {self.key} is {self.status}; only a fault is replayed")
+        return self
+
+
+class InspectionReceipt(_Form):
+    """What came of using the running product. ``PASS``: everything that must be tried
+    was tried and held. ``FAIL``: a fault was proven. ``NOT_RUN``: neither, so nothing
+    can be said for the product. ``not_tried`` says in words what was left and why."""
+
+    schema_: Literal["qa_receipt.v1"] = Field(SCHEMA, alias="schema")
+    role: Literal["inspector"] = "inspector"
+    build_id: str = Field(min_length=1)
+    fingerprint: str = Field(min_length=1)
+    status: Literal["PASS", "FAIL", "NOT_RUN"]
+    items: List[InspectedItem]
+    not_tried: List[str] = Field(default_factory=list)
+    #: What is only untidy: for the user, to put right later. It holds nothing.
+    notes: List[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _status_follows_items(self) -> "InspectionReceipt":
+        proven, untried = proven_faults(self), must_be_tried(self)
+        if self.status == "PASS" and (not self.items or proven or untried or any(i.status == "fault" for i in self.items)):
+            raise ValueError("PASS needs every item tried and held, a level's own item excepted")
+        if (self.status == "FAIL") != bool(proven):
+            raise ValueError("FAIL is a fault that was proven, and a fault that was proven is FAIL")
+        if self.status == "NOT_RUN" and not self.not_tried:
+            raise ValueError("NOT_RUN does not say what was not tried")
+        return self
+
+
+def proven_faults(receipt: InspectionReceipt) -> List[InspectedItem]:
+    return [i for i in receipt.items if i.status == "fault" and i.replayed]
+
+
+def must_be_tried(receipt: InspectionReceipt) -> List[InspectedItem]:
+    """What was not tried and may not be left so."""
+    return [i for i in receipt.items if i.status == "could_not_try" and not i.key.startswith(LEVEL_KEY)]
+
+
 PLAIN_PROCESS = "plain process"
 """``BootReceipt.host`` when the product was started as a plain process (no host given)."""
 
@@ -166,6 +234,14 @@ def write_tester_receipt(qa_root: Path, receipt: TesterReceipt) -> Path:
 
 def write_grader_receipt(qa_root: Path, receipt: GraderReceipt) -> Path:
     return _write(qa_root, GRADER_FILE, receipt)
+
+
+def write_inspection_receipt(qa_root: Path, receipt: InspectionReceipt, name: str = INSPECTION_FILE) -> Path:
+    return _write(qa_root, name, receipt)
+
+
+def load_inspection_receipt(qa_root: Path, name: str = INSPECTION_FILE) -> InspectionReceipt:
+    return _read(qa_root, name, InspectionReceipt)
 
 
 def _read(qa_root: Path, name: str, form: Any) -> Any:
