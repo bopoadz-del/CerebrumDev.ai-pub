@@ -5,7 +5,9 @@ from __future__ import annotations
 
 import http.server
 import json
+import logging
 import threading
+import urllib.request
 from contextlib import contextmanager
 
 import pytest
@@ -90,3 +92,13 @@ def test_no_setting_of_the_server_reaches_the_browser(monkeypatch, name):
 
     monkeypatch.setattr(live_page.subprocess, "run", run)
     assert live_page.see_page("http://127.0.0.1:1/") == [] and name not in handed and "PATH" in handed
+
+
+@pytest.mark.parametrize("path", ["", "again?x=1"])
+def test_the_page_the_server_looks_at_is_its_own_and_its_visits_go_to_the_detail_log(caplog, path):
+    """Read without a browser: the words the proof looks for are on it, and the browser fills in the width."""
+    caplog.set_level(logging.DEBUG, logger=live_page.__name__)
+    with live_page._own_page() as address, urllib.request.urlopen(address + path, timeout=10) as reply:
+        page = reply.read().decode("utf-8")
+    assert reply.status == 200 and live_page._WORDS in page and "window.innerWidth" in page
+    assert any(f"GET /{path}" in record.getMessage() for record in caplog.records)
