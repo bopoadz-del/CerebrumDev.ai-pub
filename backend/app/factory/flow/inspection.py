@@ -22,7 +22,6 @@ from __future__ import annotations
 import datetime
 import json
 import logging
-import re
 import time
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -262,7 +261,8 @@ class _Work:
         return {"key": key, "taken": "could_not_try"}
 
     def _hold(self, key: str, raw: Mapping[str, Any], steps: List[Dict[str, Any]]) -> Dict[str, Any]:
-        broken = key.startswith("record:") and key.rsplit(":", 2)[1] in BROKEN_TO_TRY
+        kind, *rest = key.split(":")
+        broken = kind == "record" and len(rest) > 1 and rest[-2] in BROKEN_TO_TRY
         if broken and not any(_changes(step) for step in steps):
             return {"key": key, "returned": "a rule of a record is tried by breaking it: name the step in which you tried"}
         self.settled[key] = InspectedItem(key=key, status="held", steps=steps, seen=str(raw["seen"]))
@@ -307,7 +307,7 @@ class _Work:
     def _no_measure(raw: Mapping[str, Any], steps: List[Dict[str, Any]], shows: List[Dict[str, Any]]) -> str:
         pages = {step.get("name") for step in steps if step["do"] == "page"}
         fields = [s["field"] for s in shows if s["step"] in pages]
-        if any(re.fullmatch(r"fields\..+\.type", f) for f in fields):
+        if any(len(path) > 2 and (path[0], path[-1]) == ("fields", "type") for path in (f.split(".") for f in fields)):
             return ""
         if "screens" not in fields:
             return "that a person cannot do the main work needs a measure of a page: the type of a field (\"fields.<label>.type\") or \"screens\""

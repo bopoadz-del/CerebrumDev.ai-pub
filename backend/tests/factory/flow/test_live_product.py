@@ -120,3 +120,15 @@ print("could:", ",".join(found), "keys:", [n for n in os.environ if "KEY" in n],
         live.clean_start()
         assert "could: own,data keys: []" in live.output()
     assert not (tmp_path / "left.txt").exists()
+
+
+@pytest.mark.parametrize("body, text, links", [
+    ("<style>p{color:red}</style><p>Hello&nbsp;Ann</p><p>Set a <a href='http://a.test/set?t=1&amp;who=ann'>new password</a></p>",
+     "Hello\xa0Ann  Set a  new password", ["http://a.test/set?t=1&who=ann"]),
+    ("<html><script>var a = '<b>no</b>';</script><h1>Two loaves</h1><br>\n<br>12 &lt; 14</html>", "Two loaves\n12 < 14", []),
+])
+def test_a_message_written_as_a_page_is_read_as_its_reader_sees_it(body, text, links):
+    raw = b"Subject: s\r\nContent-Type: text/html; charset=utf-8\r\n\r\n" + body.encode("utf-8")
+    said = outside.read_message(raw, "a@x.test", ["b@x.test"])
+    assert (said["links"], " ".join(said["text"].split())) == (links, " ".join(text.split()))
+    assert said["text"].count("\n") == text.count("\n")

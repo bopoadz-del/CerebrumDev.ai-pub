@@ -14,6 +14,7 @@ import base64
 import datetime
 import email
 import email.policy
+import html.parser
 import http.server
 import ipaddress
 import json
@@ -34,7 +35,6 @@ HOST = "127.0.0.1"
 WORKS, REFUSES, SILENT = "works", "refuses", "silent"
 BEHAVIOURS = (WORKS, REFUSES, SILENT)
 _LINK = re.compile(r"https?://[^\s\"'<>)\]]+")
-_TAG = re.compile(r"<(script|style)\b.*?</\1>|<[^>]+>", re.S | re.I)
 _LINE_LIMIT = 65536
 
 
@@ -68,8 +68,34 @@ def make_certificate(folder: Path) -> Dict[str, Path]:
     return files
 
 
-def _plain(html: str) -> str:
-    return re.sub(r"\n\s*\n+", "\n", _TAG.sub(" ", html)).strip()
+class _Words(html.parser.HTMLParser):
+    """The words of a page or a message that a person sees."""
+
+    UNSEEN = frozenset({"script", "style"})
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.words: List[str] = []
+        self.inside: List[str] = []
+
+    def handle_starttag(self, tag: str, attrs: Any) -> None:
+        self.words.append(" ")
+        self.inside += [tag] if tag in self.UNSEEN else []
+
+    def handle_endtag(self, tag: str) -> None:
+        self.words.append(" ")
+        if tag in self.inside:
+            self.inside.remove(tag)
+
+    def handle_data(self, data: str) -> None:
+        self.words += [] if self.inside else [data]
+
+
+def _plain(page: str) -> str:
+    reader = _Words()
+    reader.feed(page)
+    reader.close()
+    return "\n".join(line for line in (raw.strip() for raw in "".join(reader.words).splitlines()) if line)
 
 
 def read_message(raw: bytes, sender: str, receivers: List[str]) -> Dict[str, Any]:
@@ -82,9 +108,9 @@ def read_message(raw: bytes, sender: str, receivers: List[str]) -> Dict[str, Any
         if part.get_filename():
             files.append(part.get_filename())
         elif part.get_content_maintype() == "text":
-            words = part.get_content()
-            links += _LINK.findall(words)
-            texts.append(_plain(words) if part.get_content_subtype() == "html" else words.strip())
+            words, page = part.get_content(), part.get_content_subtype() == "html"
+            links += _LINK.findall(html.unescape(words) if page else words)
+            texts.append(_plain(words) if page else words.strip())
     return {
         "to": receivers, "from": sender, "subject": str(message.get("subject", "")),
         "text": "\n\n".join(texts), "links": list(dict.fromkeys(links)), "files": files,
@@ -117,40 +143,45 @@ class _Mail(socketserver.StreamRequestHandler):
             self._say("421 the mail service is not available")
             return
         self._say("220 mail ready")
-        sender, receivers = "", []
-        while True:
-            line = self.rfile.readline(_LINE_LIMIT)
-            if not line:
-                return
+        self.sender, self.receivers = "", []
+        while line := self.rfile.readline(_LINE_LIMIT):
             said = line.decode("utf-8", "replace").strip()
-            word = said.upper()
-            if word.startswith("EHLO"):
-                offers = ["localhost", "AUTH PLAIN LOGIN", "8BITMIME", "SMTPUTF8"]
-                offers += [] if isinstance(self.request, ssl.SSLSocket) else ["STARTTLS"]
-                for offer in offers[:-1]:
-                    self._say(f"250-{offer}")
-                self._say(f"250 {offers[-1]}")
-            elif word.startswith("STARTTLS"):
-                self._say("220 go on")
-                self.request = outside.tls.wrap_socket(self.request, server_side=True)
-                super().setup()
-            elif word.startswith("AUTH"):
-                self._sign_in(said)
-            elif word.startswith("MAIL FROM"):
-                sender, receivers = self._address(said), []
+            command = (said.split() or [""])[0].upper()
+            answer = self.ANSWERS.get(command)
+            if answer is None:
                 self._say("250 ok")
-            elif word.startswith("RCPT TO"):
-                receivers.append(self._address(said))
-                self._say("250 ok")
-            elif word.startswith("DATA"):
-                self._say("354 go on")
-                outside.keep_message(read_message(self._body(), sender, receivers))
-                self._say("250 kept")
-            elif word.startswith("QUIT"):
-                self._say("221 bye")
-                return
             else:
-                self._say("250 ok")
+                answer(self, said)
+            if command == "QUIT":
+                return
+
+    def _greet(self, said: str) -> None:
+        offers = ["localhost", "AUTH PLAIN LOGIN", "8BITMIME", "SMTPUTF8"]
+        offers += [] if isinstance(self.request, ssl.SSLSocket) else ["STARTTLS"]
+        for offer in offers[:-1]:
+            self._say(f"250-{offer}")
+        self._say(f"250 {offers[-1]}")
+
+    def _encrypt(self, said: str) -> None:
+        self._say("220 go on")
+        self.request = self.server.outside.tls.wrap_socket(self.request, server_side=True)
+        super().setup()
+
+    def _from(self, said: str) -> None:
+        self.sender, self.receivers = self._address(said), []
+        self._say("250 ok")
+
+    def _to(self, said: str) -> None:
+        self.receivers.append(self._address(said))
+        self._say("250 ok")
+
+    def _take(self, said: str) -> None:
+        self._say("354 go on")
+        self.server.outside.keep_message(read_message(self._body(), self.sender, self.receivers))
+        self._say("250 kept")
+
+    def _leave(self, said: str) -> None:
+        self._say("221 bye")
 
     def _say(self, line: str) -> None:
         self.wfile.write(line.encode("utf-8") + b"\r\n")
@@ -180,6 +211,11 @@ class _Mail(socketserver.StreamRequestHandler):
             if not line or line in (b".\r\n", b".\n"):
                 return b"".join(lines)
             lines.append(line[1:] if line.startswith(b"..") else line)
+
+    #: The commands of the protocol (RFC 5321, 3207, 4954) that need more than "ok".
+    ANSWERS = {
+        "EHLO": _greet, "STARTTLS": _encrypt, "AUTH": _sign_in, "MAIL": _from, "RCPT": _to, "DATA": _take, "QUIT": _leave,
+    }
 
 
 class _Web(http.server.BaseHTTPRequestHandler):
