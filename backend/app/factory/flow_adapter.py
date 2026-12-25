@@ -381,6 +381,7 @@ def flow_config_defaults() -> Dict[str, Any]:
     return {
         "timeout_s": _num("FACTORY_FLOW_TIMEOUT_S", 3600.0),
         # The Grader's model reads about 2.5 million characters at once (1M tokens); the rest is for its answer.
+        # What does not fit is named to it; no build stops for its size.
         "evidence_max_bytes": int(_num("FACTORY_FLOW_EVIDENCE_MAX_BYTES", 2_000_000)),
         "boot_timeout_s": _num("FACTORY_FLOW_BOOT_TIMEOUT_S", 300.0),
     }

@@ -10,6 +10,7 @@ the Writer built, less what is the Factory's or a tool's:
   (``flow.grader.WORKSPACE_DIRS``, the folders the Grader skips too);
 * the Factory's record of the build, which stands in ``docs/``. A file under
   ``docs/`` ships only when the approved plan lists it as the product's own;
+* a folder that a tool installed packages into (``own_files.holds_packages``);
 * what neither exporter has ever shipped (``builds_push.is_exported``);
 * a link, and a file that has a second name somewhere: what it holds may lie
   outside the product (``own_files``). A product that has one is not handed
@@ -45,7 +46,7 @@ from app.factory.flow.architect_order import load_order
 from app.factory.flow.build_facts import PLAN_JSON_RELPATH, plan_files
 from app.factory.flow.build_round import BUILD_STEP
 from app.factory.flow.grader import FACTORY_RECORDS, RECORDS_DIR, WORKSPACE_DIRS
-from app.factory.flow.own_files import is_its_own, make_way, not_its_own
+from app.factory.flow.own_files import holds_packages, is_its_own, make_way, not_its_own
 from app.factory.flow_adapter import flow_build_in_flight, qa_root_for
 
 logger = logging.getLogger("cerebrumdev.factory.flow")
@@ -119,6 +120,12 @@ def ships(workspace: Path) -> Callable[[Path], bool]:
     listed, blocks = plan_files((Path(workspace) / PLAN_JSON_RELPATH).read_bytes())
     own = {Path(path).as_posix() for path in (*listed, *blocks)}
     root = Path(workspace).resolve()
+    known: Dict[Path, bool] = {}
+
+    def installed(folder: Path) -> bool:
+        if folder not in known:
+            known[folder] = holds_packages(root / folder)
+        return known[folder]
 
     def goes(rel: Path) -> bool:
         if not is_its_own(root, rel) or (rel.parts[0] == RECORDS_DIR and len(rel.parts) == 2 and rel.name.lower() in FACTORY_RECORDS):
@@ -126,6 +133,8 @@ def ships(workspace: Path) -> Callable[[Path], bool]:
         if rel.as_posix() in own:
             return True
         if WORKSPACE_DIRS.intersection(rel.parts) or rel.parts[0] == RECORDS_DIR:
+            return False
+        if any(installed(folder) for folder in rel.parents if folder.parts):
             return False
         return is_exported(rel)
 

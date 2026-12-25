@@ -19,10 +19,12 @@ other findings off the list are recorded as advisory.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Mapping, Sequence
+from typing import Any, Callable, Dict, List, Mapping, Sequence, Set, Tuple
 
 from app.factory.flow import levels
+from app.factory.flow.build_facts import PLAN_JSON_RELPATH, FactsError, plan_files
 from app.factory.flow.qa_brief import GradingItem
 from app.factory.flow.qa_receipts import GraderReceipt, ItemVerdict, write_grader_receipt
 from app.factory.flow.collector import (
@@ -33,6 +35,7 @@ from app.factory.flow.collector import (
     load_collection,
 )
 from app.factory.flow.factory_stamp import STORE_RELPATH
+from app.factory.flow.own_files import holds_packages
 from app.factory.flow.qa_ground import BuiltProduct, require_build_ended
 
 Messages = List[Dict[str, str]]
@@ -41,10 +44,6 @@ LlmCall = Callable[[Messages], Any]
 
 class GradingListMalformed(ValueError):
     """The Grading List has no item."""
-
-
-class EvidenceTooLarge(RuntimeError):
-    """The product's files do not fit the budget; nothing was cut and nothing was graded."""
 
 
 class GraderRefused(RuntimeError):
@@ -76,7 +75,7 @@ FACTORY_RECORDS = frozenset({
 
 def _factory_record(relative: Path) -> bool:
     """The Factory's own paper of the build: the plan, the brief, the reviews. What a plan
-    says is no proof of the product, and with three of them a finished product passed the limit."""
+    says is no proof of the product."""
     parts = relative.parts
     return parts[0] == RECORDS_DIR and (
         (len(parts) == 2 and relative.name.lower() in FACTORY_RECORDS) or (len(parts) > 2 and parts[1] == STOPS_DIR)
@@ -84,6 +83,8 @@ def _factory_record(relative: Path) -> bool:
 
 
 COPIES_ENTRY = "vendor (files copied from the Store)"
+NOT_SHOWN_ENTRY = "(files of the product that are not shown)"
+MOST_NAMED = 200
 
 
 def _collected(root: Path) -> Collection:
@@ -112,55 +113,74 @@ def _hidden(relative: Path, copies: Mapping[Path, str]) -> bool:
     return False
 
 
+def _planned(root: Path) -> Set[str]:
+    """The files the approved plan names; none when there is no plan to read."""
+    try:
+        return set(plan_files((root / PLAN_JSON_RELPATH).read_bytes())[0])
+    except (OSError, FactsError):
+        return set()
+
+
+def _found(root: Path, skipped: Set[str]) -> List[Path]:
+    """Every file under *root*, as a path under it, in path order. A folder that is not
+    the product is not entered: the coder's own, and one a tool installed packages into."""
+    found: List[Path] = []
+    for folder, dirs, files in os.walk(root):
+        dirs[:] = [name for name in dirs if name not in skipped and not holds_packages(Path(folder) / name)]
+        found += [(Path(folder) / name).relative_to(root) for name in files]
+    return sorted(found)
+
+
 def collect_evidence(
     product_root: Path, *, max_bytes: int, skip_dirs: Sequence[str] = tuple(sorted(WORKSPACE_DIRS))
 ) -> Dict[str, str]:
-    """Every readable text file under ``product_root`` as ``{relative path: text}``,
-    less the folders that are not the product (``WORKSPACE_DIRS`` by default:
-    the coder's 14 MB home sat in the root and no product was ever graded).
+    """What the Grader reads of the product, as ``{relative path: text}``: the files the
+    approved plan names first, then what else the Writer built, then the cards of what was
+    copied, the small ones before the large, until ``max_bytes`` is full.
 
-    The blocks and packs the Collector copied from the Store (``_copies``) are not
-    the Writer's work and the Store gate compares them with the Store byte for byte:
-    of each copy the card is shown and the other files are named. Shown whole, the
-    blocks alone passed the limit and a finished product was not graded. The Store
-    files the blocks run on are counted; what stands beside them is named, and shown
-    when it is code.
+    A product is never refused for its size. What found no room is named with its size
+    (``NOT_SHOWN_ENTRY``), and the Grader is told that it is there: three finished products
+    were not graded because something beside them had filled the limit, each time something
+    else (the coder's home, the copied blocks, the Factory's papers).
 
-    The Factory's own papers in ``docs/`` are no evidence (``_factory_record``).
-
-    A file that is not UTF-8 text is left out. If the text together passes
-    ``max_bytes`` the call refuses rather than cut: a Grader that saw half the
-    product would be guessing."""
+    No evidence are the folders of tools (``_found``), the Factory's own papers
+    (``_factory_record``) and a file that is not UTF-8 text. The blocks and packs the
+    Collector copied (``_copies``) are the Store gate's to compare: of each copy the card
+    is shown and the other files are named. The Store files the blocks run on are counted;
+    what stands beside them is named, and shown when it is code."""
     root = Path(product_root)
-    skipped = set(skip_dirs)
-    files: Dict[str, str] = {}
-    collected = _collected(root)
+    collected, planned = _collected(root), _planned(root)
     copies, named, beside = _copies(collected), [], []
-    total = 0
-    for path in sorted(p for p in root.rglob("*") if p.is_file()):
-        relative = path.relative_to(root)
-        if skipped.intersection(relative.parts[:-1]):
-            continue
+    waiting: List[Tuple[int, int, str, str]] = []
+    for relative in _found(root, set(skip_dirs)):
+        rel = relative.as_posix()
         if _factory_record(relative):
             continue
         if collected.store_files and relative.is_relative_to(STORE_RELPATH):
             copied = relative.relative_to(STORE_RELPATH).as_posix() in collected.store_files
             if not copied:
-                beside.append(relative.as_posix())
+                beside.append(rel)
             if copied or relative.suffix != ".py":
                 continue
         if _hidden(relative, copies):
-            named.append(relative.as_posix())
-            total += len(named[-1].encode("utf-8")) + 1
+            named.append(rel)
             continue
         try:
-            text = path.read_text(encoding="utf-8")
+            text = (root / relative).read_text(encoding="utf-8")
         except (UnicodeDecodeError, OSError):
             continue
-        total += len(text.encode("utf-8"))
-        if total > max_bytes:
-            raise EvidenceTooLarge(f"the product's files pass {max_bytes} bytes; nothing was graded")
-        files[relative.as_posix()] = text
+        card = any(relative.is_relative_to(folder) for folder in copies)
+        waiting.append((0 if rel in planned else 2 if card else 1, len(text.encode("utf-8")), rel, text))
+    shown: Dict[str, str] = {}
+    left_out: List[str] = []
+    room = max_bytes
+    for _, size, rel, text in sorted(waiting):
+        if size <= room:
+            shown[rel] = text
+            room -= size
+        else:
+            left_out.append(f"{rel} ({size} bytes)")
+    files = dict(sorted(shown.items()))
     if collected.store_files:
         named.append(f"{STORE_RELPATH.as_posix()}/: {len(collected.store_files)} files the blocks run on")
     if named:
@@ -170,6 +190,13 @@ def collect_evidence(
         )
         if beside:
             files[COPIES_ENTRY] += "\nNot the Store's, put there since: " + ", ".join(beside[:20])
+    if left_out:
+        files[NOT_SHOWN_ENTRY] = (
+            "These files are in the product and found no room here. Do not judge what only they could show: an item that "
+            "turns on one of them is no \"not_met\" for that; say in advisory which file was not read.\n"
+            + "\n".join(left_out[:MOST_NAMED])
+            + (f"\nand {len(left_out) - MOST_NAMED} more" if len(left_out) > MOST_NAMED else "")
+        )
     return files
 
 
@@ -239,8 +266,8 @@ def _check_reply(raw: Any, ids: List[str], files: Mapping[str, str]) -> str:
             f"every Grading List item needs exactly one verdict; missing {missing}, "
             f"unknown {extra}, repeated {repeated}"
         )
-    # The list of copied files names them; it is no text of the product, so no proof.
-    corpus = [_squash(text) for path, text in files.items() if path != COPIES_ENTRY]
+    # A list of files names them; it is no text of the product, so no proof.
+    corpus = [_squash(text) for path, text in files.items() if path not in (COPIES_ENTRY, NOT_SHOWN_ENTRY)]
     for v in verdicts_raw:
         if v.get("verdict") not in ("met", "not_met"):
             faults.append(f"the verdict for {v.get('item_id')} must be \"met\" or \"not_met\"")

@@ -37,6 +37,12 @@ def not_its_own(product_root: Path, skipped: Iterable[str]) -> List[str]:
     return sorted(found)
 
 
+def holds_packages(folder: Path) -> bool:
+    """A folder that a tool installed packages into, whatever the coder called it: a Python
+    environment, or the target of an install. It is told by what the tool writes there."""
+    return (folder / "pyvenv.cfg").is_file() or any(folder.glob("*.dist-info"))
+
+
 def make_way(path: Path) -> None:
     """Take away a link or a folder that stands where the Factory writes a file of
     its own; what a link points at is not touched."""
