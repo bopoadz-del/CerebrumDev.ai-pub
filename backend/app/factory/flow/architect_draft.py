@@ -83,7 +83,8 @@ How to fill it:
   on the finished product. Leave a list empty where the business has no such rule.
 - Documents the user uploaded, when there are any, stand at the end of the
   BRIEF. Draft from what they say too, and name the document in the
-  description of a capability that comes from one.
+  description of a capability that comes from one. The Writer gets them as
+  they stand: say which part of the document counts, do not retell its figures.
 - usage "whole": the block does the job as it is. "partial": the Writer takes
   what the product needs from it and changes that to suit, in the product's own
   files, or calls a part of it; say in the suggestion which part serves.
@@ -252,8 +253,9 @@ def draft_order(
     cites no user line) is returned to the LLM with the reason, at most
     ``MAX_RETRIES`` times; then ``DraftRefused`` carries the last reason
     (``DraftOverLimit`` included). The list is never cut. The order's level
-    is the chosen ``level_id``, and its ``out_of_scope`` lines are the user's
-    words of the turns the chat cited as out of scope, both written by code.
+    is the chosen ``level_id``, its ``out_of_scope`` lines are the user's
+    words of the turns the chat cited as out of scope, and its ``documents`` are
+    what the user uploaded, all written by code.
     """
     if llm is None:
         raise ArchitectUnavailable("no Architect LLM is configured; nothing was drafted")
@@ -272,7 +274,12 @@ def draft_order(
                 raise DraftRefused(failed, err) from err
             messages = _returned(messages, raw, f"Your draft was returned: {err}.")
             continue
-        return order.model_copy(update={"out_of_scope": [lines[n - 1] for n in out_of_scope_refs(chat_brief)]})
+        return order.model_copy(
+            update={
+                "out_of_scope": [lines[n - 1] for n in out_of_scope_refs(chat_brief)],
+                "documents": str(chat_brief.get("documents") or "").strip(),
+            }
+        )
 
 
 def unbacked_user_capabilities(order: ArchitectOrder) -> List[str]:
