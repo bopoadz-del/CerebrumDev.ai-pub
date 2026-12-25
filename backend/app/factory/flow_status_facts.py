@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from app.factory.flow import architect_order, build_receipt, build_round, flow_run, plan_review, qa_receipts, qa_round
-from app.factory.flow import runner
+from app.factory.flow import inspection, pilot_label, runner
 from app.factory.flow import brief_compiler, store_gate, work_plan
 from app.factory.flow.ledger import Ledger, LedgerError, StepEvent
 
@@ -47,6 +47,7 @@ FACT_KEYS = (
     "hold_reasons",
     "build_reasons",
     "qa_findings",
+    "label",
     "qa_budget",
     "plan_review",
     "build_receipt",
@@ -110,7 +111,14 @@ _ACTIVITY_FILES = (
     store_gate.GATE_RELPATH,
     WRITER_PROGRESS_RELPATH,
 )
-_QA_FILES = (qa_receipts.BOOT_FILE, qa_receipts.TESTER_FILE, qa_receipts.GRADER_FILE)
+_QA_FILES = (
+    qa_receipts.BOOT_FILE,
+    qa_receipts.TESTER_FILE,
+    qa_receipts.GRADER_FILE,
+    *qa_receipts.INSPECTION_FILES,
+    # written at every answer of the inspector, so an inspection that goes on is seen to go on
+    *(inspection.log_name(name, attempt) for name in qa_receipts.INSPECTION_FILES for attempt in (1, 2)),
+)
 
 
 def iso(ts: Optional[float]) -> Optional[str]:
@@ -231,10 +239,14 @@ def activity_lines(workspace: Path, events: List[Dict[str, Any]], unreadable: Li
 
 
 def qa_findings(
-    tester: qa_receipts.TesterReceipt, grader: qa_receipts.GraderReceipt, sheet_open: Sequence[str] = ()
+    tester: qa_receipts.TesterReceipt,
+    grader: qa_receipts.GraderReceipt,
+    sheet_open: Sequence[str] = (),
+    inspections: Sequence[qa_receipts.InspectionReceipt] = (),
 ) -> Dict[str, Any]:
     """One row per failure the round's receipts name: each unmet probe
-    expectation, each item judged not met, each level breach. ``notes`` is what
+    expectation, each item judged not met, each level breach, each fault proven on
+    the running product and what could not be tried there. ``notes`` is what
     is left to fix later (the stories that did not hold, what the Grader saw
     beside his list, what the Writer's sheet leaves open): it fails nothing and is only shown."""
     rows: List[Dict[str, Any]] = []
@@ -246,11 +258,17 @@ def qa_findings(
             rows.append({"seat": "grader", "item_id": verdict.item_id, "text": verdict.why, "evidence": verdict.evidence})
     for breach in grader.level_breaches:
         rows.append({"seat": "grader", "item_id": "", "text": breach, "evidence": ""})
+    for said in inspections:
+        for item in qa_receipts.proven_faults(said):
+            rows.append({"seat": "inspector", "item_id": "", "text": inspection.fault_reason(item), "evidence": item.whose_words})
+        for item in qa_receipts.must_be_tried(said):
+            rows.append({"seat": "inspector", "item_id": "", "text": f"{inspection.NOT_TRIED_LEAD}{item.key}", "evidence": item.seen})
     return {
         "tester": {"status": tester.status, "reason": tester.reason},
         "grader": {"status": grader.status, "reason": grader.reason},
         "rows": rows,
-        "notes": [*store_gate.later_notes(tester, grader), *sheet_open],
+        "inspections": [{"status": said.status, "not_tried": said.not_tried} for said in inspections],
+        "notes": [*store_gate.later_notes(tester, grader), *sheet_open, *(note for said in inspections for note in said.notes)],
     }
 
 
@@ -396,10 +414,17 @@ def status_facts(
     gate = _read_json(workspace / store_gate.GATE_RELPATH, unreadable)
 
     pair = boot = None
+    looked: Tuple[qa_receipts.InspectionReceipt, ...] = ()
     if qa_root is not None:
         errors = (qa_receipts.ReceiptMissing, qa_receipts.ReceiptMalformed)
         if (Path(qa_root) / qa_receipts.GRADER_FILE).is_file():
             pair = _load(qa_receipts.load_receipts, Path(qa_root), qa_receipts.TESTER_FILE, errors, unreadable)
+        last_round = next((entry for entry in reversed(record.get("steps") or []) if entry["step"] == QA_STEP), None)
+        if last_round is not None:
+            try:
+                looked = flow_run.load_inspections(Path(qa_root), last_round)
+            except errors:
+                unreadable.append(qa_receipts.INSPECTION_FILE)
         boot = _load(qa_receipts.load_boot_receipt, Path(qa_root), qa_receipts.BOOT_FILE, errors, unreadable)
 
     at = in_progress_step(record, events) if started else CHAT_STEP
@@ -438,9 +463,13 @@ def status_facts(
         "last_event_at": iso(last_event_time(workspace, qa_root, events)) if started else None,
         "deadline": deadline,
         "stop": stop,
-        "hold_reasons": qa_round.hold_reasons(*pair) if pair is not None and record["outcome"] == "held_qa" else [],
+        "hold_reasons": qa_round.hold_reasons(*pair, looked) if pair is not None and record["outcome"] == "held_qa" else [],
         "build_reasons": build_reasons,
-        "qa_findings": qa_findings(*pair, sheet_open=receipt.sheet_open if receipt is not None else ()) if pair is not None else None,
+        "qa_findings": (
+            qa_findings(*pair, sheet_open=receipt.sheet_open if receipt is not None else (), inspections=looked) if pair is not None else None
+        ),
+        # What a finished platform may be called, with all that was not proven of it.
+        "label": pilot_label.label(record, order.level if order is not None else level),
         "qa_budget": flow_run.rounds_allowed(record["steps"]),
         "plan_review": review,
         "build_receipt": (

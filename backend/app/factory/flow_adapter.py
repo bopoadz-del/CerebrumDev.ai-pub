@@ -384,6 +384,8 @@ def flow_config_defaults() -> Dict[str, Any]:
         # What does not fit is named to it; no build stops for its size.
         "evidence_max_bytes": int(_num("FACTORY_FLOW_EVIDENCE_MAX_BYTES", 2_000_000)),
         "boot_timeout_s": _num("FACTORY_FLOW_BOOT_TIMEOUT_S", 300.0),
+        # Whether step 8 also uses the running product before it may pass.
+        "inspection": os.getenv("FACTORY_FLOW_INSPECTION", "").strip().lower() in ("1", "true", "on", "yes"),
     }
 
 
@@ -400,6 +402,7 @@ def read_flow_run(workspace: Path) -> Dict[str, Any]:
         data.get("build_id", ""),
         data.get("outcome", ""),
         data.get("steps", []),
+        data.get("not_proven"),
     )
 
 
@@ -520,6 +523,7 @@ def run_new_engine(
     product_id: str = "",
     session_id: str = "",
     built: Optional[Callable[[], Any]] = None,
+    inspection: bool = False,
 ) -> Dict[str, Any]:
     """Run the build's steps 2-9 through one driver (``run_flow.drive``),
     from the step its run record takes next.
@@ -560,6 +564,7 @@ def run_new_engine(
         tenant_store=tenant_store,
         product_id=product_id,
         built=built,
+        inspection=inspection,
     )
 
 

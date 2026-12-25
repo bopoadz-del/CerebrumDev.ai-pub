@@ -1,0 +1,54 @@
+{
+  "schema": "pilot_ready.v1",
+  "note": "When a finished product is called pilot ready, and what is said of it that was not proven. Data only: the code shows these words and decides on the receipts.",
+  "levels": [
+    "pilot",
+    "production"
+  ],
+  "conditions": [
+    {
+      "id": "main_work",
+      "must": "Every item of the main work held on the running product.",
+      "unproven": "not every part of the main work was tried on the running product"
+    },
+    {
+      "id": "record_rules",
+      "must": "Every rule of every record was tried wrong and refused.",
+      "unproven": "not every rule of its records was tried by breaking it"
+    },
+    {
+      "id": "no_loss",
+      "must": "Nobody lost money, goods or data, or saw what is not theirs.",
+      "unproven": "nobody looked whether money, goods or data can be lost, or seen by somebody else"
+    },
+    {
+      "id": "clean_computer",
+      "must": "The tests pass on a clean computer.",
+      "unproven": "its tests were not run on a clean computer"
+    }
+  ],
+  "not_here": [
+    {
+      "text": "the answers of its assistant with a real AI model, where it has an assistant"
+    },
+    {
+      "check": "docker_health_200",
+      "text": "its Docker image: it was not built and started as one"
+    },
+    {
+      "check": "postgres_boot_200",
+      "text": "PostgreSQL: it was not run on it"
+    }
+  ],
+  "not_tried": "{what} (not tried: {why})",
+  "earlier": "it was finished before the Factory used its products and tried them",
+  "words": {
+    "ready": "pilot ready",
+    "except": "pilot ready, except:"
+  },
+  "inspected": [
+    "not inspected",
+    "inspected once",
+    "inspected twice, the second time by one who had not seen the first"
+  ]
+}
