@@ -79,8 +79,8 @@ def test_step6_after_a_blocked_plan_is_refused_and_writes_nothing(tmp_path, last
     write_inputs(product)
     flow_run.start_run(product)
     flow_run.record_planned(product)
-    blocked = flow_run.run_step5(product, reviewer=Scripted([verdict("feedback"), verdict(last)]),
-                                 writer_revise=Reviser(product, [plan_text()]))
+    blocked = flow_run.run_step5(product, reviewer=Scripted([verdict("feedback"), verdict("feedback"), verdict(last)]),
+                                 writer_revise=Reviser(product, [plan_text()] * 2))
     with pytest.raises(flow_run.FlowRunInvalid, match="the run is plan_blocked"):
         flow_run.run_step6(product, qa, llm=Scripted([_reply(product)]))
     assert flow_run.load_flow_run(product) == blocked
