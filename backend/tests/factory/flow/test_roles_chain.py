@@ -13,7 +13,9 @@ import httpx
 import pytest
 
 from app.core.model_ladder import ModelUnavailable
+import app.factory.flow.llm as llm
 import app.factory.flow.roles as roles
+from tests.factory.flow.role_post import role_env
 
 SHARED_SLOTS = {
     "CEREBRUM_LLM_MODEL": "shared-model",
@@ -157,3 +159,28 @@ def test_a_name_that_is_not_a_role_is_refused(role):
     env = _settings("writer", "deepseek", "host-a.invalid", "model-a", "key-a")
     with pytest.raises(roles.UnknownRole):
         roles.role_config(role, env=env)
+
+
+@pytest.mark.parametrize("shared,ceiling,room", [("100", "", {"writer": 200, "architect": 100, "grader": 100}),
+                                                 ("64000", "96000", {"writer": 96000, "architect": 64000, "grader": 64000})])
+def test_the_writers_plan_has_the_larger_room_at_its_first_answer_and_the_others_keep_theirs(monkeypatch, shared, ceiling, room):
+    monkeypatch.setenv(llm.MAX_TOKENS_ENV, shared)
+    monkeypatch.setenv(llm.MAX_TOKENS_CEILING_ENV, ceiling)
+    assert {role: roles.role_call(role, env=role_env()).first_allowance() for role in room} == room
+    asked = []
+
+    class Whole:
+        status_code = 200
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"choices": [{"message": {"content": "{\"a\": 1}"}, "finish_reason": "stop"}]}
+
+    def post(url, json, headers, timeout):
+        asked.append(json["max_tokens"])
+        return Whole()
+
+    call = roles.role_call("writer", env=role_env(), post=post)
+    assert call([{"role": "user", "content": "x"}]) == {"a": 1} and asked == [room["writer"]]
