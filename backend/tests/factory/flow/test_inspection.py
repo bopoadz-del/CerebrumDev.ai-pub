@@ -114,7 +114,7 @@ def test_a_product_that_is_right_passes_when_everything_was_tried(tmp_path, smal
     held = {"key": KEY[small.things], "status": "held", "steps": ["make", "once", "twice", "list"], "seen": "the second was refused"}
     model = Model({"steps": _work(small)}, {"items": [HELD, held], "notes": ["the list has no dates"]})
     done = _run(tmp_path, small, model)
-    assert done.receipt.status == "PASS" and {i.status for i in done.receipt.items} == {"held"} and done.notes == ["the list has no dates"]
+    assert done.receipt.status == "PASS" and {i.status for i in done.receipt.items} == {"held"} and done.receipt.notes == ["the list has no dates"]
     told = {r["name"]: r["gave"] for r in model.told(1)["results"]}
     assert '"status": 409' in told["twice"] and '"count": 1' in told["list"] and '"started": true' in told["begin"]
     assert model.told(1)["open_items"] == ["requirement:book:0", KEY[small.things]]

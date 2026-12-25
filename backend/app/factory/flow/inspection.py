@@ -335,6 +335,7 @@ class _Work:
         not_tried = [f"{texts[i.key]} (not tried: {i.seen})" for i in left] or ([why_ended or "nothing was tried"] if status == "NOT_RUN" else [])
         return InspectionReceipt(
             build_id=self.subject.build_id, fingerprint=self.subject.fingerprint, status=status, items=items, not_tried=not_tried,
+            notes=list(dict.fromkeys(self.notes)),
         )
 
 
@@ -350,9 +351,13 @@ def _changes(step: Mapping[str, Any]) -> bool:
 @dataclass(frozen=True)
 class Inspected:
     receipt: InspectionReceipt
-    notes: List[str]
     turns: int
     minutes: float
+
+
+def log_name(receipt_name: str, attempt: int = 1) -> str:
+    """Where the whole work of an inspection is kept, beside its receipt."""
+    return receipt_name.replace("RECEIPT", "LOG" if attempt == 1 else f"LOG_{attempt}")
 
 
 def _ask(llm: LlmCall, messages: List[Dict[str, Any]]) -> Dict[str, Any]:
@@ -379,6 +384,7 @@ def inspect(
     *,
     receipt_name: str = INSPECTION_FILE,
     held_before: Sequence[InspectedItem] = (),
+    attempt: int = 1,
     most_turns: int = MOST_TURNS,
     clock: Callable[[], float] = time.monotonic,
 ) -> Inspected:
@@ -389,6 +395,17 @@ def inspect(
     began, turns, why = clock(), 0, ""
     work: Optional[_Work] = None
     steps_log: List[Dict[str, Any]] = []
+    log_path = Path(qa_root) / log_name(receipt_name, attempt)
+
+    def keep_log(status: str) -> None:
+        """What was done so far, for whoever looks while it goes on and after."""
+        record = {
+            "status": status, "turns": turns, "minutes": round((clock() - began) / 60, 1), "used": getattr(llm, "used", None),
+            "notes": work.notes if work else [], "work": steps_log,
+        }
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        log_path.write_text(json.dumps(record, indent=1, ensure_ascii=False, default=str), encoding="utf-8")
+
     try:
         with open_product() as live, open_product() as again:
             work = _Work(subject, Hand(live, subject.files, product_root), Hand(again, subject.files, product_root))
@@ -417,6 +434,7 @@ def inspect(
                 elif minutes > AIM_MINUTES:
                     said["time"] = "over the aim of ten minutes: take what would cost somebody most first. The work ends when every item is settled"
                 steps_log.append({"turn": turns, "minutes": minutes, "answer": answer, "said": said})
+                keep_log("RUNNING")
                 content: List[Dict[str, Any]] = [{"type": "text", "text": json.dumps(said, ensure_ascii=False, default=str)}]
                 for told, picture in results:
                     if picture:
@@ -435,14 +453,11 @@ def inspect(
         why = f"the inspection broke off: {type(exc).__name__}: {brief(exc, 300)}"
     if work is None:
         receipt = InspectionReceipt(build_id=subject.build_id, fingerprint=subject.fingerprint, status="NOT_RUN", items=[], not_tried=[why])
-        notes: List[str] = []
     else:
-        receipt, notes = work.receipt(why), work.notes
+        receipt = work.receipt(why)
     write_inspection_receipt(qa_root, receipt, receipt_name)
-    minutes = round((clock() - began) / 60, 1)
-    record = {"status": receipt.status, "turns": turns, "minutes": minutes, "used": getattr(llm, "used", None), "notes": notes, "work": steps_log}
-    (Path(qa_root) / receipt_name.replace("RECEIPT", "LOG")).write_text(json.dumps(record, indent=1, ensure_ascii=False, default=str), encoding="utf-8")
-    return Inspected(receipt, list(dict.fromkeys(notes)), turns, minutes)
+    keep_log(receipt.status)
+    return Inspected(receipt, turns, round((clock() - began) / 60, 1))
 
 
 # ---- what the Writer and the user are told ----------------------------------
@@ -461,9 +476,14 @@ def _hidden(text: str, withheld: Sequence[str]) -> str:
 def fault_line(item: InspectedItem, withheld: Sequence[str] = ()) -> str:
     """One proven fault as the Writer gets it: what was seen, what should have been, whose
     words say so, and the exact steps. A sealed value in it is hidden."""
-    steps = "\n".join(f"  {n}. {json.dumps(step, ensure_ascii=False)}" for n, step in enumerate(item.steps[1:], 1))
+    steps = "\n".join(f"  {n}. {json.dumps(step, ensure_ascii=False, sort_keys=True)}" for n, step in enumerate(item.steps[1:], 1))
     whose = f" It goes against: \"{item.whose_words}\"." if item.whose_words else ""
     return _hidden(f"{FOUND_LEAD}{item.seen} It should be: {item.expected}{whose} Done again from a clean start, it happens again. The steps:\n{steps}", withheld)
+
+
+def untried_line(said: str, withheld: Sequence[str] = ()) -> str:
+    """What could not be tried, for the Writer: it may be the product's doing or not."""
+    return _hidden(f"{said} If the product causes this, put it right; if it does not, leave the product as it is.", withheld)
 
 
 def fault_reason(item: InspectedItem) -> str:

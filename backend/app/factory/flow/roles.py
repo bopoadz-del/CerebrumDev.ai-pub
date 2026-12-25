@@ -14,6 +14,7 @@ The Tester is code and has no model, so it is not a role here.
 
 from __future__ import annotations
 
+import logging
 import os
 from typing import Any, Callable, Dict, Mapping, Optional
 
@@ -22,7 +23,12 @@ from app.core.model_ladder import ModelUnavailable
 
 from .llm import JsonCall, Messages, Post, retry_allowance
 
+log = logging.getLogger("cerebrumdev.factory.flow")
+
 ROLES = ("architect", "writer", "grader")
+#: Inspects a product that passed, not having seen the first inspection. The owner names
+#: its model; until he does, the seat is empty and the product is inspected once.
+SECOND_INSPECTOR = "second_inspector"
 #: The roles whose answer is a whole plan. It was cut at the shared allowance, thrown away
 #: and written again from the start (7 of the 14 minutes of step 4, 25 December), so
 #: their first answer has the room that the second one had.
@@ -45,7 +51,7 @@ def setting_key(role: str, name: str) -> str:
 
 def role_config(role: str, env: Optional[Mapping[str, str]] = None) -> Dict[str, Any]:
     """The role's settings from its own keys; refused by name when incomplete."""
-    if role not in ROLES:
+    if role not in (*ROLES, SECOND_INSPECTOR):
         raise UnknownRole(f"{role!r} is not a flow role ({' / '.join(ROLES)})")
     source = os.environ if env is None else env
     values = {name: str(source.get(setting_key(role, name), "")).strip() for name in REQUIRED}
@@ -97,3 +103,22 @@ def role_call(
 ) -> RoleCall:
     """The role's model call, built from its own settings only."""
     return RoleCall(role, role_config(role, env), post=post, should_stop=should_stop)
+
+
+def second_inspector_call(
+    *,
+    env: Optional[Mapping[str, str]] = None,
+    post: Optional[Post] = None,
+    should_stop: Callable[[], bool] = lambda: False,
+) -> Optional[RoleCall]:
+    """The second inspector's model call, or None while nobody sits there. It has a model
+    of its own: the Writer's would look at its own work, and the Grader's has looked."""
+    try:
+        config = role_config(SECOND_INSPECTOR, env)
+    except RoleNotConfigured as exc:
+        log.info("no second inspector: %s", exc)
+        return None
+    if config["model"] in {role_config(role, env)["model"] for role in ("writer", "grader")}:
+        log.warning("no second inspector: %s is the Writer's or the Grader's model", config["model"])
+        return None
+    return RoleCall(SECOND_INSPECTOR, config, post=post, should_stop=should_stop)

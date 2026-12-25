@@ -35,7 +35,7 @@ from app.core.model_ladder import (
 
 log = logging.getLogger("cerebrumdev.factory.flow")
 
-Messages = List[Dict[str, str]]
+Messages = List[Dict[str, Any]]
 Post = Callable[..., Any]
 
 ANTHROPIC_VERSION = "2023-06-01"
@@ -170,12 +170,22 @@ def anthropic_text(data: Mapping[str, Any]) -> str:
     return "".join(b.get("text", "") for b in blocks if isinstance(b, dict) and b.get("type") == "text")
 
 
+def _plain(message: Mapping[str, Any]) -> Dict[str, Any]:
+    """A message whose content is a list of parts, as the one text a chat endpoint takes.
+    A picture is said to be left out: not every model behind it can see one."""
+    content = message.get("content")
+    if not isinstance(content, list):
+        return dict(message)
+    parts = [part.get("text", "") if part.get("type") == "text" else "(a picture that cannot be shown here)" for part in content]
+    return {**message, "content": "\n".join(parts)}
+
+
 def chat_request(rung: Rung, messages: Messages, model: str, allowance: int) -> tuple[str, Dict[str, Any], Dict[str, str]]:
     """The chat-completions call, JSON mode where the endpoint accepts it."""
     headers = {"Content-Type": "application/json"}
     if rung.api_key:
         headers["Authorization"] = f"Bearer {rung.api_key}"
-    body: Dict[str, Any] = {"model": model, "messages": messages, "max_tokens": allowance}
+    body: Dict[str, Any] = {"model": model, "messages": [_plain(m) for m in messages], "max_tokens": allowance}
     if not _is_openrouter_base(rung.base_url):
         body["response_format"] = {"type": "json_object"}
     if rung.temperature is not None:
@@ -201,6 +211,10 @@ class JsonCall:
     """One JSON call on the one rung of its own settings. *post* is the transport (``httpx.post``
     by default); *should_stop* is the owner's stop; *clock* is monotonic time."""
 
+    #: Set for a call that is one long conversation, sent whole at each turn: what was sent
+    #: before is then read from the provider's own copy and not paid for again in full.
+    conversation = False
+
     def __init__(
         self,
         *,
@@ -215,6 +229,15 @@ class JsonCall:
         self.post = post or httpx.post
         self.should_stop = should_stop
         self.clock = clock
+        #: What the calls used so far, by the provider's own names, and how many there were.
+        self.used: Dict[str, int] = {}
+
+    def _count(self, data: Any) -> None:
+        usage = data.get("usage") if isinstance(data, Mapping) else None
+        self.used["calls"] = self.used.get("calls", 0) + 1
+        for name, count in usage.items() if isinstance(usage, Mapping) else ():
+            if isinstance(count, int) and not isinstance(count, bool):
+                self.used[name] = self.used.get(name, 0) + count
 
     def _rungs(self) -> List[Rung]:
         """The one rung of this call's own settings: no shared fallback leg
@@ -247,11 +270,15 @@ class JsonCall:
             raise CallTimedOut("the call's deadline passed before the request")
         build = anthropic_request if rung.provider == "claude" else chat_request
         url, body, headers = build(rung, messages, model, allowance)
+        if self.conversation and rung.provider == "claude":
+            body["cache_control"] = {"type": "ephemeral"}
         resp = self.post(url, json=body, headers=headers, timeout=left)
         resp.raise_for_status()
         # A whole answer that took longer than the limit is still the answer: the
         # limit bounds the wait for a silent provider and starts no new request.
-        return _reply_json(rung, resp.json(), model, allowance)
+        data = resp.json()
+        self._count(data)
+        return _reply_json(rung, data, model, allowance)
 
     def first_allowance(self) -> int:
         """How long the first answer may be."""

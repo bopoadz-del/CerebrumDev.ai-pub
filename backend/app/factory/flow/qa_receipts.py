@@ -25,6 +25,8 @@ TESTER_FILE = "TESTER_RECEIPT.json"
 GRADER_FILE = "GRADER_RECEIPT.json"
 INSPECTION_FILE = "INSPECTION_RECEIPT.json"
 SECOND_INSPECTION_FILE = "SECOND_INSPECTION_RECEIPT.json"
+#: The receipts of a round's inspections, the first inspector's first.
+INSPECTION_FILES = (INSPECTION_FILE, SECOND_INSPECTION_FILE)
 #: How the keys of the level's own items begin: one of these may be left untried, and is then named to the user.
 LEVEL_KEY = "level:"
 
@@ -166,6 +168,8 @@ class InspectionReceipt(_Form):
     status: Literal["PASS", "FAIL", "NOT_RUN"]
     items: List[InspectedItem]
     not_tried: List[str] = Field(default_factory=list)
+    #: What is only untidy: for the user, to put right later. It holds nothing.
+    notes: List[str] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def _status_follows_items(self) -> "InspectionReceipt":

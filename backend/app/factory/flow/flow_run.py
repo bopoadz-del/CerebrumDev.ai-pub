@@ -34,10 +34,10 @@ import shutil
 import uuid
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from app.factory.flow import architect_order, build_facts, build_receipt, build_run, grader, plan_review, qa_brief
-from app.factory.flow import brief_compiler, qa_receipts, qa_round, store_gate, work_plan
+from app.factory.flow import brief_compiler, inspection_round, qa_receipts, qa_round, store_gate, work_plan
 from app.factory.flow.build_receipt import NOT_BUILT
 from app.factory.flow.prompt import WriterPrompt
 
@@ -451,6 +451,7 @@ def run_step8(
     llm: Any,
     evidence_max_bytes: int,
     boot_timeout_s: float,
+    inspector_llms: Sequence[Any] = (),
 ) -> Tuple[Dict[str, Any], qa_round.RoundOutcome]:
     """Run one step-8 round under this run's build id: the Tester and the
     Grader on the SAME lists step 6 sealed, against the product step 7 built.
@@ -460,7 +461,9 @@ def run_step8(
     its own, so the entry names the round's three receipts
     (``BOOT_RECEIPT.json``, ``TESTER_RECEIPT.json``, ``GRADER_RECEIPT.json``),
     each with its sha256: a changed verdict or boot fact shows in the record,
-    and a later retry rebuilt from the kept copies checks all three. Names and hashes carry no list text. The round's
+    and a later retry rebuilt from the kept copies checks them all. ``inspector_llms``
+    are the models that use the running product (none: the inspection is off); the
+    receipt each wrote is named beside the three. Names and hashes carry no list text. The round's
     ``feedback`` (failed behaviour, in the user's own texts) is what the next
     step-7 turn may get as facts; its ``reasons`` are for the user and never
     go into the product root. When the round writes nothing (the build is not
@@ -496,12 +499,17 @@ def run_step8(
         boot_timeout_s=boot_timeout_s,
         settings=qa_brief.load_start_settings(qa),
         withheld=withheld_texts(root, qa),
+        inspectors=inspection_round.inspectors(
+            root, qa, order, receipt,
+            fingerprint=brief.fingerprint, llms=inspector_llms, before=qa / ROUNDS_DIR / str(_rounds(record)),
+        ),
     )
-    keep_round(qa, _rounds(record) + 1)
+    receipts = (*ROUND_RECEIPTS, *qa_receipts.INSPECTION_FILES[: len(outcome.inspections)])
+    keep_round(qa, _rounds(record) + 1, receipts)
     entry = {
         "step": 8,
         "status": NOT_JUDGED if outcome.unjudged else outcome.status,
-        "files": _named(qa, *ROUND_RECEIPTS),
+        "files": _named(qa, *receipts),
     }
     updated = flow_run_record(record["build_id"], "held_qa" if outcome.status == "HOLD" else "running", record["steps"] + [entry])
     write_flow_run(root, updated)
@@ -546,10 +554,18 @@ def retry_outcome(product_root: Path, qa_root: Path) -> Optional[qa_round.RoundO
         targets={t.key: t.text for t in qa_brief.coverage_targets(order, order.level)},
         max_rounds=round_ + 1,
         withheld=withheld_texts(root, qa),
+        inspections=load_inspections(kept, judged),
     )
     if asked["step"] == LAST_STEP:
         return replace(outcome, status="RETRY", feedback=_gate_feedback(root, qa, asked))
-    return outcome
+    # The user went on from a round that was held for what nobody could try.
+    return replace(outcome, status="RETRY", reasons=[]) if outcome.status == "HOLD" else outcome
+
+
+def load_inspections(folder: Path, entry: Dict[str, Any]) -> Tuple[qa_receipts.InspectionReceipt, ...]:
+    """The receipts of the inspections that a step-8 ``entry`` names, from ``folder``."""
+    named = {file["file"] for file in entry["files"]}
+    return tuple(qa_receipts.load_inspection_receipt(folder, name) for name in qa_receipts.INSPECTION_FILES if name in named)
 
 
 def asked_by(record: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -593,15 +609,15 @@ def _gate_feedback(root: Path, qa: Path, entry: Dict[str, Any]) -> List[str]:
     return free or ["The Store gate was not passed: " + ", ".join(c["check"] for c in checks if c["state"] != store_gate.PASSED)]
 
 
-def keep_round(qa_root: Path, round_: int) -> Path:
-    """Copy the receipts step 8 round ``round_`` wrote (boot, Tester, Grader)
+def keep_round(qa_root: Path, round_: int, receipts: Sequence[str] = ROUND_RECEIPTS) -> Path:
+    """Copy the receipts step 8 round ``round_`` wrote (boot, Tester, Grader, inspections)
     to ``qa_root/rounds/<round_>/``, so a later round, which writes the same
     names again, does not erase them. A round that ran again before it was
     recorded (its error went up) overwrites its own copy only."""
     qa = Path(qa_root)
     kept = qa / ROUNDS_DIR / str(round_)
     kept.mkdir(parents=True, exist_ok=True)
-    for name in ROUND_RECEIPTS:
+    for name in receipts:
         shutil.copyfile(qa / name, kept / name)
     return kept
 
