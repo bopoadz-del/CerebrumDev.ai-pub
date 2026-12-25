@@ -89,7 +89,8 @@ Return ONLY a JSON object with this shape:
               "sample": {"<a request field>": <a value the route accepts>},
               "sent_as": "json | form | query | multipart",
               "needs_first": ["<METHOD /path of a route that must be called before this one>"],
-              "refuses_sample_person": <true only on a route that must refuse the person the tests sign in>}],
+              "refuses_sample_person": <true only on a route that must refuse the person the tests sign in>,
+              "sent_to_person": ["<a path parameter or request field whose value reaches the person in a message, never in a reply>"]}],
   "data_dir_setting": "<the name of the one setting that holds the folder the product keeps its data in>",
   "app_entry": "<module:attribute the web app is imported by>",
   "credential": {"reply_field": "<the sign-in reply field that holds the token>",
@@ -145,6 +146,13 @@ request field that holds another record's id, give in "id_sources" the route \
 that makes that record and the reply field it returns the id in. The test \
 calls that route first, takes the id from its reply and puts it in the address \
 or the request. A record under a parent names both.
+- What reaches a person in a message. A one-time link or code goes to the \
+address the product holds for that person and to nobody else: no route returns \
+it, or whoever knows the address could use it. On the route that takes it, name \
+that path parameter or request field in "sent_to_person", with no id source, and \
+give a request field a made-up value in "sample". The test of that route checks \
+that a made-up value is refused; no other route may need such a route first. Your \
+own tests take the real value from the message the product sent.
 - A sample request. For every route that takes request fields, give in \
 "sample" one whole request the route accepts: a value for each field it needs, \
 of the field's type, inside its fixed set where it has one, and passing every \
@@ -198,8 +206,11 @@ review. Leave out an item your product does not have.
 
 HOW THIS PLAN PASS RUNS. You write only the plan now; no production code is \
 written in this pass. The plan is reviewed before any code. Round 1 of the \
-review always returns feedback; you send the whole plan again, revised, once; \
-round 2 either approves it or blocks the build. No code is written until the \
+review always returns feedback and round 2 may; each time you send the whole \
+plan again, revised: answer every point in the plan itself, and keep what the \
+plan already did right. A point that asks you to change a route is never \
+answered by leaving the route out. The last round approves the plan or blocks \
+the build. No code is written until the \
 plan is approved. Plan every piece to do its real job: no placeholder, no \
 stub, no "later", and no rule keyed on one name, one product or one project."""
 

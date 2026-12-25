@@ -36,10 +36,11 @@ from tests.factory.flow import test_flow_run_step8_9 as step8_9
 NOT_THE_PRODUCT = (
     "docs/BUILD_BRIEF.md", "docs/FLOW_LEDGER.jsonl", "docs/PLAN_REVIEW.json", "docs/writer_prompt.txt",
     "docs/flow_stops/1.json", ".codewhale-home/.codewhale/sessions/s.json", ".codewhale/state/a.lock",
-    ".pytest_cache/README.md", "app/__pycache__/main.cpython-311.pyc", "node_modules/x/index.js",
+    ".pytest_cache/README.md", ".testvenv/pyvenv.cfg", ".testvenv/lib/pkg.py", "tools/six-1.17.0.dist-info/METADATA", "tools/six.py", "app/__pycache__/main.cpython-311.pyc", "node_modules/x/index.js",
 )
 #: What the Writer built beside the planned files.
-BUILT = ("README.md", ".github/workflows/ci.yml", "factory_stamped/constraints.txt", "vendor/blocks/b/block.py")
+BUILT = ("README.md", ".github/workflows/ci.yml", "factory_stamped/constraints.txt", "factory_stamped/store_blocks.py",
+         "vendor/blocks/b/block.py", "vendor/store/app/data/fees.json", "vendor/store/block_registry/b/block.py")
 
 
 def _finished(tmp_path: Path, name: str, planned: tuple, outcome: str = "store_green") -> Path:

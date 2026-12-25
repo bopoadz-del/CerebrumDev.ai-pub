@@ -313,7 +313,7 @@ def test_flow_config_defaults_read_env(
     monkeypatch.delenv("FACTORY_FLOW_EVIDENCE_MAX_BYTES", raising=False)
     cfg = flow_config_defaults()
     assert cfg["timeout_s"] == 3600.0
-    assert cfg["evidence_max_bytes"] == 1_000_000
+    assert cfg["evidence_max_bytes"] == 2_000_000
     monkeypatch.setenv("FACTORY_FLOW_TIMEOUT_S", timeout)
     monkeypatch.setenv("FACTORY_FLOW_EVIDENCE_MAX_BYTES", evidence)
     cfg = flow_config_defaults()

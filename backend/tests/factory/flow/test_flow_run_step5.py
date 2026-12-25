@@ -40,7 +40,7 @@ def test_approved_plan_keeps_the_run_going_under_one_build_id(tmp_path, level):
 @pytest.mark.parametrize("last,reason", [("fail", "round2_fail"), ("off_track", "off_track")])
 def test_blocked_plan_ends_the_run_and_step5_does_not_run_again(tmp_path, last, reason):
     write_inputs(tmp_path)
-    record = _run(tmp_path, [verdict("feedback"), verdict(last)], [plan_text()])
+    record = _run(tmp_path, [verdict("feedback"), verdict("feedback"), verdict(last)], [plan_text()] * 2)
     assert record["outcome"] == "plan_blocked"
     assert [(e["step"], e["status"]) for e in record["steps"]] == [(2, "written"), (3, "written"), (4, "written"),
                                                                    (5, "plan_blocked")]

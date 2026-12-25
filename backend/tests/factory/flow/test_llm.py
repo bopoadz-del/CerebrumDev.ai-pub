@@ -278,11 +278,13 @@ def test_a_whole_reply_after_the_deadline_is_kept(monkeypatch, late):
 
 
 @pytest.mark.parametrize("first, larger", [("100", 200), ("300", 600)])
-def test_an_exhausted_allowance_is_retried_once_larger(monkeypatch, first, larger):
+def test_an_exhausted_allowance_is_retried_once_larger_and_the_log_says_so(monkeypatch, caplog, first, larger):
     monkeypatch.setenv(llm.MAX_TOKENS_ENV, first)
     transport = Transport(chat("", finish="length"), chat(json.dumps(GOOD)))
-    assert llm.JsonCall(config=CONFIGS[0], post=transport)(MESSAGES) == GOOD
+    with caplog.at_level("WARNING", logger="cerebrumdev.factory.flow"):
+        assert llm.JsonCall(config=CONFIGS[0], post=transport)(MESSAGES) == GOOD
     assert [c["body"]["max_tokens"] for c in transport.calls] == [int(first), larger]
+    assert f"max_tokens={first}: the reply is cut; asked again whole, with max_tokens={larger}" in caplog.text
 
 
 @pytest.mark.parametrize("allowance", ["100", "250"])

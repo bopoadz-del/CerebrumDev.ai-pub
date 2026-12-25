@@ -85,8 +85,8 @@ def _choices(manifest: Dict[str, Any]) -> str:
 
 def pulled_line(block_id: str, entry: Dict[str, Any]) -> str:
     """A pulled block as the brief shows it: its Store index line, the input
-    values its block.json declares, what its files import from outside its
-    folder (the Collector's facts) and where its files are."""
+    values its block.json declares, what it needs that was not copied with it
+    (the Collector's facts) and where its files are."""
     parts = [index_line(block_id, entry["block"])]
     choices = _choices(entry["block"])
     if choices:
@@ -94,10 +94,11 @@ def pulled_line(block_id: str, entry: Dict[str, Any]) -> str:
     outside = entry.get("imports_outside") or []
     if outside:
         parts.append(f"imports from outside its folder (not pulled): {', '.join(outside)}")
-    unread = entry.get("unread") or []
-    if unread:
-        parts.append(f"files not read for imports: {', '.join(unread)}")
-    return " | ".join(parts + [f"files: {entry['path']}"])
+    for said, names in (("packages", entry.get("packages")), ("can also use", entry.get("can_use")),
+                        ("files not read for imports", entry.get("unread"))):
+        if names:
+            parts.append(f"{said}: {', '.join(names)}")
+    return " | ".join([*parts, *(entry.get("notes") or []), f"files: {entry['path']}"])
 
 
 def pack_line(pack_id: str, entry: Dict[str, Any]) -> str:

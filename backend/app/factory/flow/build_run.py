@@ -10,7 +10,8 @@ at the product root; nothing here asks a model.
   single source (``docs/BUILD_BRIEF.md`` + ``docs/BLOCKS_COLLECTED.json``) under
   the build envelope of the shared rules block (``rules.BUILD_RULES_BLOCK``: no
   plan-pass text), followed by the approved ``docs/WORK_PLAN.md``
-  (``approved_plan_section``), one two-fails alert per closed work item (keyed
+  (``approved_plan_section``), what the review that approved it still found
+  (``open_points_section``), one two-fails alert per closed work item (keyed
   on the item), and the ``facts`` (failure facts, declaration instructions).
 - ``close_build``: the Writer says the round is done. The self-test is run
   HERE (the caller cannot hand in a result), the receipt is made from the
@@ -32,13 +33,18 @@ from app.factory.flow.build_selftest import install_requirements, run_selftest
 from app.factory.flow.collector import COLLECTION_RELPATH, load_collection
 from app.factory.flow.factory_stamp import writer_lines
 from app.factory.flow.level_checks import Fact, ProductIntake, facts_of, requirement_lines
-from app.factory.flow.plan_review import PLAN_RELPATH, PlanReview, require_approved
+from app.factory.flow.plan_review import PLAN_RELPATH, PlanReview, open_points, require_approved
 from app.factory.flow.prompt import WriterPrompt
 from app.factory.flow.rules import BUILD_RULES_BLOCK
 from app.factory.flow.work_plan import parse_plan, plan_messages
 
 APPROVED_PLAN_HEADER = "APPROVED WORK PLAN (build these files and routes):"
 APPROVED_PLAN_RULE = "Build the approved plan's files and routes; a change to a route is a change to the plan."
+OPEN_POINTS_HEADER = "THE ARCHITECT'S OPEN POINTS (the plan is approved; close each of these while you build it):"
+OPEN_POINTS_RULE = (
+    "Each is closed in the code, inside the plan's files, routes and fields, and shown by a test of yours. Where one asks "
+    "for a file, a route or a field the plan does not have, the plan stands: do what can be done without it."
+)
 # Facts the plan does not show: only the user's intake knows them.
 INTAKE_FACTS = frozenset({Fact.DOCUMENTS, Fact.STATED_SIZE})
 
@@ -63,6 +69,12 @@ def approved_plan_section(root: Path, review: PlanReview) -> str:
     )
 
 
+def open_points_section(review: PlanReview) -> list[str]:
+    """One section with what the Architect still asks of the build, or none."""
+    points = open_points(review)
+    return ["\n".join([OPEN_POINTS_HEADER, OPEN_POINTS_RULE, "", *(f"- {p}" for p in points)])] if points else []
+
+
 def open_ledger(root: Path | str) -> FailLedger:
     root = Path(root)
     manifest, _scratch = plan_files((root / PLAN_JSON_RELPATH).read_bytes())
@@ -77,7 +89,7 @@ def execution_handoff(root: Path | str, *, facts: list[str]) -> str:
     under the build envelope of the shared rules block, which tells the coder
     this pass writes the code and carries no plan-pass instruction, followed by
     the approved WORK_PLAN.md block (hash-matched
-    to ``approved_plan_sha256``), one two-fails alert per closed work item, and
+    to ``approved_plan_sha256``), the review's open points, one two-fails alert per closed work item, and
     the facts. Self-contained because the CodeWhale Writer is stateless. Only
     for an approved plan (``require_approved``)."""
     root = Path(root)
@@ -89,7 +101,7 @@ def execution_handoff(root: Path | str, *, facts: list[str]) -> str:
     system, user = plan_messages(
         brief, blocks, order, collection, order.level, factory_files=writer_lines(root), rules=BUILD_RULES_BLOCK
     )
-    sections = [system["content"], user["content"], approved_plan_section(root, review)]
+    sections = [system["content"], user["content"], approved_plan_section(root, review), *open_points_section(review)]
     alerts = [two_fails_alert(item["agent"], item["work_item_id"]) for item in open_ledger(root).takeovers()]
     if alerts:
         sections.append("\n".join(alerts))

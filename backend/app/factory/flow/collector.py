@@ -16,8 +16,12 @@ two. At this stage every Store block counts as accepted, but a Store block
 whose ``block.json`` carries no non-empty ``digests`` map is refused before
 anything is hashed or copied, with the block id named: the Collector never
 falls back to copying a block the Store publishes no digests for. For each
-pulled block or pack the collection also records, as facts, what its Python
-files import from outside its folder.
+pulled pack the collection also records, as facts, what its Python files import
+from outside its folder.
+
+The Store files the pulled blocks run on (``store_files``) are copied once, as
+they are, into ``<workspace>/vendor/store/``, each with its hash in the
+collection, and each block's entry says what it needs that is not among them.
 
 After the pulls the Factory's own files are stamped into the workspace
 (``factory_stamp.stamp``), at the order's level and with the country and
@@ -37,8 +41,9 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Dict, List, Optional, Sequence
 
 from app.factory.flow.architect_order import ArchitectOrder, Usage
-from app.factory.flow.factory_stamp import stamp
+from app.factory.flow.factory_stamp import STORE_RELPATH, stamp
 from app.factory.flow.store import read_blocks, read_packs, refuse_shared_ids
+from app.factory.flow.store_files import running_files
 
 VENDOR_RELPATH = Path("vendor") / "blocks"
 PACKS_VENDOR_RELPATH = Path("vendor") / "packs"
@@ -72,6 +77,7 @@ class Collection:
     pulled: Dict[str, Dict[str, Any]] = field(default_factory=dict)
     packs: Dict[str, Dict[str, Any]] = field(default_factory=dict)
     from_scratch: List[str] = field(default_factory=list)
+    store_files: Dict[str, str] = field(default_factory=dict)  # path under vendor/store -> sha256
 
     def manifest_lines(self) -> List[str]:
         """One line per suggestion, in the order's order; a line said twice is
@@ -86,6 +92,7 @@ class Collection:
             "pulled": self.pulled,
             "packs": self.packs,
             "from_scratch": self.from_scratch,
+            "store_files": self.store_files,
             "manifest": self.manifest_lines(),
         }
 
@@ -154,9 +161,9 @@ def _imported(tree: ast.AST) -> List[str]:
 
 
 def import_facts(folder: Path) -> Dict[str, List[str]]:
-    """What a pulled block's own Python files import from outside its folder:
+    """What a pulled pack's own Python files import from outside its folder:
     each absolute module whose top-level name is neither a file or folder of
-    the block nor a standard-library module. A file that cannot be parsed is
+    the pack nor a standard-library module. A file that cannot be parsed is
     named under ``unread``, never skipped in silence."""
     folder = Path(folder)
     own = {p.stem if p.is_file() else p.name for p in folder.iterdir()}
@@ -262,6 +269,20 @@ def _pull(
     return dest
 
 
+def _copy_store_files(store_root: Path, files: Sequence[str], workspace: Path) -> Dict[str, str]:
+    """Copy the files the pulled blocks run on, as they are; their hashes by path."""
+    dest = Path(workspace) / STORE_RELPATH
+    try:
+        if dest.exists():
+            shutil.rmtree(dest)
+        for rel in files:
+            (dest / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(Path(store_root) / rel, dest / rel)
+        return {rel: hashlib.sha256((dest / rel).read_bytes()).hexdigest() for rel in files}
+    except OSError as exc:
+        raise CollectError(f"the files the blocks run on could not be copied from the Store: {exc}") from exc
+
+
 def _require_digests(store: Dict[str, Any]) -> None:
     """Refuse a Store in which a block publishes no ``digests`` map or an empty
     one, naming every offending block. Nothing is hashed or copied first."""
@@ -295,7 +316,6 @@ def collect(order: ArchitectOrder, store_root: Path, workspace: Path) -> Collect
                 "path": (VENDOR_RELPATH / use.block_id).as_posix(),
                 "sha256": tree_sha256(dest),
                 "block": manifest,
-                **import_facts(dest),
             }
             continue
         if use.block_id in packs:
@@ -310,6 +330,10 @@ def collect(order: ArchitectOrder, store_root: Path, workspace: Path) -> Collect
             continue
         if use.block_id not in collection.from_scratch:
             collection.from_scratch.append(use.block_id)
+    files, facts = running_files(Path(store_root), {block_id: store[block_id] for block_id in collection.pulled})
+    collection.store_files = _copy_store_files(store_root, files, workspace)
+    for block_id, said in facts.items():
+        collection.pulled[block_id].update(said)
     stamp(Path(workspace), order.level, locale=order.locale.model_dump() if order.locale else None)
     path = Path(workspace) / COLLECTION_RELPATH
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -335,7 +359,8 @@ def kept_sha256(folder: Path) -> str:
 
 
 def seal_collection(workspace: Path, qa_root: Path) -> None:
-    """Write to the QA root the hash of step 3's list and of every copy it names."""
+    """Write to the QA root the hash of step 3's list and of every copy it names. The
+    hash of each of the ``store_files`` stands in the list, so the list's own seals them."""
     collection = load_collection(workspace)
     seal = {
         "list": hashlib.sha256((Path(workspace) / COLLECTION_RELPATH).read_bytes()).hexdigest(),
@@ -376,4 +401,15 @@ def load_collection(workspace: Path) -> Collection:
         pulled=dict(data.get("pulled") or {}),
         packs=dict(data.get("packs") or {}),
         from_scratch=list(data.get("from_scratch") or []),
+        store_files=dict(data.get("store_files") or {}),
     )
+
+
+def shown(blocks_collected: str) -> str:
+    """Step 3's list as the Writer reads it: the files the blocks run on are
+    counted, not named one by one. A list without them is given as it stands."""
+    data = json.loads(blocks_collected)
+    if not data.get("store_files"):
+        return blocks_collected
+    count = f"{len(data['store_files'])} files in {STORE_RELPATH.as_posix()}/, the Store's own"
+    return json.dumps({**data, "store_files": count}, indent=2, sort_keys=True) + "\n"

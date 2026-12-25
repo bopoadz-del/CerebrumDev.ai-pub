@@ -8,6 +8,8 @@ Everything stamped lands in ``<workspace>/factory_stamped/``:
   pinned with are left out. Only the names and bounds written in those files are
   read: a conflict that comes from the dependencies of an unpinned package is
   not seen here.
+* ``store_blocks.py``, when step 3 copied the Store files that blocks run on
+  (``vendor/store``): the loader the product calls them through.
 * ``money_settings.py`` (and ``declared_locale.json`` when a country and
   currency are declared), only from the level the data names upwards.
 
@@ -31,6 +33,10 @@ STAMPED_RELPATH = Path("factory_stamped")
 CONSTRAINTS_NAME = "constraints.txt"
 MONEY_NAME = "money_settings.py"
 LOCALE_NAME = "declared_locale.json"
+BLOCKS_NAME = "store_blocks.py"
+#: What is stamped as ``store_blocks.py``. It is the product's code, not the flow's.
+BLOCKS_PATH = Path(__file__).resolve().parents[1] / "flow_store_blocks.py"
+STORE_RELPATH = Path("vendor") / "store"
 
 
 class StampError(ValueError):
@@ -45,22 +51,31 @@ def _data() -> Dict[str, Any]:
 _LINE_TAIL = re.compile(r"(^|\s)(#|--).*$")
 
 
+def requirements_in(text: str) -> List[Requirement]:
+    """The requirements a requirements file declares."""
+    found: List[Requirement] = []
+    for line in text.splitlines():
+        try:
+            found.append(Requirement(_LINE_TAIL.sub("", line).rstrip("\\ \t").strip()))
+        except InvalidRequirement:
+            continue  # a comment, a blank or a pip option line
+    return found
+
+
 def _declared_requirements(workspace: Path) -> List[Requirement]:
-    """Every requirement the tree's ``requirements*.txt`` files declare."""
+    """Every requirement the tree's ``requirements*.txt`` files declare. One that
+    cannot be read is refused, but not one that came along for another block."""
     found: List[Requirement] = []
     for path in sorted(Path(workspace).rglob("requirements*.txt")):
         try:
             text = path.read_text(encoding="utf-8-sig")
             if "\x00" in text:
                 raise ValueError("it holds NUL bytes, so it is not UTF-8 text")
-            lines = text.splitlines()
         except (OSError, ValueError) as exc:
+            if path.is_relative_to(Path(workspace) / STORE_RELPATH):
+                continue
             raise StampError(f"{path.name} in {path.parent.name} could not be read: {exc}") from exc
-        for line in lines:
-            try:
-                found.append(Requirement(_LINE_TAIL.sub("", line).rstrip("\\ \t").strip()))
-            except InvalidRequirement:
-                continue  # a comment, a blank or a pip option line
+        found += requirements_in(text)
     return found
 
 
@@ -96,6 +111,8 @@ def stamp(workspace: Path, level_id: str, *, locale: Optional[Dict[str, str]] = 
     ``locale`` is ``{"country", "currency"}`` when the user declared them."""
     folder = Path(workspace) / STAMPED_RELPATH
     files = {CONSTRAINTS_NAME: render_constraints(_declared_requirements(workspace)).encode("utf-8")}
+    if (Path(workspace) / STORE_RELPATH).is_dir():
+        files[BLOCKS_NAME] = BLOCKS_PATH.read_bytes()
     if money_applies(level_id):
         files[MONEY_NAME] = Path(money_settings.__file__).read_bytes()
         if locale is not None:
@@ -105,7 +122,7 @@ def stamp(workspace: Path, level_id: str, *, locale: Optional[Dict[str, str]] = 
             }
             files[LOCALE_NAME] = (json.dumps(declared, sort_keys=True) + "\n").encode("utf-8")
     folder.mkdir(parents=True, exist_ok=True)
-    for name in (CONSTRAINTS_NAME, MONEY_NAME, LOCALE_NAME):
+    for name in (CONSTRAINTS_NAME, BLOCKS_NAME, MONEY_NAME, LOCALE_NAME):
         if name not in files:
             (folder / name).unlink(missing_ok=True)  # left by an earlier stamp
     for name, content in files.items():
@@ -123,6 +140,21 @@ def writer_lines(workspace: Path) -> List[str]:
             f"Install with `pip install -c {STAMPED_RELPATH.as_posix()}/{CONSTRAINTS_NAME} -r requirements.txt`, "
             "in the Dockerfile too, and declare a pinned framework package without a version bound of your own."
         )
+    blocks = (folder / BLOCKS_NAME).is_file()
+    if blocks:
+        lines += [
+            f"A pulled Store block runs from this product's own copy: `from {STAMPED_RELPATH.as_posix()}."
+            f"{Path(BLOCKS_NAME).stem} import run, load`, then `run(\"<block id>\", input={{...}}, ...)`. Its card names its "
+            "inputs, and the top of vendor/blocks/<block id>/block.py says how it is called. Where that file only passes the "
+            f"call on, read the block's code in the file it imports, under {STORE_RELPATH.as_posix()}/. When it refuses it raises, "
+            "or answers with status `error`, and gives its reason. `load(\"<block id>\")` is the block's module, for the classes it offers. A call "
+            "waits until the block is done: from an `async def` route use `asyncio.to_thread`. Never import from vendor/.",
+            "For each block you use, put in requirements.txt the packages its line names, and the known package that "
+            "gives each module its line says it imports. What it `can also use` is only for what that adds.",
+            "A block keeps its records in the folder the setting DATA_DIR names, or in the database its block.py asks "
+            "for. Without the folder they are only in memory, and gone when the product stops. If you use a block that "
+            "keeps records, make DATA_DIR the plan's data_dir_setting and set it in the product image.",
+        ]
     if (folder / MONEY_NAME).is_file():
         lines.append(
             f"Read country, currency, tax rate and every other rate from {STAMPED_RELPATH.as_posix()}/{MONEY_NAME} "
@@ -139,5 +171,8 @@ def writer_lines(workspace: Path) -> List[str]:
             "plan names and with no other, so a setting the plan does not name is not set."
         )
     if lines:
-        lines.append(f"Copy {STAMPED_RELPATH.as_posix()}/ into the product image.")
+        also = f" and the whole of {STORE_RELPATH.as_posix()}/" if blocks else ""
+        lines.append(f"Copy {STAMPED_RELPATH.as_posix()}/{also} into the product image.")
+    if blocks:
+        lines.append(f"No .dockerignore or .gitignore may leave out a part of {STORE_RELPATH.as_posix()}/.")
     return lines

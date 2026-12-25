@@ -167,7 +167,7 @@ def test_grading_messages_carry_criterion_and_evidence_the_level_and_the_files(i
 @pytest.mark.parametrize(
     ("first", "second", "total"), [("alpha", "beta", 9), ("one", "twelve", 9)]
 )
-def test_collect_evidence_reads_text_files_skips_binary_and_refuses_rather_than_cut(
+def test_collect_evidence_reads_text_files_skips_binary_and_names_what_has_no_room(
     tmp_path, first, second, total
 ):
     assert len(first) + len(second) == total
@@ -179,8 +179,10 @@ def test_collect_evidence_reads_text_files_skips_binary_and_refuses_rather_than_
     (tmp_path / "skipme" / "c.txt").write_text("gamma", encoding="utf-8")
     got = grader.collect_evidence(tmp_path, max_bytes=100, skip_dirs=["skipme"])
     assert got == {"a.txt": first, "sub/b.txt": second}
-    with pytest.raises(grader.EvidenceTooLarge):
-        grader.collect_evidence(tmp_path, max_bytes=8, skip_dirs=["skipme"])
+    small, large = sorted([("a.txt", first), ("sub/b.txt", second)], key=lambda f: len(f[1]))
+    short = grader.collect_evidence(tmp_path, max_bytes=8, skip_dirs=["skipme"])
+    assert short.pop(grader.NOT_SHOWN_ENTRY).endswith(f"was not read.\n{large[0]} ({len(large[1])} bytes)")
+    assert short == dict([small])
     assert grader.collect_evidence(tmp_path, max_bytes=9, skip_dirs=["skipme"]) == got
 
 
@@ -241,8 +243,21 @@ def test_the_coders_own_folders_are_not_evidence_and_do_not_count_to_the_limit(t
     got = grader.collect_evidence(tmp_path, max_bytes=400)
     assert set(got) == {product_file, grader.COPIES_ENTRY} and got[product_file] == "V = 1\n"
     assert got[grader.COPIES_ENTRY].endswith("\nvendor/blocks/b/block.py")
-    with pytest.raises(grader.EvidenceTooLarge):
-        grader.collect_evidence(tmp_path, max_bytes=400, skip_dirs=())
+    assert grader.NOT_SHOWN_ENTRY in grader.collect_evidence(tmp_path, max_bytes=400, skip_dirs=())
+
+
+@pytest.mark.parametrize("paper", ["docs/WORK_PLAN.md", "docs/WORK_PLAN.json", "docs/PLAN_REVIEW.json", "docs/flow_stops/1.json"])
+def test_the_factorys_own_papers_are_no_evidence_and_the_products_own_guide_is(tmp_path, paper):
+    """The owner's maintenance pilot of 25 December was finished and not graded: the product was
+    under the limit and the plan, the brief and the reviews took it over."""
+    for rel, text in [("app/main.py", "V = 1\n"), ("docs/GUIDE.md", "how to use it"), (paper, "a reset link is mailed " * 100)]:
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text(text, encoding="utf-8")
+    got = grader.collect_evidence(tmp_path, max_bytes=100)
+    assert set(got) == {"app/main.py", "docs/GUIDE.md"}
+    # What only a plan says proves nothing about the product.
+    said = {"verdicts": [{"item_id": "g1", "verdict": "met", "evidence": "a reset link is mailed", "why": "w"}], "level_breaches": [], "advisory": []}
+    assert "is not an excerpt" in grader._check_reply(said, ["g1"], got)
 
 
 @pytest.mark.parametrize("worker_list, kept_as_product", [("_NOT_AUTHORED_DIRS", {"vendor"}), ("_TOOL_DIRS", set())])
@@ -285,9 +300,28 @@ def test_the_grader_reads_the_products_own_code_and_the_cards_of_what_was_copied
     for quote, reason in ((f"{folder}/{body}", "is not an excerpt"), ("own code", "")):
         reply = {"verdicts": [{"item_id": "g1", "verdict": "met", "evidence": quote, "why": "w"}], "level_breaches": [], "advisory": []}
         assert (reason in grader._check_reply(reply, ["g1"], got)) if reason else grader._check_reply(reply, ["g1"], got) == ""
-    put("app/large.py", "y" * 900)
-    with pytest.raises(grader.EvidenceTooLarge):
-        grader.collect_evidence(tmp_path, max_bytes=900)
+    # Naming a file that found no room proves nothing either, and it takes no room from the rest.
+    put("app/large.py", "y" * 901)
+    full = grader.collect_evidence(tmp_path, max_bytes=900)
+    assert full.pop(grader.NOT_SHOWN_ENTRY).endswith("\napp/large.py (901 bytes)") and full == got
+
+
+@pytest.mark.parametrize("tool", [".testvenv/pyvenv.cfg", ".anything/six-1.17.0.dist-info/METADATA"])
+def test_the_planned_files_are_read_first_whatever_the_coder_left_beside_them(tmp_path, tool):
+    """Earlier whole runs left 20 MB of installed packages in the product under names no list had."""
+    from tests.factory.flow.build_root import make_root
+
+    make_root(tmp_path, ["app/main.py", "app/big.py"])
+    folder = tool.split("/", 1)[0]
+    texts = {"app/main.py": "V = 1\n", "app/big.py": "b" * 300, "notes.txt": "n" * 40, "vendor/own.py": "o" * 60,
+             tool: "x", f"{folder}/lib/pkg.py": "x" * 9}
+    for rel, text in texts.items():
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text(text, encoding="utf-8")
+    for room, seen in ((306, {"app/main.py", "app/big.py"}), (346, {"app/main.py", "app/big.py", "notes.txt"})):
+        got = grader.collect_evidence(tmp_path, max_bytes=room)
+        told = got.pop(grader.NOT_SHOWN_ENTRY)
+        assert set(got) == seen and "vendor/own.py (60 bytes)" in told and folder not in told
 
 
 @pytest.mark.parametrize("index", [0, 1])
