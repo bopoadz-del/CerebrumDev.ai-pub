@@ -270,6 +270,21 @@ def test_a_run_without_a_mark_is_ended_too(already):
     assert proc.returncode is not None and time.monotonic() - began < 20
 
 
+@pytest.mark.parametrize("look_s, looks", [(60.0, 1), (0.0, 4)])
+def test_the_disk_is_not_walked_at_every_question(tmp_path, monkeypatch, look_s, looks):
+    walked = []
+    monkeypatch.setattr(product_process, "_DISK_LOOK_S", look_s)
+    monkeypatch.setattr(product_process, "_size_of", lambda folders: walked.append(1) or 0)
+    watch = product_process.DiskWatch([tmp_path])
+    assert [watch.over() for _ in range(3)] == [False] * 3 and len(walked) == looks
+
+
+@pytest.mark.parametrize("confine", [{}, {"preexec_fn": None}])
+def test_a_start_that_is_not_confined_gets_no_mark(confine):
+    before = dict(confine)
+    assert product_process.mark_run(confine) is None and confine == before
+
+
 @pytest.mark.parametrize("given", [True, False])
 def test_the_temporary_folder_is_the_one_given_or_one_that_is_gone_after(tmp_path, given):
     root, scratch = tmp_path / "product", tmp_path / "scratch"
