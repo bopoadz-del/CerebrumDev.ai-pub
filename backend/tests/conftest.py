@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import sys
 from unittest import mock
 
 from tests.factory.coder_stub_bodies import invoking_handler_body
@@ -94,6 +95,14 @@ def _no_ambient_fallback_leg(monkeypatch):
     """Keep the cross-provider fallback leg out of tests unless asked for."""
     for var in _FALLBACK_LEG_ENV:
         monkeypatch.delenv(var, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _no_kept_ready_answer():
+    """/ready keeps its answer for some seconds; a test sees the probes it set up itself."""
+    main = sys.modules.get("app.main")
+    if main is not None:
+        main._ready_kept = main._ready_asked = None
 
 
 @pytest.fixture(autouse=True, scope="session")
