@@ -298,7 +298,7 @@ def test_a_model_file_with_nothing_in_it_starts_nothing(tmp_path, monkeypatch, t
 
 def _gate(root, **more):
     from app.factory.build.gates import GateContext
-    from app.factory.build.roles import BuildRole
+    from app.factory.build.authority import BuildRole
 
     return GateContext(workspace=root, role=next(iter(BuildRole)), **more)
 
