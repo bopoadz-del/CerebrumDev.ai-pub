@@ -261,6 +261,7 @@ def test_the_engine_is_not_taken_when_one_step_of_git_fails(tmp_path, monkeypatc
 @pytest.mark.parametrize("folder", ["one", "two"])
 def test_a_folder_outside_git_is_never_listed_by_git(tmp_path, monkeypatch, folder):
     monkeypatch.setattr(blocks_lock, "_git_toplevel", lambda root: None)
+    monkeypatch.setattr(blocks_lock, "_LS_FILES_CACHE", {})  # what an earlier test asked is not the answer here
     monkeypatch.setattr(blocks_lock, "run_git", _no_git)
     assert blocks_lock._tracked_relpaths(tmp_path / folder) is None
 
