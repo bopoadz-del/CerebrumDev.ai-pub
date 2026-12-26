@@ -127,6 +127,11 @@ whole or in part may name an adapter.
 Map every capability in the brief exactly once. Give every pulled block and \
 every Build from Scratch block (a line named by a block id) exactly one \
 decision.
+The rules of each record in the brief are part of what you plan. Each rule \
+line has a route that refuses the call that would break it: say in that \
+route's "purpose" what it refuses, and give the route the request fields it \
+needs to tell whether the rule applies. A rule line that no route of your plan \
+refuses is not planned.
 For each route, give its request fields and its reply fields by name: the \
 tests and the code are both written to the names the plan gives. In \
 "required" name the request fields the route refuses the call without; in \

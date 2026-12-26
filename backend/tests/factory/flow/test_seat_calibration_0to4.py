@@ -197,6 +197,7 @@ def test_the_architect_teaching_carries_the_scope_sentences(sentence):
         (architect_draft._TEACHING, "A rule line carries its whole condition, because the line is what gets tried"),
         (architect_draft._TEACHING, "What you add yourself never loosens a rule of the user."),
         (plan_review._TEACHING, "for each rule line ask which route of the plan refuses it when it is broken"),
+        (rules.PLAN_RULES, "Each rule line has a route that refuses the call that would break it"),
         (rules.OWN_TESTS_RULES, "Each rule of each record in the brief is tried by a test that breaks it and is refused"),
         (rules.OWN_TESTS_RULES, "what it shows and sends is read from the plan, never guessed"),
     ],
