@@ -393,9 +393,16 @@ def zip_generated_product(
     ``ships`` says which workspace-relative paths go in, for a build of the
     new engine (``flow_package.ships``); the old engine's marker, which reads
     its ledger, is not written then.
+
+    Only the product's own files go in, whichever engine built it and whichever
+    route asks: a link left in the tree would be packed as what it points at, a
+    file of the server or of another customer.
     """
     import time as _time
 
+    from app.factory.flow.own_files import is_its_own
+
+    root = Path(out).resolve()
     extra = dict(extra or {})
     zip_path = Path(str(archive_base) + ".zip")
     with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
@@ -408,6 +415,9 @@ def zip_generated_product(
             if not (ships or is_exported)(rel) or rel.as_posix() in extra:
                 continue
             if not path.is_file():
+                continue
+            if not is_its_own(root, rel):
+                logger.warning("left out of a download, it is not the product's own file: %s", rel.as_posix())
                 continue
             mtime = max(path.stat().st_mtime, _ZIP_MIN_EPOCH)
             info = zipfile.ZipInfo(rel.as_posix(), date_time=_time.localtime(mtime)[:6])
