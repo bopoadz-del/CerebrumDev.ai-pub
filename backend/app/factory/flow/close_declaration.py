@@ -13,6 +13,8 @@ file, ``docs/CLOSE_DECLARATION.json``, read once after the pass:
 - ``sheet``: for each row of the build's sheet the tests that show it, or why it
   cannot be kept (``build_run.sheet_rows``). It is read apart from the rest
   (``sheet_gaps``): a sheet that is missing or malformed closes no build and stops none.
+- ``walk``: the product's main work done once on its pages, as steps; code does it in
+  a real browser when the build has closed (``page_walk``). Read apart as the sheet is.
 
 Code validates the file; a missing or malformed declaration is returned to the
 Writer as a named fact (``declaration_fact``), never a raw error. This module
@@ -34,6 +36,7 @@ from app.factory.flow.paths import inside_root
 #: Where the Writer writes its close declaration, relative to the product root.
 CLOSE_DECLARATION_RELPATH = Path("docs") / "CLOSE_DECLARATION.json"
 SHEET = "sheet"
+WALK = "walk"
 
 
 class CloseDeclaration(BaseModel):
@@ -94,6 +97,7 @@ def read_close_declaration(root: Path | str) -> CloseDeclaration:
             f"the close declaration must be one JSON object, not a {type(data).__name__}"
         )
     data.pop(SHEET, None)
+    data.pop(WALK, None)
     try:
         declaration = CloseDeclaration.model_validate(data)
     except ValidationError as exc:
