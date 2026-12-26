@@ -201,13 +201,13 @@ def test_what_the_writer_is_told_about_the_self_test_is_how_it_is_run(tmp_path, 
     assert fact in selftest_instruction() and selftest_instruction() in declaration_instructions(level_id)
     monkeypatch.setenv(stray, "set in the Factory's own shell")
     handed = {}
-    real_run = build_selftest.subprocess.run
+    real_run = build_selftest.run_product
 
     def spy(*args, **kwargs):
         handed.update(kwargs["env"])
         return real_run(*args, **kwargs)
 
-    monkeypatch.setattr(build_selftest.subprocess, "run", spy)
+    monkeypatch.setattr(build_selftest, "run_product", spy)
     code = "import json, os; print(json.dumps({k: os.environ[k] for k in os.environ}))"
     result = run_selftest(tmp_path, [sys.executable, "-c", code], 60)
     seen = json.loads(result.output_tail.strip().splitlines()[-1])

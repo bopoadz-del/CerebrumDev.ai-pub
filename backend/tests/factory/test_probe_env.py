@@ -26,7 +26,7 @@ IDS = ["quell-tally", "brisk_ratio"]
 
 #: Variables the product reports back; FACTORY_ONLY_* are set in the
 #: Factory's process by the test and must never reach the product.
-_SEEN = ["STORAGE_PATH", "ENV", "PYTHONPATH", "TEMP", "FACTORY_ONLY_SETTING_A", "FACTORY_ONLY_SETTING_B",
+_SEEN = ["STORAGE_PATH", "ENV", "PYTHONPATH", "TEMP", "TMPDIR", "FACTORY_ONLY_SETTING_A", "FACTORY_ONLY_SETTING_B",
          *GATE_RUN_ENV]
 
 
@@ -82,7 +82,9 @@ def test_the_two_dataset_probe_runs_in_the_probe_environment(tmp_path, monkeypat
     assert isinstance(seen, dict), check
     assert seen["FACTORY_ONLY_SETTING_A"] is None
     assert seen["FACTORY_ONLY_SETTING_B"] is None
-    assert seen["TEMP"] == str(tmp_path)
+    # a temporary folder of the run's own: neither the server's nor in the product
+    assert seen["TEMP"] == seen["TMPDIR"] != str(tmp_path)
+    assert not Path(seen["TEMP"]).is_relative_to(root)
     assert seen["ENV"] == harness_process_env(root)["ENV"]
     assert seen["PYTHONPATH"] == str(root)
     for key, value in GATE_RUN_ENV.items():
@@ -105,7 +107,7 @@ def test_the_function_probe_runs_in_the_probe_environment(tmp_path, monkeypatch,
         seen["__store_is_dir__"] = Path(kwargs["env"]["STORAGE_PATH"]).is_dir()
         raise subprocess.TimeoutExpired(cmd, 0)
 
-    monkeypatch.setattr(function_grader.subprocess, "run", capture)
+    monkeypatch.setattr(function_grader, "run_product", capture)
     result = function_grader.run_function(graded, root)
     assert result.detail == "timeout"
     assert seen.pop("__store_is_dir__") is True

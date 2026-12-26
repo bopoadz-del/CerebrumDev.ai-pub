@@ -36,6 +36,8 @@ import os
 import re
 import shutil
 import subprocess
+import sys
+import tempfile
 import time
 from http import HTTPStatus
 from dataclasses import dataclass, field
@@ -3062,6 +3064,7 @@ def _run_cli_session(
         scoped_child_env,
     )
     from app.factory.flow.codewhale_worker import scratch_env
+    from app.factory.flow.product_process import end_product, mark_run
 
     extra_env: Dict[str, str] = {}
     if deepseek_coder_selected(cli):
@@ -3126,6 +3129,7 @@ def _run_cli_session(
         popen_kw.update(
             confinement_popen_kwargs(root, str(cmd[0]) if cmd else "", rw_extra, scratch=moved)
         )
+        mark = mark_run(popen_kw)
         proc = track_agent(subprocess.Popen(cmd, **popen_kw))
     except ConfinementUnavailable as exc:
         return DispatchResult(
@@ -3195,8 +3199,7 @@ def _run_cli_session(
                 _append_log(log_path, rest.rstrip("\n"))
         code = proc.wait(timeout=2) if proc.poll() is None else proc.returncode
     except Exception as exc:  # noqa: BLE001
-        if proc.poll() is None:
-            kill_agent_tree(proc)
+        end_product(proc, mark)
         return DispatchResult(
             via="cli",
             ok=False,
@@ -3204,6 +3207,7 @@ def _run_cli_session(
             blocker="CODER_SESSION_CRASHED",
         )
 
+    end_product(proc, mark)
     if stopped or read_control(root) == CONTROL_STOP:
         return DispatchResult(
             via="cli",
@@ -3432,6 +3436,24 @@ def _merge_workspace_harvest(
                 result.kept_handler_ids.append(cid)
 
 
+#: Runs in a process of its own: a models file is code a customer's words steered.
+_READ_MODELS = """
+import json, sys
+ns = {}
+exec(compile(sys.stdin.read(), "models.py", "exec"), ns)
+models = ns.get("MODELS")
+print()
+print(json.dumps({
+    str(cap): {
+        "fields": [str(name) for name in getattr(cls, "FIELDS", None) or []],
+        "constraints": dict(getattr(cls, "CONSTRAINTS", None) or {}),
+        "entity": str(getattr(cls, "ENTITY", None) or ""),
+    }
+    for cap, cls in (models.items() if isinstance(models, dict) else ())
+}, default=str))
+"""
+
+
 def specs_from_models_source(text: str) -> Dict[str, Any]:
     """Read MODELS / FIELDS / CONSTRAINTS the CLI (or factory) wrote.
 
@@ -3441,18 +3463,24 @@ def specs_from_models_source(text: str) -> Dict[str, Any]:
     """
     if not (text or "").strip():
         return {}
-    ns: Dict[str, Any] = {}
-    try:
-        exec(compile(text, "models.py", "exec"), ns)  # noqa: S102 — workspace artifact
-    except Exception:  # noqa: BLE001 — harvest must not fail the role
-        return {}
-    models = ns.get("MODELS")
-    if not isinstance(models, dict):
-        return {}
+    from app.factory.flow.build_selftest import PASSTHROUGH
+    from app.factory.flow.product_process import run_product
+
+    env = {name: os.environ[name] for name in PASSTHROUGH if name in os.environ}
+    with tempfile.TemporaryDirectory(prefix="models-read-") as folder:
+        try:
+            done = run_product(
+                [sys.executable, "-I", "-c", _READ_MODELS], root=folder, env=env, timeout_s=60, stdin=text
+            )
+            said = json.loads(done.out.strip().splitlines()[-1]) if done.returncode == 0 else {}
+            models = {
+                str(cap): (list(one["fields"]), dict(one["constraints"]), str(one["entity"]))
+                for cap, one in said.items()
+            }
+        except (OSError, ValueError, LookupError, TypeError, AttributeError, subprocess.SubprocessError):
+            return {}  # harvest must not fail the role
     out: Dict[str, Any] = {}
-    for cap_id, cls in models.items():
-        names = list(getattr(cls, "FIELDS", None) or [])
-        constraints = dict(getattr(cls, "CONSTRAINTS", None) or {})
+    for cap_id, (names, constraints, named) in models.items():
         fields = []
         for name in names:
             field: Dict[str, Any] = {
@@ -3464,7 +3492,7 @@ def specs_from_models_source(text: str) -> Dict[str, Any]:
             if isinstance(extra, dict):
                 field.update(extra)
             fields.append(field)
-        entity = getattr(cls, "ENTITY", None) or str(cap_id)
+        entity = named or str(cap_id)
         out[str(cap_id)] = {
             "entity": str(entity).replace("-", "_"),
             "fields": fields,

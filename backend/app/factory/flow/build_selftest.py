@@ -6,7 +6,8 @@ named in ``PASSTHROUGH`` (what a process needs to start). Nothing from step 6
 reaches it. A non-zero exit or a timeout is a red FACT in the result, not an
 exception; only a malformed call raises.
 
-Honest limit: this is a child process, not an OS sandbox.
+Every run goes through ``product_process``: the coding agent's own filesystem
+ruleset, a temporary folder of its own, limits, and nothing left running.
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ from pathlib import Path
 from pydantic import BaseModel, ConfigDict
 
 from app.factory.flow import factory_stamp
+from app.factory.flow.product_process import run_product
 
 TAIL_CHARS = 4000
 PASSTHROUGH = ("PATH", "SYSTEMROOT", "COMSPEC", "PATHEXT", "TEMP", "TMP", "TMPDIR")
@@ -85,8 +87,9 @@ def install_requirements(root: Path | str, timeout_s: float) -> "SelfTestResult 
     if argv is None:
         return None
     home = tempfile.mkdtemp(prefix="factory_install_")
+    packages_dir(root).mkdir()  # a run is given only folders that are there when it starts
     try:
-        return _run(root, argv, timeout_s, install_env(root, home))
+        return _run(root, argv, timeout_s, install_env(root, home), home)
     finally:
         shutil.rmtree(home, ignore_errors=True)
 
@@ -145,7 +148,7 @@ def run_selftest(root: Path, argv: list[str], timeout_s: float) -> SelfTestResul
         raise ValueError(f"the product root {root} is not a directory")
     with tempfile.TemporaryDirectory(prefix="flow_clean_python_") as folder:
         env = {**minimal_env(root), "PATH": os.pathsep.join([bare_python(Path(folder)), os.environ.get("PATH", os.defpath)])}
-        result = _run(root, on_bare_python(argv, env["PATH"]), timeout_s, env)
+        result = _run(root, on_bare_python(argv, env["PATH"]), timeout_s, env, folder)
     return result.model_copy(update={"argv": list(argv)})
 
 
@@ -173,17 +176,12 @@ def on_bare_python(argv: list[str], path: str) -> list[str]:
     return [found, *argv[1:]]
 
 
-def _run(root: Path, argv: list[str], timeout_s: float, env: dict[str, str]) -> SelfTestResult:
+def _run(root: Path, argv: list[str], timeout_s: float, env: dict[str, str], scratch: str) -> SelfTestResult:
     started = time.monotonic()
     try:
-        done = subprocess.run(
-            argv,
-            cwd=root,
-            env=env,
-            shell=False,
-            capture_output=True,
-            timeout=timeout_s,
-            check=False,
+        done = run_product(
+            argv, root=root, env=env, timeout_s=timeout_s, scratch=scratch,
+            beside=[folder for folder in [packages_dir(root)] if folder.is_dir()],
         )
         code: int | None = done.returncode
         out = done.stdout + done.stderr

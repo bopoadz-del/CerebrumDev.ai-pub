@@ -62,6 +62,7 @@ from app.factory.build.rejection_contract import (
     PILOT_REJECTED,
 )
 from app.factory.build.product_grader import vault
+from app.factory.flow.product_process import run_product
 
 #: ORDERS_1710Z-B: "graded on at least 4-5 of its functions".
 MIN_FUNCTIONS = 4
@@ -700,21 +701,16 @@ def run_function(fn: GradedFunction, workspace: Path, *, python: str = sys.execu
                            "nonce": nonce, "out": str(out_path), "storage": str(storage),
                            "harness_env": dict(GATE_RUN_ENV)}, default=str)
         try:
-            proc = subprocess.run(
-                [python, "-c", _RUNNER],
-                input=spec,
-                capture_output=True,
-                text=True,
-                cwd=str(workspace),
-                timeout=RUN_TIMEOUT_S,
-                env=probe_env(workspace, storage),
+            proc = run_product(
+                [python, "-c", _RUNNER], stdin=spec, root=workspace, scratch=tmp,
+                timeout_s=RUN_TIMEOUT_S, env=probe_env(workspace, storage),
             )
         except subprocess.TimeoutExpired:
             return FunctionResult(fn.capability_id, False, [], list(MUTANTS), "timeout",
                                   probe=_probe(fn, []))
         data = _read_result(out_path, nonce)
     if data is None or proc.returncode != 0:
-        tail = (proc.stderr or "").strip().splitlines()[-1:] or ["no result"]
+        tail = proc.err.strip().splitlines()[-1:] or ["no result"]
         return FunctionResult(fn.capability_id, False, [], list(MUTANTS),
                               f"handle exited the grader (rc={proc.returncode}): {tail[0]}"[:300],
                               probe=_probe(fn, []))
