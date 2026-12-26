@@ -26,7 +26,6 @@ from app.factory.paths import (  # noqa: E402
     UnsafeOutputDir,
     factory_outputs_root,
     is_within_outputs_root,
-    safe_output_dir,
 )
 
 
@@ -58,31 +57,6 @@ class TestOutputDirConfinement:
 
         assert victim.exists(), "generator deleted a directory outside the permitted roots"
         assert victim.read_text(encoding="utf-8") == "irreplaceable user data"
-
-    @pytest.mark.parametrize(
-        "hostile",
-        [
-            "/app",
-            "/app/storage",
-            "/",
-            "../../etc",
-            "factory_outputs/../../..",
-            "~/.ssh",
-        ],
-    )
-    def test_hostile_targets_are_refused(self, hostile):
-        with pytest.raises(UnsafeOutputDir):
-            safe_output_dir(hostile, "some-product")
-
-    def test_traversal_that_lands_back_inside_is_allowed(self):
-        """Confinement is by resolved path, not by string matching on '..'."""
-        inside = factory_outputs_root() / "a" / ".." / "b"
-        assert is_within_outputs_root(inside)
-        assert safe_output_dir(inside, "p") == (factory_outputs_root() / "b").resolve()
-
-    def test_absent_output_dir_uses_the_default(self):
-        assert safe_output_dir(None, "widget") == factory_outputs_root() / "widget"
-        assert safe_output_dir("", "widget") == factory_outputs_root() / "widget"
 
     def test_root_itself_is_permitted(self):
         assert is_within_outputs_root(factory_outputs_root())

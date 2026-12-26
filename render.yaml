@@ -37,10 +37,9 @@ services:
         sync: false
       - key: FRONTEND_URL
         value: https://cerebrum-dev.com
-      # Custom domain (2026-08-05) + the legacy onrender origin kept during
-      # transition. Live values are dashboard-managed; keep this in sync.
+      # Only addresses the Factory still holds. Live values are dashboard-managed; keep this in sync.
       - key: CORS_ALLOW_ORIGINS
-        value: https://cerebrum-dev.com,https://www.cerebrum-dev.com,https://cerebrumdev-frontend-kkz2.onrender.com
+        value: https://cerebrum-dev.com,https://www.cerebrum-dev.com
       - key: PLATFORM_CHAT_FLOW_ENABLED
         value: "true"
       - key: ARCHITECT_LLM_DRAFTING_ENABLED

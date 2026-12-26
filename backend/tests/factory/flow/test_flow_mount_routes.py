@@ -59,7 +59,7 @@ def test_flow_require_session(monkeypatch: pytest.MonkeyPatch, sid: str) -> None
 
 @pytest.mark.parametrize("sid", ["s1", "s2"])
 def test_flow_workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sid: str) -> None:
-    monkeypatch.setattr(flow_build_router, "factory_outputs_root", lambda: tmp_path)
+    monkeypatch.setenv("FACTORY_OUTPUTS_ROOT", str(tmp_path))
     ws = flow_build_router._flow_workspace(sid)
     assert ws.parent == tmp_path / "sessions" / sid
     assert ws.name.startswith("flow_")
@@ -81,7 +81,7 @@ def test_start_flow_core(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, level:
     import app.factory.flow.flow_run as flow_run_mod
 
     calls = []
-    monkeypatch.setattr(flow_build_router, "factory_outputs_root", lambda: tmp_path)
+    monkeypatch.setenv("FACTORY_OUTPUTS_ROOT", str(tmp_path))
     monkeypatch.setattr(flow_build_router, "update_session", lambda sid, st: calls.append((sid, st)))
     monkeypatch.setattr(flow_run_mod, "start_run", lambda ws: {"build_id": "b1"})
     state = _state()
@@ -99,7 +99,7 @@ def test_start_flow_core(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, level:
 def test_start_flow_core_refuses_no_level(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, brief: dict
 ) -> None:
-    monkeypatch.setattr(flow_build_router, "factory_outputs_root", lambda: tmp_path)
+    monkeypatch.setenv("FACTORY_OUTPUTS_ROOT", str(tmp_path))
     with pytest.raises(ValueError):
         flow_build_router.start_flow_core("s1", _state(), brief, tmp_path)
 
@@ -128,7 +128,7 @@ def test_start_flow_core_refuses_in_flight(
         ),
         chat_history=[],
     )
-    monkeypatch.setattr(flow_build_router, "factory_outputs_root", lambda: tmp_path)
+    monkeypatch.setenv("FACTORY_OUTPUTS_ROOT", str(tmp_path))
     with pytest.raises(FlowBuildInFlight):
         flow_build_router.start_flow_core(session_id, state, {"level": "prototype"}, tmp_path)
 
@@ -189,7 +189,7 @@ def test_a_build_is_saved_however_it_ended_and_on_its_own_platforms_branch(tmp_p
     monkeypatch.setattr(flow_build_router, "flow_config_defaults", lambda: {})
     monkeypatch.setattr(flow_build_router.flow_package, "save_to_builds", lambda ws, pid: seen.append((ws, pid)))
     monkeypatch.setattr(flow_build_router, "update_session", lambda sid, st: None)
-    monkeypatch.setattr(flow_build_router, "factory_outputs_root", lambda: tmp_path)
+    monkeypatch.setenv("FACTORY_OUTPUTS_ROOT", str(tmp_path))
     state = _state()
     brief, workspace, _, _ = flow_build_router.start_flow_core("s1", state, {"level": "prototype"}, tmp_path)
     pid = state.product_design.platform_id

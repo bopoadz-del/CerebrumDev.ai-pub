@@ -1,13 +1,15 @@
 """CORS allowlist — local boots must not inherit production origins.
 
 ``CORS_ALLOW_ORIGINS`` (comma-separated) is always honoured when set: that is
-how production pins ``https://www.cerebrum-dev.com`` and the legacy onrender
-frontend. The default list is environment-dependent:
+how production pins ``https://www.cerebrum-dev.com``. The default list is environment-dependent:
 
 * ``ALLOW_ANONYMOUS_DEV`` or a non-production ``ENV`` → local frontend only.
   Production hosts are stripped even if ``FRONTEND_URL`` points at one, so a
   laptop ``.env``-less boot cannot make the live Floor a legal Origin.
 * Production without an explicit list → the factory's own browser origins.
+
+An address the Factory no longer holds is taken out of both lists: a hosting name that was
+given up can be taken by anybody, whose page would then act for a signed-in user.
 
 Do not add ``https://api.cerebrum-dev.com`` as a browser origin; that is the
 API, not a page that calls it.
@@ -26,7 +28,6 @@ PRODUCTION_ORIGINS: frozenset[str] = frozenset(
         "https://cerebrum-dev.com",
         "https://www.cerebrum-dev.com",
         "https://api.cerebrum-dev.com",
-        "https://cerebrumdev-frontend-kkz2.onrender.com",
     }
 )
 
@@ -34,7 +35,6 @@ PRODUCTION_ORIGINS: frozenset[str] = frozenset(
 PRODUCTION_DEFAULT_ALLOWLIST: tuple[str, ...] = (
     "https://cerebrum-dev.com",
     "https://www.cerebrum-dev.com",
-    "https://cerebrumdev-frontend-kkz2.onrender.com",
 )
 
 LOCAL_DEFAULT_ORIGIN = "http://localhost:5173"

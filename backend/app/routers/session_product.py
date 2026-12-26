@@ -43,7 +43,7 @@ from app.factory.blocks_source import resolve_blocks_root
 from app.factory.blueprint import BlueprintError, ProductBlueprint, customer_settable
 from app.factory.dual_registry import DualRegistryError
 from app.factory.floor_actions import require_build_level
-from app.factory.paths import UnsafeOutputDir, factory_outputs_root, safe_output_dir
+from app.factory.paths import UnsafeOutputDir, session_output_dir
 from app.factory.product_architect import (
     _golden_for_draft,
     blueprint_to_yaml,
@@ -168,7 +168,6 @@ class ApproveBody(BaseModel):
 
 
 class GenerateBody(BaseModel):
-    output_dir: Optional[str] = None
     #: ``pilot`` reopens TESTER/STORE on the existing workspace (same hash).
     cycle: Optional[Literal["code", "pilot"]] = None
     #: One-time HANDOFF_TO_N3 reseed + store-gate ingest. Never launches WRITER/BA.
@@ -188,7 +187,6 @@ class N3ReseedBody(BaseModel):
     cli_authored_ids: list[str] = Field(..., min_length=1)
     builds_owner: Optional[str] = None
     builds_repo: Optional[str] = None
-    output_dir: Optional[str] = None
 
 
 class ModeBody(BaseModel):
@@ -275,10 +273,6 @@ def _require_build_tenant(state, principal: Principal) -> str:
             ),
         },
     )
-
-
-def _session_output(session_id: str, product_id: str) -> Path:
-    return factory_outputs_root() / "sessions" / session_id / product_id
 
 
 def _enforce_export_quota(account_id: Optional[str]) -> None:
@@ -399,9 +393,16 @@ def zip_generated_product(
     ``ships`` says which workspace-relative paths go in, for a build of the
     new engine (``flow_package.ships``); the old engine's marker, which reads
     its ledger, is not written then.
+
+    Only the product's own files go in, whichever engine built it and whichever
+    route asks: a link left in the tree would be packed as what it points at, a
+    file of the server or of another customer.
     """
     import time as _time
 
+    from app.factory.flow.own_files import is_its_own
+
+    root = Path(out).resolve()
     extra = dict(extra or {})
     zip_path = Path(str(archive_base) + ".zip")
     with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
@@ -414,6 +415,9 @@ def zip_generated_product(
             if not (ships or is_exported)(rel) or rel.as_posix() in extra:
                 continue
             if not path.is_file():
+                continue
+            if not is_its_own(root, rel):
+                logger.warning("left out of a download, it is not the product's own file: %s", rel.as_posix())
                 continue
             mtime = max(path.stat().st_mtime, _ZIP_MIN_EPOCH)
             info = zipfile.ZipInfo(rel.as_posix(), date_time=_time.localtime(mtime)[:6])
@@ -1085,11 +1089,11 @@ def draft_product(
                 vertical=state.product_design.vertical or "",
                 factory_sha=factory_code_version(),
             )
-            _cached = load_blueprint(_bp_key)
+            _cached = load_blueprint(_bp_key, state.user_id)
             if _cached is not None:
                 try:
-                    # The cache is shared by every session: an entry lands on
-                    # this one as the part a session may carry, no more.
+                    # The cache is shared by the account's sessions: an entry lands
+                    # on this one as the part a session may carry, no more.
                     bp = ProductBlueprint.model_validate(customer_settable(_cached))
                     _bp_resumed = True
                 except Exception:  # noqa: BLE001 -- a bad cache entry: re-draft
@@ -1099,7 +1103,7 @@ def draft_product(
                 body.brief, vertical_hint=state.product_design.vertical
             )
             if _resume and _bp_key:
-                store_blueprint(_bp_key, bp.model_dump(mode="json"))
+                store_blueprint(_bp_key, bp.model_dump(mode="json"), state.user_id)
         if body.delivery_format in ("zip", "github_repo"):
             bp.delivery_format = body.delivery_format
         from app.factory.build.customer_brief import emit_brief
@@ -1415,7 +1419,6 @@ def _run_n3_reseed(
     cli_authored_ids: list[str],
     builds_owner: Optional[str] = None,
     builds_repo: Optional[str] = None,
-    output_dir: Optional[str] = None,
     principal: Principal,
     tenant_identity: Optional[str] = None,
 ) -> Dict[str, Any]:
@@ -1441,17 +1444,6 @@ def _run_n3_reseed(
         raise HTTPException(
             status_code=400, detail="approve blueprint before n3_reseed"
         )
-    if output_dir:
-        from app.factory.locale_choice import sync_blueprint_intake
-
-        sync_blueprint_intake(state.product_design)
-        bp = ProductBlueprint.model_validate(state.product_design.blueprint)
-        out = safe_output_dir(output_dir, bp.product_id)
-        gen = dict(state.product_design.generation or {})
-        gen["output_dir"] = str(out)
-        gen.setdefault("product_id", bp.product_id)
-        gen.setdefault("engine", "runner")
-        state.product_design.generation = gen
     try:
         from app.factory import repo_coords
 
@@ -1506,7 +1498,6 @@ def n3_reseed_product(
             cli_authored_ids=list(body.cli_authored_ids),
             builds_owner=body.builds_owner,
             builds_repo=body.builds_repo,
-            output_dir=body.output_dir,
             principal=principal,
             tenant_identity=bound_tenant,
         )
@@ -1547,7 +1538,6 @@ def generate_approved_product(
                 cli_authored_ids=list(body.cli_authored_ids),
                 builds_owner=body.builds_owner,
                 builds_repo=body.builds_repo,
-                output_dir=body.output_dir,
                 principal=principal,
                 tenant_identity=bound_tenant,
             )
@@ -1619,56 +1609,14 @@ def generate_approved_product(
             )
         if not state.product_design.plan:
             state.product_design.plan = plan_blueprint(bp, blocks_root=blocks_root).to_dict()
-        # A caller-supplied output_dir is a recursive-delete target inside the
-        # generator, so it must stay inside factory_outputs/. None keeps the
-        # per-session default.
         # One platform = one workspace of record: a re-run resumes the
         # session's existing workspace, never a sibling (Start over is the
         # only fresh door, and it is a typed Floor action).
         prior = (state.product_design.generation or {}).get("output_dir")
-        if body.output_dir:
-            out = safe_output_dir(body.output_dir, bp.product_id)
-        elif prior and Path(prior).is_dir():
+        if prior and Path(prior).is_dir():
             out = Path(prior)
         else:
-            # Item 2 (cross-session resume): a fresh session with the SAME
-            # inputs reuses the prior build's workspace so reattach_point
-            # resumes from the last green stage instead of rebuilding from
-            # intake. The reuse is a POINTER only -- reattach_point (workspace
-            # intact, phases passed) and the ledger's assert_resumable (its
-            # inputs_hash must match the re-run's) still guard it, so a stale
-            # or mismatched candidate falls back to the fresh per-session
-            # workspace. Gated by FACTORY_STAGE_RESUME (default on; set off to
-            # disable). Start over is a separate typed Floor action and never
-            # reaches here.
-            out = _session_output(session_id, bp.product_id)
-            from app.factory.build.blueprint_cache import (
-                factory_code_version,
-                stage_resume_on,
-            )
-
-            if stage_resume_on():
-                try:
-                    from app.factory.blocks_lock import resolve_lock
-                    from app.factory.build.resume_index import (
-                        lookup_resume,
-                        record_resume,
-                    )
-                    from app.factory.build.runner import full_input_hash
-                    from app.factory.build_jobs import reattach_point
-
-                    _fih = full_input_hash(
-                        bp,
-                        brief=str(state.product_design.brief or ""),
-                        factory_git_sha=factory_code_version(),
-                        blocks_lock=resolve_lock(blocks_root=blocks_root),
-                    )
-                    _cand = lookup_resume(_fih)
-                    if _cand is not None and reattach_point(_cand)[0] is not None:
-                        out = _cand
-                    record_resume(_fih, out)
-                except Exception:  # noqa: BLE001 -- resume is best-effort
-                    out = _session_output(session_id, bp.product_id)
+            out = session_output_dir(session_id, bp.product_id)
         from app.factory.build.platform_identity import ensure_platform_id
 
         result = generate_product(
