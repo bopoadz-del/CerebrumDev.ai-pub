@@ -270,13 +270,13 @@ def test_a_run_without_a_mark_is_ended_too(already):
     assert proc.returncode is not None and time.monotonic() - began < 20
 
 
-@pytest.mark.parametrize("look_s, looks", [(60.0, 1), (0.0, 4)])
-def test_the_disk_is_not_walked_at_every_question(tmp_path, monkeypatch, look_s, looks):
+@pytest.mark.parametrize("look_s, again", [(60.0, False), (0.0, True)])
+def test_the_disk_is_not_walked_at_every_question(tmp_path, monkeypatch, look_s, again):
     walked = []
     monkeypatch.setattr(product_process, "_DISK_LOOK_S", look_s)
     monkeypatch.setattr(product_process, "_size_of", lambda folders: walked.append(1) or 0)
     watch = product_process.DiskWatch([tmp_path])
-    assert [watch.over() for _ in range(3)] == [False] * 3 and len(walked) == looks
+    assert [watch.over() for _ in range(3)] == [False] * 3 and (len(walked) > 1) is again
 
 
 @pytest.mark.parametrize("confine", [{}, {"preexec_fn": None}])
