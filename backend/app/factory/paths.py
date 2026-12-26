@@ -82,9 +82,9 @@ def is_safe_to_clean(candidate: Path | str) -> bool:
     them. What it must never do is delete somewhere real -- ``/app``,
     ``/app/storage``, a home directory, ``/``.
 
-    The strict check stays where untrusted input actually arrives, on the HTTP
-    boundary in :func:`safe_output_dir`. This is the second line, sized so that
-    it refuses catastrophe without dictating where trusted callers may work.
+    No request names a folder (:func:`session_output_dir`). This is the second
+    line, sized so that it refuses catastrophe without dictating where trusted
+    callers may work.
     """
     import tempfile
 
@@ -100,30 +100,37 @@ def is_safe_to_clean(candidate: Path | str) -> bool:
     return tmp_root in resolved.parents
 
 
-def safe_output_dir(candidate: Path | str | None, product_id: str) -> Path:
-    """Resolve a generation target, refusing anything outside the outputs root.
-
-    ``ProductGenerator.generate`` calls ``shutil.rmtree`` on this path before
-    writing, so an unvalidated value is a recursive-delete primitive: a caller
-    passing ``/app/storage`` would destroy the accounts database, every session
-    and every stored upload. The target is therefore confined to
-    ``factory_outputs/``, and traversal is caught by resolving first and then
-    checking containment (``..`` segments and symlinks both collapse under
-    ``Path.resolve``).
-    """
-    root = factory_outputs_root()
-    if candidate is None or str(candidate).strip() == "":
-        return root / product_id
-    if not is_within_outputs_root(candidate):
-        raise UnsafeOutputDir(
-            f"output_dir must resolve inside {root}; refusing {candidate!r}"
-        )
-    return Path(candidate).resolve()
-
-
 #: One plain directory name: letters, digits, ``.``, ``_`` and ``-``, starting
 #: and ending with a letter or digit. No separator, no leading dot, no ``..``.
 _ONE_PLAIN_SEGMENT = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?")
+
+
+#: A folder under a session: one segment, any blueprint product_id (which may end in - or _).
+_ONE_FOLDER_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+
+
+def session_outputs_dir(session_id: str) -> Path:
+    """The one folder everything built for this session lives in."""
+    if not _ONE_FOLDER_NAME.fullmatch(str(session_id or "")):
+        raise UnsafeOutputDir(f"a session's folder needs one plain name; refusing {session_id!r}")
+    return factory_outputs_root() / "sessions" / session_id
+
+
+def session_output_dir(session_id: str, product_id: str) -> Path:
+    """Where this session's build of ``product_id`` is written. The server decides it:
+    no request names a folder, because the outputs root is shared by every customer
+    and the generator empties its target before it writes."""
+    if not _ONE_FOLDER_NAME.fullmatch(str(product_id or "")):
+        raise UnsafeOutputDir(f"a build's folder needs one plain name; refusing {product_id!r}")
+    return session_outputs_dir(session_id) / product_id
+
+
+def is_sessions_own_output(candidate: Path | str, session_id: str) -> bool:
+    """Whether ``candidate``, with every link followed, lies inside this session's folder."""
+    try:
+        return session_outputs_dir(session_id).resolve() in Path(candidate).resolve().parents
+    except (OSError, RuntimeError, UnsafeOutputDir):
+        return False
 
 
 def canonical_copy_dir(name: str) -> Path:
@@ -157,7 +164,7 @@ class UnsafeProductRoot(ValueError):
 def safe_workbench_product_root(candidate: Path | str) -> Path:
     """Resolve a workbench workspace, refusing anything outside factory_outputs/.
 
-    Same containment rule as :func:`safe_output_dir`. Workbench is default-off;
+    Workbench is default-off;
     when the flag is on, a caller-supplied path must still stay inside the
     outputs tree.
     """

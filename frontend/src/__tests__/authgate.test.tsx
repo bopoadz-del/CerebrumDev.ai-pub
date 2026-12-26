@@ -17,7 +17,7 @@ vi.mock('../api/factory', async (importOriginal) => {
       login: vi.fn().mockResolvedValue({ login_token: 'cdt_test' }),
       resetPassword: vi.fn().mockResolvedValue({
         ok: true,
-        message: 'Password updated — sign in again (all previous sessions were closed).',
+        message: 'Password updated — sign in again (every earlier session and access key was ended).',
       }),
       register: vi.fn().mockResolvedValue({
         login_token: 'cdt_test',
@@ -184,7 +184,7 @@ describe('email deep links', () => {
     const { auth } = await import('../api/factory')
     ;(auth.resetPassword as ReturnType<typeof vi.fn>) = vi.fn().mockResolvedValue({
       ok: true,
-      message: 'Password updated — sign in again (all previous sessions were closed).',
+      message: 'Password updated — sign in again (every earlier session and access key was ended).',
     })
     window.history.pushState(null, '', '/reset-password?token=rst_from_email')
 
@@ -201,7 +201,7 @@ describe('email deep links', () => {
     )
     expect(
       await screen.findByText(
-        'Password updated — sign in again (all previous sessions were closed).',
+        'Password updated — sign in again (every earlier session and access key was ended).',
       ),
     ).toBeInTheDocument()
     expect(screen.getByRole('heading', { name: 'Sign in' })).toBeInTheDocument()

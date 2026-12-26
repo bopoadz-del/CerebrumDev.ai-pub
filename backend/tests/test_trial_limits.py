@@ -106,43 +106,35 @@ class TestExportGuard:
         assert exc.value.status_code == 429
 
 
-class TestTrialsBindOnlyWhereBillingExists:
-    """A quota says "subscribe to continue". With Stripe unconfigured there is
-    nothing to subscribe TO -- checkout answers 503 stripe_not_configured and
-    the webhook that marks an account active is inert -- so the owner's own
-    account ran out of generations with no way to buy more. The cap binds
-    where billing is configured, and an explicit env decides either way.
-    """
+class TestTheLimitsHoldUnlessSwitchedOff:
+    """A quota bounds what a stranger can spend, so a missing Stripe key does not lift it."""
 
-    def _account(self):
-        return _trial_account()
+    @pytest.mark.parametrize("stripe", [False, True, "unreadable"])
+    @pytest.mark.parametrize("said", [None, "", "1", "on", "no idea"])
+    def test_the_cap_binds_whatever_is_missing(self, monkeypatch, stripe, said):
+        def configured():
+            if stripe == "unreadable":
+                raise RuntimeError("no billing settings")
+            return stripe
 
-    def test_with_no_stripe_the_cap_does_not_bind(self, monkeypatch):
-        monkeypatch.delenv("TRIAL_LIMITS_ENFORCED", raising=False)
-        monkeypatch.setattr("app.core.stripe_billing.stripe_configured", lambda: False)
+        monkeypatch.setattr("app.core.stripe_billing.stripe_configured", configured)
         monkeypatch.setenv("TRIAL_GENERATION_LIMIT", "1")
-        account_id = self._account()
-
-        for _ in range(5):
-            require_within_limit(account_id, "generation")  # must not raise
-
-        assert remaining_ok(account_id, "generation") is True
-
-    def test_with_stripe_configured_the_cap_binds_again(self, monkeypatch):
-        monkeypatch.delenv("TRIAL_LIMITS_ENFORCED", raising=False)
-        monkeypatch.setattr("app.core.stripe_billing.stripe_configured", lambda: True)
-        monkeypatch.setenv("TRIAL_GENERATION_LIMIT", "1")
-        account_id = self._account()
+        if said is None:
+            monkeypatch.delenv("TRIAL_LIMITS_ENFORCED", raising=False)
+        else:
+            monkeypatch.setenv("TRIAL_LIMITS_ENFORCED", said)
+        account_id = _trial_account()
 
         require_within_limit(account_id, "generation")
         with pytest.raises(TrialLimitExceeded):
             require_within_limit(account_id, "generation")
 
-    def test_the_env_override_wins_in_both_directions(self, monkeypatch):
-        monkeypatch.setattr("app.core.stripe_billing.stripe_configured", lambda: False)
-        monkeypatch.setenv("TRIAL_LIMITS_ENFORCED", "1")
-        assert trials_enforced() is True
+    @pytest.mark.parametrize("said", ["0", "false", " OFF "])
+    def test_only_switching_it_off_by_name_lifts_it(self, monkeypatch, said):
+        monkeypatch.setenv("TRIAL_LIMITS_ENFORCED", said)
+        monkeypatch.setenv("TRIAL_GENERATION_LIMIT", "1")
+        account_id = _trial_account()
+        for _ in range(5):
+            require_within_limit(account_id, "generation")
+        assert trials_enforced() is False and remaining_ok(account_id, "generation") is True
 
-        monkeypatch.setattr("app.core.stripe_billing.stripe_configured", lambda: True)
-        monkeypatch.setenv("TRIAL_LIMITS_ENFORCED", "0")
-        assert trials_enforced() is False

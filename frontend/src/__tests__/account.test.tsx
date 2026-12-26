@@ -179,7 +179,7 @@ describe('Account change password', () => {
   it('posts current and new password and keeps Send password reset', async () => {
     changePasswordMock.mockResolvedValue({
       ok: true,
-      message: 'Password updated. Other sessions were signed out.',
+      message: 'Password updated. Every other session was signed out and every access key was ended.',
     })
     render(<Account onLogout={() => {}} />)
     expect(await screen.findByRole('heading', { name: 'Change password' })).toBeInTheDocument()
@@ -197,7 +197,7 @@ describe('Account change password', () => {
       expect(changePasswordMock).toHaveBeenCalledWith('old-pass-123', 'new-pass-456'),
     )
     expect(
-      screen.getByText('Password updated. Other sessions were signed out.'),
+      screen.getByText('Password updated. Every other session was signed out and every access key was ended.'),
     ).toBeInTheDocument()
     expect(screen.getByPlaceholderText('current password')).toHaveValue('')
     expect(screen.getByRole('button', { name: 'Send password reset' })).toBeInTheDocument()
