@@ -235,7 +235,8 @@ def grading_messages(level_id: str, items: Sequence[GradingItem], files: Mapping
         "person loses, gets wrong or gets away with. If the feature works and you can name no such harm, the item is "
         "\"met\", also when its words ask for a little more than the product shows: write what could be better in "
         "advisory, where the user reads it as something to fix later. Never lower an item that fails to an advisory, "
-        "and never hold a build for how a thing looks, is worded or is offered while the product does it right."
+        "and hold a build for how a thing is offered only when a person cannot do the main work with it, and code "
+        "measured why. Looks and wording alone are advisory."
     )
     user = (
         f"Level specs:\n{levels.specs_text(level_id)}\n\n"

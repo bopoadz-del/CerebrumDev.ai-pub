@@ -362,17 +362,18 @@ def log_name(receipt_name: str, attempt: int = 1) -> str:
 
 def _ask(llm: LlmCall, messages: List[Dict[str, Any]]) -> Dict[str, Any]:
     """One answer of the model. A call that fails is made again; the last error goes up."""
-    for left in range(MOST_FAILED_CALLS - 1, -1, -1):
+    failed = 0
+    while True:
         try:
             raw = llm(messages)
             return raw if isinstance(raw, dict) else {}
         except CallStopped:
             raise
         except Exception as exc:
-            if left == 0:
+            failed += 1
+            if failed == MOST_FAILED_CALLS:
                 raise
             log.warning("the inspector's model did not answer (%s); asked again", type(exc).__name__)
-    raise AssertionError("unreachable")
 
 
 def inspect(

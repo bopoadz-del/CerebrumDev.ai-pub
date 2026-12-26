@@ -532,10 +532,11 @@ def _flow_package(generation: Dict[str, Any], principal: Principal, as_is: bool 
     out = Path(str(generation.get("output_dir") or ""))
     if not generation.get("output_dir") or not out.is_dir():
         raise HTTPException(status_code=404, detail="generated product not found on disk — build again")
-    extra = {}
+    extra: Dict[str, bytes] = {}
     try:
         try:
             name = flow_package.require_store_green(out)
+            extra = flow_package.papers(out)
         except flow_package.NotItsOwnFile:
             raise
         except flow_package.NotStoreGreen:
@@ -547,7 +548,7 @@ def _flow_package(generation: Dict[str, Any], principal: Principal, as_is: bool 
     except flow_package.SecretInProduct as exc:
         raise HTTPException(status_code=409, detail=f"{exc} holds a secret of the server, so no copy is given") from exc
     _enforce_export_quota(principal.account_id)
-    archive = zip_generated_product(out, out.parent / f"{out.name}-{'copy' if extra else 'export'}", extra=extra, ships=flow_package.ships(out))
+    archive = zip_generated_product(out, out.parent / f"{out.name}-{'copy' if 'NOT-PASSED.md' in extra else 'export'}", extra=extra, ships=flow_package.ships(out))
     return FileResponse(archive, filename=f"{name}.zip", media_type="application/zip")
 
 

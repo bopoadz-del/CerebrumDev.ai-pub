@@ -44,7 +44,7 @@ import math
 import time
 from functools import partial
 from pathlib import Path
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from app.core.model_ladder import NOT_CONFIGURED, PAYMENT_REFUSED, ModelUnavailable
 from app.factory.flow import build_receipt, build_round, build_selftest, flow_run, roles, runner
@@ -81,6 +81,7 @@ def drive(
     tenant_store: Any = None,
     product_id: str = "",
     built: Optional[Callable[[], Any]] = None,
+    inspection: bool = False,
 ) -> Dict[str, Any]:
     """Run a started run from the step its record takes next
     (``flow_run.next_step``) until no step comes next, and return the last
@@ -97,6 +98,7 @@ def drive(
     unchanged after its refusal line.
 
     ``built`` is called after each step 7 that recorded what it built.
+    ``inspection`` has step 8 use the running product too (``_inspectors``).
 
     What step 7 installs for the Factory's own runs of the product
     (``build_selftest.install_requirements``) is not kept past this call,
@@ -110,6 +112,7 @@ def drive(
         role: roles.role_call(role, env=env, post=post, should_stop=should_stop)
         for role in roles.ROLES
     }
+    inspectors = _inspectors(calls, env, post, should_stop) if inspection else []
     record = flow_run.load_flow_run(root)
     events = StepEvents(root, session_id, record["build_id"])
     steps: Dict[int, Callable[[], Any]] = {
@@ -141,6 +144,7 @@ def drive(
             llm=calls["grader"],
             evidence_max_bytes=evidence_max_bytes,
             boot_timeout_s=boot_s,
+            inspector_llms=inspectors,
         )
 
     def _planned(step: int) -> Any:
@@ -175,6 +179,21 @@ def drive(
     finally:
         build_selftest.remove_packages(root)
     return record
+
+
+def _inspectors(
+    calls: Dict[str, roles.RoleCall], env: Optional[Dict[str, str]], post: Optional[Post], should_stop: Callable[[], bool]
+) -> List[roles.RoleCall]:
+    """Who uses the running product in step 8: the Grader's model, in a call of its own so
+    that what it used is counted by itself, then the second inspector where one is named."""
+    calls["inspector"] = roles.role_call("grader", env=env, post=post, should_stop=should_stop)
+    second = roles.second_inspector_call(env=env, post=post, should_stop=should_stop)
+    if second is not None:
+        calls["second_inspector"] = second
+    seats = [calls[seat] for seat in ("inspector", "second_inspector") if seat in calls]
+    for call in seats:
+        call.conversation = True
+    return seats
 
 
 class RequirementsNotInstalled(RuntimeError):
