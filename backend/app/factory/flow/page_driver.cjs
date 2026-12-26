@@ -1,31 +1,167 @@
-// Opens one address in a real browser, once at each size it is given, and prints what
-// the page then is, as one JSON line. Run by live_page.py:
-//   node page_driver.cjs <address> '[{"name": "phone", "width": 390, "height": 844}, ...]'
+// A real browser that live_page.py talks to, one JSON line in and one JSON line out.
+//   {"do": "page", "person", "size": {"width", "height"}, "address"?, "cookies"?, "steps"?, "picture"?}
+//   {"do": "forget"}   every person's pages and sign-ins are gone
+// Each person has a browser of their own, which stays as it was left.
+const readline = require('readline');
 const { chromium } = require('@playwright/test');
 
-async function main() {
-  const [address, sizes] = [process.argv[2], JSON.parse(process.argv[3])];
-  const browser = await chromium.launch();
-  const seen = [];
-  try {
-    for (const { name, width, height } of sizes) {
-      const page = await browser.newPage({ viewport: { width, height } });
-      const reply = await page.goto(address, { waitUntil: 'load', timeout: 20000 });
-      const measured = await page.evaluate(() => ({
-        width: window.innerWidth,
-        height: window.innerHeight,
-        page_height: document.documentElement.scrollHeight,
-        sideways: document.documentElement.scrollWidth > window.innerWidth,
-        text: document.body.innerText.slice(0, 2000),
-      }));
-      const picture = await page.screenshot();
-      seen.push({ name, status: reply ? reply.status() : null, ...measured, picture_bytes: picture.length });
-      await page.close();
-    }
-  } finally {
-    await browser.close();
+const STEP_MS = 8000;
+const people = new Map();
+let browser;
+
+async function pageOf(person, size) {
+  if (!people.has(person)) {
+    const context = await browser.newContext({ viewport: size });
+    const page = await context.newPage();
+    const heard = { errors: [], dialogs: [], failed: [], status: null };
+    page.on('pageerror', (e) => heard.errors.push(String(e.message || e)));
+    page.on('console', (m) => { if (m.type() === 'error') heard.errors.push(m.text()); });
+    page.on('dialog', async (d) => { heard.dialogs.push(d.message()); await d.accept().catch(() => {}); });
+    page.on('response', (r) => { if (r.status() >= 400) heard.failed.push(`${r.status()} ${r.request().method()} ${new URL(r.url()).pathname}`); });
+    people.set(person, { context, page, heard });
   }
-  process.stdout.write(JSON.stringify(seen) + '\n');
+  const one = people.get(person);
+  await one.page.setViewportSize(size);
+  return one;
+}
+
+async function shown(options) {
+  for (const option of options) {
+    const count = await option.count();
+    for (let i = 0; i < Math.min(count, 50); i += 1) {
+      if (await option.nth(i).isVisible().catch(() => false)) return option.nth(i);
+    }
+  }
+  return null;
+}
+
+// Inside the row, card or form that holds the words in `where`, else on the whole page.
+function places(page, where) {
+  if (!where) return [page];
+  const holders = page.locator('tr, li, article, fieldset, form, section, div').filter({ hasText: where });
+  return [holders];
+}
+
+async function find(page, step, kinds) {
+  const deadline = Date.now() + STEP_MS;
+  for (;;) {
+    for (const place of places(page, step.where)) {
+      const scopes = place === page ? [page] : [];
+      if (place !== page) {
+        const count = await place.count();
+        for (let i = count - 1; i >= 0; i -= 1) scopes.push(place.nth(i));
+      }
+      for (const scope of scopes) {
+        const found = await shown(kinds(scope));
+        if (found) return found;
+      }
+    }
+    if (Date.now() > deadline) return null;
+    await page.waitForTimeout(200);
+  }
+}
+
+const pressable = (name) => (s) => [
+  s.getByRole('button', { name, exact: true }), s.getByRole('link', { name, exact: true }), s.getByRole('tab', { name, exact: true }),
+  s.getByRole('button', { name }), s.getByRole('link', { name }), s.getByRole('menuitem', { name }), s.getByRole('tab', { name }),
+  s.getByLabel(name, { exact: true }), s.getByText(name, { exact: true }), s.getByText(name),
+];
+const fillable = (name) => (s) => [
+  s.getByLabel(name, { exact: true }), s.getByLabel(name), s.getByPlaceholder(name, { exact: true }), s.getByPlaceholder(name),
+  s.locator(`[name=${JSON.stringify(name)}]`),
+];
+
+async function take(page, step) {
+  if (step.press !== undefined) {
+    const target = await find(page, step, pressable(step.press));
+    if (!target) return `nothing on the page can be pressed that says "${step.press}"`;
+    await target.click({ timeout: STEP_MS });
+    return '';
+  }
+  if (step.fill === undefined) return 'a step on a page has "press" or "fill"';
+  const field = await find(page, step, fillable(step.fill));
+  if (!field) return `the page has no field called "${step.fill}"`;
+  const kind = await field.evaluate((e) => (e.tagName === 'SELECT' ? 'select' : (e.type || e.tagName).toLowerCase()));
+  const value = step.with;
+  if (kind === 'select') {
+    await field.selectOption({ label: String(value) }, { timeout: 1000 }).catch(() => field.selectOption(String(value), { timeout: STEP_MS }));
+  } else if (kind === 'checkbox' || kind === 'radio') {
+    await field.setChecked(value !== false, { timeout: STEP_MS });
+  } else if (kind === 'file') {
+    await field.setInputFiles({ name: value.filename, mimeType: value.type || 'application/octet-stream', buffer: Buffer.from(value.content, value.base64 ? 'base64' : 'utf8') });
+  } else {
+    await field.fill(String(value), { timeout: STEP_MS });
+  }
+  return '';
+}
+
+const LOOK = () => {
+  const seen = (e) => { const r = e.getBoundingClientRect(); const s = getComputedStyle(e); return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none'; };
+  const clean = (t) => (t || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+  const own = (l) => { const c = l.cloneNode(true); c.querySelectorAll('input, select, textarea, button').forEach((e) => e.remove()); return c.textContent; };
+  const named = (e) => clean((e.labels && e.labels[0] && own(e.labels[0])) || e.getAttribute('aria-label') || e.placeholder || e.name || e.id);
+  const fields = [...document.querySelectorAll('input:not([type=hidden]):not([type=submit]):not([type=button]), select, textarea')].filter(seen).map((e) => ({
+    label: named(e), name: e.name || e.id || '', type: e.tagName === 'INPUT' ? e.type : e.tagName.toLowerCase(), placeholder: e.placeholder || '',
+    required: !!e.required, value: e.type === 'password' ? '' : clean(e.type === 'checkbox' || e.type === 'radio' ? String(e.checked) : e.value),
+    ...(e.tagName === 'SELECT' ? { options: [...e.options].slice(0, 15).map((o) => clean(o.text)), option_count: e.options.length } : {}),
+  }));
+  const buttons = [...document.querySelectorAll('button, [role=button], [role=tab], input[type=submit], input[type=button]')].filter(seen).map((e) => clean(e.innerText || e.value || e.getAttribute('aria-label')));
+  const links = [...document.querySelectorAll('a[href]')].filter(seen).map((e) => ({ text: clean(e.innerText || e.getAttribute('aria-label')), to: e.getAttribute('href') }));
+  // A list that scrolls inside its own box is as long to its reader as one that scrolls the page.
+  const boxes = [...document.querySelectorAll('*')].filter((e) => e.scrollHeight > e.clientHeight + 4 && e.clientHeight > window.innerHeight / 2 && /auto|scroll/.test(getComputedStyle(e).overflowY));
+  const page_height = Math.max(document.documentElement.scrollHeight, ...boxes.map((e) => e.scrollHeight));
+  return {
+    title: document.title, width: window.innerWidth, height: window.innerHeight, page_height, screens: Math.round((page_height / window.innerHeight) * 10) / 10,
+    sideways: document.documentElement.scrollWidth > window.innerWidth + 1, text: (document.body ? document.body.innerText : '').slice(0, 20000), fields, buttons, links,
+  };
+};
+
+async function look(ask) {
+  const { context, page, heard } = await pageOf(ask.person || '', ask.size);
+  Object.assign(heard, { errors: [], dialogs: [], failed: [] });
+  if (ask.cookies && ask.cookies.length) await context.addCookies(ask.cookies);
+  let status = null;
+  if (ask.address) {
+    const reply = await page.goto(ask.address, { waitUntil: 'load', timeout: 20000 });
+    status = reply ? reply.status() : null;
+  }
+  const quiet = () => page.waitForLoadState('networkidle', { timeout: 3000 }).catch(() => {});
+  await quiet();
+  let stopped = '';
+  for (const [at, step] of (ask.steps || []).entries()) {
+    const wrong = await take(page, step).catch((e) => String(e.message || e).split('\n')[0]);
+    if (wrong) { stopped = `step ${at + 1}: ${wrong}`; break; }
+    await page.waitForTimeout(150);
+    await quiet();
+  }
+  const facts = await page.evaluate(LOOK);
+  const picture = await page.screenshot({ type: 'jpeg', quality: 60 });
+  return {
+    status, at: new URL(page.url()).pathname + new URL(page.url()).search, ...facts, stopped, errors: heard.errors.slice(0, 10), messages: heard.dialogs, refused_calls: heard.failed.slice(0, 20),
+    picture_bytes: picture.length, ...(ask.picture ? { picture: picture.toString('base64') } : {}), cookies: await context.cookies(),
+  };
+}
+
+async function main() {
+  browser = await chromium.launch();
+  process.stdout.write('{"ready": true}\n');
+  for await (const line of readline.createInterface({ input: process.stdin })) {
+    let said;
+    try {
+      const ask = JSON.parse(line);
+      if (ask.do === 'forget') {
+        for (const { context } of people.values()) await context.close();
+        people.clear();
+        said = { ok: true };
+      } else {
+        said = { ok: true, seen: await look(ask) };
+      }
+    } catch (error) {
+      said = { ok: false, why: String(error && error.message ? error.message : error).split('\n')[0] };
+    }
+    process.stdout.write(JSON.stringify(said) + '\n');
+  }
+  await browser.close();
 }
 
 main().catch((error) => {
