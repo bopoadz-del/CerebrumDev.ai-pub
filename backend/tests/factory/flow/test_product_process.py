@@ -244,3 +244,89 @@ def test_the_old_engines_runs_get_none_of_the_servers_settings(tmp_path, monkeyp
     monkeypatch.setenv(name, SECRET)
     done = _real_run([sys.executable, "-c", "import json, os; print(json.dumps(dict(os.environ)))"], cwd=tmp_path, timeout=60)
     assert SECRET not in done.stdout and "PATH" in {key.upper() for key in json.loads(done.stdout)}
+
+
+# ---- what a start is refused for, and what comes back
+
+
+def _never(*args, **kwargs):
+    raise AssertionError("something was started")
+
+
+@pytest.mark.parametrize("folder, program, said", [("gone", sys.executable, "folder to run in"), (".", "no-such-program-here", "no such program"), (".", "./no-such", "no such program")])
+def test_a_start_that_cannot_be_says_what_is_missing(tmp_path, folder, program, said):
+    with pytest.raises(FileNotFoundError, match=said):
+        run_product([program, "-c", "pass"], root=tmp_path / folder, env=minimal_env(tmp_path), timeout_s=30)
+
+
+@pytest.mark.parametrize("given", [True, False])
+def test_the_temporary_folder_is_the_one_given_or_one_that_is_gone_after(tmp_path, given):
+    root, scratch = tmp_path / "product", tmp_path / "scratch"
+    root.mkdir(), scratch.mkdir()
+    done = _run(root, "import tempfile; print(tempfile.gettempdir())", scratch=scratch if given else None)
+    used = Path(done.out.strip())
+    assert (os.path.realpath(used) == os.path.realpath(scratch)) is given and used.is_dir() is given
+
+
+@linux
+@pytest.mark.parametrize("owner, live, nobodys", [("this", True, False), ("this", False, True), ("another server", False, False), ("one that is gone", False, True), ("none", False, True)])
+def test_a_mark_is_nobodys_when_no_live_run_carries_it(monkeypatch, owner, live, nobodys):
+    of = {"this": os.getpid(), "another server": os.getppid(), "one that is gone": 2**22 + 7}
+    mark = 7 if owner == "none" else product_process._MARK + of[owner] * product_process._RUNS_PER_SERVER + 9
+    monkeypatch.setattr(product_process, "_live", {mark} if live else set())
+    assert product_process._nobodys(mark) is nobodys
+
+
+@linux
+@pytest.mark.parametrize("more", [["self", "thread-self", "uptime"], ["1"]])
+def test_only_this_users_processes_are_counted_and_each_once(monkeypatch, more):
+    real, me = os.listdir, str(os.getpid())
+    alone = len(real(f"/proc/{me}/task"))
+    monkeypatch.setattr(agent_confine.os, "listdir", lambda path: [me, *more] if path == "/proc" else real(path))
+    others = alone if os.stat("/proc/1").st_uid == os.getuid() and "1" in more else 0
+    assert agent_confine._running_now() >= alone and (others or agent_confine._running_now() == alone)
+
+
+@pytest.mark.parametrize("text", ["", "  \n"])
+def test_a_model_file_with_nothing_in_it_starts_nothing(tmp_path, monkeypatch, text):
+    from app.factory.build.coder_session import specs_from_models_source
+    from app.factory.build.declared_specs import specs_from_product_models
+
+    monkeypatch.setattr(product_process, "run_product", _never)
+    assert specs_from_models_source(text) == {} and specs_from_product_models(tmp_path) == {}
+
+
+def _gate(root, **more):
+    from app.factory.build.gates import GateContext
+    from app.factory.build.roles import BuildRole
+
+    return GateContext(workspace=root, role=next(iter(BuildRole)), **more)
+
+
+@pytest.mark.parametrize("words", ["ovens at 220", "books back in 21 days"])
+def test_a_tool_of_the_factorys_own_gets_none_of_the_servers_settings(tmp_path, monkeypatch, words):
+    monkeypatch.setenv("STRIPE_SECRET_KEY", SECRET)
+    monkeypatch.setenv("DOCKER_HOST", words)
+    done = _gate(tmp_path).run_tool([sys.executable, "-c", "import json, os; print(json.dumps([os.getcwd(), dict(os.environ)]))"])
+    where, env = json.loads(done.stdout)
+    assert os.path.realpath(where) == os.path.realpath(tmp_path) and env["DOCKER_HOST"] == words and SECRET not in env.values()
+
+
+@pytest.mark.parametrize("words", ["ovens at 220", "books back in 21 days"])
+def test_a_probe_runs_in_the_product_and_answers(tmp_path, words):
+    from app.factory.build.payload_helpers import run_probe_source
+
+    (tmp_path / "shop.py").write_text(f"SAID = {words!r}\n", encoding="utf-8")
+    done = run_probe_source(_gate(tmp_path), "import shop\nprint(shop.SAID)\n")
+    assert (done.returncode, done.stdout.strip()) == (0, words), done.stderr
+
+
+@pytest.mark.parametrize("product", ["shop", "clinic"])
+def test_the_writers_tool_that_is_not_there_is_said_before_anything_starts(tmp_path, monkeypatch, product):
+    from app.factory.flow import codewhale_worker as worker
+
+    monkeypatch.setattr(worker, "worker_cli_path", lambda: None)
+    monkeypatch.setattr(worker, "_require_bound_tenant", lambda store: None)
+    monkeypatch.setattr(worker, "worker_job_slot", _never)
+    with pytest.raises(worker.WorkerError, match=worker.WORKER_CLI_MISSING):
+        worker.run_worker_job("write it", tmp_path, product_id=product)

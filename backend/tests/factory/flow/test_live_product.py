@@ -153,6 +153,20 @@ print("could:", ",".join(found), "keys:", [n for n in os.environ if "KEY" in n],
     assert not (tmp_path / "left.txt").exists()
 
 
+@pytest.mark.parametrize("small", BOTH, ids=lambda s: s.things)
+def test_a_product_that_cannot_be_set_up_leaves_nothing(tmp_path, small, monkeypatch):
+    made = []
+
+    def none(folder):
+        made.append(folder)
+        raise OSError("no room is left")
+
+    monkeypatch.setattr(live_product, "Outside", none)
+    with pytest.raises(OSError, match="no room is left"):
+        _live(write_product(tmp_path / "product", small), small)
+    assert made and not made[0].parent.exists()
+
+
 def _with(root, words):
     main = root / "main.py"
     main.write_text(words + main.read_text(encoding="utf-8"), encoding="utf-8")
