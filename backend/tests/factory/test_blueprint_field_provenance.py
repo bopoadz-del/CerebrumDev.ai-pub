@@ -759,15 +759,14 @@ def test_a_cached_draft_never_puts_an_operator_only_field_on_the_session(
     monkeypatch.setenv("FACTORY_STAGE_RESUME", "1")
     brief = f"A desk for field work, cached with {field}"
     key = brief_blueprint_key(brief, vertical="", factory_sha=factory_code_version())
-    assert store_blueprint(
-        key, _blueprint(product_name="Cached Desk", **{field: OPERATOR_VALUES[field]})
-    )
 
     def _must_not_draft(*a, **k):
         raise AssertionError("the cached blueprint must be used, not a fresh draft")
 
     monkeypatch.setattr(session_product, "draft_blueprint_from_brief", _must_not_draft)
     sid = _new_session()
+    cached = _blueprint(product_name="Cached Desk", **{field: OPERATOR_VALUES[field]})
+    assert store_blueprint(key, cached, session_store.get_session(sid).user_id)
 
     r = client.post(f"/v1/sessions/{sid}/product/draft", json={"brief": brief})
 

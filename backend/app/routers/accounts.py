@@ -3,6 +3,7 @@ plus the data-rights endpoints (export and erasure)."""
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import os
@@ -344,8 +345,6 @@ async def smoke_process_isolation(request: Request):
     provided = (request.headers.get("X-Smoke-Gate") or "").strip()
     if not _smoke_gate_matches(provided, expected):
         raise HTTPException(status_code=401, detail="Invalid or missing smoke gate token")
-    import asyncio
-
     from ..factory.flow.agent_process import process_isolation_report
 
     # The report runs a short group-kill probe (a child process); keep it off
@@ -562,6 +561,7 @@ async def delete_my_account(
       that still need manual attention. A partial purge reported as success is
       worse than an honest partial.
     * ``403`` — wrong password; nothing is touched.
+    * ``409`` — a build of the account is running; nothing is touched.
     """
     _require_user(principal)
     _rate_limit(request, "delete-account")
@@ -572,7 +572,10 @@ async def delete_my_account(
             detail="Current password is required to delete this account",
         )
 
-    report = data_rights.purge_account(account_id)
+    # Off the event loop: folders are removed and Stripe is asked, and both can take their time.
+    if await asyncio.to_thread(data_rights.running_builds, account_id):
+        raise HTTPException(status_code=409, detail="a build is running -- stop it first, then delete the account")
+    report = await asyncio.to_thread(data_rights.purge_account, account_id)
     if report["ok"]:
         response = Response(status_code=204)
         clear_login_cookie(response, request)

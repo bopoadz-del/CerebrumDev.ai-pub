@@ -16,7 +16,7 @@ tests and ops use, so the Stripe path adds no new mutation surface.
 from __future__ import annotations
 
 import os
-from typing import Any, Dict, Final, Optional
+from typing import Any, Dict, Final, List, Optional
 
 import stripe
 
@@ -127,6 +127,29 @@ def create_portal_session(account_id: str) -> Optional[str]:
         return_url=f"{_frontend_url()}/billing",
     )
     return session.url
+
+
+def cancel_subscriptions(account_id: str) -> List[str]:
+    """End every subscription the account still pays for, at once; returns their ids. Raises
+    when Stripe did not confirm it: the caller must say so, never that it was done."""
+    fields = accounts_store.subscription_fields(account_id) or {}
+    known, customer = fields.get("stripe_subscription_id"), fields.get("stripe_customer_id")
+    if not known and not customer:
+        return []
+    _configure()
+    running = []
+    if customer:  # Stripe lists what is not over yet, a second checkout of the account included
+        listed = stripe.Subscription.list(customer=customer, limit=100).auto_paging_iter()
+        running = [one["id"] for one in listed if one["status"] not in _OVER]
+    elif known and stripe.Subscription.retrieve(known)["status"] not in _OVER:
+        running = [known]
+    for subscription in running:
+        stripe.Subscription.cancel(subscription)
+    return running
+
+
+#: A subscription in one of these is over and charges nothing more.
+_OVER = frozenset({"canceled", "incomplete_expired"})
 
 
 def construct_webhook_event(payload: bytes, signature: str) -> Dict[str, Any]:
