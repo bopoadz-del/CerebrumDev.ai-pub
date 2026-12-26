@@ -15,7 +15,8 @@ from app.factory.paths import (
     factory_outputs_root,
     factory_repo_root,
     is_within_outputs_root,
-    safe_output_dir,
+    is_sessions_own_output,
+    session_output_dir,
 )
 
 
@@ -24,7 +25,9 @@ def test_outputs_root_follows_storage_path(monkeypatch, tmp_path):
     monkeypatch.setenv("STORAGE_PATH", str(tmp_path))
     assert factory_outputs_root() == tmp_path / "factory_outputs"
     # The default generation target lands on the disk too.
-    assert safe_output_dir(None, "widget") == tmp_path / "factory_outputs" / "widget"
+    assert session_output_dir("sess_x", "widget") == (
+        tmp_path / "factory_outputs" / "sessions" / "sess_x" / "widget"
+    )
 
 
 def test_explicit_override_beats_storage_path(monkeypatch, tmp_path):
@@ -42,7 +45,7 @@ def test_local_dev_layout_unchanged(monkeypatch):
 def test_storage_root_itself_stays_undeletable(monkeypatch, tmp_path):
     """Outputs under STORAGE_PATH must not widen the rmtree containment.
 
-    safe_output_dir feeds shutil.rmtree; the accounts DB lives directly in
+    The generator empties its target with shutil.rmtree; the accounts DB lives directly in
     STORAGE_PATH, so the storage root itself must never validate as a target.
     """
     monkeypatch.delenv("FACTORY_OUTPUTS_ROOT", raising=False)
@@ -92,9 +95,7 @@ def test_legacy_app_factory_outputs_resolves_inside_storage_when_symlinked(
 
     assert factory_outputs_root() == real
     assert is_within_outputs_root(legacy / "sessions" / "sess_x" / "prod")
-    assert safe_output_dir(legacy / "sessions" / "sess_x" / "prod", "prod") == (
-        real / "sessions" / "sess_x" / "prod"
-    ).resolve()
+    assert is_sessions_own_output(legacy / "sessions" / "sess_x" / "prod", "sess_x")
 
 
 def test_entrypoint_persists_factory_outputs_on_storage():

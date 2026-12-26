@@ -135,6 +135,18 @@ describe('FlowBuildPanel: the card face per state', () => {
   })
 
   it.each([
+    [{ text: 'pilot ready, except:', not_proven: ['PostgreSQL: it was not run on it', 'its Docker image'], inspected: 'inspected once' }],
+    [{ text: 'pilot ready', not_proven: [], inspected: 'inspected twice' }],
+  ])('store green at a level for real users: what it may be called, with all that was not proven', async (label) => {
+    const card = await mount({ ...storeGreen(null), level: 'pilot', label })
+    const said = within(card).getByTestId('flow-label')
+    expect(said).toHaveTextContent(label.text)
+    expect(said).toHaveTextContent(`(${label.inspected})`)
+    expect(within(said).queryAllByRole('listitem')).toHaveLength(label.not_proven.length)
+    for (const line of label.not_proven) expect(said).toHaveTextContent(line)
+  })
+
+  it.each([
     [planBlocked('off_track'), ['plan_blocked · off_track', 'the order page is missing']],
     [notReady(['qa_receipts', 'environment']), ['not_ready · qa_receipts · environment', 'qa_receipts: failed']],
     [heldQa(['no receipt printed']), ['held_qa', 'g0: no receipt printed']],

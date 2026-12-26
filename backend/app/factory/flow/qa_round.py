@@ -24,19 +24,32 @@ generated test saw, and what the Grader found (the ``why`` of its verdict). The
 order's text says what was asked, not what is wrong, and a Writer told only
 what was asked has nothing to fix. A finding of the Grader that carries a text
 of the sealed lists is left out, so the lists still never reach the Writer.
+
+When the inspection is on, the round also uses the running product (``inspection``),
+after the two seats, and passes only when that passed too: a fault that was proven sends
+the build back, and what was not tried holds it, for nobody can say that it works. A
+second inspector looks only at a round that has passed.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Literal, Mapping, Optional, Sequence
+from typing import Callable, Dict, List, Literal, Mapping, Optional, Sequence
 
 from app.factory.flow import grader as grader_mod
+from app.factory.flow import inspection as inspection_mod
 from app.factory.flow import qa_tester
 from app.factory.flow.architect_order import ArchitectOrder
 from app.factory.flow.qa_brief import Cover, GradingItem, cover_key, coverage_targets
-from app.factory.flow.qa_receipts import GraderReceipt, TesterReceipt, load_boot_receipt
+from app.factory.flow.qa_receipts import (
+    GraderReceipt,
+    InspectionReceipt,
+    TesterReceipt,
+    load_boot_receipt,
+    must_be_tried,
+    proven_faults,
+)
 from app.factory.flow.qa_ground import BuiltProduct
 
 #: A story that did not hold goes with a build that is sent back for something
@@ -45,6 +58,8 @@ NOTE_LEAD = "Also seen, and no reason the build came back (change it only where 
 BOOT_FAILURE_BEHAVIOUR = "the product does not start with its declared start command"
 #: What stands before a finding of the Grader in the Writer's feedback.
 FOUND_LEAD = "Found in the product: "
+#: One inspection of the running product, given the Tester's receipt and whether it booted.
+Inspector = Callable[[TesterReceipt, bool], InspectionReceipt]
 
 
 class MaxRoundsInvalid(ValueError):
@@ -69,6 +84,8 @@ class RoundOutcome:
     reasons: List[str] = field(default_factory=list)
     #: The tests themselves could not run: nothing was found out about the product.
     unjudged: bool = False
+    #: What came of using the running product; none where the inspection is off.
+    inspections: Sequence[InspectionReceipt] = ()
 
 
 def _texts_for_covers(covers: Sequence, targets: Mapping[str, str], who: str) -> List[str]:
@@ -129,17 +146,29 @@ def _failed_behaviour(
     return list(dict.fromkeys(lines))
 
 
-def hold_reasons(tester: TesterReceipt, grader: GraderReceipt) -> List[str]:
-    """The specific failures a HOLD gives the user, from the round's two
+def hold_reasons(tester: TesterReceipt, grader: GraderReceipt, inspections: Sequence[InspectionReceipt] = ()) -> List[str]:
+    """The specific failures a HOLD gives the user, from the round's
     receipts: each seat's reason, every unmet probe expectation, every item
-    the Grader judged not met (with its why) and every level breach; in that
+    the Grader judged not met (with its why), every level breach, every fault
+    proven on the running product and what could not be tried there; in that
     order, each once, empty ones dropped. ``run_qa_round`` and the status
     page both read a HOLD's reasons through this one rule."""
     reasons = [tester.reason, grader.reason]
     reasons += [u for r in tester.results for u in r.unmet]
     reasons += [f"{v.item_id}: {v.why}" for v in grader.verdicts if v.verdict != "met"]
     reasons += grader.level_breaches
+    for receipt in inspections:
+        reasons += [inspection_mod.fault_reason(item) for item in proven_faults(receipt)]
+        reasons += _untried(receipt)
     return [r for r in dict.fromkeys(reasons) if r]
+
+
+def _untried(receipt: InspectionReceipt) -> List[str]:
+    """What keeps the product from passing because nobody could try it."""
+    left = [f"{inspection_mod.NOT_TRIED_LEAD}{item.key}: {item.seen}" for item in must_be_tried(receipt)]
+    if not left and receipt.status == "NOT_RUN":
+        left = [inspection_mod.NOT_TRIED_LEAD + said for said in receipt.not_tried]
+    return left
 
 
 def run_qa_round(
@@ -161,12 +190,15 @@ def run_qa_round(
     boot_timeout_s: float,
     settings: Optional[Mapping[str, str]] = None,
     withheld: Sequence[str] = (),
+    inspectors: Sequence[Inspector] = (),
 ) -> RoundOutcome:
     """Run the Grader, then the code-generated Tester in-process, on the built
     product and decide the round. ``testing_module`` is the sealed pytest module
     and ``testing_manifest`` its coverage. A module that cannot be collected
     (``could_not_run``) is a QA fault: the round HOLDs with the reason and sends
-    the Writer no feedback, never charging the product."""
+    the Writer no feedback, never charging the product. The first of ``inspectors``
+    uses the product of every round that was judged, so that one return to the Writer
+    carries all there is; each further one only a product that has passed so far."""
     if not (isinstance(max_rounds, int) and not isinstance(max_rounds, bool) and max_rounds >= 1):
         raise MaxRoundsInvalid(f"max_rounds must be a whole number of 1 or more, not {max_rounds!r}")
     targets: Dict[str, str] = {t.key: t.text for t in coverage_targets(order, level_id)}
@@ -194,17 +226,27 @@ def run_qa_round(
     )
     if tested.could_not_run:
         return RoundOutcome("HOLD", round_, tested.receipt, grader, [], hold_reasons(tested.receipt, grader), unjudged=True)
-    return decide_round(
-        round_,
-        tested.receipt,
-        grader,
-        testing_manifest,
-        grading_items,
-        booted=load_boot_receipt(qa_root).booted,
-        targets=targets,
-        max_rounds=max_rounds,
-        withheld=withheld,
-    )
+    booted = load_boot_receipt(qa_root).booted
+    inspected: List[InspectionReceipt] = []
+
+    def _decided() -> RoundOutcome:
+        return decide_round(
+            round_,
+            tested.receipt,
+            grader,
+            testing_manifest,
+            grading_items,
+            booted=booted,
+            targets=targets,
+            max_rounds=max_rounds,
+            withheld=withheld,
+            inspections=tuple(inspected),
+        )
+
+    for inspector in inspectors:
+        if not inspected or _decided().status == "PASS":
+            inspected.append(inspector(tested.receipt, booted))
+    return _decided()
 
 
 def decide_round(
@@ -218,17 +260,26 @@ def decide_round(
     targets: Mapping[str, str],
     max_rounds: int,
     withheld: Sequence[str] = (),
+    inspections: Sequence[InspectionReceipt] = (),
 ) -> RoundOutcome:
-    """The round's outcome from its two receipts, decided by the code alone. A
+    """The round's outcome from its receipts, decided by the code alone. A
     story that did not hold is a note in the Tester's receipt and decides nothing:
-    PASS when both passed, HOLD once ``max_rounds`` rounds ran, RETRY with the
+    PASS when both passed and the product held in every inspection, HOLD when nothing
+    failed but something that must be tried was not, HOLD once ``max_rounds`` rounds ran, RETRY with the
     failed behaviour otherwise. The same receipts always give the same outcome,
     so a round kept on disk can be decided again after a restart."""
-    if tester.status == "PASS" and grader.status == "PASS":
-        return RoundOutcome("PASS", round_, tester, grader)
+    proven = [item for receipt in inspections for item in proven_faults(receipt)]
+    untried = [said for receipt in inspections for said in _untried(receipt)]
+    judged = tester.status == "PASS" and grader.status == "PASS"
+    if judged and not proven and not untried and all(receipt.status == "PASS" for receipt in inspections):
+        return RoundOutcome("PASS", round_, tester, grader, inspections=inspections)
     feedback = _failed_behaviour(
         tester, grader, testing_manifest, grading_items, booted, targets, withheld
     )
-    if round_ >= max_rounds:
-        return RoundOutcome("HOLD", round_, tester, grader, feedback, hold_reasons(tester, grader))
-    return RoundOutcome("RETRY", round_, tester, grader, feedback)
+    sealed = [*(text for item in grading_items for text in (item.criterion, item.evidence)), *withheld]
+    feedback += [inspection_mod.fault_line(item, sealed) for item in proven]
+    feedback += [inspection_mod.untried_line(said, sealed) for said in untried]
+    if round_ >= max_rounds or (judged and not proven):
+        reasons = hold_reasons(tester, grader, inspections)
+        return RoundOutcome("HOLD", round_, tester, grader, feedback, reasons, inspections=inspections)
+    return RoundOutcome("RETRY", round_, tester, grader, feedback, inspections=inspections)

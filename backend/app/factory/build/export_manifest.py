@@ -28,6 +28,8 @@ import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set
 
+from app.factory.flow.own_files import make_way
+
 MANIFEST_SCHEMA = "export_manifest.v1"
 MANIFEST_FILENAME = "MANIFEST.json"
 
@@ -300,6 +302,7 @@ def manifest_text(manifest: Dict[str, Any]) -> str:
 def write_export_manifest(product_root: Path | str, manifest: Dict[str, Any]) -> Path:
     root = Path(product_root)
     path = root / MANIFEST_FILENAME
+    make_way(path)  # a link here would have the server's file written over
     path.write_text(manifest_text(manifest), encoding="utf-8")
     return path
 

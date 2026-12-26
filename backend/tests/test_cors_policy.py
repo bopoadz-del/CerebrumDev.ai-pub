@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import re
+from pathlib import Path
+
+import pytest
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.core.cors_policy import (
@@ -59,8 +63,15 @@ class TestCorsAllowOriginsFunction:
         )
         assert PROD_WWW in origins
         assert PROD_APEX in origins
-        assert "https://cerebrumdev-frontend-kkz2.onrender.com" in origins
         assert set(PRODUCTION_DEFAULT_ALLOWLIST).issubset(origins)
+
+    @pytest.mark.parametrize("frontend", [PROD_APEX, PROD_WWW])
+    def test_only_addresses_the_factory_holds_may_act_for_a_signed_in_user(self, frontend):
+        origins = cors_allow_origins(explicit="", frontend_url=frontend, allow_anonymous_dev=False, env="production")
+        rendered = (Path(__file__).resolve().parents[2] / "render.yaml").read_text(encoding="utf-8")
+        pinned = re.search(r"key: CORS_ALLOW_ORIGINS\s+value: (\S+)", rendered).group(1).split(",")
+        for origin in [*origins, *pinned, *PRODUCTION_ORIGINS]:
+            assert re.fullmatch(r"https://([a-z]+\.)?cerebrum-dev\.com", origin), origin
 
     def test_explicit_list_is_honoured_even_in_anonymous_dev(self):
         raw = f"{PROD_APEX},{PROD_WWW}"

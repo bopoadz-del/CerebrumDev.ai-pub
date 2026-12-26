@@ -132,7 +132,7 @@ def test_the_owner_lists_and_downloads_the_certified_export(world, monkeypatch):
     other = verified("other@example.test")
 
     sid = client.post("/v1/sessions/", headers=owner).json()["session_id"]
-    out = tmp / "outputs" / "sessions" / sid / "product-one"
+    out = tmp / "storage" / "factory_outputs" / "sessions" / sid / "product-one"
     _certified_build(monkeypatch, out)
 
     from app.core.session_store import get_session, update_session
@@ -164,7 +164,7 @@ def test_the_certified_export_survives_a_restart(world, monkeypatch):
     owner = verified("owner2@example.test")
 
     sid = client.post("/v1/sessions/", headers=owner).json()["session_id"]
-    out = tmp / "outputs" / "sessions" / sid / "product-two"
+    out = tmp / "storage" / "factory_outputs" / "sessions" / sid / "product-two"
     _certified_build(monkeypatch, out)
 
     from app.core import session_store

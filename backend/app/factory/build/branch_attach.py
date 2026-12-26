@@ -22,11 +22,14 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, Mapping, Optional, Sequence, Tuple
 
+from app.core.git_run import GitTimedOut, run_git
 from app.factory.build.builds_push import (
+    WORKFLOWS_PATH,
     BRANCH_PREFIX,
     STORE_GATE_PATH,  # noqa: F401 -- re-exported: the gate path has one definition
     STORE_GATE_PATHS,
@@ -240,12 +243,10 @@ def _git(args, cwd: Path) -> subprocess.CompletedProcess:
     """Run git. A call that runs out of time is a BuildsPushError naming only
     the git verb: the timeout's own text is the whole command line, which
     carries the authenticated remote URL."""
-    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_HTTP_LOW_SPEED_LIMIT": "1000", "GIT_HTTP_LOW_SPEED_TIME": "30"}  # a line that stands still for 30 s is given up
     try:
-        return subprocess.run(["git", *args], cwd=str(cwd), capture_output=True, text=True, env=env, timeout=600)
-    except subprocess.TimeoutExpired as exc:
-        verb = str(args[0]) if args else "git"
-        raise BuildsPushError(f"git {verb} timed out after {exc.timeout:g}s") from None
+        return run_git(args, cwd)
+    except GitTimedOut as exc:
+        raise BuildsPushError(str(exc)) from None
 
 
 def _remote_url(env: Mapping[str, str]) -> str:
@@ -316,17 +317,29 @@ def attach(branch: str, parent: Path, env: Mapping[str, str] | None = None) -> A
     # Absolute: git runs with the parent as cwd, so a relative path would be
     # resolved twice.
     workspace = (Path(parent) / f"{slug}@{sha[:7]}").resolve()
-    reused = (workspace / ".git").is_dir() or (workspace / "build_ledger.jsonl").is_file()
-    if not reused:
-        if workspace.exists():
-            shutil.rmtree(workspace, ignore_errors=True)
-        workspace.parent.mkdir(parents=True, exist_ok=True)
-        proc = _git(["clone", "--quiet", "--branch", branch, _remote_url(env), str(workspace)], workspace.parent)
+    workspace.parent.mkdir(parents=True, exist_ok=True)
+    # Git is run in this clone alone. The workspace is where the build's own code runs, so
+    # what it holds under .git is never asked: it gets the files and no .git.
+    clone = Path(tempfile.mkdtemp(prefix="cerebrum-attach-"))
+    files = Path(tempfile.mkdtemp(prefix=".attach-", dir=workspace.parent))
+    try:
+        proc = _git(["clone", "--quiet", "--depth=50", "--branch", branch, _remote_url(env), "."], clone)
         if proc.returncode != 0:
             raise AttachError(f"could not clone {branch}: {(proc.stderr or '').strip()[-300:]}")
-        got = (_git(["rev-parse", "HEAD"], workspace).stdout or "").strip()
+        got = (_git(["rev-parse", "HEAD"], clone).stdout or "").strip()
         if got != sha:
             raise AttachError(f"{branch} moved during clone ({sha[:7]} -> {got[:7]})")
+        checkpointed = checkpointed_phases(clone)
+        # It is put in place in one move, so a workspace that stands is a whole one.
+        reused = workspace.is_dir()
+        if not reused:
+            for item in clone.iterdir():
+                if item.name != ".git":
+                    shutil.move(str(item), str(files / item.name))
+            files.rename(workspace)
+    finally:
+        for made in (clone, files):
+            shutil.rmtree(made, ignore_errors=True)
     blueprint = _branch_blueprint(workspace)
     if not blueprint:
         raise AttachError(f"{branch} carries no readable product blueprint")
@@ -335,7 +348,7 @@ def attach(branch: str, parent: Path, env: Mapping[str, str] | None = None) -> A
         raise AttachError(
             f"{branch} does not carry a finished WRITER pass (app/actions, tests, docs/blueprint)"
         )
-    passed = tuple(dict.fromkeys(DERIVED_DONE + checkpointed_phases(workspace)))
+    passed = tuple(dict.fromkeys(DERIVED_DONE + checkpointed))
     return Attached(branch=branch, sha=sha, workspace=workspace, blueprint=blueprint, plan=plan,
                     reused=reused, passed=passed)
 
@@ -348,7 +361,11 @@ def carry_mains_gate(tree: Path) -> None:
     ``main`` does not carry at all is left as the branch has it (nothing to
     carry). Called after ``git fetch origin main`` in ``tree``.
     """
-    for rel in STORE_GATE_PATHS:
+    carry_from_main(tree, STORE_GATE_PATHS)
+
+
+def carry_from_main(tree: Path, paths: Sequence[str]) -> None:
+    for rel in paths:
         if _git(["cat-file", "-e", f"FETCH_HEAD:{rel}"], tree).returncode != 0:
             continue
         target = tree / rel
@@ -377,8 +394,6 @@ def carry_gate_onto_branch(branch: str, env: Mapping[str, str] | None = None) ->
     closed: a branch that cannot be cloned, a ``main`` that cannot be fetched
     or a carry that cannot be pushed raises, and nothing is dispatched.
     """
-    import tempfile
-
     from app.factory.build.builds_push import GIT_EMAIL, GIT_NAME, push_with_retry
 
     env = env if env is not None else os.environ
@@ -435,8 +450,6 @@ def checkpoint(
     ship (builds_push.is_exported). ``stop``: this commit is a stop's own
     checkpoint and keeps its stop manifest; any other checkpoint drops one.
     """
-    import tempfile
-
     from app.factory.build.builds_push import (
         GIT_EMAIL,
         GIT_NAME,
@@ -453,17 +466,20 @@ def checkpoint(
         proc = _git(["clone", "--quiet", "--depth=1", "--branch", branch, _remote_url(env), "."], tmp)
         if proc.returncode != 0:
             raise BuildsPushError(f"checkpoint clone failed: {(proc.stderr or '')[-300:]}")
+        # The Store gate belongs to cerebrum-builds `main`, and a branch runs
+        # the copy IN ITS OWN TREE. Carry main's current gate onto every
+        # checkpoint, so a branch built under an older gate is judged by
+        # today's -- one gate for every build, not one per branch age. The
+        # same holds for every workflow: a branch runs main's and no other.
+        fetched = _git(["fetch", "--quiet", "--depth=1", "origin", "main"], tmp).returncode == 0
+        if fetched:
+            carry_from_main(tmp, [WORKFLOWS_PATH])
         if whole:
             _drop_inherited_product(tmp)
         _sync_workspace_onto_tree(Path(workspace), tmp)
         if not stop:
             drop_stop_manifest(tmp)
-        # The Store gate belongs to cerebrum-builds `main`, and a branch runs
-        # the copy IN ITS OWN TREE. Carry main's current gate onto every
-        # checkpoint, so a branch built under an older gate is judged by
-        # today's -- one gate for every build, not one per branch age.
-        fetched = _git(["fetch", "--quiet", "--depth=1", "origin", "main"], tmp)
-        if fetched.returncode == 0:
+        if fetched:
             carry_mains_gate(tmp)
         _git(["add", "-A"], tmp)
         _git(["-c", f"user.email={GIT_EMAIL}", "-c", f"user.name={GIT_NAME}",

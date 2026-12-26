@@ -110,6 +110,95 @@ def test_drive_callback_creates_connection(
     assert connector.file_crypto.looks_encrypted(raw)
 
 
+def _signed_in(email: str) -> TestClient:
+    """A browser of its own: it holds this user's session cookie and nobody else's."""
+    from app.main import app
+
+    browser = TestClient(app)
+    res = browser.post("/v1/auth/register", json={"email": email, "password": "pilot-pass-123"})
+    assert res.status_code == 201, res.text
+    return browser
+
+
+@pytest.mark.parametrize("finished_by", ["nobody signed in", "another user", "another user with an access key"])
+def test_only_the_user_who_started_the_drive_step_finishes_it(
+    drive_store: DriveConnectionStore, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, finished_by: str
+):
+    """The audit's proof: the sender starts the step and sends the link; whoever opens it is
+    not the sender, and that person's Drive must not open to the sender."""
+    from app.core.rate_limit import reset_rate_limits
+    from app.main import app
+
+    monkeypatch.setenv("STORAGE_PATH", str(tmp_path / "storage"))
+    monkeypatch.delenv("ACCOUNTS_DATABASE_URL", raising=False)
+    monkeypatch.delenv("ACCOUNTS_DB_PATH", raising=False)
+    monkeypatch.delenv("ACCOUNTS_REQUIRE_VERIFIED_EMAIL", raising=False)
+    monkeypatch.setenv("ALLOW_ANONYMOUS_DEV", "0")
+    monkeypatch.setenv("CEREBRUM_DEV_API_KEY", "an-invented-master-key")
+    reset_rate_limits()
+    sender = _signed_in("sender@example.com")
+    session_id = _create_session(sender)
+    asked = []
+
+    async def exchange(code: str) -> dict:
+        asked.append(code)
+        return {"access_token": "theirs", "refresh_token": "theirs", "expires_in": 3600}
+
+    async def email(_token: str) -> str:
+        return "victim@example.com"
+
+    monkeypatch.setattr(factory_drive, "exchange_code", exchange)
+    monkeypatch.setattr(factory_drive, "fetch_email", email)
+
+    def link() -> dict:
+        res = sender.get(f"/v1/sessions/{session_id}/drive/connect")
+        return {"code": "abc", "state": _extract_state(res.json()["auth_url"])}
+
+    victim, headers = TestClient(app), {}
+    if finished_by != "nobody signed in":
+        victim = _signed_in("victim@example.com")
+    if finished_by.endswith("key"):
+        key = victim.post("/v1/auth/keys", json={}).json()["api_key"]
+        victim, headers = TestClient(app), {"Authorization": f"Bearer {key}"}
+
+    res = victim.get("/v1/sessions/drive/callback", params=link(), headers=headers, follow_redirects=False)
+
+    assert res.status_code == (401 if finished_by == "nobody signed in" else 403), res.text
+    assert asked == [], "Google was asked for the victim's permission"
+    assert sender.get(f"/v1/sessions/{session_id}/drive/status").json()["connected"] is False
+    # The sender finishes a step of their own.
+    res = sender.get("/v1/sessions/drive/callback", params=link(), follow_redirects=False)
+    assert res.status_code == 302 and "drive=connected" in res.headers["location"]
+    assert sender.get(f"/v1/sessions/{session_id}/drive/status").json()["connected"] is True
+
+
+@pytest.mark.parametrize("state,down,answer", [
+    ("never-issued", False, (400, "Invalid or expired OAuth state.")),
+    ("", False, (400, "Invalid or expired OAuth state.")),
+    ("never-issued", True, (503, "oauth_state_unavailable")),
+])
+def test_a_return_without_a_started_step_is_refused(
+    client: TestClient, drive_store: DriveConnectionStore, monkeypatch: pytest.MonkeyPatch, state: str, down: bool, answer: tuple
+):
+    if down:
+        monkeypatch.setenv("REDIS_URL", "redis://nowhere.invalid:6379/0")
+        monkeypatch.setattr(factory_drive, "_redis", lambda: None)
+    res = client.get("/v1/sessions/drive/callback", params={"code": "abc", "state": state}, follow_redirects=False)
+    assert (res.status_code, res.json()["detail"]) == answer
+
+
+@pytest.mark.parametrize("step", ["start", "return"])
+def test_a_step_is_never_kept_in_memory_when_redis_is_asked_for(monkeypatch: pytest.MonkeyPatch, step: str):
+    monkeypatch.setenv("REDIS_URL", "redis://nowhere.invalid:6379/0")
+    monkeypatch.setattr(factory_drive, "_redis", lambda: None)
+    with pytest.raises(factory_drive.OAuthStateUnavailable, match="unreachable"):
+        if step == "start":
+            factory_drive._state_save("st", "sess", "someone")
+        else:
+            factory_drive._state_pop("st")
+    assert "st" not in factory_drive._pending_states
+
+
 def test_drive_status_404_for_wrong_session(client: TestClient, drive_store: DriveConnectionStore):
     bad_session = f"sess_{uuid.uuid4().hex[:16]}"
     resp = client.get(f"/v1/sessions/{bad_session}/drive/status")

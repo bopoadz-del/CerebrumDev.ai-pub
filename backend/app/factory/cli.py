@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 
+from app.core.git_run import run_git
 from app.factory.blueprint import load_blueprint
 from app.factory.blocks_lock import BlocksLockError
 from app.factory.dual_registry import DualRegistryError
@@ -283,7 +284,6 @@ def bump_store(sha: str, blocks_root: Path, *, repo_root: Path | None = None) ->
     ``blocks.lock.json`` from that tree; and only then writes ``store.pin``.
     The caller commits both files in one Factory PR.
     """
-    import subprocess
 
     from app.factory.blocks_lock import default_lock_path, generate_lock, write_lock
     from app.factory.build.vendored_integrity import verify_signature
@@ -291,9 +291,7 @@ def bump_store(sha: str, blocks_root: Path, *, repo_root: Path | None = None) ->
 
     sha = (sha or "").strip().lower()
     root = Path(blocks_root)
-    head = subprocess.run(
-        ["git", "rev-parse", "HEAD"], cwd=root, capture_output=True, text=True
-    ).stdout.strip().lower()
+    head = run_git(["rev-parse", "HEAD"], root, timeout=30).stdout.strip().lower()
     if head != sha:
         raise StorePinError(f"Store checkout {root} is at {head or '?'}, not {sha}")
     registry = root / "block_registry"

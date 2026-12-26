@@ -89,29 +89,13 @@ def _period(scope: str) -> str:
 
 
 def trials_enforced() -> bool:
-    """Whether the free-trial quotas bind at all on this deployment.
+    """Whether the free-trial quotas bind on this deployment: yes, unless they are switched
+    off by name (``TRIAL_LIMITS_ENFORCED=0``).
 
-    A quota says "subscribe to continue". With Stripe unconfigured there is
-    nothing to subscribe TO -- checkout and portal answer 503
-    ``stripe_not_configured`` and the webhook that would mark an account
-    active is inert -- so the cap is a wall with no door: the owner's own
-    account runs out of generations and cannot buy more. Quotas therefore
-    bind only where billing is actually configured.
-
-    ``TRIAL_LIMITS_ENFORCED`` overrides either way (``1`` to enforce anyway,
-    ``0`` to keep them off even once Stripe is live).
+    A quota bounds what a stranger can spend here, so nothing that is missing lifts it: not
+    a Stripe key, not a setting that cannot be read, not a word that is no answer.
     """
-    override = (os.getenv("TRIAL_LIMITS_ENFORCED") or "").strip().lower()
-    if override in {"1", "true", "yes", "on"}:
-        return True
-    if override in {"0", "false", "no", "off"}:
-        return False
-    try:
-        from .stripe_billing import stripe_configured
-
-        return bool(stripe_configured())
-    except Exception:  # noqa: BLE001 -- unreadable billing config is not a paywall
-        return False
+    return (os.getenv("TRIAL_LIMITS_ENFORCED") or "").strip().lower() not in {"0", "false", "no", "off"}
 
 
 def _stored_email(account_id: Optional[str]) -> str:

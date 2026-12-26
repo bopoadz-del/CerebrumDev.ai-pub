@@ -795,7 +795,7 @@ export function Account({
     setChangeBusy(true)
     try {
       const res = await auth.changePassword(currentPassword, newPassword)
-      setNote(res.message ?? 'Password updated. Other sessions were signed out.')
+      setNote(res.message ?? 'Password updated. Every other session was signed out and every access key was ended.')
       setCurrentPassword('')
       setNewPassword('')
       setConfirmPassword('')

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import pytest
+
+from app.core import accounts_store
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -215,46 +217,79 @@ def test_forgot_password_unknown_email_no_token(client):
     assert "dev_reset_token" not in res.json()
 
 
-def test_change_password_happy_path_keeps_current_session(client):
-    body = _register(client, "change@example.com", "old-pass-123")
-    current = body["login_token"]
-    other = client.post(
-        "/v1/auth/login",
-        json={"email": "change@example.com", "password": "old-pass-123"},
-    ).json()["login_token"]
-    assert other != current
+def _opens(client, credential) -> bool:
+    client.cookies.clear()
+    return client.get("/v1/auth/me", headers={"Authorization": f"Bearer {credential}"}).status_code == 200
 
+
+def _login(client, email, password):
+    client.cookies.clear()
+    return client.post("/v1/auth/login", json={"email": email, "password": password})
+
+
+def _new_password_by_change(client, email, held):
     res = client.post(
         "/v1/auth/change-password",
         json={"current_password": "old-pass-123", "new_password": "new-pass-456"},
-        headers={"Authorization": f"Bearer {current}"},
+        headers={"Authorization": f"Bearer {held}"},
     )
     assert res.status_code == 200, res.text
-    payload = res.json()
-    assert payload["ok"] is True
-    assert payload["account_id"] == body["account_id"]
-    assert "Other sessions" in payload["message"]
+    assert "every access key was ended" in res.json()["message"]
+    # The caller, who proved the old password, goes on: the browser by its cookie, a client
+    # by the token in the answer. Neither is one that was there before.
+    assert client.cookies.get("cdt") == res.json()["login_token"] != held
+    assert client.get("/v1/auth/me").status_code == 200
+    return res
 
-    assert (
-        client.get("/v1/auth/me", headers={"Authorization": f"Bearer {current}"}).status_code
-        == 200
-    )
-    assert (
-        client.get("/v1/auth/me", headers={"Authorization": f"Bearer {other}"}).status_code
-        == 401
-    )
-    assert (
-        client.post(
-            "/v1/auth/login",
-            json={"email": "change@example.com", "password": "old-pass-123"},
-        ).status_code
-        == 401
-    )
-    ok = client.post(
-        "/v1/auth/login",
-        json={"email": "change@example.com", "password": "new-pass-456"},
-    )
-    assert ok.status_code == 200
+
+def _new_password_by_reset(client, email, held):
+    token = client.post("/v1/auth/forgot-password", json={"email": email}).json()["dev_reset_token"]
+    res = client.post("/v1/auth/reset-password", json={"token": token, "new_password": "new-pass-456"})
+    assert res.status_code == 200, res.text
+    return res
+
+
+@pytest.mark.parametrize("new_password", [_new_password_by_change, _new_password_by_reset])
+@pytest.mark.parametrize("asked_with", ["session", "access key"])
+def test_a_new_password_ends_every_session_and_every_access_key(client, new_password, asked_with):
+    """The audit's proof: whoever knew the old password made a session and an access key with
+    it, and kept both after the owner had set a new one."""
+    owner = _register(client, "owner@example.com", "old-pass-123")
+    neighbour = _register(client, "neighbour@example.com", "old-pass-123")
+    stolen = _login(client, "owner@example.com", "old-pass-123").json()["login_token"]
+    keys = [
+        client.post("/v1/auth/keys", json={"label": "x"}, headers={"Authorization": f"Bearer {one}"}).json()["api_key"]
+        for one in (owner["login_token"], stolen, neighbour["login_token"])
+    ]
+    held = [owner["login_token"], stolen, *keys[:2]]
+    assert all(_opens(client, one) for one in held)
+
+    new_password(client, "owner@example.com", owner["login_token"] if asked_with == "session" else keys[0])
+
+    assert [one for one in held if _opens(client, one)] == []
+    assert _opens(client, neighbour["login_token"]) and _opens(client, keys[2])
+    assert _login(client, "owner@example.com", "old-pass-123").status_code == 401
+    assert _login(client, "owner@example.com", "new-pass-456").status_code == 200
+
+
+@pytest.mark.parametrize("sent_as", ["cookie", "Authorization", "X-API-Key"])
+def test_signing_out_ends_the_session_and_no_other(client, sent_as):
+    first = _register(client, "leaves@example.com")
+    here = _login(client, "leaves@example.com", "pilot-pass-123").json()["login_token"]
+    key = client.post("/v1/auth/keys", json={}, headers={"Authorization": f"Bearer {here}"}).json()["api_key"]
+    client.cookies.clear()
+    if sent_as == "cookie":
+        client.cookies.set("cdt", here)
+        sent = {}
+    else:
+        sent = {sent_as: f"Bearer {here}" if sent_as == "Authorization" else here}
+
+    assert client.post("/v1/auth/logout", headers=sent).status_code == 200
+
+    assert not _opens(client, here), "a copy of the session still opens the account after sign-out"
+    assert _opens(client, first["login_token"]) and _opens(client, key)
+    client.cookies.clear()
+    assert client.post("/v1/auth/logout").status_code == 200
 
 
 def test_change_password_wrong_current_is_403(client):
@@ -455,3 +490,25 @@ def test_smoke_login_verified_principal_bypasses_public_unverified(client, monke
         headers={"Authorization": f"Bearer {body['login_token_b']}"},
     )
     assert other.status_code == 404
+
+
+@pytest.mark.parametrize("who,new", [("", "a-new-pass-123"), ("someone", ""), ("nobody-of-ours", "a-new-pass-123")])
+def test_a_password_is_not_changed_without_an_account_and_a_new_one(tmp_path, monkeypatch, who, new):
+    monkeypatch.setenv("STORAGE_PATH", str(tmp_path / "storage"))
+    monkeypatch.delenv("ACCOUNTS_DB_PATH", raising=False)
+    monkeypatch.delenv("ACCOUNTS_DATABASE_URL", raising=False)
+    account = accounts_store.create_account("someone@example.com", "pilot-pass-123")
+    session = accounts_store.issue_login_token(account["account_id"])
+    account_id = account["account_id"] if who == "someone" else who
+    assert accounts_store.change_account_password(account_id, new) is False
+    assert accounts_store.account_for_login_token(session) is not None
+
+
+@pytest.mark.parametrize("raw", ["", "never-issued"])
+def test_a_token_that_was_never_issued_resets_and_ends_nothing(tmp_path, monkeypatch, raw):
+    monkeypatch.setenv("STORAGE_PATH", str(tmp_path / "storage"))
+    monkeypatch.delenv("ACCOUNTS_DB_PATH", raising=False)
+    monkeypatch.delenv("ACCOUNTS_DATABASE_URL", raising=False)
+    accounts_store.create_account("someone@example.com", "pilot-pass-123")
+    assert accounts_store.confirm_reset_token(raw, "a-new-pass-123") is None
+    assert accounts_store.end_login_session(raw) is False

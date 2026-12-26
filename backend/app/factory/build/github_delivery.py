@@ -15,10 +15,14 @@ from __future__ import annotations
 import json
 import os
 import re
-import subprocess
+import tempfile
 import urllib.request
 from pathlib import Path
 from typing import Final, Optional
+
+from app.core.git_run import run_git
+from app.factory.build.builds_push import is_exported
+from app.factory.flow.own_files import copy_own_files
 
 _TOKEN_ENV: Final = "CEREBRUM_BUILDS_GITHUB_TOKEN"
 _OWNER_ENV = "CEREBRUM_BUILDS_GITHUB_OWNER"
@@ -108,31 +112,24 @@ def push_workspace_repo(
     login = owner or _api_user(token)
     remote = f"https://x-access-token:{token}@github.com/{login}/{name}.git"
 
-    def _git(*args: str) -> None:
-        proc = subprocess.run(
-            ["git", *args],
-            cwd=str(root),
-            capture_output=True,
-            text=True,
-            timeout=300,
-        )
-        if proc.returncode != 0:
-            raise RuntimeError(
-                f"github_delivery_failed: git {' '.join(args[:2])} failed: "
-                f"{(proc.stderr or proc.stdout or '')[:300]}"
-            )
+    # The product is copied into a folder of the server's own and git runs there: what the
+    # product holds under .git, and what it links to, stays behind.
+    with tempfile.TemporaryDirectory(prefix="cerebrum-delivery-") as made:
+        clean = Path(made)
+        copy_own_files(root, clean, is_exported)
 
-    _git("init", "-q")
-    _git("add", "-A")
-    try:
+        def _git(*args: str) -> None:
+            proc = run_git(args, clean, timeout=300)
+            if proc.returncode != 0:
+                said = (proc.stderr or proc.stdout or "").replace(token, "<redacted>")
+                raise RuntimeError(f"github_delivery_failed: git {' '.join(args[:2])} failed: {said[:300]}")
+
+        _git("init", "-q")
+        _git("add", "-A")
         _git("-c", "user.email=factory@cerebrum-dev.com",
              "-c", "user.name=CerebrumDev Factory", "commit", "-q",
              "-m", f"Generated platform: {product_id}")
-    except RuntimeError:
-        # Empty tree / nothing to commit is not a delivery failure shape we
-        # can satisfy; let it raise and be named.
-        raise
-    _git("branch", "-M", "main")
-    _git("remote", "add", "origin", remote)
-    _git("push", "-q", "-u", "origin", "main")
+        _git("branch", "-M", "main")
+        _git("remote", "add", "origin", remote)
+        _git("push", "-q", "-u", "origin", "main")
     return url

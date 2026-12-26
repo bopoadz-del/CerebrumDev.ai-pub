@@ -152,14 +152,96 @@ def _purge_trees(paths: List[Path], roots: List[Path]) -> Dict[str, Any]:
     }
 
 
-def _purge_vector_index(session_ids: List[str]) -> Dict[str, Any]:
-    """Delete each session's Chroma collection.
+def _account_stores(account_id: str) -> tuple[Path, str]:
+    """``(folder, collection)``: where the account's own store stands, the uploads and what
+    its platforms keep, and the name its retrieval index has. Both by the one digest that a
+    build and an upload are bound under."""
+    from app.factory.build.tenant_bind import bind_tenant_store
+
+    binding = bind_tenant_store(account_id)
+    if binding is None:
+        raise ValueError("no account to erase")
+    return binding.store_dir, binding.tenant_key
+
+
+def _state_of(session_id: str) -> Any:
+    from . import session_store
+
+    try:
+        return session_store.get_session(session_id)
+    except Exception as exc:  # noqa: BLE001 -- an unreadable session is erased all the same
+        logger.warning("Could not read session %s before its erasure: %s", session_id, exc)
+        return None
+
+
+def running_builds(account_id: str) -> List[str]:
+    """The account's sessions in which a build runs now. Its folder must not be taken away
+    under it: the build would go on, write it anew and leave it behind."""
+    from app.factory.build_jobs import live_runner_thread
+
+    running = []
+    for session_id in _partition_session_ids(accounts_store.sessions_for_owner(account_id))[0]:
+        generation = getattr(getattr(_state_of(session_id), "product_design", None), "generation", None)
+        folder = generation.get("output_dir") if isinstance(generation, dict) else None
+        if folder and live_runner_thread(folder) is not None:
+            running.append(session_id)
+    return running
+
+
+def _pushed_copies(session_ids: List[str]) -> Dict[str, Any]:
+    """The builds repository keeps one branch for each platform. An erasure here does not
+    reach it, so each branch that may stand there is named."""
+    from app.factory.build.platform_identity import branch_of_record
+
+    branches = []
+    for session_id in session_ids:
+        platform_id = getattr(getattr(_state_of(session_id), "product_design", None), "platform_id", None)
+        if platform_id:
+            branches.append(branch_of_record(platform_id))
+    if not branches:
+        return {"status": ABSENT, "errors": []}
+    return {
+        "status": UNAVAILABLE,
+        "branches": branches,
+        "errors": [f"{branch}: a copy of the product may stand in the builds repository" for branch in branches],
+    }
+
+
+def _cancel_subscription(account_id: str) -> Dict[str, Any]:
+    """The account must not be charged after it is gone."""
+    from . import stripe_billing
+
+    try:
+        ended = stripe_billing.cancel_subscriptions(account_id)
+    except Exception as exc:  # noqa: BLE001 -- said in the answer, never passed over
+        logger.warning("Stripe did not confirm the end of %s's subscription: %s", account_id, type(exc).__name__)
+        fields = accounts_store.subscription_fields(account_id) or {}
+        held = fields.get("stripe_subscription_id") or fields.get("stripe_customer_id")
+        return {"status": FAILED, "errors": [f"{held}: Stripe did not confirm that the subscription ended"]}
+    return {"status": PURGED if ended else ABSENT, "ended": ended, "errors": []}
+
+
+def _purge_files(paths: List[Path]) -> Dict[str, Any]:
+    removed, errors = 0, []
+    for path in paths:
+        try:
+            path.unlink(missing_ok=True)
+            removed += 1
+        except OSError as exc:
+            errors.append(f"{path}: {exc}")
+    if errors:
+        return {"status": PARTIAL if removed else FAILED, "errors": errors}
+    return {"status": PURGED if removed else ABSENT, "errors": []}
+
+
+def _purge_vector_index(session_ids: List[str], *, stores: List[str] | None = None) -> Dict[str, Any]:
+    """Delete each session's Chroma collection, and the account's own (``stores``, by name).
 
     Returns ``unavailable`` — never ``absent`` — when Chroma itself cannot be
     reached, because "we could not look" must not be recorded as "there was
     nothing there".
     """
-    if not session_ids:
+    if not session_ids and not stores:
         return {"status": ABSENT, "deleted": [], "errors": []}
 
     from . import chroma_store
@@ -183,8 +265,7 @@ def _purge_vector_index(session_ids: List[str]) -> Dict[str, Any]:
 
     deleted: List[str] = []
     errors: List[str] = []
-    for session_id in session_ids:
-        name = chroma_store.collection_name(session_id)
+    for name in [*(chroma_store.collection_name(sid) for sid in session_ids), *(stores or [])]:
         if name not in existing:
             continue
         try:
@@ -262,9 +343,9 @@ def _structural_residue() -> List[Dict[str, str]]:
         {
             "category": "external_processors",
             "reason": (
-                "Stripe customer and subscription records, and any mail "
-                "provider logs, live with those processors and must be deleted "
-                "through their own APIs."
+                "Stripe's record of the customer and of past payments, and any "
+                "mail provider logs, live with those processors and must be "
+                "deleted through their own APIs."
             ),
         },
     ]
@@ -329,8 +410,10 @@ def purge_account(account_id: str) -> Dict[str, Any]:
 
     Order: vector collections, then on-disk session trees (state snapshot,
     uploaded files, extracted text, deploy artefacts, container rules), then
-    Google Drive tokens and file metadata, then the workbench workspace, then
-    the in-memory session cache, and only then the accounts database.
+    Google Drive tokens and file metadata, then the workbench workspace, the
+    generated products, the account's own store and its cached drafts, then
+    the in-memory session cache, and only then the accounts database. The
+    Stripe subscription is ended while the account row still names it.
 
     The accounts row is removed even when a content category failed. The
     alternative — refusing to erase the identity because a file handle was
@@ -350,7 +433,11 @@ def purge_account(account_id: str) -> Dict[str, Any]:
     # 1. Vectors first — see module docstring (resurrection path).
     #    Chroma names are sanitised by ``collection_name``, so every id is safe
     #    to pass here; only filesystem paths need the partition.
-    categories["vector_index"] = _purge_vector_index(session_ids)
+    store_dir, store_name = _account_stores(account_id)
+    categories["vector_index"] = _purge_vector_index(session_ids, stores=[store_name])
+    # What is read from a session or from the account row is read before they go.
+    categories["builds_repository"] = _pushed_copies(safe_ids)
+    categories["stripe_subscription"] = _cancel_subscription(account_id)
 
     # 2. Session trees: state.json, files/, deploy/, container/.
     session_paths = [root / "sessions" / sid for root in roots for sid in safe_ids]
@@ -365,6 +452,17 @@ def purge_account(account_id: str) -> Dict[str, Any]:
         root / "workbench" / "sessions" / sid for root in roots for sid in safe_ids
     ]
     categories["workbench"] = _purge_trees(workbench_paths, roots)
+
+    # 4b. The generated products, the account's own store, and the drafts made from its briefs.
+    from app.factory.build import blueprint_cache
+    from app.factory.build.tenant_bind import tenant_stores_root
+    from app.factory.paths import factory_outputs_root
+
+    outputs = factory_outputs_root().resolve()
+    categories["generated_products"] = _purge_trees([outputs / "sessions" / sid for sid in safe_ids], [outputs])
+    categories["account_store"] = _purge_trees([store_dir], [tenant_stores_root().resolve()])
+    categories["cached_drafts"] = _purge_trees([blueprint_cache.account_cache_dir(account_id)], [outputs])
+    categories["unowned_drafts"] = _purge_files(blueprint_cache.shared_entries())
 
     # 5. In-process cache — otherwise a purged session is still served.
     categories["session_cache"] = _evict_in_memory(session_ids)

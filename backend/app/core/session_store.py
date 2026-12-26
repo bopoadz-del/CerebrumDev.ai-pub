@@ -84,6 +84,18 @@ def _rehydrate_from_chroma(session_id: str) -> Optional[SessionState]:
     return state
 
 
+def _forget_an_output_that_is_not_its_own(state: SessionState) -> None:
+    """Requests could once name any folder of the shared outputs root, and the answer was
+    saved here. A build outside the session's own folder is not this session's build."""
+    from ..factory.paths import is_sessions_own_output
+
+    generation = state.product_design.generation
+    output = (generation or {}).get("output_dir")
+    if output and not is_sessions_own_output(output, state.session_id):
+        logger.warning("session %s was saved with a build outside its own folder; it is dropped", state.session_id)
+        state.product_design.generation = None
+
+
 def get_session(session_id: str) -> Optional[SessionState]:
     """Return session state from memory, disk snapshot, or ChromaDB."""
     state = _session_store.get(session_id)
@@ -95,6 +107,7 @@ def get_session(session_id: str) -> Optional[SessionState]:
     state = load_session_state(session_id)
     if state is not None:
         state.loaded_from = "disk"
+        _forget_an_output_that_is_not_its_own(state)
         _session_store[session_id] = state
         logger.info("Restored session %s from disk snapshot", session_id)
         return state

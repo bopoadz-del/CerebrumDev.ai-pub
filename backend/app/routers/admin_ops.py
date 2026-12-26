@@ -13,6 +13,7 @@ import logging
 import os
 import threading
 import time
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -126,6 +127,43 @@ def get_live_page(_admin: Principal = Depends(require_master_key)) -> Dict[str, 
     from app.factory.flow.live_page import prove_browser
 
     return prove_browser()
+
+
+class InspectionBody(BaseModel):
+    limit_usd: float
+    #: Dollars for a million tokens, by the names the Grader's provider counts them under.
+    usd_per_million: Dict[str, float]
+
+
+def _built_product(session_id: str, admin: Principal) -> Path:
+    from .session_product import _require_session
+
+    made = getattr(_require_session(session_id, admin).product_design, "generation", None) or {}
+    root = Path(str(made.get("output_dir") or ""))
+    if made.get("engine") != "flow" or not made.get("output_dir") or not root.is_dir():
+        raise HTTPException(status_code=404, detail="this session has no build of the new engine on this server")
+    return root
+
+
+@router.post("/inspection/{session_id}", status_code=202)
+def start_inspection(session_id: str, body: InspectionBody, admin: Principal = Depends(require_master_key)) -> Dict[str, Any]:
+    """Have the inspector use a copy of the finished product of a session, for no more than
+    ``limit_usd``. The build and its record stay as they are."""
+    from app.factory import inspection_trial
+
+    try:
+        inspection_trial.start(_built_product(session_id, admin), body.usd_per_million, body.limit_usd)
+    except inspection_trial.TrialRefused as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {"ok": True, "status_url": f"/v1/admin/inspection/{session_id}"}
+
+
+@router.get("/inspection/{session_id}")
+def get_inspection(session_id: str, whole: bool = False, admin: Principal = Depends(require_master_key)) -> Dict[str, Any]:
+    """How that inspection stands, what it found and what it cost; ``whole`` with every step."""
+    from app.factory import inspection_trial
+
+    return inspection_trial.state(_built_product(session_id, admin), whole=whole)
 
 
 @router.get("/builds-hygiene")

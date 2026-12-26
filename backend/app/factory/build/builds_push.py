@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import base64
 import json
-import os
+import logging
 import re
 import shutil
 import subprocess
@@ -29,6 +29,11 @@ from typing import Any, Callable, Final, List, Mapping, Optional, Sequence, Tupl
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 from urllib.request import Request, urlopen
+
+from app.core.git_run import GitTimedOut, run_git
+from app.factory.flow.own_files import copy_own_files
+
+logger = logging.getLogger(__name__)
 
 RECEIPT_NAMES = ("receipt.json", "docs/receipt.json", "docs/coder_receipt.json")
 
@@ -350,13 +355,10 @@ def push_with_retry(
 
 
 def _default_run_git(args: Sequence[str], *, cwd: Path) -> subprocess.CompletedProcess:
-    env = os.environ.copy()
-    env.update(GIT_TERMINAL_PROMPT="0", GIT_HTTP_LOW_SPEED_LIMIT="1000", GIT_HTTP_LOW_SPEED_TIME="30")
     try:
-        return subprocess.run(["git", *list(args)], cwd=str(cwd), capture_output=True, text=True, env=env, timeout=600)
-    except subprocess.TimeoutExpired as exc:
-        # The timeout's own words are the whole command, address and key in it.
-        raise BuildsPushError(f"git {args[0] if args else ''} timed out after {exc.timeout:g}s") from None
+        return run_git(args, cwd)
+    except GitTimedOut as exc:
+        raise BuildsPushError(str(exc)) from None
 
 
 #: The only things a build branch takes from ``main``: the repo itself and the
@@ -374,6 +376,8 @@ STORE_GATE_PATH = ".github/workflows/store-gate.yml"
 #: run 37764042614) a checkpoint refreshed the workflow alone, the new workflow
 #: called ``repo_mount.py exec-path`` on the branch's older helper, and the gate
 #: ran ``python3 ""``. A directory entry covers everything under it.
+WORKFLOWS_PATH = ".github/workflows"
+FACTORY_CI_PATH = WORKFLOWS_PATH + "/ci.yml"
 STORE_GATE_PATHS: tuple = (STORE_GATE_PATH, ".github/store_gate")
 
 
@@ -410,53 +414,49 @@ def _drop_inherited_product(tree: Path) -> None:
 def _sync_workspace_onto_tree(src: Path, dest: Path) -> None:
     """Overlay product files onto a cloned ``main`` tree.
 
-    Replaces or adds workspace entries. Keeps ``dest/.github/`` (Store gate)
-    even when the workspace also has a ``.github/`` directory.
+    Replaces or adds workspace entries. ``dest/.github/`` (the Store gate) stays; of the
+    workspace's own ``.github/`` no gate file and no workflow comes over but the Factory's
+    test workflow. A link, or a file with a second name, is not the product's and is left out.
     """
     dest.mkdir(parents=True, exist_ok=True)
     if not src.is_dir():
         raise BuildsPushError(f"workspace is not a directory: {src}")
-    def _not_exported(dirpath: str, names: list) -> list:
-        base = Path(dirpath).relative_to(src)
-        return [n for n in names if not is_exported(base / n)]
-
     for item in src.iterdir():
-        if not is_exported(Path(item.name)):
-            continue
-        if item.name == ".github":
-            # MERGE, never skip and never replace. The inherited ``dest/.github/``
-            # is where the Store gate's own workflow lives, so it must survive;
-            # but skipping the workspace's ``.github/`` wholesale -- which this
-            # did until 2026-09-26 -- threw away the product's stamped
-            # ``workflows/ci.yml`` (test + pip-audit/bandit + bench) and every
-            # branch inherited main's 18-line pytest-only file instead. The
-            # gate then read THAT file, and ``audit_clean`` failed every fresh
-            # build by construction. ``is_exported('.github/workflows/ci.yml')``
-            # was already True; the allowlist never got a vote.
-            for sub in item.rglob("*"):
-                rel = sub.relative_to(src)
-                if sub.is_dir() or not is_exported(rel):
-                    continue
-                if is_gate_owned(rel):
-                    # The gate is main's (live 2026-10-05: a stale workspace
-                    # copy replaced it, dropped the bandit step, and
-                    # audit_clean read "unmeasured" -- 21/22). Its helper
-                    # scripts are the gate too (STORE_GATE_PATHS).
-                    continue
-                out = dest / rel
-                out.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(sub, out)
+        # ``.github`` is merged: the inherited one is where the Store gate lives.
+        if item.name == ".github" or not is_exported(Path(item.name)):
             continue
         target = dest / item.name
-        if target.exists() or target.is_symlink():
-            if target.is_dir() and not target.is_symlink():
-                shutil.rmtree(target)
-            else:
-                target.unlink()
-        if item.is_dir():
-            shutil.copytree(item, target, ignore=_not_exported)
-        else:
-            shutil.copy2(item, target)
+        if target.is_dir() and not target.is_symlink():
+            shutil.rmtree(target)
+        elif target.exists() or target.is_symlink():
+            target.unlink()
+
+    def goes(rel: Path) -> bool:
+        return is_exported(rel) and not is_gate_owned(rel) and (
+            not _is_workflow(rel) or _is_the_factorys_ci(src / rel, rel)
+        )
+
+    left = copy_own_files(src, dest, goes)
+    if left:
+        logger.warning("not pushed, because they are links or share their content: %s", ", ".join(left[:20]))
+
+
+def _is_workflow(rel: Path) -> bool:
+    """A file GitHub runs in the builds repository, with that repository's own rights."""
+    return rel.as_posix().startswith(WORKFLOWS_PATH + "/")
+
+
+def _is_the_factorys_ci(path: Path, rel: Path) -> bool:
+    """The test workflow as the Factory writes it. A product's own workflow stays in the product
+    (its folder and its download); it is never run in the builds repository."""
+    from app.factory.build.store_acceptance import render_github_ci
+
+    if rel.as_posix() != FACTORY_CI_PATH:
+        return False
+    try:
+        return path.read_text(encoding="utf-8") == render_github_ci()
+    except (OSError, ValueError):
+        return False
 
 
 def push_workspace(

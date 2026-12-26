@@ -24,6 +24,7 @@ from datetime import date
 from pathlib import Path
 from typing import List, Mapping, Optional
 
+from app.core.git_run import GitTimedOut, run_git
 from app.factory.build.platform_identity import (
     archive_tag,
     archive_tag_prefix,
@@ -37,12 +38,10 @@ class PlatformBranchError(RuntimeError):
 
 
 def _git(args, cwd: Optional[Path] = None) -> subprocess.CompletedProcess:
-    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_HTTP_LOW_SPEED_LIMIT": "1000", "GIT_HTTP_LOW_SPEED_TIME": "30"}  # a line that stands still for 30 s is given up
     try:
-        return subprocess.run(["git", *args], cwd=str(cwd or Path.cwd()), capture_output=True, text=True, env=env, timeout=600)
-    except subprocess.TimeoutExpired as exc:
-        # The timeout's own words are the whole command, address and key in it.
-        raise PlatformBranchError(f"git {args[0] if args else ''} timed out after {exc.timeout:g}s") from None
+        return run_git(args, cwd or Path.cwd())
+    except GitTimedOut as exc:
+        raise PlatformBranchError(str(exc)) from None
 
 
 def builds_remote(env: Optional[Mapping[str, str]] = None) -> str:

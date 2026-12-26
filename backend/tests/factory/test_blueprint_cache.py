@@ -7,6 +7,8 @@ pure, so no LLM/draft is exercised.
 Fail-first: before the change the cache did not exist and every draft was a
 fresh (non-deterministic) architect call.
 """
+import pytest
+
 import app.factory.build.blueprint_cache as bc
 
 
@@ -43,19 +45,29 @@ def test_key_stable_and_moves():
 def test_store_load_round_trip(tmp_path, monkeypatch):
     _redirect(monkeypatch, tmp_path)
     key = bc.brief_blueprint_key("b", vertical="", factory_sha="s")
-    assert bc.load_blueprint(key) is None  # miss before store
+    assert bc.load_blueprint(key, "acct_a") is None  # miss before store
     blueprint = {"capabilities": [{"capability_id": "work_orders"}], "country": "QA"}
-    assert bc.store_blueprint(key, blueprint) is True
-    got = bc.load_blueprint(key)
+    assert bc.store_blueprint(key, blueprint, "acct_a") is True
+    got = bc.load_blueprint(key, "acct_a")
     assert got == blueprint
     # a different key is still a miss
-    assert bc.load_blueprint(bc.brief_blueprint_key("other", "", "s")) is None
+    assert bc.load_blueprint(bc.brief_blueprint_key("other", "", "s"), "acct_a") is None
 
 
 def test_torn_entry_is_a_miss(tmp_path, monkeypatch):
     _redirect(monkeypatch, tmp_path)
     key = bc.brief_blueprint_key("b", "", "s")
-    d = tmp_path / "blueprint_cache"
+    d = bc.account_cache_dir("acct_a")
     d.mkdir(parents=True)
     (d / f"{key}.json").write_text("{not valid json", encoding="utf-8")
-    assert bc.load_blueprint(key) is None
+    assert bc.load_blueprint(key, "acct_a") is None
+
+
+@pytest.mark.parametrize("mine,theirs", [("acct_a", "acct_b"), ("acct_b", None)])
+def test_a_draft_is_never_handed_to_another_account(tmp_path, monkeypatch, mine, theirs):
+    """The same brief in two accounts is two drafts, so an account's erasure takes its own."""
+    _redirect(monkeypatch, tmp_path)
+    key = bc.brief_blueprint_key("a yard for hired machines", "", "s")
+    assert bc.store_blueprint(key, {"product_name": "Mine"}, mine)
+    assert bc.load_blueprint(key, theirs) is None
+    assert bc.load_blueprint(key, mine) == {"product_name": "Mine"}

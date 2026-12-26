@@ -6,12 +6,12 @@ import json
 import os
 import re
 import shutil
-import subprocess
 import time
 from pathlib import Path
 from typing import Any, Dict, Optional
 
 from app.cerebrum_product_kernel.provenance import build_provenance, hash_tree, write_provenance
+from app.core.git_run import GitTimedOut, run_git
 from app.factory.blueprint import ProductBlueprint, blueprint_to_dict
 from app.factory.build.supply_chain import (
     PYTHON_312_SLIM_FROM,
@@ -1466,16 +1466,10 @@ def git_head(repo: Path, *, env_fallback: bool = True) -> str:
     ``repo`` has no .git -- right only when ``repo`` is the Factory itself; a
     Store tree without .git must say ``unknown``, never the Factory's sha."""
     try:
-        r = subprocess.run(
-            ["git", "rev-parse", "HEAD"],
-            cwd=repo,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        r = run_git(["rev-parse", "HEAD"], repo, timeout=30)
         if r.returncode == 0:
             return r.stdout.strip()
-    except OSError:
+    except (OSError, GitTimedOut):
         pass
     # Production image has no .git. Render injects RENDER_GIT_COMMIT; the
     # same keys /version already reads. Prefer a real deploy SHA over

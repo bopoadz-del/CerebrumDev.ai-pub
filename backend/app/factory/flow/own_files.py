@@ -12,7 +12,7 @@ from __future__ import annotations
 import os
 import shutil
 from pathlib import Path
-from typing import Iterable, List
+from typing import Callable, Iterable, List
 
 
 def is_its_own(root: Path, rel: Path) -> bool:
@@ -35,6 +35,28 @@ def not_its_own(product_root: Path, skipped: Iterable[str]) -> List[str]:
             if not is_its_own(root, rel):
                 found.append(rel.as_posix())
     return sorted(found)
+
+
+def copy_own_files(src: Path, dest: Path, goes: Callable[[Path], bool]) -> List[str]:
+    """Copy into ``dest`` every file of ``src`` that is its own and that ``goes`` lets through
+    (asked for a folder too: one it refuses is not looked into). Returns what was left out
+    because it is not the folder's own."""
+    root, left = Path(src).resolve(), []
+    for folder, dirs, files in os.walk(root):
+        here = Path(folder).relative_to(root)
+        dirs[:] = sorted(name for name in dirs if goes(here / name))
+        for name in [*dirs, *sorted(files)]:
+            rel = here / name
+            path = root / rel
+            if not goes(rel):
+                continue
+            if not is_its_own(root, rel):
+                left.append(rel.as_posix())
+            elif path.is_file():
+                out = Path(dest) / rel
+                out.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(path, out)
+    return left
 
 
 def holds_packages(folder: Path) -> bool:

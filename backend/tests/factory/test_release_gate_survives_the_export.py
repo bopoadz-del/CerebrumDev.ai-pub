@@ -36,6 +36,7 @@ from app.factory.build.builds_push import (
     _sync_workspace_onto_tree,
 )
 from app.factory.build.roles_handlers import _render_release_gate
+from app.factory.build.store_acceptance import render_github_ci
 
 # The stamp the WRITER actually emits. This fixture used to carry
 # "CODER_MODEL: authored by the coding agent", which only ever matched the
@@ -192,7 +193,7 @@ def test_the_products_ci_reaches_the_branch_without_evicting_the_store_gate(tmp_
     audit_clean failed every fresh build by construction. Merge, not skip."""
     ws = _workspace(tmp_path / "ws")
     (ws / ".github" / "workflows").mkdir(parents=True)
-    stamped = "name: product-ci\njobs:\n  audit:\n    steps:\n      - run: pip-audit\n      - run: bandit -ll -r app\n"
+    stamped = render_github_ci()
     (ws / ".github" / "workflows" / "ci.yml").write_text(stamped, encoding="utf-8")
 
     shipped = tmp_path / "shipped"
@@ -207,7 +208,7 @@ def test_the_products_ci_reaches_the_branch_without_evicting_the_store_gate(tmp_
         "the Store gate's own workflow must survive the overlay"
     )
     assert (shipped / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8") == stamped, (
-        "the branch must carry the product's stamped ci.yml, not main's inherited one"
+        "the branch must carry the Factory's stamped ci.yml, not main's inherited one"
     )
 
 

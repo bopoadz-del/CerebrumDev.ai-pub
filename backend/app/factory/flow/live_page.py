@@ -16,12 +16,13 @@ import http.server
 import json
 import logging
 import os
+import queue
 import shutil
 import subprocess
 import threading
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Sequence
+from typing import Any, Dict, Iterator, List, Mapping, Sequence
 
 logger = logging.getLogger(__name__)
 
@@ -29,7 +30,8 @@ DRIVER = Path(__file__).with_name("page_driver.cjs")
 #: What is meant by a phone and by a computer: the part of the page seen at once.
 SIZES: Dict[str, Dict[str, int]] = {"phone": {"width": 390, "height": 844}, "computer": {"width": 1280, "height": 900}}
 #: What a browser needs of the server's environment to start at all; none is a secret.
-PASSED_ON = ("PATH", "HOME", "SYSTEMROOT", "TEMP", "TMP", "TMPDIR", "USERPROFILE", "LOCALAPPDATA", "NODE_PATH", "PLAYWRIGHT_BROWSERS_PATH")
+PASSED_ON = ("PATH", "HOME", "SYSTEMROOT", "TEMP", "TMP", "TMPDIR", "USERPROFILE", "LOCALAPPDATA", "NODE_PATH",
+             "PLAYWRIGHT_BROWSERS_PATH")
 TIMEOUT_S = 90.0
 
 _WORDS = "The browser opened this page."
@@ -50,22 +52,86 @@ def _browser_env(node: str) -> Dict[str, str]:
     return env
 
 
+class Browser:
+    """One browser of the running server. Each person who uses it has pages and a
+    sign-in of their own, which stay as they were left until ``forget``."""
+
+    def __init__(self, timeout_s: float = TIMEOUT_S) -> None:
+        node = shutil.which("node")
+        if node is None:
+            raise BrowserFailed("node is not on this server, and the browser is started by it")
+        self.timeout_s = timeout_s
+        self._process = subprocess.Popen(
+            [node, str(DRIVER)], env=_browser_env(node), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True, encoding="utf-8",
+        )
+        self._lines: "queue.Queue[str]" = queue.Queue()
+        self._said: List[str] = []
+        self._readers = [
+            threading.Thread(target=self._read, args=(self._process.stdout, self._lines.put, ""), daemon=True),
+            threading.Thread(target=self._read, args=(self._process.stderr, self._said.append, None), daemon=True),
+        ]
+        for reader in self._readers:
+            reader.start()
+        self._answer()
+
+    @staticmethod
+    def _read(stream: Any, keep: Any, at_end: Any) -> None:
+        for line in stream:
+            keep(line)
+        if at_end is not None:
+            keep(at_end)
+
+    def _answer(self) -> Dict[str, Any]:
+        try:
+            line = self._lines.get(timeout=self.timeout_s)
+        except queue.Empty:
+            self.close()
+            raise BrowserFailed(f"the browser gave no answer in {self.timeout_s:g} seconds") from None
+        if not line:
+            self._readers[1].join(5)
+            raise BrowserFailed(" ".join(" ".join(self._said).split())[:600] or "the browser ended")
+        return json.loads(line)
+
+    def _ask(self, ask: Mapping[str, Any]) -> Dict[str, Any]:
+        assert self._process.stdin is not None
+        try:
+            self._process.stdin.write(json.dumps(ask) + "\n")
+            self._process.stdin.flush()
+        except (OSError, ValueError) as exc:
+            raise BrowserFailed("the browser has ended") from exc
+        said = self._answer()
+        if not said["ok"]:
+            raise BrowserFailed(said["why"])
+        return said
+
+    def page(self, size: str, **ask: Any) -> Dict[str, Any]:
+        """What a person sees at *size* once *steps* are done on the page at *address*,
+        or on the page they were on. The other names are the driver's (``page_driver.cjs``)."""
+        return self._ask({"do": "page", "size": SIZES[size], **ask})["seen"]
+
+    def forget(self) -> None:
+        self._ask({"do": "forget"})
+
+    def close(self) -> None:
+        self._process.kill()
+        self._process.wait()
+        for stream in (self._process.stdin, self._process.stdout, self._process.stderr):
+            if stream is not None:
+                with suppress(OSError):
+                    stream.close()
+
+    def __enter__(self) -> "Browser":
+        return self
+
+    def __exit__(self, *_: Any) -> None:
+        self.close()
+
+
 def see_page(address: str, sizes: Sequence[str] = tuple(SIZES), timeout_s: float = TIMEOUT_S) -> List[Dict[str, Any]]:
     """Open *address* at each of *sizes*; one row of facts for each, in that order."""
-    node = shutil.which("node")
-    if node is None:
-        raise BrowserFailed("node is not on this server, and the browser is started by it")
-    asked = [{"name": name, **SIZES[name]} for name in sizes]
-    try:
-        done = subprocess.run(
-            [node, str(DRIVER), address, json.dumps(asked)],
-            env=_browser_env(node), capture_output=True, text=True, encoding="utf-8", timeout=timeout_s,
-        )
-    except subprocess.TimeoutExpired as exc:
-        raise BrowserFailed(f"the browser gave no answer in {timeout_s:g} seconds") from exc
-    if done.returncode != 0:
-        raise BrowserFailed(" ".join(done.stderr.split())[:600] or f"the browser ended with {done.returncode}")
-    return json.loads(done.stdout)
+    with Browser(timeout_s) as browser:
+        return [{"name": size, **browser.page(size, person=size, address=address)} for size in sizes]
 
 
 class _OnePage(http.server.BaseHTTPRequestHandler):

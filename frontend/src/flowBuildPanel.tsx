@@ -181,6 +181,30 @@ export function FlowDetail({ status, words = FLOW_WORDS }: { status: FlowStatus;
   )
 }
 
+/** What the finished platform may be called, and all that was not proven of it. */
+export function FlowReady({ status, words = FLOW_WORDS }: { status: FlowStatus; words?: FlowWords }) {
+  const label = status.label
+  if (!label) return <>{words.faces.ready}</>
+  return (
+    <>
+      {words.faces.ready}{' '}
+      <span data-testid="flow-label">
+        <strong>{label.text}</strong>
+        {label.not_proven.length > 0 && (
+          <span role="list">
+            {label.not_proven.map((line) => (
+              <span role="listitem" key={line} style={{ display: 'block' }}>
+                • {line}
+              </span>
+            ))}
+          </span>
+        )}{' '}
+        ({label.inspected})
+      </span>
+    </>
+  )
+}
+
 export function FlowBuildPanel({
   sessionId,
   productTitle,
@@ -363,7 +387,7 @@ export function FlowBuildPanel({
             </>
           ) : undefined
         }
-        note={succeeded ? words.faces.ready : undefined}
+        note={succeeded ? <FlowReady status={status} words={words} /> : undefined}
         actions={wide ? bar : undefined}
         steps={
           <>

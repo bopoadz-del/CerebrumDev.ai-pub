@@ -537,6 +537,8 @@ export interface FlowStatus {
     /** What the Grader saw beside his list: shown, fails nothing. */
     notes?: string[]
   } | null
+  /** What a finished platform may be called, with all that was not proven of it. */
+  label?: { text: string; not_proven: string[]; inspected: string } | null
   /** Where the finished product was saved on GitHub, or why it was not. */
   saved?: { saved: boolean; url?: string; why?: string } | null
   qa_budget?: number
