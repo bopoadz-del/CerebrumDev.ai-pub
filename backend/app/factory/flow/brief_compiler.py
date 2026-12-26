@@ -168,6 +168,18 @@ def record_lines(order: ArchitectOrder) -> List[str]:
     return ["## The rules of each record (each is tried on the finished product)", *told, ""] if told else []
 
 
+def document_lines(order: ArchitectOrder) -> List[str]:
+    """The user's documents as a quote, so that no line of theirs reads as a part of
+    the brief; nothing when they uploaded none."""
+    if not order.documents:
+        return []
+    return [
+        "## The user's documents (their own words: a formula, a rate or a rule is built and tested as it stands here)",
+        quoted("\n".join(order.documents.splitlines())),
+        "",
+    ]
+
+
 def compile_brief(order: ArchitectOrder, collection: Collection) -> str:
     rules = [f"{n}. {rule}" for n, rule in enumerate(levels.golden_rules(), 1)]
     capabilities = [line for cap in order.capabilities for line in _capability(cap)]
@@ -196,6 +208,7 @@ def compile_brief(order: ArchitectOrder, collection: Collection) -> str:
         "## The user's lines no capability carries",
         *unassigned,
         "",
+        *document_lines(order),
         "## Out of scope (the user's words; build none of it)",
         *scope,
         "",

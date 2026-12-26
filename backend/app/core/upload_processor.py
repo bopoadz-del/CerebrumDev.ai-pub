@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import hashlib
 import os
@@ -35,10 +36,9 @@ def _session_storage_dir(session_id: str) -> Path:
 def _file_type(file_path: str) -> str:
     mime, _ = mimetypes.guess_type(file_path)
     ext = Path(file_path).suffix.lower()
-    # Allowlist is PDF/DOCX/XLSX (F-10b): no "image"/"text" types -- those
-    # branches were unreachable once .csv/.txt/.md/.json and images left the
-    # upload allowlist, and process_upload's only caller is the allowlisted
-    # route.
+    # The kinds are the upload allowlist's: PDF, DOCX, XLSX and Markdown.
+    if ext == ".md":
+        return "markdown"
     if ext == ".xlsx" or mime == (
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
     ):
@@ -80,7 +80,10 @@ def _content_payload(file_path: str) -> Dict[str, Any]:
 
 
 async def parse_document(file_path: str) -> str:
-    """Extract text from a document using Cerebrum-Blocks blocks with local fallbacks."""
+    """Extract text from a document using Cerebrum-Blocks blocks with local fallbacks.
+
+    What works on the file here runs on a thread of its own: this server answers
+    everybody, its health check included, from the one loop this is awaited on."""
     doc_type = _file_type(file_path)
     text = ""
 
@@ -88,7 +91,7 @@ async def parse_document(file_path: str) -> str:
         # 1. Prefer the Cerebrum-Blocks marker block for high-quality Markdown.
         if not text.strip() and MARKER_ENABLED:
             try:
-                result = await _execute_block("marker", _content_payload(file_path))
+                result = await _execute_block("marker", await asyncio.to_thread(_content_payload, file_path))
                 text = _extract_text_from_result(result)
                 logger.info("Parsed %s with Cerebrum-Blocks marker block", file_path)
             except Exception as exc:
@@ -97,35 +100,38 @@ async def parse_document(file_path: str) -> str:
         # 2. Fall back to the generic PDF block.
         if not text.strip():
             try:
-                result = await _execute_block("pdf", _content_payload(file_path))
+                result = await _execute_block("pdf", await asyncio.to_thread(_content_payload, file_path))
                 text = _extract_text_from_result(result)
             except Exception as exc:
                 logger.warning("PDF block failed for %s: %s", file_path, exc)
 
         # 3. Local Marker if the remote blocks didn't work.
         if not text.strip():
-            text = _parse_pdf_with_marker(file_path)
+            text = await asyncio.to_thread(_parse_pdf_with_marker, file_path)
 
         # 4. Final pypdf fallback.
         if not text.strip():
-            text = _parse_pdf_local(file_path)
+            text = await asyncio.to_thread(_parse_pdf_local, file_path)
 
     elif doc_type == "docx":
         try:
-            result = await _execute_block("pdf", _content_payload(file_path))
+            result = await _execute_block("pdf", await asyncio.to_thread(_content_payload, file_path))
             text = _extract_text_from_result(result)
         except Exception as exc:
             logger.warning("DOCX block failed for %s: %s", file_path, exc)
         if not text.strip():
-            text = _parse_docx_local(file_path)
+            text = await asyncio.to_thread(_parse_docx_local, file_path)
 
     elif doc_type == "xlsx":
-        text = _parse_xlsx_local(file_path)
+        text = await asyncio.to_thread(_parse_xlsx_local, file_path)
+
+    elif doc_type == "markdown":
+        text = await asyncio.to_thread(_read_markdown, file_path)
 
     else:
         # Try OCR / PDF block as a last resort
         try:
-            result = await _execute_block("pdf", _content_payload(file_path))
+            result = await _execute_block("pdf", await asyncio.to_thread(_content_payload, file_path))
             text = _extract_text_from_result(result)
         except Exception as exc:
             logger.warning("Fallback block failed for %s: %s", file_path, exc)
@@ -185,6 +191,11 @@ def _parse_pdf_local(file_path: str) -> str:
     except Exception as exc:
         logger.error("Local PDF parse failed for %s: %s", file_path, exc)
         return ""
+
+
+def _read_markdown(file_path: str) -> str:
+    """A Markdown file is its own text."""
+    return Path(file_path).read_text(encoding="utf-8-sig", errors="replace")
 
 
 def _parse_docx_local(file_path: str) -> str:
@@ -383,7 +394,7 @@ async def embed_chunks(chunks: List[str]) -> Tuple[List[List[float]], Optional[D
         logger.warning("zvec embedding failed: %s; trying ONNX fallback", exc)
 
     try:
-        embeddings, meta = _embed_with_onnx(chunks)
+        embeddings, meta = await asyncio.to_thread(_embed_with_onnx, chunks)
         logger.info("ONNX fallback embedded %d chunks with model %s", len(embeddings), meta["model"])
         return embeddings, meta
     except Exception as exc:
@@ -452,11 +463,11 @@ async def _parse_chunk_embed_store(
         file_name = (
             original_names[idx] if original_names and idx < len(original_names) else Path(path).name
         )
-        file_hash = _stable_file_hash(path)
+        file_hash = await asyncio.to_thread(_stable_file_hash, path)
         try:
             text = await parse_document(path)
             if text.strip():
-                chunks = chunk_text(text)
+                chunks = await asyncio.to_thread(chunk_text, text)
                 all_chunks.extend(chunks)
                 source_files.extend([file_name] * len(chunks))
                 source_hashes.extend([file_hash] * len(chunks))
@@ -529,7 +540,8 @@ async def _parse_chunk_embed_store(
         state.upload.message = state.upload.message or "Persisting vector index..."
     update_session(session_id, state)
 
-    chroma_ok = store_chunks(
+    chroma_ok = await asyncio.to_thread(
+        store_chunks,
         session_id,
         all_chunks,
         embeddings,

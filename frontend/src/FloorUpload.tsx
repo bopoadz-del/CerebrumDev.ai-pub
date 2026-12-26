@@ -1,5 +1,5 @@
 /**
- * F-10b: the Floor composer "+" — attach PDF / DOCX / XLSX documents that seed
+ * F-10b: the Floor composer "+" — attach PDF / DOCX / XLSX / MD documents that seed
  * the build. The accept-set is DERIVED from the backend (GET /upload/allowed),
  * never hardwired here, so the picker can never drift from the POST route's
  * 415. A disallowed type the OS picker still lets through is refused by the
@@ -66,7 +66,7 @@ export function FloorUpload({ sessionId, disabled }: Props) {
       try {
         await product.uploadFiles(sessionId, files)
         setPhase('processing')
-        for (let i = 0; i < 180; i++) {
+        for (let i = 0; i < 1200; i++) {
           const s = await product.uploadStatus(sessionId)
           if (TERMINAL.includes(s.status)) {
             const r = await product.uploadResult(sessionId)
@@ -103,7 +103,7 @@ export function FloorUpload({ sessionId, disabled }: Props) {
           type="button"
           className="floor-upload__add"
           data-testid="floor-upload-add"
-          aria-label="Attach documents (PDF, DOCX, XLSX)"
+          aria-label="Attach documents"
           title={
             accept
               ? `Attach documents — ${accept.replace(/\./g, '').replace(/,/g, ', ').toUpperCase()} only`
