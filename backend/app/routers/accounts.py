@@ -247,7 +247,11 @@ async def login(body: LoginBody, request: Request):
 
 @router.post("/logout")
 async def logout(request: Request):
-    """Clear the HttpOnly session cookie. Safe to call while unauthenticated."""
+    """End the session the caller presents and clear its cookie. Safe to call while
+    unauthenticated. An access key is not a session and stays."""
+    _scheme, _, bearer = (request.headers.get("Authorization") or "").strip().partition(" ")
+    for token in {bearer.strip(), (request.headers.get("X-API-Key") or "").strip(), cookie_login_token(request)}:
+        accounts_store.end_login_session(token)
     response = JSONResponse({"ok": True})
     clear_login_cookie(response, request)
     return response
@@ -386,28 +390,11 @@ async def reset_password(body: ResetBody, request: Request):
         {
             "ok": True,
             "account_id": account_id,
-            "message": "Password updated — sign in again (all previous sessions were closed).",
+            "message": "Password updated — sign in again (every earlier session and access key was ended).",
         }
     )
     clear_login_cookie(response, request)
     return response
-
-
-def _request_login_token(request: Request) -> str:
-    """The credential the caller presented (Bearer, X-API-Key, then cookie).
-
-    Whether it is a login session is decided by the store, which keeps the
-    session whose hash it holds -- never by the token's spelling. An API key
-    or the master key here keeps nothing: it matches no login-session row.
-    """
-    authorization = (request.headers.get("Authorization") or "").strip()
-    scheme, _, token = authorization.partition(" ")
-    if scheme.lower() == "bearer" and token.strip():
-        return token.strip()
-    x_key = (request.headers.get("X-API-Key") or "").strip()
-    if x_key:
-        return x_key
-    return cookie_login_token(request)
 
 
 @router.post("/change-password")
@@ -417,7 +404,7 @@ async def change_password(
     principal: Principal = Depends(require_account_allow_unverified),
 ):
     """Signed-in password change. Verifies the current password, updates the
-    hash, and revokes every other login session (this session stays).
+    hash, and ends every session and access key; the caller goes on in a new session.
 
     Uses the unverified-allowed dependency so an account that has not
     finished email verify can still set a password (same as resend).
@@ -426,17 +413,17 @@ async def change_password(
     account_id = principal.account_id or ""
     if not accounts_store.verify_account_password(account_id, body.current_password):
         raise HTTPException(status_code=403, detail="Current password is incorrect")
-    if not accounts_store.change_account_password(
-        account_id,
-        body.new_password,
-        keep_login_token=_request_login_token(request),
-    ):
+    if not accounts_store.change_account_password(account_id, body.new_password):
         raise HTTPException(status_code=404, detail="Account not found")
-    return {
-        "ok": True,
-        "account_id": account_id,
-        "message": "Password updated. Other sessions were signed out.",
-    }
+    return _json_with_login_cookie(
+        request,
+        {
+            "ok": True,
+            "account_id": account_id,
+            "login_token": accounts_store.issue_login_token(account_id),
+            "message": "Password updated. Every other session was signed out and every access key was ended.",
+        },
+    )
 
 
 @router.post("/keys", status_code=201)

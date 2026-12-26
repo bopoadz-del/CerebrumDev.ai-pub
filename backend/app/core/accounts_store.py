@@ -670,9 +670,7 @@ def issue_reset_token(email: str) -> Optional[str]:
 
 
 def confirm_reset_token(raw: str, new_password: str) -> Optional[str]:
-    """Reset the password and invalidate all login tokens; return account_id."""
-    if not raw:
-        return None
+    """Reset the password and end every session and access key; return account_id."""
     token_hash = _hash_token(raw)
     salt = secrets.token_hex(16)
     with _LOCK, _engine().begin() as conn:
@@ -694,34 +692,34 @@ def confirm_reset_token(raw: str, new_password: str) -> Optional[str]:
                 reset_expires_at=None,
             )
         )
-        # Security: a password reset signs out every existing session.
-        conn.execute(
-            sa.delete(_t_login_tokens).where(_t_login_tokens.c.account_id == account_id)
-        )
+        _end_all_access(conn, account_id)
         return account_id
 
 
-def change_account_password(
-    account_id: str,
-    new_password: str,
-    *,
-    keep_login_token: Optional[str] = None,
-) -> bool:
-    """Update the password and revoke other login sessions.
+def _end_all_access(conn: Any, account_id: str) -> None:
+    """A new password ends every way in that was given out before it: whoever knew the old
+    one may hold a session, or an access key they made with it."""
+    conn.execute(sa.delete(_t_login_tokens).where(_t_login_tokens.c.account_id == account_id))
+    conn.execute(
+        sa.update(_t_api_keys)
+        .where(_t_api_keys.c.account_id == account_id, _t_api_keys.c.revoked_at.is_(None))
+        .values(revoked_at=_iso(_utcnow()))
+    )
 
-    Same security as :func:`confirm_reset_token`, except the caller's current
-    ``cdt_`` session is kept when ``keep_login_token`` is provided so an
-    in-account change does not bounce the Floor. API keys (``cdk_``) are not
-    login sessions and stay valid. The kept session is matched by hash in the
-    login-session table; any other credential matches no row, so every
-    session is closed.
-    """
+
+def end_login_session(raw: str) -> bool:
+    """Sign-out: the session this token opens is over, wherever a copy of the token is."""
+    with _LOCK, _engine().begin() as conn:
+        ended = conn.execute(sa.delete(_t_login_tokens).where(_t_login_tokens.c.token_hash == _hash_token(raw)))
+        return ended.rowcount > 0
+
+
+def change_account_password(account_id: str, new_password: str) -> bool:
+    """Set a new password and end every session and access key, as a reset does. The caller
+    who proved the old password is given a new session by the route."""
     if not account_id or not new_password:
         return False
     salt = secrets.token_hex(16)
-    keep_hash = None
-    if keep_login_token:
-        keep_hash = _hash_token(keep_login_token)
     with _LOCK, _engine().begin() as conn:
         row = conn.execute(
             sa.select(_t_accounts.c.id).where(_t_accounts.c.id == account_id)
@@ -737,12 +735,7 @@ def change_account_password(
                 reset_expires_at=None,
             )
         )
-        delete = sa.delete(_t_login_tokens).where(
-            _t_login_tokens.c.account_id == account_id
-        )
-        if keep_hash:
-            delete = delete.where(_t_login_tokens.c.token_hash != keep_hash)
-        conn.execute(delete)
+        _end_all_access(conn, account_id)
     return True
 
 
