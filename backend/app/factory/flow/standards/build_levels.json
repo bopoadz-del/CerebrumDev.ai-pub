@@ -103,7 +103,7 @@
           "Ask one thing at a time, in the user's own words, by a case that could happen to them tomorrow, never by the name of a topic.",
           "Follow the answer where it bends. Usually has an exception, it depends has a reason, never has a story behind it, and we is one person who decides.",
           "Say the rule back in one plain sentence and try it on one hard case. When the user agrees, it is a rule of the product.",
-          "Stop when the next answer would change nothing in the product. What the user does not know stays open: say that it is open, and never fill it in."
+          "Read the files the user gave before you ask. Where two of their lines disagree, or one would let somebody undo the other, that is your next question.", "Stop when the next answer would change nothing in the product. What the user does not know stays open: say that it is open, and never fill it in."
         ],
         "examples": [
           {

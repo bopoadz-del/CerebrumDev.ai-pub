@@ -190,6 +190,19 @@ def test_the_architect_teaching_carries_the_scope_sentences(sentence):
     assert sentence in system
 
 
+@pytest.mark.parametrize(
+    "seat, sentence",
+    [
+        (architect_draft._TEACHING, "A rule line carries its whole condition, because the line is what gets tried"),
+        (architect_draft._TEACHING, "What you add yourself never loosens a rule of the user."),
+        (plan_review._TEACHING, "for each rule line ask which route of the plan refuses it when it is broken"),
+    ],
+)
+def test_both_seats_of_the_architect_are_taught_that_a_rule_keeps_its_condition(seat, sentence):
+    """The one who writes the rule lines and the one who reviews the plan against them."""
+    assert sentence in " ".join(seat.replace("\\\n", "").split())
+
+
 @pytest.mark.parametrize("lines", [["log visits", "a CSV out"], ["only ask"]])
 def test_an_unbacked_capability_is_told_to_cite_or_drop_never_to_relabel(lines):
     model = _Model(_draft("pilot", refs=()), _draft("pilot", refs=(1,)))

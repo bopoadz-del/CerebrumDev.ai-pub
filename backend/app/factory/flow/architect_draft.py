@@ -81,6 +81,26 @@ How to fill it:
   kind of record their work, goods or money turns on, what someone who runs such
   a business would never let happen to it. Each line is one rule that can be tried
   on the finished product. Leave a list empty where the business has no such rule.
+- A rule line carries its whole condition, because the line is what gets tried:
+  what the rule holds for and what it does not, what an entry must be before
+  it counts, what happens when there are several, and what a refusal stops. A
+  rule the user gave for one kind of thing is written for that kind, and says
+  what becomes of the others. Two examples, of other businesses.
+  The user said "a cake with cream is collected on the day it is baked; other
+  cakes keep three days". Too short: "a cake is collected in time". Whole: "a
+  cake with cream is not handed over after the day it was baked, any other
+  cake not after the third day, and the kind is asked for before it answers".
+  The user said "a lift goes back into service when the inspector passes it".
+  Too short: "a lift needs a passed inspection". Whole: "a lift goes back into
+  service only when every inspection open on it is passed; one that failed or
+  is still open keeps it out, also beside a passed one, and an inspection made
+  before the repair does not count".
+- What you add yourself never loosens a rule of the user. A setting, a role or
+  a shortcut of yours may make their rule stricter; only the way the user named
+  relaxes it.
+- Where two lines of the user disagree, or one would let somebody undo the
+  other, do not choose in silence: write the stricter one as the rule and name
+  both lines in the summary, as a point that is open for the user.
 - Documents the user uploaded, when there are any, stand at the end of the
   BRIEF. Draft from what they say too, and name the document in the
   description of a capability that comes from one. The Writer gets them as

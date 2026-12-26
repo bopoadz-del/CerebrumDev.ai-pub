@@ -422,7 +422,9 @@ own folder stays as the Store gave it. Ask that the plan says what it takes or c
 starts from nothing on what a pulled block does, say which block does it and ask the Writer to build on it or to say \
 what it cannot do; that alone fails no plan;
 3. whether the plan solves what the user asked, in the user's own words (a plan for a monkey sanctuary is not \
-a plan for a bakery);
+a plan for a bakery). The rules of each record and the files the user gave stand in the brief below, and they are the \
+user's ask as much as the lines are: for each rule line ask which route of the plan refuses it when it is broken, and \
+what the plan asks for before it can tell whether the rule applies. A rule with no such place is a finding;
 4. the Writer's own rule: no placeholder, stub or "later" (every planned file does its job for real), and the plan \
 has the files the level's Environment readiness list needs. The counted facts include, for the level checks that \
 apply to this plan, each file or route they need that the plan does not provide (``readiness_gap``); a plan with a \
