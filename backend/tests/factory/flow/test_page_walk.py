@@ -82,7 +82,7 @@ def test_a_button_a_person_cannot_press_is_told_with_what_the_page_showed(small)
     page = Page({"text": "welcome"}, stuck)
     after = {"do": "shows", "step": "counter", "field": "text", "contains": "R1"}
     (fact,) = _met(page, [_look(small, "first"), _look(small), _look(small, "never"), after])
-    assert fact.startswith("Step 3 (counter), as Ana, at the size of a phone, on /: step 2: nothing on the page says " + small.act)
+    assert fact.startswith("Step 2 (counter), as Ana, at the size of a phone, on /: step 2: nothing on the page says " + small.act)
     for part in (f'The page showed: "Your {small.things} nothing yet".', "Its buttons: Save, Sign out.", "Its fields: Ref (text), Day (date).",
                  "The page reported: TypeError: rows is undefined.", f"Calls of the page that were refused: 500 GET /{small.things}.", page_walk.LEFT_OUT):
         assert part in fact
@@ -123,7 +123,9 @@ def test_a_walk_that_holds_says_nothing(small):
 def test_a_product_that_does_not_start_is_told_and_nothing_else_is_tried(printed):
     page = Page(start=printed)
     (fact,) = _met(page, [_look(BOTH[0])])
-    assert fact == f"Step 1 (begin): the product did not start: {printed}. {page_walk.LEFT_OUT}" and len(page.asked) == 1
+    assert fact == f"The start put in front of the walk: the product did not start: {printed}. {page_walk.LEFT_OUT}" and len(page.asked) == 1
+    own = Page(start=printed)
+    assert _met(own, [{"do": "start", "name": "open"}, _look(BOTH[1])]) == [f"Step 1 (open): the product did not start: {printed}. {page_walk.LEFT_OUT}"]
 
 
 @pytest.mark.parametrize("step,why", [
@@ -133,7 +135,7 @@ def test_a_product_that_does_not_start_is_told_and_nothing_else_is_tried(printed
 def test_a_step_that_is_no_step_ends_the_walk_and_says_why(step, why):
     page = Page({"text": "x"})
     (fact,) = _met(page, [_look(BOTH[1], "one"), step, _look(BOTH[1], "never")])
-    assert fact.startswith("Step 3") and "could not be done: " in fact and why in fact and fact.endswith(page_walk.LEFT_OUT)
+    assert fact.startswith("Step 2") and "could not be done: " in fact and why in fact and fact.endswith(page_walk.LEFT_OUT)
     assert [asked[0] for asked in page.asked] == ["start", "page"]
 
 
@@ -142,8 +144,17 @@ def test_a_walk_that_takes_too_long_ends_and_says_where(small):
     ticks = iter([0.0, 1.0, 2.0, page_walk.TIME_S + 3])
     page = Page({"text": "x"}, {"text": "x"})
     (fact,) = _met(page, [_look(small, "one"), _look(small, "two")], clock=lambda: next(ticks))
-    assert fact == f"Step 3 (two) was not begun: the walk had taken {page_walk.TIME_S:.0f} seconds. {page_walk.LEFT_OUT}"
+    assert fact == f"Step 2 (two) was not begun: the walk had taken {page_walk.TIME_S:.0f} seconds. {page_walk.LEFT_OUT}"
     assert [asked[0] for asked in page.asked] == ["start", "page"]
+
+
+@pytest.mark.parametrize("times,done", [(page_walk.MOST_TIMES, True), (page_walk.MOST_TIMES + 1, False), (500, False)])
+def test_a_walk_does_one_step_only_so_often(tmp_path, times, done):
+    small = BOTH[0]
+    many = {"do": "send", "name": "many", "as": "Ana", "method": "POST", "path": f"/{small.things}", "json": {"ref": "R{{n}}"}, "times": times}
+    root = _root(tmp_path, small, route="", walk=[*_work(small)[:2], many, {"do": "shows", "step": "many", "field": "times", "equals": times}])
+    facts = page_walk.seen(root, _receipt_of(small, 1))
+    assert facts == ([] if done else [f"Step 3 (many) could not be done: a walk does one step at most {page_walk.MOST_TIMES} times. {page_walk.LEFT_OUT}"])
 
 
 @pytest.mark.parametrize("more", [1, 7])
@@ -199,7 +210,7 @@ def test_the_walk_is_done_on_the_product_as_it_was_built(tmp_path, small):
     assert page_walk.seen(bad, _receipt_of(small, 1), opener=_opener(bad, small)) == page_walk.seen(bad, _receipt_of(small, 1))
     late = _root(tmp_path / "late", small, route="", walk=[step for step in _work(small)[1:] if step["name"] != "in"])
     (fact,) = page_walk.seen(late, _receipt_of(small, 1))
-    assert fact.startswith("Step 3 (once) could not be done: ") and "{{make.body.id}} is not in what the step 'make' gave" in fact
+    assert fact.startswith("Step 2 (once) could not be done: ") and "{{make.body.id}} is not in what the step 'make' gave" in fact
     assert MAIL  # the settings of the walk's own start step are what the product was started with
 
 

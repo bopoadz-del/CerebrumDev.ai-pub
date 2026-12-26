@@ -32,6 +32,8 @@ from app.factory.flow.work_plan import parse_plan
 logger = logging.getLogger(__name__)
 
 MOST_STEPS = 60
+#: How often a walk may do one step over: it is one piece of work, not a load.
+MOST_TIMES = 30
 TIME_S = 240.0
 SHOWN_CHARS = 600
 #: The steps a walk is written in, and how a later step takes a value of an earlier one.
@@ -82,6 +84,9 @@ def read_walk(root: Path | str) -> Optional[List[Any]]:
 
 
 def _named(at: int, step: Any) -> str:
+    """Which step of the walk, counted as the Writer wrote them."""
+    if at < 1:
+        return "The start put in front of the walk"
     name = step.get("name") if isinstance(step, dict) else ""
     return f"Step {at} ({name})" if name else f"Step {at}"
 
@@ -106,14 +111,15 @@ def met(hand: Hand, steps: Sequence[Any], clock: Callable[[], float] = time.mono
     """Do the walk and say what a person met that the walk did not expect, as facts. A
     step that could not be done ends it: the steps after it rest on it."""
     steps = list(steps)[:MOST_STEPS]
-    if not (steps and isinstance(steps[0], dict) and steps[0].get("do") == "start"):
-        steps = [START, *steps]
+    begun = bool(steps) and isinstance(steps[0], dict) and steps[0].get("do") == "start"
     facts: List[str] = []
     end = clock() + TIME_S
-    for at, step in enumerate(steps, 1):
+    for at, step in enumerate(steps if begun else [START, *steps], 1 if begun else 0):
         where = _named(at, step)
         if clock() > end:
             return [*facts, f"{where} was not begun: the walk had taken {TIME_S:.0f} seconds. {LEFT_OUT}"]
+        if isinstance(step, dict) and isinstance(step.get("times"), int) and step["times"] > MOST_TIMES:
+            return [*facts, f"{where} could not be done: a walk does one step at most {MOST_TIMES} times. {LEFT_OUT}"]
         try:
             gave = hand.do(step)
         except StepRefused as exc:
