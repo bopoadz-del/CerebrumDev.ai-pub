@@ -110,10 +110,10 @@ class FakeCodeWhale:
         )
 
 
-def _product(tmp_path, level, steps, paths=("svc/a.py",)):
+def _product(tmp_path, level, steps, paths=("svc/a.py",), records=()):
     product, qa = tmp_path / "product", tmp_path / "qa"
     product.mkdir()
-    make_root(product, list(paths), level=level, write_files=False)
+    make_root(product, list(paths), level=level, write_files=False, records=list(records))
     order = architect_order.load_order(product)
     order = order.model_copy(update={"unassigned_requirements": [ORDER_ONLY]})
     architect_order.write_order(product, order)
@@ -948,6 +948,41 @@ def test_a_build_with_no_page_is_not_asked_for_a_walk_and_none_is_done_twice(tmp
     _record, receipt = _round(product, qa, writer, None)
     assert len(writer.prompts) == 1 and page_walk.STEPS_HEADER not in writer.prompts[0] and br.WALK_LEAD not in writer.prompts[0]
     assert done == [1] and not [line for line in receipt.sheet_open if line.startswith(br.ON_THE_PAGES)] and _looks(product) == []
+
+
+BAKERY_RULES = [architect_order.RecordRule(record="order", once_only=["an order is paid once"], ends=["a cancelled order is not baked"])]
+LIBRARY_RULES = [
+    architect_order.RecordRule(record="loan", needs_first=["the reader is a member before a book is lent"]),
+    architect_order.RecordRule(record="book", once_only=["a book that is out is not lent again"]),
+]
+
+
+@pytest.mark.parametrize("records,told", [
+    (BAKERY_RULES, ["order, happens only once: an order is paid once", "order, how it ends: a cancelled order is not baked"]),
+    (LIBRARY_RULES, ["loan, must exist first: the reader is a member before a book is lent",
+                     "book, happens only once: a book that is out is not lent again"]),
+])
+def test_each_rule_of_a_record_is_a_row_and_one_with_no_test_comes_back_once(tmp_path, records, told):
+    product, qa = _product(tmp_path, "prototype", FIRST, records=records)
+    rows = build_run.sheet_rows(product)
+    rules = [(row, text) for row, text in rows if row.startswith("R")]
+    assert rules == [(f"R{n}", f"{build_run.RULE_ROW} {text}") for n, text in enumerate(told, 1)]
+    assert [row for row, _ in rows][:1] == ["C1"] and brief_compiler.rule_texts(architect_order.load_order(product)) == told
+    left = [entry for entry in whole_sheet(product) if entry["row"] != "R1"]
+    whole = [*left, {"row": "R1", "tests": ["tests/test_a.py::test_broken_and_refused"]}]
+    better = FakeCodeWhale({"svc/a.py": "put right\n", "tests/test_a.py": "def test_broken_and_refused(): ...\n"}, declaration=_said(whole))
+    writer = Passes(_writer(["svc/a.py"], declaration=_said(left)), better)
+    _record, receipt = _round(product, qa, writer, None)
+    before, look = writer.prompts
+    gap = f"Row R1 has no test: {build_run.RULE_ROW} {told[0]}"
+    assert all(f"- {row}: {text}" in before for row, text in rules) and gap in look and gap not in before
+    assert receipt.status == "BUILT" and not [line for line in receipt.sheet_open if line.startswith("Row ") or told[0] in line]
+
+
+def test_a_product_with_no_rules_of_a_record_has_no_such_row(tmp_path):
+    product, _qa = _product(tmp_path, "prototype", FIRST)
+    assert brief_compiler.rule_texts(architect_order.load_order(product)) == []
+    assert [row for row, _ in build_run.sheet_rows(product) if row.startswith("R")] == []
 
 
 @pytest.mark.parametrize("why", ["the plan has no route for it", "no such record in this product"])
