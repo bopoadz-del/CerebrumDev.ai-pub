@@ -269,3 +269,51 @@ def test_no_request_body_carries_a_folder(word):
         if name.endswith("Body") and word in json.dumps(schema.get("properties", {}))
     }
     assert named == set()
+
+
+@pytest.mark.parametrize("variant", ["edge", "platform"])
+def test_a_package_that_only_lies_in_the_sessions_folder_is_found_and_served(world, tmp_path, variant):
+    client, account, _ = world
+    who = account("first")
+    sid, _ = _session(client, who, BLUEPRINTS[0])
+    base = tmp_path / "storage" / "sessions" / sid / "deploy"
+    base.mkdir(parents=True)
+    with zipfile.ZipFile(base / f"{variant}.zip", "w") as z:
+        z.writestr("x.txt", variant)
+    answer = client.get(f"/v1/sessions/{sid}/deploy/package", headers=who, params={"variant": variant})
+    assert answer.status_code == 200
+    with zipfile.ZipFile(io.BytesIO(answer.content)) as z:
+        assert z.read("x.txt").decode() == variant
+
+
+@pytest.mark.parametrize("route", ["product/n3-reseed", "product/generate"])
+def test_a_build_that_runs_is_not_reseeded(world, monkeypatch, route):
+    import app.factory.platform_chat_flow as flow
+
+    client, account, _ = world
+    who = account("first")
+    sid, _ = _session(client, who, BLUEPRINTS[0])
+    monkeypatch.setattr(flow, "has_running_build", lambda state: True)
+    answer = client.post(f"/v1/sessions/{sid}/{route}", headers=who, json={"n3_reseed": True, **RESEED})
+    assert answer.status_code == 409 and "already in progress" in answer.text
+
+
+@pytest.mark.parametrize("name", ["bakery", "library"])
+def test_only_the_outputs_and_the_temp_folder_may_be_emptied(monkeypatch, tmp_path, name):
+    import tempfile
+
+    from app.factory.paths import is_safe_to_clean
+
+    monkeypatch.setenv("FACTORY_OUTPUTS_ROOT", str(tmp_path / "outputs"))
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path / "temp"))
+    assert is_safe_to_clean(tmp_path / "outputs" / name)
+    assert is_safe_to_clean(tmp_path / "temp" / name)
+    assert not is_safe_to_clean(tmp_path / name)
+
+
+@pytest.mark.parametrize("nothing", [None, "  "])
+def test_a_workbench_without_a_folder_is_refused_by_name(nothing):
+    from app.factory.paths import UnsafeProductRoot, safe_workbench_product_root
+
+    with pytest.raises(UnsafeProductRoot, match="product_root is required"):
+        safe_workbench_product_root(nothing)
