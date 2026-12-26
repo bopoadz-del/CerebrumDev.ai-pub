@@ -37,6 +37,11 @@ def _root(tmp_path, small, *wrong, route=PAGE, walk=None, said=None):
     return root
 
 
+def _tree(root):
+    """Every file under the build, with what it holds."""
+    return {path.relative_to(root).as_posix(): path.read_bytes() for path in sorted(root.rglob("*")) if path.is_file()}
+
+
 class Page:
     """A product whose pages give what they are told to give; it keeps what was asked of it."""
 
@@ -204,12 +209,18 @@ def test_the_walk_is_done_on_the_product_as_it_was_built(tmp_path, small):
     listed = {"do": "shows", "step": "list", "field": "body.items", "count": 1}
     paid = {"do": "shows", "step": "twice", "field": "status", "equals": 409}
     good = _root(tmp_path / "good", small, route="", walk=[*_work(small), listed, paid])
+    as_built = _tree(good)
     assert page_walk.seen(good, _receipt_of(small, 1)) == []
+    assert _tree(good) == as_built  # the product ran in a copy: no file of the build was added, changed or taken away
     bad = _root(tmp_path / "bad", small, "twice", route="", walk=[*_work(small), listed, paid])
+    as_built = _tree(bad)
     assert page_walk.seen(bad, _receipt_of(small, 1)) == ["Step 8: what the walk says is not so on the running product: twice: status is 200"]
     assert page_walk.seen(bad, _receipt_of(small, 1), opener=_opener(bad, small)) == page_walk.seen(bad, _receipt_of(small, 1))
+    assert _tree(bad) == as_built
     late = _root(tmp_path / "late", small, route="", walk=[step for step in _work(small)[1:] if step["name"] != "in"])
+    as_built = _tree(late)
     (fact,) = page_walk.seen(late, _receipt_of(small, 1))
+    assert _tree(late) == as_built
     assert fact.startswith("Step 2 (once) could not be done: ") and "{{make.body.id}} is not in what the step 'make' gave" in fact
     assert MAIL  # the settings of the walk's own start step are what the product was started with
 

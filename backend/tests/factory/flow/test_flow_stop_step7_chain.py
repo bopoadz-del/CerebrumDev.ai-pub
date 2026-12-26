@@ -41,6 +41,9 @@ from tests.factory.flow.test_flow_run_step6 import _reply
 from tests.factory.flow.test_steps_1_to_9_one_chain import _fake_codewhale, _real_source
 
 IDS = ("cap_a", "cap_b")
+# What the look after a round holds here: the plan names a page and the stand-in Writer
+# writes no walk. No product is started for it.
+NO_WALK = 'The plan names a page (GET /cap_a) and the close declaration has no "walk"'
 CLI = "/nonexistent/codewhale"
 # The program the worker starts: it starts ``n`` more programs in its own
 # group, names every pid it started, and sleeps.
@@ -169,7 +172,8 @@ def test_a_stop_while_the_writer_runs_ends_its_process_group_and_try_again_runs_
     assert resumed["build_id"] == before["build_id"]
     assert [(e["step"], e["status"]) for e in resumed["steps"][5:]] == [(7, "BUILT"), (8, "RETRY"), (7, "BUILT")]
     assert [BOOT_FAILURE_BEHAVIOUR in prompt for prompt in prompts] == [False, False, True, False]
-    assert [build_round.WALK_LEAD in prompt for prompt in prompts] == [False, True, False, True]
+    assert [build_round.WALK_LEAD in prompt and NO_WALK in prompt for prompt in prompts] == [False, True, False, True]
+    assert not [prompt for prompt in prompts if "did not start" in prompt and build_round.WALK_LEAD in prompt]
     receipt = build_receipt.load_receipt(product)
     assert (receipt.build_id, receipt.round) == (before["build_id"], 2)
     assert json.loads((product / flow_run.FLOW_STOP_RELPATH).read_text(encoding="utf-8"))["step"] == 8
@@ -307,7 +311,7 @@ def test_a_retry_refuses_a_kept_round_receipt_that_is_not_the_one_the_run_record
     assert [(e["step"], e["status"]) for e in stopped["steps"][-2:]] == [(7, "BUILT"), (8, "RETRY")]
     assert [f["file"] for f in stopped["steps"][-1]["files"]] == list(flow_run.ROUND_RECEIPTS)
     # The round's own pass and the look after it: the plan names a page, this Writer writes no walk.
-    assert [build_round.WALK_LEAD in call for call in calls] == [False, True]
+    assert [build_round.WALK_LEAD in call and NO_WALK in call for call in calls] == [False, True]
 
     kept = qa / flow_run.ROUNDS_DIR / "1" / name
     _rewrite(kept, change)
