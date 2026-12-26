@@ -3,6 +3,7 @@ plus the data-rights endpoints (export and erasure)."""
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import os
@@ -170,7 +171,7 @@ async def register(body: RegisterBody, request: Request):
         raise HTTPException(status_code=409, detail="Email already registered") from exc
 
     verify_token = accounts_store.issue_verify_token(account["account_id"])
-    sent = mailer.send_verification_email(email, verify_token)
+    sent = await asyncio.to_thread(mailer.send_verification_email, email, verify_token)
     login_token = accounts_store.issue_login_token(account["account_id"])
 
     if sent:
@@ -365,7 +366,7 @@ async def forgot_password(body: ForgotBody, request: Request):
     _rate_limit(request, "forgot-password")
     email = body.email.strip().lower()
     token = accounts_store.issue_reset_token(email)
-    sent = mailer.send_password_reset_email(email, token) if token else False
+    sent = await asyncio.to_thread(mailer.send_password_reset_email, email, token) if token else False
     resp: dict = {
         "ok": True,
         "message": "If the email is registered, a reset link follows.",

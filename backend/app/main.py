@@ -2,6 +2,7 @@ import logging
 import os
 import sys
 import asyncio
+import time
 from contextlib import asynccontextmanager
 
 from dotenv import load_dotenv
@@ -530,8 +531,29 @@ async def health():
     }
 
 
+#: How long one answer of /ready stands. It writes to the disk and asks the Store, and it is
+#: open to everybody: asked a thousand times, it does that once.
+READY_STANDS_S = 10.0
+_ready_kept: tuple[float, int, dict] | None = None
+_ready_asked: asyncio.Task | None = None
+
+
 @app.get("/ready")
 async def ready():
+    """The kept answer while it stands; else one probe, off the event loop, that everybody who
+    asks meanwhile waits for."""
+    global _ready_kept, _ready_asked
+    kept = _ready_kept
+    if kept is None or time.monotonic() - kept[0] >= READY_STANDS_S:
+        asked = _ready_asked
+        if asked is None or asked.done() or asked.get_loop() is not asyncio.get_running_loop():
+            asked = _ready_asked = asyncio.create_task(asyncio.to_thread(_ready_answer))
+        status, body = await asyncio.shield(asked)
+        kept = _ready_kept = (time.monotonic(), status, body)
+    return JSONResponse(status_code=kept[1], content=kept[2])
+
+
+def _ready_answer() -> tuple[int, dict]:
     storage = _probe_storage()
     blocks = _probe_blocks()
     # CEREBRUM_LLM_MOCK is a mock, not a configured LLM — reported separately.
@@ -575,7 +597,7 @@ async def ready():
     # Answer with a status code the platform can act on. This endpoint is the
     # Render health check: returning 200 while reporting "not_ready" means an
     # unwritable disk reads as healthy and no restart or alert ever happens.
-    return JSONResponse(status_code=200 if ready_ok else 503, content=body)
+    return (200 if ready_ok else 503), body
 
 
 @app.head("/ready")

@@ -6,6 +6,7 @@ without that check. Register still issues the first token; this reissues.
 
 from __future__ import annotations
 
+import asyncio
 import os
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -75,7 +76,7 @@ async def resend_verification(
     if account["email_verified"]:
         return {"ok": True, "already_verified": True, "email_verified": True}
     verify_token = accounts_store.issue_verify_token(account["account_id"])
-    sent = mailer.send_verification_email(account["email"], verify_token)
+    sent = await asyncio.to_thread(mailer.send_verification_email, account["email"], verify_token)
     return {
         "ok": True,
         "already_verified": False,

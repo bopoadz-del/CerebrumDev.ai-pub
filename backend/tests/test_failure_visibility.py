@@ -49,6 +49,7 @@ class TestReadyReturnsAnActionableStatusCode:
         assert llm["factory_codewhale_writer_armed"] is False
 
         monkeypatch.setenv("FACTORY_CODEWHALE_WRITER", "1")
+        monkeypatch.setattr(main, "_ready_kept", None)  # the answer before it is over
         resp = await main.ready()
         llm = json.loads(resp.body)["details"]["llm"]
         assert llm["factory_codewhale_writer_armed"] is True
