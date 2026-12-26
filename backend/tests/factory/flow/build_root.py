@@ -33,7 +33,7 @@ def whole_sheet(root: Path) -> list[dict]:
 
 
 def make_root(root: Path, paths: list[str], *, level: str = "prototype", scratch: list[str] | None = None,
-              write_files: bool = True, approach: str = "build it") -> Path:
+              write_files: bool = True, approach: str = "build it", records: list | None = None) -> Path:
     """``paths`` are the product files capability ``cap-a`` is built in.
     ``scratch`` names blocks ``cap-a`` uses that the Store did not supply; the
     plan builds each one new, so its ``scratch_blocks/<id>/block.json`` is in
@@ -42,7 +42,7 @@ def make_root(root: Path, paths: list[str], *, level: str = "prototype", scratch
     blocks = [OrderBlock(block_id=b, usage=Usage.whole) for b in [PULLED, *scratch]]
     cap = OrderCapability(id="cap-a", description="a capability", origin="user",
                           requirements=["do a thing"], blocks=blocks)
-    order = ArchitectOrder(level=level, product_name="p", capabilities=[cap])
+    order = ArchitectOrder(level=level, product_name="p", capabilities=[cap], records=list(records or []))
     write_order(root, order)
     collection = Collection(uses=block_uses(order),
                             pulled={PULLED: {"path": f"vendor/blocks/{PULLED}", "sha256": "0" * 64,
