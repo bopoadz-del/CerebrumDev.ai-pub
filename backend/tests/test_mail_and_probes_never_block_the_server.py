@@ -119,3 +119,18 @@ def test_no_mail_goes_to_an_account_that_is_gone_or_verified(accounts, client, m
     monkeypatch.setattr(accounts_store, "get_account", lambda account_id: account)
     answer = client.post("/v1/auth/resend-verification", headers={"Authorization": f"Bearer {accounts}"})
     assert answer.status_code == (404 if account is None else 200) and len(mails) == sent
+
+
+@pytest.mark.parametrize("email", ["no-at-sign.example.com", "nobody@", "two words@example.com"])
+def test_what_is_no_address_makes_no_account_and_sends_no_mail(accounts, monkeypatch, email):
+    sent = []
+    monkeypatch.setattr(mailer, "send_verification_email", lambda *said: sent.append(said))
+
+    async def sign_up():
+        transport = httpx.ASGITransport(app=main.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            return await client.post("/v1/auth/register", json={"email": email, "password": "pilot-pass-123"})
+
+    answer = asyncio.run(sign_up())
+    assert (answer.status_code, answer.json()["detail"]) == (400, "Invalid email address")
+    assert sent == [] and accounts_store.authenticate(email, "pilot-pass-123") is None
