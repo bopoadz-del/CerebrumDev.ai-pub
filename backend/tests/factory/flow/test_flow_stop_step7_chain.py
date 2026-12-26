@@ -306,6 +306,8 @@ def test_a_retry_refuses_a_kept_round_receipt_that_is_not_the_one_the_run_record
     stopped = _drive(product, qa, binding)
     assert [(e["step"], e["status"]) for e in stopped["steps"][-2:]] == [(7, "BUILT"), (8, "RETRY")]
     assert [f["file"] for f in stopped["steps"][-1]["files"]] == list(flow_run.ROUND_RECEIPTS)
+    # The round's own pass and the look after it: the plan names a page, this Writer writes no walk.
+    assert [build_round.WALK_LEAD in call for call in calls] == [False, True]
 
     kept = qa / flow_run.ROUNDS_DIR / "1" / name
     _rewrite(kept, change)
@@ -319,7 +321,7 @@ def test_a_retry_refuses_a_kept_round_receipt_that_is_not_the_one_the_run_record
 
     with pytest.raises(flow_run.StepOutOfTurn):
         _drive(product, qa, binding)
-    assert len(calls) == 1
+    assert len(calls) == 2
 
 
 def _plant_packages(product):
