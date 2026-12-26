@@ -16,8 +16,9 @@ from pathlib import Path
 
 import pytest
 
-from app.core import deployer, git_run
-from app.factory.build import branch_attach, builds_push, github_delivery, platform_branch
+from app.core import deployer, engine_discovery, git_run
+from app.factory import blocks_lock, generator
+from app.factory.build import branch_attach, builds_push, github_delivery, platform_branch, store_write
 from app.factory.build.store_acceptance import render_github_ci
 
 KEY = "invented-builds-key-5f1c"
@@ -213,3 +214,129 @@ def test_no_module_starts_git_but_the_one(folder):
         if '["git"' in path.read_text(encoding="utf-8") and path.name != "git_run.py"
     ]
     assert starts == []
+
+
+# ---- what each caller of git does when git, or the caller, has it wrong -------
+
+
+def _no_git(*args, **kwargs):
+    raise AssertionError("git was asked")
+
+
+@pytest.fixture()
+def committed(tmp_path):
+    repo = tmp_path / "committed"
+    repo.mkdir()
+    _git(["init", "-q", "-b", "main"], repo)
+    _put(repo, {"kept.txt": "mine\n", "both.txt": "mine\n"})
+    _git(["add", "-A"], repo), _git(["commit", "-qm", "first"], repo)
+    return repo
+
+
+@pytest.mark.parametrize("verb", ["init", "fetch"])
+def test_the_engine_is_not_taken_when_git_runs_out_of_time(tmp_path, monkeypatch, verb):
+    def slow(args, cwd, **kwargs):
+        raise git_run.GitTimedOut(f"git {args[0]} timed out after 600s")
+
+    monkeypatch.setattr(engine_discovery, "run_git", slow)
+    with pytest.raises(engine_discovery.EngineDiscoveryError, match=f"git {verb} timed out"):
+        engine_discovery._run_git([verb], tmp_path)
+
+
+@pytest.mark.parametrize("verb,said", [("init", "initialise"), ("remote", "add remote"), ("fetch", "fetch engine"), ("checkout", "checkout engine")])
+def test_the_engine_is_not_taken_when_one_step_of_git_fails(tmp_path, monkeypatch, verb, said):
+    asked = []
+
+    def one_fails(args, cwd):
+        asked.append(args[0])
+        return subprocess.CompletedProcess(args, 1 if args[0] == verb else 0, "0" * 40, "it broke")
+
+    monkeypatch.setattr(engine_discovery, "_cache_dir", lambda: tmp_path / "cache")
+    monkeypatch.setattr(engine_discovery, "_run_git", one_fails)
+    with pytest.raises(engine_discovery.EngineDiscoveryError, match=said):
+        engine_discovery._fetch_engine_checkout("https://example.com/engine.git", "v1")
+    assert asked[-1] == verb, "nothing is asked of git after the step that failed"
+
+
+@pytest.mark.parametrize("folder", ["one", "two"])
+def test_a_folder_outside_git_is_never_listed_by_git(tmp_path, monkeypatch, folder):
+    monkeypatch.setattr(blocks_lock, "_git_toplevel", lambda root: None)
+    monkeypatch.setattr(blocks_lock, "run_git", _no_git)
+    assert blocks_lock._tracked_relpaths(tmp_path / folder) is None
+
+
+@pytest.mark.parametrize("ask", [blocks_lock._git_head, lambda repo: generator.git_head(repo, env_fallback=False)])
+def test_the_commit_of_a_store_is_its_own_or_said_to_be_unknown(tmp_path, committed, monkeypatch, ask):
+    monkeypatch.setenv("RENDER_GIT_COMMIT", "f" * 40)
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
+    empty = tmp_path / "no_commit_yet"
+    empty.mkdir()
+    _git(["init", "-q"], empty)
+    assert ask(committed) == _git(["rev-parse", "HEAD"], committed).strip()
+    assert ask(empty) in (None, "unknown"), "never the word HEAD, nor the commit of the Factory"
+
+
+@pytest.mark.parametrize("branch", ["main", "", "feature/x"])
+def test_only_a_branch_of_a_build_is_entered(tmp_path, monkeypatch, branch):
+    monkeypatch.setattr(branch_attach, "head_sha", _no_git)
+    with pytest.raises(branch_attach.AttachError, match=branch_attach.NOT_A_BUILD_LINK):
+        branch_attach.attach(branch, tmp_path, {})
+
+
+@pytest.mark.parametrize("path", ["kept.txt", "both.txt"])
+def test_what_main_does_not_have_is_left_as_it_is(tmp_path, committed, path):
+    other = tmp_path / "main"
+    other.mkdir()
+    _git(["init", "-q", "-b", "main"], other)
+    _put(other, {"both.txt": "of main\n"})
+    _git(["add", "-A"], other), _git(["commit", "-qm", "main"], other)
+    _git(["fetch", "-q", str(other), "main"], committed)
+    branch_attach.carry_from_main(committed, [path])
+    assert (committed / path).read_text(encoding="utf-8") == {"kept.txt": "mine\n", "both.txt": "of main\n"}[path]
+
+
+@pytest.mark.parametrize("env", [{}, {"CEREBRUM_BUILDS_GITHUB_TOKEN": "  "}])
+def test_the_gate_is_not_carried_without_the_key_of_the_builds(remote, env):
+    before = _git(["for-each-ref"], remote)
+    with pytest.raises(builds_push.BuildsPushError, match="CEREBRUM_BUILDS_GITHUB_TOKEN missing"):
+        branch_attach.carry_gate_onto_branch("build/plt_0a1b2c3d4e5f6071", env)
+    assert _git(["for-each-ref"], remote) == before
+
+
+@pytest.mark.parametrize("what", ["nothing there", "a file"])
+def test_a_product_that_is_no_folder_is_not_pushed(tmp_path, what):
+    source = tmp_path / "product"
+    if what == "a file":
+        source.write_text("x", encoding="utf-8")
+    with pytest.raises(builds_push.BuildsPushError, match="not a directory"):
+        builds_push._sync_workspace_onto_tree(source, tmp_path / "tree")
+
+
+@pytest.mark.parametrize("name,goes", [("ci.yml", True), ("another.yml", False), ("deep/ci.yml", False)])
+def test_the_factorys_workflow_goes_under_its_own_name_only(tmp_path, name, goes):
+    source, tree = tmp_path / "product", tmp_path / "tree"
+    _put(source, {f".github/workflows/{name}": render_github_ci()})
+    builds_push._sync_workspace_onto_tree(source, tree)
+    assert (tree / ".github" / "workflows" / name).exists() is goes
+
+
+@pytest.mark.parametrize("verb", ["init", "push"])
+def test_a_delivery_that_git_refuses_is_said_and_names_no_key(product, monkeypatch, verb):
+    def refuses(args, cwd, **kwargs):
+        return subprocess.CompletedProcess(args, 1 if args[0] == verb else 0, "", f"no way to https://x:{KEY}@github.com")
+
+    monkeypatch.setenv("CEREBRUM_BUILDS_GITHUB_TOKEN", KEY)
+    monkeypatch.setattr(github_delivery, "_token", lambda: KEY)
+    monkeypatch.setattr(github_delivery, "_api_user", lambda token: "someone")
+    monkeypatch.setattr(github_delivery, "_create_repo", lambda token, owner, name: "https://github.com/x/y")
+    monkeypatch.setattr(github_delivery, "run_git", refuses)
+    with pytest.raises(RuntimeError, match=f"github_delivery_failed: git {verb}") as caught:
+        github_delivery.push_workspace_repo(product, product_id="thing", session_id="s1")
+    assert KEY not in str(caught.value)
+
+
+@pytest.mark.parametrize("args", [["cat-file", "-e", "HEAD:not-there"], ["checkout", "no-such-branch"]])
+def test_a_store_write_stops_where_git_refuses(committed, args):
+    with pytest.raises(store_write.StoreWriteError, match=f"git {args[0]}"):
+        store_write._git(committed, *args)
+    assert store_write._git(committed, *args, check=False).returncode != 0
