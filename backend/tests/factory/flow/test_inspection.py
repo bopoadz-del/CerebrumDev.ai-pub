@@ -5,7 +5,7 @@ two products that really run."""
 from __future__ import annotations
 
 import json
-from types import SimpleNamespace
+from datetime import datetime, timezone
 
 import pytest
 
@@ -14,7 +14,7 @@ from app.factory.flow.architect_order import validate_order
 from app.factory.flow.inspection_steps import COMPARES, STEPS, Hand, StepRefused, check_step, replay, take_out
 from app.factory.flow.live_product import LiveProduct
 from app.factory.flow.llm import CallStopped
-from app.factory.flow.qa_receipts import LEVEL_KEY, InspectedItem, load_inspection_receipt
+from app.factory.flow.qa_receipts import LEVEL_KEY, InspectedItem, InspectionReceipt, load_inspection_receipt, must_be_tried
 from app.factory.flow.work_plan import Credential
 from tests.factory.flow.small_products import BAKERY, BOTH, LIBRARY, write_product
 
@@ -308,8 +308,31 @@ class Outside:
         return self._sent
 
 
+class Live:
+    """A running product that gives what it is told to give, and keeps what it was asked."""
+
+    def __init__(self, *sent, gives=()):
+        self.outside, self.asked, self.gives = Outside(*sent), [], list(gives)
+
+    def places(self):
+        return {"app.url": "http://here"}
+
+    def _next(self, *asked):
+        self.asked.append(asked)
+        return dict(self.gives.pop(0)) if self.gives else {"status": 200}
+
+    def send(self, who, method, path, **more):
+        return self._next(who, method, path, more["body"])
+
+    def page(self, who, size, path, *, steps, picture):
+        return self._next(who, size, path, steps, picture)
+
+    def clean_start(self, settings):
+        return self._next("start", settings)
+
+
 def _hand(root, files=None, *sent):
-    return Hand(SimpleNamespace(outside=Outside(*sent), places=dict), files or {}, root)
+    return Hand(Live(*sent), files or {}, root)
 
 
 @pytest.mark.parametrize("value, compare, wanted, so", [
@@ -363,3 +386,139 @@ def test_a_fault_is_told_to_the_user_with_what_should_have_been(seen, expected):
 def test_what_could_not_be_tried_is_told_to_the_writer_without_a_sealed_value(said, withheld, told):
     line = inspection.untried_line(said, withheld)
     assert line.startswith(told) and "If the product causes this, put it right" in line and not any(w in line for w in withheld)
+
+
+@pytest.mark.parametrize("value, compare, wanted, so", [
+    ("open", "equals", "open", True), ("open", "equals", "closed", False), ("2", "equals", 2, True),
+    (["paid", "sent"], "contains", "paid", True), ([12, 3], "contains", "3", True), ([12, 4], "contains", 2, False), ("was paid", "contains", "paid", True),
+])
+def test_the_same_and_the_holding_are_told_of_words_numbers_and_lists(tmp_path, value, compare, wanted, so):
+    hand = _hand(tmp_path)
+    hand.gave["made"] = {"it": value}
+    assert hand.do({"do": "shows", "step": "made", "field": "it", compare: wanted})["so"] is so
+
+
+@pytest.mark.parametrize("step, why", [
+    ({"do": "dance", "name": "x"}, "is one of"), ({"do": "send", "name": "x", "method": "GET"}, "needs a"),
+    ({"do": "shows", "step": "never", "field": "a", "equals": 1}, "'never', which was not done"),
+    ({"do": "send", "name": "x", "method": "GET", "path": "/{{never.id}}"}, "'never', which was not done"),
+    ({"do": "send", "name": "x", "method": "GET", "path": "/{{made.name}}"}, "is not in what the step 'made' gave"),
+])
+def test_a_step_that_cannot_be_done_is_refused_before_the_product_is_asked(tmp_path, step, why):
+    hand = _hand(tmp_path)
+    hand.gave["made"] = {"id": 7}
+    with pytest.raises(StepRefused, match=why):
+        hand.do(step)
+    assert hand.live.asked == []
+
+
+@pytest.mark.parametrize("times, gave", [
+    (1, {"status": 201}), (3, {"times": 3, "statuses": {"201": 2, "409": 1}, "all": [{"status": 201}, {"status": 201}, {"status": 409}], "status": 409}),
+])
+def test_what_is_sent_once_gives_its_answer_and_what_is_sent_often_is_counted(tmp_path, times, gave):
+    hand = Hand(Live(gives=[{"status": 201}, {"status": 201}, {"status": 409}]), {}, tmp_path)
+    assert hand.do({"do": "send", "name": "s", "as": "Ana", "method": "POST", "path": "/x", "json": {"ref": "R{{n}}"}, "times": times}) == gave
+    assert [asked[3] for asked in hand.live.asked] == [{"ref": f"R{n}"} for n in range(1, times + 1)]
+
+
+@pytest.mark.parametrize("size, picture", [("phone", True), ("computer", False)])
+def test_a_page_is_opened_as_it_was_asked_for(tmp_path, size, picture):
+    hand = Hand(Live(gives=[{"screens": 1.5}]), {}, tmp_path)
+    hand.gave["made"] = {"id": 7}
+    step = {"do": "page", "name": "look", "as": "Ana", "size": size, "path": "/x/{{made.id}}", "picture": picture}
+    assert hand.do(step) == {"screens": 1.5} and hand.live.asked == [("Ana", size, "/x/7", [], picture)]
+
+
+@pytest.mark.parametrize("gives, field, again", [
+    ({"started": False, "why": "it has no key"}, None, False), ({"started": False, "why": "it has no key"}, "started", True), ({"started": True}, None, True),
+])
+def test_a_start_that_fails_ends_the_replay_unless_it_is_what_was_found(tmp_path, gives, field, again):
+    steps = [{"do": "start", "name": "begin"}, {"do": "send", "name": "s", "method": "GET", "path": "/"}]
+    if field:
+        steps[1] = {"do": "shows", "step": "begin", "field": field, "equals": False}
+    happened, why, _ = replay(Hand(Live(gives=[gives]), {}, tmp_path), steps)
+    assert happened is again and ("it has no key" in why) is not again
+
+
+@pytest.mark.parametrize("field, times, size, why", [
+    ("fields.Day.type", 1, None, ""), ("body.count", 1, 3, "needs a measure of a page"), ("screens", 1, None, "stated_size"),
+    ("screens", 40, 3, "more than the 3"), ("screens", 3, 3, ""),
+])
+def test_what_stops_a_person_is_a_measure_of_a_page(field, times, size, why):
+    steps = [{"do": "send", "name": "many", "times": times}, {"do": "page", "name": "look"}]
+    said = inspection._Work._no_measure({"stated_size": size}, steps, [{"do": "shows", "step": "look", "field": field}])
+    assert why in said and bool(said) is bool(why)
+
+
+@pytest.mark.parametrize("small", BOTH, ids=lambda s: s.things)
+def test_the_inspector_is_told_the_teaching_and_the_whole_list(tmp_path, small):
+    system, asked = inspection.opening(_subject(small), datetime(2031, 5, 6, 7, 8, tzinfo=timezone.utc))
+    assert all(line in system["content"] for line in inspection.teaching()["teaching"]) and "THE STEPS YOU CAN ASK FOR" in system["content"]
+    assert f"- {KEY[small.things]}: {ONCE[small.things]}" in asked["content"] and "2031-05-06 07:08" in asked["content"]
+
+
+@pytest.mark.parametrize("files, there, named", [
+    ({"a.md": "short"}, ["=== a.md ===\nshort"], []), ({"a.md": "short", "b.py": "x" * 60_001}, ["=== a.md ==="], ["b.py (60001 characters)"]),
+])
+def test_a_file_too_long_to_show_is_named(files, there, named):
+    shown = inspection._shown_files(files)
+    assert all(part in shown for part in [*there, *named]) and ("Not shown" in shown) is bool(named) and "x" * 100 not in shown
+
+
+@pytest.mark.parametrize("item, why", [
+    ({"key": 7, "status": "held"}, "a \"key\" and a \"status\""), ({"key": "requirement:book:0", "status": "fine"}, "a \"key\" and a \"status\""),
+    ({"key": "requirement:book:0", "status": "held", "seen": " "}, "says what happened"),
+])
+def test_an_item_that_is_none_goes_back(tmp_path, item, why):
+    work = inspection._Work(_subject(BAKERY), _hand(tmp_path), _hand(tmp_path))
+    assert why in work.settle(item)["returned"] and work.settled == {}
+
+
+@pytest.mark.parametrize("small", BOTH, ids=lambda s: s.things)
+def test_a_product_that_cannot_be_opened_is_said_in_the_receipt_and_in_the_log(tmp_path, small):
+    def gone():
+        raise OSError("no room is left")
+
+    done = inspection.inspect(_subject(small), gone, tmp_path, tmp_path / "qa", Model())
+    log = json.loads((tmp_path / "qa" / "INSPECTION_LOG.json").read_text(encoding="utf-8"))
+    assert done.receipt.status == "NOT_RUN" and "no room is left" in done.receipt.not_tried[0] and done.receipt.items == []
+    assert (log["status"], log["turns"], log["work"]) == ("NOT_RUN", 0, [])
+
+
+@pytest.mark.parametrize("breaks, answered", [(1, True), (2, True), (3, False)])
+def test_a_model_that_does_not_answer_is_asked_three_times(breaks, answered):
+    model = Model(*[RuntimeError(f"away {n}") for n in range(breaks)], {"thinking": "here"})
+    if answered:
+        assert inspection._ask(model, []) == {"thinking": "here"}
+    else:
+        with pytest.raises(RuntimeError, match="away 2"):
+            inspection._ask(model, [])
+    assert len(model.seen) == min(breaks + 1, 3)
+
+
+HELD_ITEM = {"key": "requirement:book:0", "status": "held", "steps": [{"do": "restart"}], "seen": "fine"}
+LEFT_ITEM = {"key": "requirement:book:0", "status": "could_not_try", "seen": "no way"}
+
+
+@pytest.mark.parametrize("item, why", [
+    (HELD_ITEM | {"seen": " "}, "does not say what was seen"), (HELD_ITEM | {"steps": []}, "names no step"),
+    (HELD_ITEM | {"replayed": True}, "only a fault is replayed"), (HELD_ITEM | {"status": "fault", "reason": "loss"}, "what should have been"),
+])
+def test_an_item_that_stands_on_nothing_is_no_item(item, why):
+    with pytest.raises(ValueError, match=why):
+        InspectedItem(**item)
+
+
+@pytest.mark.parametrize("status, items, why", [
+    ("PASS", [], "PASS needs every item"), ("PASS", [HELD_ITEM, LEFT_ITEM], "PASS needs every item"), ("FAIL", [HELD_ITEM], "FAIL is a fault"), ("NOT_RUN", [LEFT_ITEM], "NOT_RUN does not say"),
+])
+def test_a_receipt_says_no_more_than_its_items(status, items, why):
+    with pytest.raises(ValueError, match=why):
+        InspectionReceipt(build_id="b", fingerprint="f", status=status, items=items)
+
+
+@pytest.mark.parametrize("key, must", [("requirement:book:0", True), (f"{LEVEL_KEY}used_from_the_page", False)])
+def test_only_what_the_user_asked_for_must_be_tried(key, must):
+    left = InspectedItem(**(LEFT_ITEM | {"key": key}))
+    receipt = InspectionReceipt(build_id="b", fingerprint="f", status="NOT_RUN", items=[left], not_tried=["it"])
+    assert must_be_tried(receipt) == ([left] if must else [])
