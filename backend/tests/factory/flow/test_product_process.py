@@ -259,6 +259,17 @@ def test_a_start_that_cannot_be_says_what_is_missing(tmp_path, folder, program, 
         run_product([program, "-c", "pass"], root=tmp_path / folder, env=minimal_env(tmp_path), timeout_s=30)
 
 
+@pytest.mark.parametrize("already", ["running", "ended"])
+def test_a_run_without_a_mark_is_ended_too(already):
+    """A developer's own computer has no ruleset, and so no mark."""
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(%d)" % (30 if already == "running" else 0)], **product_process.agent_popen_kwargs())
+    if already == "ended":
+        proc.wait()
+    began = time.monotonic()
+    product_process.end_product(proc, None)
+    assert proc.returncode is not None and time.monotonic() - began < 20
+
+
 @pytest.mark.parametrize("given", [True, False])
 def test_the_temporary_folder_is_the_one_given_or_one_that_is_gone_after(tmp_path, given):
     root, scratch = tmp_path / "product", tmp_path / "scratch"
