@@ -5,15 +5,16 @@ two products that really run."""
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 
 import pytest
 
 from app.factory.flow import inspection, level_checks, qa_brief
 from app.factory.flow.architect_order import validate_order
-from app.factory.flow.inspection_steps import COMPARES, STEPS, Hand, check_step, replay, take_out
+from app.factory.flow.inspection_steps import COMPARES, STEPS, Hand, StepRefused, check_step, replay, take_out
 from app.factory.flow.live_product import LiveProduct
 from app.factory.flow.llm import CallStopped
-from app.factory.flow.qa_receipts import LEVEL_KEY, load_inspection_receipt
+from app.factory.flow.qa_receipts import LEVEL_KEY, InspectedItem, load_inspection_receipt
 from app.factory.flow.work_plan import Credential
 from tests.factory.flow.small_products import BAKERY, BOTH, LIBRARY, write_product
 
@@ -292,3 +293,73 @@ def test_two_at_once_and_a_restart_can_be_done_again(tmp_path, small):
         hand = Hand(live, {}, root)
         assert replay(hand, steps) == (True, "", ["both: statuses.201 is 2", "list: body.items is []"])
         assert replay(hand, steps[:-1] + [{"do": "shows", "step": "list", "field": "body.items", "count": 2}])[0] is False
+
+
+# ---- what needs no running product
+
+
+class Outside:
+    """What a product sent to the services outside it."""
+
+    def __init__(self, *sent):
+        self._sent = list(sent)
+
+    def sent(self):
+        return self._sent
+
+
+def _hand(root, files=None, *sent):
+    return Hand(SimpleNamespace(outside=Outside(*sent), places=dict), files or {}, root)
+
+
+@pytest.mark.parametrize("value, compare, wanted, so", [
+    (3, "more_than", 2, True), (2, "more_than", 2, False), ("2.5", "less_than", 3, True), (4, "less_than", 3, False),
+    ("a word", "more_than", 0, False), (True, "less_than", 5, False), (None, "less_than", 5, False),
+])
+def test_more_and_less_are_told_of_numbers_only(tmp_path, value, compare, wanted, so):
+    hand = _hand(tmp_path)
+    hand.gave["made"] = {"number": value}
+    assert hand.do({"do": "shows", "step": "made", "field": "number", compare: wanted})["so"] is so
+
+
+@pytest.mark.parametrize("field", ["body.count", "elsewhere"])
+def test_what_is_not_there_is_measured_as_nothing(tmp_path, field):
+    hand = _hand(tmp_path)
+    hand.gave["list"] = {"body": {}}
+    assert hand.do({"do": "shows", "step": "list", "field": field, "there": False}) == {"so": True, "measured": f"list: {field} is nothing"}
+
+
+@pytest.mark.parametrize("sent", [[], [{"path": "/charge", "json": {"amount": 5}}]])
+def test_what_the_product_sent_outside_is_shown(tmp_path, sent):
+    hand = _hand(tmp_path, None, *sent)
+    assert hand.do({"do": "outside", "name": "sent"}) == {"sent": sent} == hand.gave["sent"]
+
+
+@pytest.mark.parametrize("name, text", [("README.md", "as it was given"), ("docs/how to.md", "of the product")])
+def test_a_file_is_read_as_given_or_from_the_product(tmp_path, name, text):
+    root = tmp_path / "product"
+    (root / "docs").mkdir(parents=True)
+    (root / "README.md").write_text("another text", encoding="utf-8")
+    (root / "docs" / "how to.md").write_text("of the product", encoding="utf-8")
+    assert _hand(root, {"README.md": "as it was given"}).do({"do": "read", "name": "r", "file": name}) == {"text": text}
+
+
+@pytest.mark.parametrize("name", ["../secret.txt", "docs", "not there.md", ""])
+def test_no_file_outside_the_product_is_read(tmp_path, name):
+    root = tmp_path / "product"
+    (root / "docs").mkdir(parents=True)
+    (tmp_path / "secret.txt").write_text("not of the product", encoding="utf-8")
+    with pytest.raises(StepRefused, match="the product has no file"):
+        _hand(root).do({"do": "read", "name": "r", "file": name})
+
+
+@pytest.mark.parametrize("seen, expected", [("it was paid twice", "the second is refused"), ("the list is empty", "it holds the loan")])
+def test_a_fault_is_told_to_the_user_with_what_should_have_been(seen, expected):
+    item = InspectedItem(key="other:x", status="fault", reason="loss", steps=[{"do": "restart", "name": "again"}], seen=seen, expected=expected)
+    assert inspection.fault_reason(item) == f"{inspection.FOUND_LEAD}{seen} It should be: {expected}"
+
+
+@pytest.mark.parametrize("said, withheld, told", [("No mail came.", [], "No mail came."), ("sealed-41 was refused.", ["sealed-41"], f"{inspection.REDACTED} was refused.")])
+def test_what_could_not_be_tried_is_told_to_the_writer_without_a_sealed_value(said, withheld, told):
+    line = inspection.untried_line(said, withheld)
+    assert line.startswith(told) and "If the product causes this, put it right" in line and not any(w in line for w in withheld)
