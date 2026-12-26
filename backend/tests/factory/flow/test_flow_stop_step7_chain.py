@@ -149,7 +149,8 @@ def test_a_stop_while_the_writer_runs_ends_its_process_group_and_try_again_runs_
     # Try again: step 7 runs again under the same build, round 1, a fresh receipt.
     # Its product does not start, so step 8 asks for a retry; the driver gives
     # step 7 that round's failed behaviour, decided again from the receipts the
-    # round kept on disk. The owner stops after the retry's pass.
+    # round kept on disk. The owner stops after the retry's pass. The plan names a
+    # page and this Writer writes no walk, so each round is looked at once more.
     monkeypatch.setattr(subprocess, "Popen", real_popen)
     assert flow_adapter.try_again_flow(product)["step"] == 7
     prompts: list = []
@@ -159,7 +160,7 @@ def test_a_stop_while_the_writer_runs_ends_its_process_group_and_try_again_runs_
     def writer(prompt, root, **kwargs):
         prompts.append(prompt)
         receipt = built(prompt, root, **kwargs)
-        if len(prompts) == 2:
+        if BOOT_FAILURE_BEHAVIOUR in prompt:
             build_receipt.request_stop(root, by=by)
         return receipt
 
@@ -167,7 +168,8 @@ def test_a_stop_while_the_writer_runs_ends_its_process_group_and_try_again_runs_
     resumed = _drive(product, qa, binding)
     assert resumed["build_id"] == before["build_id"]
     assert [(e["step"], e["status"]) for e in resumed["steps"][5:]] == [(7, "BUILT"), (8, "RETRY"), (7, "BUILT")]
-    assert BOOT_FAILURE_BEHAVIOUR not in prompts[0] and BOOT_FAILURE_BEHAVIOUR in prompts[1]
+    assert [BOOT_FAILURE_BEHAVIOUR in prompt for prompt in prompts] == [False, False, True, False]
+    assert [build_round.WALK_LEAD in prompt for prompt in prompts] == [False, True, False, True]
     receipt = build_receipt.load_receipt(product)
     assert (receipt.build_id, receipt.round) == (before["build_id"], 2)
     assert json.loads((product / flow_run.FLOW_STOP_RELPATH).read_text(encoding="utf-8"))["step"] == 8
