@@ -1,5 +1,6 @@
 # Build the image and push it to ECR, then roll the ECS service.
-# Replaces Render's auto-deploy-on-merge for the Factory backend.
+# Replaces Render's auto-deploy-on-merge for the Factory backend. A push waits for its
+# own full test run first (scripts/tested_before_deploy.py).
 name: deploy-aws
 # A dispatched deploy names whether it starts a release cycle: the cycle
 # workflow (post-deploy-smoke) reads "[cycle]" in this run's name
@@ -27,7 +28,27 @@ env:
   ECS_SERVICE: cerebrumdev-backend
 
 jobs:
+  # A push is deployed only after the full test run of that same commit has passed
+  # (cim-map-baseline.yml, started by the same push). A deploy started by hand does
+  # not wait: it is the way back to a version that worked.
+  tested:
+    name: The full test run of this commit has passed
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Wait for the test run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/tested_before_deploy.py
+
   deploy:
+    needs: tested
+    if: ${{ !cancelled() && (needs.tested.result == 'success' || github.event_name == 'workflow_dispatch') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
