@@ -785,3 +785,53 @@ def test_retention_endpoint_is_master_key_only(client, monkeypatch):
     res = client.post("/v1/auth/admin/retention", headers=_auth("master-secret"))
     assert res.status_code == 200, res.text
     assert res.json()["ok"] is True
+
+
+# ---------------------------------------------------------------------------
+# what each part of an erasure answers when there is nothing, or no way
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("nobody", ["", "   "])
+def test_the_stores_of_nobody_are_refused_and_never_guessed(storage, nobody):
+    from app.core import data_rights
+
+    with pytest.raises(ValueError, match="no account to erase"):
+        data_rights._account_stores(nobody)
+
+
+@pytest.mark.parametrize("beside, status", [([], "failed"), (["draft.json"], "partial")])
+def test_a_file_that_could_not_be_removed_is_named(tmp_path, beside, status):
+    from app.core import data_rights
+
+    stuck = tmp_path / "stuck"  # a folder is no file: it cannot be unlinked on any system
+    stuck.mkdir()
+    files = [tmp_path / name for name in beside]
+    for path in files:
+        path.write_text("{}", encoding="utf-8")
+    said = data_rights._purge_files([*files, stuck])
+    assert said["status"] == status and len(said["errors"]) == 1 and "stuck" in said["errors"][0]
+    assert not any(path.exists() for path in files)
+
+
+@pytest.mark.parametrize("stores, status", [(None, "absent"), (["its_own_index"], "unavailable")])
+def test_the_index_is_asked_only_when_there_is_something_to_ask_for(monkeypatch, stores, status):
+    from app.core import chroma_store, data_rights
+
+    def out_of_reach():
+        raise RuntimeError("out of reach")
+
+    monkeypatch.setattr(chroma_store, "_get_chroma_client", out_of_reach)
+    assert data_rights._purge_vector_index([], stores=stores)["status"] == status
+
+
+@pytest.mark.parametrize("fields", [None, {"stripe_customer_id": None, "stripe_subscription_id": ""}])
+def test_an_account_that_never_paid_is_erased_without_stripe(monkeypatch, fields):
+    from app.core import stripe_billing
+
+    def not_set_up():
+        raise AssertionError("Stripe was asked for an account that never paid")
+
+    monkeypatch.setattr(stripe_billing.accounts_store, "subscription_fields", lambda account_id: fields)
+    monkeypatch.setattr(stripe_billing, "_configure", not_set_up)
+    assert stripe_billing.cancel_subscriptions("acct_never_paid") == []

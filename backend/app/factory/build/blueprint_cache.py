@@ -95,12 +95,10 @@ def load_blueprint(key: str, account_id: Optional[str]) -> Optional[Dict[str, An
     miss -- a cache is an optimisation, never a hard dependency."""
     try:
         path = account_cache_dir(account_id) / f"{key}.json"
-        if not path.is_file():
-            return None
         data = json.loads(path.read_text(encoding="utf-8"))
         bp = data.get("blueprint") if isinstance(data, dict) else None
         return bp if isinstance(bp, dict) else None
-    except Exception:  # noqa: BLE001 -- a torn cache entry is just a miss
+    except Exception:  # noqa: BLE001 -- no entry, or a torn one, is just a miss
         return None
 
 
