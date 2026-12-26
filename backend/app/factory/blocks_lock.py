@@ -15,9 +15,10 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import subprocess
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence
+
+from app.core.git_run import GitTimedOut, run_git
 
 SCHEMA = "factory.blocks.lock.v1"
 def _store_repo_url() -> str:
@@ -86,14 +87,8 @@ def _tracked_relpaths(source: Path) -> Optional[List[str]]:
         return None
     if top not in _LS_FILES_CACHE:
         try:
-            listed = subprocess.run(
-                ["git", "ls-files", "-z", "--", "."],
-                cwd=top,
-                capture_output=True,
-                timeout=15,
-                check=False,
-            )
-        except (OSError, subprocess.TimeoutExpired):
+            listed = run_git(["ls-files", "-z", "--", "."], top, timeout=15, text=False)
+        except (OSError, GitTimedOut):
             _LS_FILES_CACHE[top] = None
             return None
         if listed.returncode != 0:
@@ -155,15 +150,8 @@ def _read_block_version(block_dir: Path, block_id: str) -> str:
 
 def _git_head(repo: Path) -> Optional[str]:
     try:
-        result = subprocess.run(
-            ["git", "rev-parse", "HEAD"],
-            cwd=repo,
-            capture_output=True,
-            text=True,
-            timeout=10,
-            check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired):
+        result = run_git(["rev-parse", "HEAD"], repo, timeout=10)
+    except (OSError, GitTimedOut):
         return None
     if result.returncode != 0:
         return None

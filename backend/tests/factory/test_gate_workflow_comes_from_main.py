@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from app.factory.build import branch_attach
 from app.factory.build.builds_push import STORE_GATE_PATH, _sync_workspace_onto_tree
+from app.factory.build.store_acceptance import render_github_ci
 
 MAIN_GATE = "name: Store acceptance gate\n# main's current gate: runs bandit\n"
 STALE_GATE = "name: Store acceptance gate\n# a stale copy without the audit step\n"
@@ -40,17 +41,17 @@ def test_a_workspace_copy_never_replaces_mains_gate_workflow(tmp_path):
 
 
 def test_the_products_own_ci_workflow_still_ships(tmp_path):
-    # The merge exists so the product's stamped ci.yml (tests + pip-audit +
+    # The merge exists so the Factory's stamped ci.yml (tests + pip-audit +
     # bandit) reaches the branch; protecting the gate must not undo that.
     src, dest = tmp_path / "ws", tmp_path / "branch"
     _main_tree(dest)
     ci = src / ".github" / "workflows" / "ci.yml"
     ci.parent.mkdir(parents=True)
-    ci.write_text("product ci: pytest + pip-audit + bandit\n", encoding="utf-8")
+    ci.write_text(render_github_ci(), encoding="utf-8")
 
     _sync_workspace_onto_tree(src, dest)
 
-    assert (dest / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8").startswith("product ci")
+    assert (dest / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8") == render_github_ci()
     assert (dest / STORE_GATE_PATH).read_text(encoding="utf-8") == MAIN_GATE
 
 
