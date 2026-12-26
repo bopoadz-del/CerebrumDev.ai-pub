@@ -42,6 +42,8 @@ NOT_THE_PRODUCT = (
 #: What the Writer built beside the planned files.
 BUILT = ("README.md", ".github/workflows/ci.yml", "factory_stamped/constraints.txt", "factory_stamped/store_blocks.py",
          "vendor/blocks/b/block.py", "vendor/store/app/data/fees.json", "vendor/store/block_registry/b/block.py")
+#: What of it stands on the branch: no workflow of the product's, and the Factory's gate.
+PUSHED = (*(rel for rel in BUILT if not rel.startswith(".github/workflows/")), ".github/workflows/store-gate.yml")
 
 
 def _finished(tmp_path: Path, name: str, planned: tuple, outcome: str = "store_green") -> Path:
@@ -190,7 +192,7 @@ def test_a_finished_product_is_saved_on_its_platforms_branch_and_nothing_else_is
     root, pid = _finished(tmp_path, name, planned), mint_platform_id()
     said = flow_package.save_to_builds(root, pid)
     branch = branch_of_record(pid)
-    assert _held(builds, branch) == {"server.py", *planned, *BUILT, ".github/workflows/store-gate.yml"}
+    assert _held(builds, branch) == {"server.py", *planned, *PUSHED}
     assert said == {"saved": True, "url": f"https://github.com/o/builds/tree/{branch}", "sha": _git(builds, "rev-parse", branch).strip()}
     assert json.loads(flow_package.saved_path(root).read_text(encoding="utf-8")) == said
     assert TOKEN not in json.dumps(said)
@@ -222,7 +224,7 @@ def test_the_branch_is_there_from_the_start_and_grows_with_the_build(tmp_path, b
         record["steps"].append({"step": step, "status": "approved" if step == 5 else "BUILT", "files": [{"file": "f", "sha256": "0" * 64}]})
     flow_run.write_flow_run(root, {k: record[k] for k in ("build_id", "outcome", "steps")})
     assert flow_package.save_to_builds(root, pid)["url"] == first["url"]
-    assert _held(builds, branch) == {"server.py", "app/main.py", *BUILT, ".github/workflows/store-gate.yml"}
+    assert _held(builds, branch) == {"server.py", "app/main.py", *PUSHED}
     assert _git(builds, "log", "--format=%s", branch).split("\n")[:2] == [f"{word}: not finished: running after step 7", "platform: the build has started"]
 
 
@@ -278,7 +280,7 @@ def test_a_build_that_was_held_or_stopped_is_on_its_branch_too_and_says_so(tmp_p
     said = flow_package.save_to_builds(root, pid)
     branch = branch_of_record(pid)
     assert said["saved"] is True and said["url"].endswith(branch)
-    assert _held(builds, branch) == {"server.py", "app/main.py", *BUILT, ".github/workflows/store-gate.yml"}
+    assert _held(builds, branch) == {"server.py", "app/main.py", *PUSHED}
     assert _git(builds, "log", "-1", "--format=%s", branch).strip() == f"yard-book: not finished: {outcome} after step {step}"
     with pytest.raises(flow_package.NotStoreGreen):  # and it is still no finished platform to download
         flow_package.require_store_green(root)
@@ -316,7 +318,7 @@ def test_only_what_lies_in_the_product_itself_goes_to_the_public_branch_and_into
         assert said["saved"] is False and "app/" in said["why"] and branch_of_record(pid) not in _git(builds, "branch")
         assert reply.status_code == 409 and "cannot be handed over whole" in reply.json()["detail"]
         return
-    assert said["saved"] and _held(builds, branch_of_record(pid)) == own | {".github/workflows/store-gate.yml"}
+    assert said["saved"] and _held(builds, branch_of_record(pid)) == {"server.py", "app/main.py", *PUSHED}
     with zipfile.ZipFile(io.BytesIO(reply.content)) as archive:
         assert set(archive.namelist()) == own
 

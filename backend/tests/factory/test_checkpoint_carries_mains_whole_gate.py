@@ -22,6 +22,7 @@ import pytest
 from app.factory.build import branch_attach
 from app.factory.build import builds_push
 from app.factory.build.builds_push import STORE_GATE_PATH, _sync_workspace_onto_tree
+from app.factory.build.store_acceptance import render_github_ci
 
 #: Read by attribute so the behaviour tests run (and fail) on a tree that
 #: predates the declaration.
@@ -107,12 +108,12 @@ def test_a_workspace_copy_of_the_gate_helpers_never_replaces_mains(tmp_path):
     _write(dest, STORE_GATE_PATH, "gate: main\n")
     _write(dest, HELPER, "helper: main\n")
     _write(src, HELPER, "helper: a stale copy the workspace carried\n")
-    _write(src, ".github/workflows/ci.yml", "product ci\n")
+    _write(src, ".github/workflows/ci.yml", render_github_ci())
 
     _sync_workspace_onto_tree(src, dest)
 
     assert (dest / HELPER).read_text(encoding="utf-8") == "helper: main\n"
-    assert (dest / ".github/workflows/ci.yml").read_text(encoding="utf-8") == "product ci\n"
+    assert (dest / ".github/workflows/ci.yml").read_text(encoding="utf-8") == render_github_ci()
 
 
 def test_the_gate_is_declared_once_and_includes_the_workflow():

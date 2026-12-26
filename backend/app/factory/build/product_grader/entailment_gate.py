@@ -17,10 +17,11 @@ import ast
 import logging
 import os
 import re
-import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence
+
+from app.core.git_run import run_git
 
 logger = logging.getLogger(__name__)
 
@@ -74,12 +75,7 @@ def git_file_reader(repo_root: Path) -> Callable[[str, str], Optional[str]]:
     None when the path does not exist at that SHA."""
 
     def read(path: str, sha: str) -> Optional[str]:
-        proc = subprocess.run(
-            ["git", "show", f"{sha}:{path}"],
-            cwd=str(repo_root),
-            capture_output=True,
-            text=True,
-        )
+        proc = run_git(["show", f"{sha}:{path}"], repo_root, timeout=60)
         return proc.stdout if proc.returncode == 0 else None
 
     return read
