@@ -260,11 +260,12 @@ def test_only_what_is_inside_the_sessions_folder_is_its_own(sid):
         assert not is_sessions_own_output(other, sid)
 
 
-def test_no_request_body_carries_a_folder():
+@pytest.mark.parametrize("word", ["output_dir", "output_root"])
+def test_no_request_body_carries_a_folder(word):
     from app.main import app
 
     named = {
         name for name, schema in app.openapi()["components"]["schemas"].items()
-        if name.endswith("Body") and "output_dir" in json.dumps(schema.get("properties", {}))
+        if name.endswith("Body") and word in json.dumps(schema.get("properties", {}))
     }
     assert named == set()
