@@ -133,6 +133,8 @@ class ArchitectOrder(BaseModel):
     records: list[RecordRule] = Field(default_factory=list)
     unassigned_requirements: list[str] = Field(default_factory=list)
     out_of_scope: list[str] = Field(default_factory=list)
+    #: What the user's uploaded documents say, in their own words (written by code).
+    documents: str = ""
 
 
 class OrderError(ValueError):
