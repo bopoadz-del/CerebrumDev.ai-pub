@@ -21,6 +21,7 @@ import app.factory.flow.chat_session as cs
 import app.factory.flow.collector as collector
 import app.factory.flow.levels as levels
 import app.factory.flow.plan_review as plan_review
+import app.factory.flow.rules as rules
 import app.factory.flow.work_plan as wp
 from app.factory.flow.architect_order import validate_order
 from app.factory.flow.store import MANIFEST, REGISTRY
@@ -196,10 +197,12 @@ def test_the_architect_teaching_carries_the_scope_sentences(sentence):
         (architect_draft._TEACHING, "A rule line carries its whole condition, because the line is what gets tried"),
         (architect_draft._TEACHING, "What you add yourself never loosens a rule of the user."),
         (plan_review._TEACHING, "for each rule line ask which route of the plan refuses it when it is broken"),
+        (rules.OWN_TESTS_RULES, "Each rule of each record in the brief is tried by a test that breaks it and is refused"),
+        (rules.OWN_TESTS_RULES, "what it shows and sends is read from the plan, never guessed"),
     ],
 )
-def test_both_seats_of_the_architect_are_taught_that_a_rule_keeps_its_condition(seat, sentence):
-    """The one who writes the rule lines and the one who reviews the plan against them."""
+def test_each_seat_is_taught_that_a_rule_keeps_its_condition_and_is_tried_broken(seat, sentence):
+    """The one who writes the rule lines, the one who reviews the plan against them, and the one who builds."""
     assert sentence in " ".join(seat.replace("\\\n", "").split())
 
 

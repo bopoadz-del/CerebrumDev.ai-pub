@@ -245,13 +245,20 @@ OWN_TESTS_RULES = """HOW TO TEST YOUR OWN WORK. Write each test from the words o
 not from your code: a test written from the code finds the code right. A test is a \
 chain, as the product's people live it: several people, several records, more \
 than one step, and the figures read at the end. Every route of the plan is called \
-by a test. Never write a test that calls right what a line under WHAT THE PRODUCT \
+by a test. Each rule of each record in the brief is tried by a test that breaks it \
+and is refused, with nothing stored; a rule you cannot write that test for is not \
+built yet. Never write a test that calls right what a line under WHAT THE PRODUCT \
 MUST MEET forbids.
+The page is the product for its people, and you do not see it: what it shows and \
+sends is read from the plan, never guessed. Every name, list and figure on the page \
+comes from a reply field the plan names, and every form sends the request fields \
+the plan names.
 An example from another kind of product, a lending library. One test has two \
 branches, each with a reader and a clerk. A reader borrows a book. The other \
 branch's clerk asks for that loan and is refused in the list, in the reader's \
 history and in the month's count. The loan is entered a second time and the month \
-still counts one."""
+still counts one. The library's rule says a book that is out is not lent again: the \
+test lends it to a second reader, is refused, and the first loan still stands."""
 
 #: Step 7's envelope: the build rules of the same block, with no plan-pass text
 #: (the plan JSON shape and "write only the plan" belong to step 4 alone; a
