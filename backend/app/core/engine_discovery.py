@@ -27,6 +27,8 @@ import tempfile
 from pathlib import Path
 from typing import Optional, Tuple
 
+from app.core.git_run import GitTimedOut, run_git
+
 logger = logging.getLogger(__name__)
 
 def cerebrum_blocks_repo() -> str:
@@ -95,15 +97,16 @@ def _cache_dir() -> Path:
     return base
 
 
+def _run_git(args: list[str], cwd: Path) -> "subprocess.CompletedProcess[str]":
+    try:
+        return run_git(args, cwd)
+    except GitTimedOut as exc:
+        raise EngineDiscoveryError(f"The engine could not be fetched: {exc}") from None
+
+
 def _git_rev_parse(repo_dir: Path) -> str:
     """Return the full commit SHA at HEAD of *repo_dir*."""
-    result = subprocess.run(
-        ["git", "rev-parse", "HEAD"],
-        cwd=repo_dir,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    result = _run_git(["rev-parse", "HEAD"], repo_dir)
     if result.returncode != 0:
         raise EngineDiscoveryError(
             f"Could not read commit SHA from engine checkout at {repo_dir}: {result.stderr.strip()}"
@@ -164,35 +167,25 @@ def _fetch_engine_checkout(repo: str, ref: str) -> Path:
     logger.info("Fetching engine at ref %s into %s", ref, cache)
     cache.mkdir(parents=True, exist_ok=True)
 
-    def _git(cmd: list[str], cwd: Path = cache) -> subprocess.CompletedProcess[str]:
-        result = subprocess.run(
-            cmd,
-            cwd=str(cwd),
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        return result
-
-    init = _git(["git", "init"])
+    init = _run_git(["init"], cache)
     if init.returncode != 0:
         raise EngineDiscoveryError(
             f"Failed to initialise engine cache for {repo} at ref {ref}: {_sanitize_stderr(init.stderr)}"
         )
 
-    remote_add = _git(["git", "remote", "add", "origin", authenticated_repo])
+    remote_add = _run_git(["remote", "add", "origin", authenticated_repo], cache)
     if remote_add.returncode != 0:
         raise EngineDiscoveryError(
             f"Failed to add remote for engine {repo} at ref {ref}: {_sanitize_stderr(remote_add.stderr)}"
         )
 
-    fetch = _git(["git", "fetch", "--depth", "1", "origin", ref])
+    fetch = _run_git(["fetch", "--depth", "1", "origin", ref], cache)
     if fetch.returncode != 0:
         raise EngineDiscoveryError(
             f"Failed to fetch engine {repo} at ref {ref}: {_sanitize_stderr(fetch.stderr)}"
         )
 
-    checkout = _git(["git", "checkout", "FETCH_HEAD"])
+    checkout = _run_git(["checkout", "FETCH_HEAD"], cache)
     if checkout.returncode != 0:
         raise EngineDiscoveryError(
             f"Failed to checkout engine {repo} at ref {ref}: {_sanitize_stderr(checkout.stderr)}"

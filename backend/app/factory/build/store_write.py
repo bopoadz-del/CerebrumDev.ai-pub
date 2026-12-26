@@ -36,6 +36,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from app.core.git_run import GitTimedOut, run_git
 from app.factory.build import probe_set
 
 def _blocks_repo() -> str:
@@ -57,12 +58,7 @@ class StoreWriteError(RuntimeError):
 
 
 def _git(checkout: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess:
-    proc = subprocess.run(
-        ["git", "-C", str(checkout), *args],
-        capture_output=True,
-        text=True,
-        timeout=120,
-    )
+    proc = run_git(args, checkout, timeout=120)
     if check and proc.returncode != 0:
         detail = (proc.stderr or proc.stdout or "").strip().splitlines()
         raise StoreWriteError(
@@ -95,7 +91,7 @@ def checkout_is_writable(checkout: Optional[Path]) -> Dict[str, Any]:
         out["clean"] = status == ""
         remote = _git(checkout, "remote", "get-url", "origin", check=False)
         out["remote"] = (remote.stdout or "").strip() or None
-    except (subprocess.SubprocessError, OSError) as exc:
+    except (GitTimedOut, OSError) as exc:
         out["reason"] = f"git failed on the checkout: {exc}"
         return out
 

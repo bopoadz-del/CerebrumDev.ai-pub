@@ -21,7 +21,10 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Dict, Optional, Sequence, Tuple
 
 from ..models.session import SessionState
+from app.factory.flow.own_files import copy_own_files
+
 from . import client_data
+from .git_run import GitTimedOut, run_git
 
 logger = logging.getLogger(__name__)
 
@@ -52,8 +55,12 @@ def _safe_name(name: str) -> str:
     return "".join(c if c.isalnum() or c in "-_" else "-" for c in name).lower().strip("-")[:40]
 
 
-def _run_git(args: list, cwd: str) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True)
+def _run_git(args: list, cwd: str = ".") -> subprocess.CompletedProcess:
+    """A call that runs out of time has failed like any other; it answers with its verb alone."""
+    try:
+        return run_git(args, cwd)
+    except GitTimedOut as exc:
+        return subprocess.CompletedProcess([str(args[0])], 1, "", str(exc))
 
 
 def _ensure_git_identity(repo_dir: str) -> bool:
@@ -198,17 +205,7 @@ def _push_package_to_branch(session_id: str, package_dir: str) -> Tuple[Optional
         full_deploy_path.mkdir(parents=True, exist_ok=True)
 
         # Copy package files into the repo subdir
-        for item in Path(package_dir).iterdir():
-            dest = full_deploy_path / item.name
-            if dest.exists():
-                if dest.is_dir():
-                    shutil.rmtree(dest)
-                else:
-                    dest.unlink()
-            if item.is_dir():
-                shutil.copytree(item, dest)
-            else:
-                shutil.copy2(item, dest)
+        copy_own_files(Path(package_dir), full_deploy_path, lambda rel: rel.name != ".git")
 
         _run_git(["add", str(deploy_path)], cwd=clone_dir)
 
