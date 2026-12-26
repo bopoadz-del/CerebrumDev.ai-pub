@@ -34,6 +34,20 @@ def _untried(check, why="there is no way to see it here"):
     return {"key": f"level:{check}", "status": "could_not_try", "seen": why}
 
 
+@pytest.mark.parametrize("words", [{"words": {"ready": "fit for a pilot"}}, {"conditions": [{"id": "main_work"}], "levels": ["pilot"]}])
+def test_the_words_of_the_label_are_read_once_from_their_file(tmp_path, monkeypatch, words):
+    said = tmp_path / "said.json"
+    said.write_text(json.dumps(words), encoding="utf-8")
+    monkeypatch.setattr(pilot_label, "KERNEL_PATH", said)
+    pilot_label.kernel.cache_clear()
+    try:
+        assert pilot_label.kernel() == words
+        said.write_text("{}", encoding="utf-8")
+        assert pilot_label.kernel() == words
+    finally:
+        pilot_label.kernel.cache_clear()
+
+
 @pytest.mark.parametrize("small", BOTH, ids=lambda s: s.things)
 def test_what_was_not_proven_is_said_and_what_was_proven_is_not(tmp_path, small):
     root, _ = _world(tmp_path, small)
