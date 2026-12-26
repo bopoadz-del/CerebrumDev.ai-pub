@@ -161,6 +161,11 @@
       "title": "Capabilities",
       "type": "array"
     },
+    "documents": {
+      "default": "",
+      "title": "Documents",
+      "type": "string"
+    },
     "level": {
       "minLength": 1,
       "title": "Level",

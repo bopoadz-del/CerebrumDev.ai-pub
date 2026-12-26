@@ -456,8 +456,12 @@ def brief_of(session: ChatSession, decision: Decision) -> Dict[str, Any]:
         asked=asked_before(session) if levels.asking_for(session.level) else None,
     )
     # What the uploaded documents say goes on with the brief to the Architect,
-    # at a level whose chat reads them (``uploads_digest``).
-    brief["text"] += uploads_digest(session)
+    # at a level whose chat reads them (``uploads_digest``), and by itself to
+    # everyone after the Architect.
+    documents = uploads_digest(session)
+    if documents:
+        brief["text"] += documents
+        brief["documents"] = documents
     return brief
 
 

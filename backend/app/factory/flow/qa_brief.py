@@ -467,7 +467,8 @@ def qa_messages(
     user = (
         f"Product: {order.product_name}\n\nSeed: {seed}\n\n"
         f"Targets (cover every one the generated tests do not):\n{target_lines}\n\n"
-        f"WORK_PLAN.md:\n{work_plan_text}\n\nReply schema:\n{schema}"
+        + (f"The user's documents (judge a formula, a rate or a rule against these words):\n{order.documents}\n\n" if order.documents else "")
+        + f"WORK_PLAN.md:\n{work_plan_text}\n\nReply schema:\n{schema}"
     )
     return [{"role": "system", "content": system}, {"role": "user", "content": user}]
 
