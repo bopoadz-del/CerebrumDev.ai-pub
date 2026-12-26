@@ -148,3 +148,17 @@ def test_the_screen_is_told_what_came_of_using_the_product(tmp_path, small, wron
     assert facts["qa_findings"]["inspections"] == [{"status": said.status, "not_tried": said.not_tried}]
     (qa / qa_receipts.INSPECTION_FILE).write_text("{}", encoding="utf-8")
     assert qa_receipts.INSPECTION_FILE in flow_status_facts.status_facts(product, qa, record, level=None, step_timeout_s=10)["unreadable"]
+
+
+@pytest.mark.parametrize("outcome, not_proven", [
+    ("running", ["the mail was not tried"]), ("store_green", "the mail was not tried"), ("store_green", [""]), ("store_green", [3]),
+])
+def test_only_a_finished_product_goes_out_with_lines_nobody_has_shown(outcome, not_proven):
+    with pytest.raises(flow_run.FlowRunInvalid, match="not_proven"):
+        flow_run.flow_run_record("b1", outcome, [], not_proven)
+
+
+@pytest.mark.parametrize("build_id, outcome, why", [("b1", "nearly", "outcome"), ("", "running", "build_id"), (7, "running", "build_id")])
+def test_a_record_of_a_run_says_what_ended_and_whose_it_is(build_id, outcome, why):
+    with pytest.raises(flow_run.FlowRunInvalid, match=why):
+        flow_run.flow_run_record(build_id, outcome, [])
