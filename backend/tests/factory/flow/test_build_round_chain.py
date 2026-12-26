@@ -904,8 +904,9 @@ def test_each_rule_of_a_record_is_a_row_and_one_with_no_test_comes_back_once(tmp
     assert receipt.status == "BUILT" and not [line for line in receipt.sheet_open if line.startswith("Row ") or told[0] in line]
 
 
-def test_a_product_with_no_rules_of_a_record_has_no_such_row(tmp_path):
-    product, _qa = _product(tmp_path, "prototype", FIRST)
+@pytest.mark.parametrize("paths", [["svc/a.py"], ["pkg/x.py", "pkg/y.py"]])
+def test_a_product_with_no_rules_of_a_record_has_no_such_row(tmp_path, paths):
+    product, _qa = _product(tmp_path, "prototype", FIRST, paths=paths)
     assert brief_compiler.rule_texts(architect_order.load_order(product)) == []
     assert [row for row, _ in build_run.sheet_rows(product) if row.startswith("R")] == []
 
