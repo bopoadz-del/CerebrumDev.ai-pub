@@ -55,7 +55,7 @@ from app.factory.flow_adapter import (
     valid_level,
 )
 from app.factory.flow_status_facts import FACT_KEYS
-from app.factory.paths import factory_outputs_root
+from app.factory.paths import session_output_dir
 
 router = APIRouter()
 
@@ -70,8 +70,8 @@ class FlowStartBody(BaseModel):
 
 
 def _flow_workspace(session_id: str) -> Path:
-    """A fresh product root per flow start, under the factory outputs root."""
-    return factory_outputs_root() / "sessions" / session_id / f"flow_{uuid.uuid4().hex[:12]}"
+    """A fresh product root per flow start, in the session's own folder."""
+    return session_output_dir(session_id, f"flow_{uuid.uuid4().hex[:12]}")
 
 
 def _flow_error(workspace: Path) -> Optional[Dict[str, Any]]:

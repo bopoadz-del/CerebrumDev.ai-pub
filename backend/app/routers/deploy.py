@@ -2,7 +2,7 @@
 
 import os
 from datetime import datetime
-from typing import Optional
+from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks
 from fastapi.responses import FileResponse
@@ -199,7 +199,7 @@ async def deploy_status(state: SessionState = Depends(require_owned_session)):
 
 @router.get("/{session_id}/deploy/package")
 async def download_package(
-    variant: str = "cloud",
+    variant: Literal["cloud", "edge", "platform"] = "cloud",
     state: SessionState = Depends(require_owned_session),
 ):
     session_id = state.session_id

@@ -10,8 +10,7 @@ write, test) reproducible and resumable.
 
 The key is (brief + vertical + Factory git sha). The Store pin is deliberately
 NOT in it: the blueprint is drafted before anything is cloned, so it does not
-depend on the Store -- that dependency lives in the downstream stage keys
-(runner.full_input_hash). A new Factory deploy changes the git sha and so
+depend on the Store. A new Factory deploy changes the git sha and so
 invalidates cached blueprints, exactly matching "resume only on an unchanged
 Factory".
 
@@ -33,7 +32,7 @@ _SHA_ENV = ("RENDER_GIT_COMMIT", "GIT_COMMIT", "SOURCE_VERSION")
 
 
 def stage_resume_on(env: Optional[Dict[str, str]] = None) -> bool:
-    """Stage resume (the blueprint cache, and the cross-session stage-skip) is
+    """Stage resume (the blueprint cache) is
     ON by default (owner ruling, option B): FACTORY_STAGE_RESUME is the
     DISABLE switch -- set it to a falsey value (0/off/false/no) to turn it
     off. Any other value (or unset) keeps it on."""

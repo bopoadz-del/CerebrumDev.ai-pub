@@ -63,7 +63,7 @@ from .locale_choice import (
     sync_blueprint_intake,
 )
 from .blocks_source import resolve_blocks_root
-from .paths import factory_outputs_root
+from .paths import session_output_dir
 from .product_architect import (
     blueprint_to_yaml,
     draft_blueprint_from_brief,
@@ -116,7 +116,7 @@ def _blocks_root() -> Optional[Path]:
 def _session_output(session_id: str, product_id: str, output_root: Optional[Path]) -> Path:
     if output_root is not None:
         return Path(output_root) / product_id
-    return factory_outputs_root() / "sessions" / session_id / product_id
+    return session_output_dir(session_id, product_id)
 
 
 # --- Refinement commands ------------------------------------------------------
@@ -1933,7 +1933,7 @@ def attach_from_link(
     parent = (
         Path(output_root) / "attached"
         if output_root is not None
-        else factory_outputs_root() / "sessions" / session_id / "attached"
+        else session_output_dir(session_id, "attached")
     )
     try:
         got = attach(branch, parent)
