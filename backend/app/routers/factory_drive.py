@@ -96,9 +96,7 @@ def _state_save(state: str, session_id: str, starter: str) -> None:
     # that Google hits is the one that can see it. In-memory fallback is only
     # for single-process tests / local boots with REDIS_URL unset.
     if _redis_required():
-        client = _redis()
-        if client is None:
-            raise OAuthStateUnavailable("REDIS_URL is set but Redis is unreachable")
+        client = _redis()  # None when it cannot be reached: the call below then fails like any other
         try:
             client.setex(
                 f"drive_oauth_state:{state}",
@@ -115,9 +113,7 @@ def _state_save(state: str, session_id: str, starter: str) -> None:
 
 def _state_pop(state: str) -> tuple[str, str, float] | None:
     if _redis_required():
-        client = _redis()
-        if client is None:
-            raise OAuthStateUnavailable("REDIS_URL is set but Redis is unreachable")
+        client = _redis()  # None when it cannot be reached: the call below then fails like any other
         try:
             raw = client.getdel(f"drive_oauth_state:{state}")
         except Exception as exc:  # noqa: BLE001
