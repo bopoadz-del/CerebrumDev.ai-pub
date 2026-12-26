@@ -153,6 +153,31 @@ def test_one_that_breaks_off_says_why_and_the_next_can_start(tmp_path, monkeypat
     assert json.loads(json.dumps(said)) == said
 
 
+@pytest.mark.parametrize("small, exit_code", [(BAKERY, 1), (LIBRARY, 3)], ids=["orders", "loans"])
+def test_a_product_whose_needs_do_not_install_is_not_looked_at(tmp_path, monkeypatch, at_once, small, exit_code):
+    product, call = _built(tmp_path, small), _Call(small)
+    monkeypatch.setattr(roles, "role_call", lambda role, *, env: call)
+    failed = SimpleNamespace(exit_code=exit_code, output_tail="no such package")
+    monkeypatch.setattr(inspection_trial.build_selftest, "install_requirements", lambda root, timeout_s: failed)
+    inspection_trial.start(product, PRICES, 5)
+    said = inspection_trial.state(product)
+    assert said["state"] == "failed" and "did not install: no such package" in said["why"] and call.inspector.seen == []
+
+
+@pytest.mark.parametrize("small", BOTH, ids=lambda s: s.things)
+def test_an_order_of_before_gets_no_rules_where_the_store_is_not(tmp_path, monkeypatch, at_once, small):
+    product = _built(tmp_path, small)
+    order = architect_order.load_order(product)
+    architect_order.write_order(product, order.model_copy(update={"records": []}))
+    (product / "docs" / "CHAT_BRIEF.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(inspection_trial, "resolve_blocks_root", lambda: None)
+    monkeypatch.setattr(roles, "role_call", lambda role, *, env: _Call(small))
+    monkeypatch.setattr(inspection_trial.runner, "planned_step", lambda *args, **kwargs: None)
+    inspection_trial.start(product, PRICES, 5)
+    said = inspection_trial.state(product)
+    assert said["state"] == "failed" and "the Store is not on this server" in said["why"]
+
+
 @pytest.mark.parametrize("method, key", [("get", ""), ("post", "somebody-elses")])
 def test_only_the_owner_can_ask(tmp_path, monkeypatch, method, key):
     client = _client(monkeypatch, tmp_path)
