@@ -26,7 +26,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 #: env names the Factory uses for its own git sha (see app/main.py _git_sha)
 _SHA_ENV = ("RENDER_GIT_COMMIT", "GIT_COMMIT", "SOURCE_VERSION")
@@ -71,17 +71,30 @@ def brief_blueprint_key(brief: str, vertical: str = "", factory_sha: str = "") -
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
-def _cache_dir() -> Path:
+def _cache_root() -> Path:
     from app.factory.paths import factory_outputs_root
 
     return factory_outputs_root() / "blueprint_cache"
 
 
-def load_blueprint(key: str) -> Optional[Dict[str, Any]]:
-    """The cached blueprint dict for this key, or None. Any read error is a
+def account_cache_dir(account_id: Optional[str]) -> Path:
+    """The drafts of one account. A draft is made from the customer's own words, so it is kept
+    apart from every other account's and is erased with its account."""
+    return _cache_root() / hashlib.sha256(str(account_id or "").encode("utf-8")).hexdigest()[:32]
+
+
+def shared_entries() -> List[Path]:
+    """Drafts from before the cache was kept by account. They name no owner and are not read
+    any more; an erasure takes them all, and nothing but a second drafting is lost."""
+    root = _cache_root()
+    return [path for path in root.iterdir() if path.is_file()] if root.is_dir() else []
+
+
+def load_blueprint(key: str, account_id: Optional[str]) -> Optional[Dict[str, Any]]:
+    """The account's cached blueprint dict for this key, or None. Any read error is a
     miss -- a cache is an optimisation, never a hard dependency."""
     try:
-        path = _cache_dir() / f"{key}.json"
+        path = account_cache_dir(account_id) / f"{key}.json"
         if not path.is_file():
             return None
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -91,11 +104,11 @@ def load_blueprint(key: str) -> Optional[Dict[str, Any]]:
         return None
 
 
-def store_blueprint(key: str, blueprint: Dict[str, Any]) -> bool:
+def store_blueprint(key: str, blueprint: Dict[str, Any], account_id: Optional[str]) -> bool:
     """Persist the drafted blueprint under its key. Best-effort: a write
     failure is swallowed (the draft still proceeds). Returns True on write."""
     try:
-        d = _cache_dir()
+        d = account_cache_dir(account_id)
         d.mkdir(parents=True, exist_ok=True)
         tmp = d / f"{key}.json.tmp"
         tmp.write_text(

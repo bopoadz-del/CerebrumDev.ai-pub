@@ -1084,11 +1084,11 @@ def draft_product(
                 vertical=state.product_design.vertical or "",
                 factory_sha=factory_code_version(),
             )
-            _cached = load_blueprint(_bp_key)
+            _cached = load_blueprint(_bp_key, state.user_id)
             if _cached is not None:
                 try:
-                    # The cache is shared by every session: an entry lands on
-                    # this one as the part a session may carry, no more.
+                    # The cache is shared by the account's sessions: an entry lands
+                    # on this one as the part a session may carry, no more.
                     bp = ProductBlueprint.model_validate(customer_settable(_cached))
                     _bp_resumed = True
                 except Exception:  # noqa: BLE001 -- a bad cache entry: re-draft
@@ -1098,7 +1098,7 @@ def draft_product(
                 body.brief, vertical_hint=state.product_design.vertical
             )
             if _resume and _bp_key:
-                store_blueprint(_bp_key, bp.model_dump(mode="json"))
+                store_blueprint(_bp_key, bp.model_dump(mode="json"), state.user_id)
         if body.delivery_format in ("zip", "github_repo"):
             bp.delivery_format = body.delivery_format
         from app.factory.build.customer_brief import emit_brief
