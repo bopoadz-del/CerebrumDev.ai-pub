@@ -26,7 +26,7 @@ from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationError
 
 from app.factory.flow.architect_draft import MAX_RETRIES, LlmCall, Messages
 from app.factory.flow.architect_order import ArchitectOrder, Usage, load_order
-from app.factory.flow.brief_compiler import BRIEF_RELPATH, level_kernel_lines, pack_line, pulled_line, quoted, scratch_lines
+from app.factory.flow.brief_compiler import BRIEF_RELPATH, document_lines, level_kernel_lines, pack_line, pulled_line, quoted, scratch_lines
 from app.factory.flow.collector import (
     COLLECTION_RELPATH,
     PACKS_VENDOR_RELPATH,
@@ -707,6 +707,8 @@ def _source_faults(brief: str, blocks_collected: str, order: ArchitectOrder, col
     for text in order.out_of_scope:
         if quoted(text) not in brief:
             faults.append(f"the brief lacks the user's out-of-scope line: {text!r}")
+    if "\n".join(document_lines(order)) not in brief:
+        faults.append("the brief lacks what the user's documents say")
     for bid, entry in sorted(collection.pulled.items()):
         if pulled_line(bid, entry) not in brief:
             faults.append(f"the brief lacks the Store blocks pulled line for the block {bid}")

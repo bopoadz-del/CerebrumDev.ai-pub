@@ -493,7 +493,19 @@ def apply_refinement(
 # --- Flow actions ------------------------------------------------------------
 
 #: Chars of uploaded document text folded into the draft brief (F-10c-a).
-_UPLOAD_DIGEST_CAP = 4000
+#: How much of the uploaded documents goes with each request to the model, all of
+#: them together: about thirty pages.
+_UPLOAD_DIGEST_CAP = 60_000
+
+
+def _shares(sizes: Dict[str, int], room: int) -> Dict[str, int]:
+    """How much of each document is given: the short ones whole, and what is left in
+    equal parts to the long ones."""
+    given: Dict[str, int] = {}
+    for left, name in zip(range(len(sizes), 0, -1), sorted(sizes, key=lambda name: (sizes[name], name))):
+        given[name] = min(sizes[name], room // left)
+        room -= given[name]
+    return given
 
 
 def uploaded_docs_digest(state: Any) -> str:
@@ -502,23 +514,25 @@ def uploaded_docs_digest(state: Any) -> str:
 
     Chunks are grouped under their source filename and cited as
     ``document:<filename>`` so the drafting attributes a requirement to the
-    document it came from (F-10c ruling) and never invents one."""
+    document it came from (F-10c ruling) and never invents one. A document that
+    is not given whole says so, with how much of it was read, so nobody takes the
+    beginning for all of it."""
     chunks = list(getattr(state, "chunks", None) or [])
     names = list(getattr(state, "source_files", None) or [])
     by_doc: Dict[str, list] = {}
     for i, text in enumerate(chunks):
         name = names[i] if i < len(names) else "uploaded"
         by_doc.setdefault(name, []).append(text)
-    budget = _UPLOAD_DIGEST_CAP
-    parts: list = []
-    for name in sorted(by_doc):
-        if budget <= 0:
-            break
-        body = "\n".join(by_doc[name]).strip()[:budget]
-        if not body:
-            continue
-        budget -= len(body)
-        parts.append(f"document:{name}:\n{body}")
+    bodies = {name: "\n".join(texts).strip() for name, texts in by_doc.items()}
+    given = _shares({name: len(body) for name, body in bodies.items() if body}, _UPLOAD_DIGEST_CAP)
+    parts = []
+    for name in sorted(given):
+        body, much = bodies[name], given[name]
+        rest = (
+            f"\n[Only the first {much:,} of the {len(body):,} characters of {name} are here; the rest was not read. "
+            "Tell the user so, and ask for the part that matters.]"
+        )
+        parts.append(f"document:{name}:\n{body[:much]}{rest if much < len(body) else ''}")
     if not parts:
         return ""
     return (

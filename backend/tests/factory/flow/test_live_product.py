@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import smtplib
+import socket
 import ssl
 
 import pytest
@@ -82,6 +83,31 @@ def test_the_mail_server_speaks_each_way_a_product_may_ask(tmp_path, encrypted):
         kept = server.messages()[0]
         assert kept["to"] == ["b@x.test", "c@x.test"] and kept["subject"] == "Due" and "Pay here" in " ".join(kept["text"].split())
         assert kept["links"] == ["https://x.test/pay?i=1"]
+    finally:
+        server.close()
+
+
+@pytest.mark.parametrize("small", BOTH, ids=lambda s: s.things)
+def test_what_a_product_sends_to_a_web_service_is_kept_only_while_the_service_works(tmp_path, small):
+    """Each call is served in the test's own thread, over a real connection."""
+    server = outside.Outside(tmp_path)
+
+    def call(word):
+        ours, theirs = socket.socketpair()
+        with ours, theirs:
+            body = f'{{"{small.thing}": "{word}"}}'
+            ours.sendall(f"POST /{small.act} HTTP/1.0\r\nContent-Length: {len(body)}\r\n\r\n{body}".encode())
+            outside._Web(theirs, ("the product", 0), server._servers[2])
+            return ours.recv(4096).split(b"\r\n", 1)[0].split()[1], body
+
+    try:
+        code, body = call("first")
+        assert code == b"200" and server.sent() == [{"method": "POST", "path": f"/{small.act}", "body": body}]
+        server.behave(web=outside.REFUSES)
+        assert call("second")[0] == b"503" and [s["body"] for s in server.sent()] == [body]
+        assert [f'"POST /{small.act} HTTP/1.0" {code} -' for code in (200, 503)] == server.said
+        server.empty()
+        assert server.sent() == [] and call("third")[0] == b"200"
     finally:
         server.close()
 

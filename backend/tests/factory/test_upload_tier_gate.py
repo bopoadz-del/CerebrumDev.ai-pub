@@ -115,6 +115,27 @@ def test_entitled_principal_uploads_and_indexes(gate_client, status):
     assert started
 
 
+@pytest.mark.parametrize("name, ctype, taken", [
+    ("rates.md", "text/markdown", True),
+    ("How we work.MD", "text/plain", True),
+    ("rules.md", "application/octet-stream", True),
+    ("rates.md", "image/png", False),
+    ("rates.pdf", "text/markdown", False),
+])
+def test_markdown_is_taken_however_the_browser_names_it(gate_client, name, ctype, taken):
+    """The picker offers it and the door takes it, or refuses a name and a kind that do not agree."""
+    client, create_session, started = gate_client
+    body = _register(client)
+    sid = f"sess_{uuid.uuid4().hex[:10]}"
+    create_session(sid, body["account_id"])
+    assert ".md" in client.get(f"/v1/sessions/{sid}/upload/allowed", headers=_auth(body)).json()["accept"].split(",")
+    resp = client.post(
+        f"/v1/sessions/{sid}/upload", headers=_auth(body), files=[("files", (name, io.BytesIO(b"# Rates\n"), ctype))],
+    )
+    assert resp.status_code == (200 if taken else 415), resp.text
+    assert bool(started) is taken
+
+
 def _principal(kind, account_id=None):
     from app.core.auth import Principal
 
