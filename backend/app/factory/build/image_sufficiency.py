@@ -44,6 +44,7 @@ from pathlib import Path, PurePosixPath
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from app.factory.build.deploy_time_settings import SNIPPET as _DEPLOY_TIME_SNIPPET
+from app.factory.flow.product_process import run_product
 
 DOCKERFILE = "Dockerfile"
 DOCKERIGNORE = ".dockerignore"
@@ -509,14 +510,13 @@ def check(root: Path | str, *, python: str = sys.executable, timeout_s: int = PR
         cwd = image / workdir.lstrip("/")
         env = _probe_env(cwd)
         try:
-            proc = subprocess.run(
-                [python, "-c", _PROBE, json.dumps(blocks)],
-                cwd=str(cwd), env=env, capture_output=True, text=True, timeout=timeout_s,
+            proc = run_product(
+                [python, "-c", _PROBE, json.dumps(blocks)], root=image, cwd=cwd, env=env, timeout_s=timeout_s
             )
         except subprocess.TimeoutExpired:
             return Verdict(ok=True, judged=False, detail=f"probe timed out after {timeout_s}s")
-        out = (proc.stdout or "") + "\n" + (proc.stderr or "")
-        result = _probe_result(proc.stdout or "")
+        out = proc.out + "\n" + proc.err
+        result = _probe_result(proc.out)
         if result is None:
             last = next((ln for ln in reversed(out.strip().splitlines()) if ln.strip()), "")
             return Verdict(ok=False, judged=True, detail=f"image cannot run the app: {_in_image(last, image)[:300]}")

@@ -329,6 +329,9 @@ def completed_samples(root, bases: dict) -> dict:
     import sys
     from pathlib import Path
 
+    from app.factory.build.gates import product_env
+    from app.factory.flow.product_process import run_product
+
     source = "\n".join([
         "import json as _io_json, sys as _io_sys",
         '_io_sys.path.insert(0, ".")',
@@ -337,12 +340,12 @@ def completed_samples(root, bases: dict) -> dict:
         "print(_io_json.dumps({c: _sample_payload_for(c, b) for c, b in _bases.items()}, default=str))",
     ])
     try:
-        proc = subprocess.run(
-            [sys.executable, "-c", source], input=json.dumps(bases, default=str),
-            cwd=str(Path(root)), capture_output=True, text=True, timeout=180,
+        done = run_product(
+            [sys.executable, "-c", source], stdin=json.dumps(bases, default=str),
+            root=Path(root), env=product_env(Path(root)), timeout_s=180,
         )
-        lines = (proc.stdout or "").strip().splitlines()
-        out = json.loads(lines[-1]) if proc.returncode == 0 and lines else None
+        lines = done.out.strip().splitlines()
+        out = json.loads(lines[-1]) if done.returncode == 0 and lines else None
     except (OSError, ValueError, subprocess.SubprocessError):
         out = None
     return out if isinstance(out, dict) else dict(bases)
@@ -394,21 +397,15 @@ def run_probe_source(ctx, source: str):
     loader keeps ``''`` (the workspace, the run's cwd) on sys.path exactly as
     ``-c`` did, so ``import app`` resolves the same way.
     """
-    import os
     import sys
     import tempfile
+    from pathlib import Path
 
-    fd, path = tempfile.mkstemp(prefix="factory-probe-", suffix=".py")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(source)
+    with tempfile.TemporaryDirectory(prefix="factory-probe-") as folder:
+        path = str(Path(folder) / "probe.py")
+        Path(path).write_text(source, encoding="utf-8")
         loader = (
             "import runpy, sys; sys.path.insert(0, ''); "
             f"runpy.run_path({path!r}, run_name='__main__')"
         )
-        return ctx.run([sys.executable, "-c", loader])
-    finally:
-        try:
-            os.unlink(path)
-        except OSError:
-            pass
+        return ctx.run([sys.executable, "-c", loader], scratch=Path(folder))

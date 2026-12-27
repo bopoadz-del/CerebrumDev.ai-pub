@@ -317,15 +317,9 @@ def test_every_role_has_a_gate():
 
 def test_gates_never_inherit_stdin(tmp_path, monkeypatch):
     """A gate subprocess that blocks on input stalls the build undiagnosed."""
-    seen = {}
+    import sys
 
-    def fake_run(argv, **kwargs):
-        seen.update(kwargs)
-        return _proc(0)
-
-    monkeypatch.setattr(subprocess, "run", fake_run)
     from app.factory.build.gates import _real_run
 
-    _real_run([str(tmp_path)], cwd=tmp_path, timeout=1.0)
-    assert seen["stdin"] is subprocess.DEVNULL
-    assert seen["timeout"] == 1.0
+    done = _real_run([sys.executable, "-c", "print(repr(input.__name__), len(__import__('sys').stdin.read()))"], cwd=tmp_path, timeout=30.0)
+    assert done.returncode == 0 and done.stdout.split() == ["'input'", "0"], done

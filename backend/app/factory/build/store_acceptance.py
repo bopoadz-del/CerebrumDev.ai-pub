@@ -14,7 +14,6 @@ from __future__ import annotations
 import ast
 import hashlib
 import json
-import os
 import re
 import shutil
 import time
@@ -2582,46 +2581,6 @@ def stamp_acceptance_into_path(
         (dest / CONSTRAINTS_REL).write_text(constraints_for_tree(dest), encoding="utf-8")
 
 
-def evaluate_acceptance(
-    root: Path | str,
-    *,
-    env: Optional[Mapping[str, str]] = None,
-    python: Optional[str] = None,
-    docker_health: Optional[str] = None,
-) -> AcceptanceReport:
-    """Run the stamped harness (or a temp copy) against *root*."""
-    dest = Path(root)
-    script = dest / ACCEPTANCE_SCRIPT_REL
-    if not script.is_file():
-        stamp_acceptance_into_path(dest)
-        script = dest / ACCEPTANCE_SCRIPT_REL
-    run_env = {**os.environ, **dict(env or {})}
-    if docker_health is not None:
-        run_env["STORE_DOCKER_HEALTH"] = str(docker_health)
-    import subprocess
-
-    proc = subprocess.run(
-        [python or sys_executable(), str(script)],
-        cwd=str(dest),
-        capture_output=True,
-        text=True,
-        env=run_env,
-        timeout=120,
-    )
-    text = (proc.stdout or "") + "\n" + (proc.stderr or "")
-    report = parse_acceptance_output(text)
-    if proc.returncode != 0 and report.ok:
-        report.ok = False
-        report.detail += "; process exited %s" % proc.returncode
-    return report
-
-
-def sys_executable() -> str:
-    import sys
-
-    return sys.executable
-
-
 def _docker_available(ctx: "GateContext") -> bool:
     if ctx.runner is not None:
         return True
@@ -2664,7 +2623,7 @@ def gate_store_acceptance(ctx: "GateContext") -> "GateResult":
     findings: List[str] = []
 
     def _run(argv: List[str]) -> Any:
-        return ctx.run(argv)
+        return ctx.run_tool(argv)
 
     try:
         built = _run(["docker", "build", "-t", tag, "."])

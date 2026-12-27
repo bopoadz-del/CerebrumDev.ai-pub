@@ -222,7 +222,7 @@ def test_the_behaviour_gate_reports_unjudged_records_without_failing(tmp_path):
     assert probe_records(json.dumps(record)) == [record]
     ctx = SimpleNamespace(
         workspace=tmp_path,
-        run=lambda cmd: SimpleNamespace(returncode=0, stdout=json.dumps(record) + "\n", stderr=""),
+        run=lambda cmd, **_: SimpleNamespace(returncode=0, stdout=json.dumps(record) + "\n", stderr=""),
     )
     result = gate_writer_behaviour(ctx)
     assert result.ok
