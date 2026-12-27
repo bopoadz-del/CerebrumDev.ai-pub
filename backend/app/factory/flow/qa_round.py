@@ -41,7 +41,7 @@ from app.factory.flow import grader as grader_mod
 from app.factory.flow import inspection as inspection_mod
 from app.factory.flow import qa_tester
 from app.factory.flow.architect_order import ArchitectOrder
-from app.factory.flow.qa_brief import Cover, GradingItem, cover_key, coverage_targets
+from app.factory.flow.qa_brief import Cover, GradingItem, cover_key, coverage_targets, document_part_key
 from app.factory.flow.qa_receipts import (
     GraderReceipt,
     InspectionReceipt,
@@ -212,6 +212,7 @@ def run_qa_round(
         level_id=level_id,
         llm=llm,
         reply_returns=reply_returns,
+        given={key: text for key, text in targets.items() if key.startswith(document_part_key(""))},
     )
     tested = qa_tester.run_generated_round(
         build,

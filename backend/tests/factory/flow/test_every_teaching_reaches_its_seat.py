@@ -27,7 +27,7 @@ import app.factory.flow.plan_review as plan_review
 import app.factory.flow.qa_brief as qa_brief
 import app.factory.flow.rules as rules
 import app.factory.flow.work_plan as wp
-from app.factory.flow.architect_order import load_order
+from app.factory.flow.architect_order import DOCUMENT_KINDS, load_order
 from tests.factory.flow import test_seat_calibration_0to4 as seats
 from tests.factory.flow.small_products import BOTH
 from tests.factory.flow.test_architect_draft import BRIEFS, _brief
@@ -70,6 +70,9 @@ def test_a_level_that_is_taught_how_to_ask_is_told_every_step_and_every_talk(lev
 def test_the_architect_who_drafts_is_told_his_teaching(level_id, lines):
     system = architect_draft.draft_messages(_brief(lines), level_id, ["- blk_a: for: x"])[0]["content"]
     assert system.startswith(architect_draft._TEACHING) and all(rule in system for rule in levels.golden_rules())
+    given = {**_brief(lines), "documents": "a price\na rule"}
+    system = architect_draft.draft_messages(given, level_id, [])[0]["content"]
+    assert architect_draft._KINDS_TOLD in system and all(kind in architect_draft._KINDS_TOLD for kind in DOCUMENT_KINDS)
 
 
 @pytest.mark.parametrize("level_id", LEVELS)
