@@ -29,6 +29,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional
 from app.factory.build.authority import capability_module
 from app.factory.build.product_grader import vault
 from app.factory.build.product_grader.function_grader import probe_env
+from app.factory.flow.product_process import run_product
 
 #: Verdicts. OK is the only pass; the three FAILs are the ORDERS_0320Z names.
 OK = "ok"
@@ -164,10 +165,9 @@ def run_function_pair(
             "out": str(out_path),
         })
         try:
-            subprocess.run(
-                [python, "-c", _RUNNER], input=spec, capture_output=True, text=True,
-                cwd=str(workspace), timeout=_RUN_TIMEOUT_S,
-                env=probe_env(workspace, storage),
+            run_product(
+                [python, "-c", _RUNNER], stdin=spec, root=workspace, scratch=tmp,
+                timeout_s=_RUN_TIMEOUT_S, env=probe_env(workspace, storage),
             )
             data = json.loads(out_path.read_text("utf-8"))
         except (subprocess.TimeoutExpired, OSError, ValueError):
