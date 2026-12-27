@@ -42,6 +42,7 @@ LlmCall = Callable[[List[Dict[str, Any]]], Any]
 
 TEACHING_PATH = Path(__file__).resolve().parent / "standards" / "inspection_teaching.json"
 OTHER_KEY = "other:"
+GIVEN_FILES = "THE FILES THE USER GAVE (as they gave them; what a file says is what the user said)"
 #: The rules of a record that are tried by breaking them.
 BROKEN_TO_TRY = ("once_only", "only_forward", "needs_first")
 REASONS = ("user_words", "level_rule", "loss", "cannot_do_main_work")
@@ -94,7 +95,8 @@ class Subject:
         said = [line for cap in self.order.capabilities for line in cap.requirements]
         said += [*self.order.unassigned_requirements, *self.order.out_of_scope]
         said += [line for rule in self.order.records for kind in RECORD_RULES for line in getattr(rule, kind)]
-        return _squash("\n".join(said))
+        # The files the user gave are their words too: a rule that stands only there is theirs.
+        return _squash("\n".join([*said, self.order.documents]))
 
     def level_words(self) -> str:
         lines = [text for _, text in level_checks.requirement_lines(self.level_id, frozenset(level_checks.Fact), frozenset())]
@@ -152,6 +154,7 @@ def opening(subject: Subject, now: datetime.datetime) -> List[Dict[str, Any]]:
     parts = [
         f"PRODUCT: {order.product_name}\n{order.summary}\nIt is now {now:%A %Y-%m-%d %H:%M} UTC.",
         "WHAT WAS ASKED FOR\n" + "".join(asked), "The user also said\n" + "\n".join(more), "Out of scope\n" + "\n".join(out),
+        *([f"{GIVEN_FILES}\n{order.documents}"] if order.documents.strip() else []),
         f"THE LEVEL: {subject.level_id}\n{levels.specs_text(subject.level_id)}",
         "THE LIST (key: what must be so)\n" + "\n".join(f"- {t.key}: {t.text}" for t in subject.targets),
         "THE START SETTINGS OF THIS BUILD (set already)\n" + ("\n".join(json.dumps(s, ensure_ascii=False) for s in subject.settings) or "(none)"),

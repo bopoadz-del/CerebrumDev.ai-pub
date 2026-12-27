@@ -31,8 +31,15 @@ def _order(small, level="prototype"):
     })
 
 
-def _subject(small, targets=None):
-    order = _order(small)
+FILE = {"orders": "A cake with cream is collected on the day it is baked.", "loans": "A map is read in the room and never taken home."}
+
+
+def _file(small):
+    return f"document:house rules.md:\n# Rules\n{FILE[small.things]}\nOpen from eight."
+
+
+def _subject(small, targets=None, documents=""):
+    order = _order(small).model_copy(update={"documents": documents})
     keys = targets or ["requirement:book:0", f"record:{small.thing}:once_only:0"]
     listed = [t for t in inspection.coverage(order, order.level, frozenset(level_checks.Fact)) if t.key in keys]
     return inspection.Subject("b1", "f1", order, order.level, listed, {"README.md": "how to set the mail"}, routes=[{"path": "/"}])
@@ -105,6 +112,24 @@ def test_the_list_holds_what_was_asked_each_rule_and_each_check_no_code_runs(sma
     own = {k for k in listed if k.startswith(LEVEL_KEY)}
     assert own == {f"{LEVEL_KEY}{c.id}" for c in level_checks.checks_for(level, frozenset(facts)) if c.runner is None}
     assert bool(own) is bool(facts)
+
+
+@pytest.mark.parametrize("small, given", [(BAKERY, True), (LIBRARY, True), (BAKERY, False), (LIBRARY, False)])
+def test_the_inspector_is_given_the_users_own_files(small, given):
+    subject = _subject(small, documents=_file(small) if given else "  ")
+    said = inspection.opening(subject, datetime(2026, 1, 5, tzinfo=timezone.utc))[1]["content"]
+    assert (inspection.GIVEN_FILES in said) is given and (FILE[small.things] in said) is given
+    assert said.index(SAID[small.things]) < said.index("THE LEVEL:") and (said.count(_file(small)) == 1) is given
+
+
+@pytest.mark.parametrize("small, given, taken", [(BAKERY, True, True), (LIBRARY, True, True), (BAKERY, False, False), (LIBRARY, False, False)])
+def test_a_rule_that_stands_only_in_a_file_of_the_user_is_theirs(tmp_path, small, given, taken):
+    subject = _subject(small, documents=_file(small) if given else "")
+    model = Model({"steps": _work(small)}, {"items": [HELD, _twice(small, whose_words=FILE[small.things].upper())]})
+    receipt = _run(tmp_path, small, model, "twice", subject=subject, most_turns=3).receipt
+    back = str(model.told(2)["items"][1].get("returned")) if len(model.seen) > 2 else ""
+    assert (receipt.status == "FAIL") is taken and ("no exact quote" in back) is not taken
+    assert [FILE[small.things].upper() in inspection.fault_line(i) for i in receipt.items if i.status == "fault"] == [True] * taken
 
 
 # ---- a product that is right, and one that is not
