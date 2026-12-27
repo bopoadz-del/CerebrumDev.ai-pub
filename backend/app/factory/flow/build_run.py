@@ -27,7 +27,7 @@ import ast
 from pathlib import Path
 
 from app.factory.flow.architect_order import load_order
-from app.factory.flow.brief_compiler import two_fails_alert
+from app.factory.flow.brief_compiler import rule_texts, two_fails_alert
 from app.factory.flow.build_facts import BRIEF_RELPATH, PLAN_JSON_RELPATH, plan_files
 from app.factory.flow.build_receipt import BuildReceipt, EnvironmentEntry, StartSpec, make_receipt, write_receipt
 from app.factory.flow.build_referee import LEDGER_RELPATH, FailLedger
@@ -53,6 +53,8 @@ SHEET_RULE = (
     "For each row name the test of yours that shows it, or say in one line why it cannot be kept inside the plan. "
     "A row you cannot name a test for is work that is not done yet."
 )
+#: How a rule of a record stands on the sheet: its test is one that breaks it.
+RULE_ROW = "a rule of a record, shown by a test that breaks it and is refused with nothing stored:"
 # Facts the plan does not show: only the user's intake knows them.
 INTAKE_FACTS = frozenset({Fact.DOCUMENTS, Fact.STATED_SIZE})
 
@@ -85,11 +87,13 @@ def open_points_section(review: PlanReview) -> list[str]:
 
 def sheet_rows(root: Path | str) -> list[tuple[str, str]]:
     """What the product is to meet, as ``(row id, text)``: the order's capabilities, the
-    lines of the level that this plan brings in, what the plan's review left open, and the
-    blocks the plan uses. Every text is one the Writer already holds."""
+    rules of each record, the lines of the level that this plan brings in, what the plan's
+    review left open, and the blocks the plan uses. Every text is one the Writer already
+    holds."""
     root = Path(root)
     order = load_order(root)
     rows = [("C", f"{cap.id}: {cap.description}") for cap in order.capabilities]
+    rows += [("R", f"{RULE_ROW} {text}") for text in rule_texts(order)]
     rows += [("M", line) for line in level_check_lines(root, order.level)]
     rows += [("P", point) for point in open_points(load_review(root))]
     rows += [("B", f"the product is built on the block {block}: {how}") for block, how in used_blocks(root)]
