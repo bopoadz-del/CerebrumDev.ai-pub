@@ -36,6 +36,7 @@ from pathlib import Path
 from typing import List, Mapping, Optional, Sequence
 
 from app.factory.flow import qa_story
+from app.factory.flow.product_process import run_product
 from app.factory.flow.qa_gen import QA_TESTING_MODULE_NAME
 from app.factory.flow.qa_ground import BuiltProduct, dockerfile_sha256, require_build_ended, round_ground, start_env
 from app.factory.flow.qa_receipts import (
@@ -184,15 +185,14 @@ def run_generated_round(
             # A run with no time left ends at once as out of time, like any other.
             remaining = max(deadline - time.monotonic(), 0.001)
             try:
-                subprocess.run(
+                run_product(
                     [sys.executable, "-m", "pytest", f"{module_path}::{test_id}",
                      "-c", str(run_dir / SETTINGS_NAME), "--rootdir", str(run_dir), "--noconftest",
                      "-p", RECORDER_NAME[:-3], "-p", "no:cacheprovider", "-q", "--no-header"],
-                    cwd=str(ground),
+                    root=ground.parent,
+                    cwd=ground,
                     env={**env, REPORT_ENV: str(own_report)},
-                    capture_output=True,
-                    text=True,
-                    timeout=remaining,
+                    timeout_s=remaining,
                 )
             except subprocess.TimeoutExpired:
                 return None
