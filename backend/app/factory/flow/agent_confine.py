@@ -56,6 +56,9 @@ _BROAD_RW = frozenset({
     "/workspace",
 })
 
+#: Folders that hold everybody's files: never given to a command to read, whoever asks.
+_NEVER_READ = _BROAD_RW - {"/usr"}
+
 _PROCESS_KEYS = frozenset({
     "CODE_CLI_ARGV_LOG",
     "CODEWHALE_FORCE_HTTP1",
@@ -155,6 +158,10 @@ _SYSTEM_RX_FILES = (
     "/etc/resolv.conf",
 )
 _CONFINEMENT_EXIT = 126
+#: The largest file a confined process may write, and how many processes and threads may be
+#: added to those its user runs already (the kernel counts them per user).
+FILE_LIMIT_BYTES = 1024**3
+PROCESSES_ADDED = 1024
 _DEFAULT_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 
@@ -427,18 +434,47 @@ def _install(rw_paths: Sequence[str], rx_paths: Sequence[str], handled: int) -> 
     return rc == 0
 
 
+def _running_now() -> int:
+    """How many processes and threads this user runs."""
+    total = 0
+    for name in os.listdir("/proc"):
+        if not name.isdigit():
+            continue
+        try:
+            if os.stat(f"/proc/{name}").st_uid == os.getuid():
+                total += len(os.listdir(f"/proc/{name}/task"))
+        except OSError:
+            continue
+    return total
+
+
+def _limit(which: int, value: int) -> None:
+    """Lower one limit for this process and all it starts; it can never be raised again."""
+    import resource
+
+    hard = resource.getrlimit(which)[1]
+    value = value if hard == resource.RLIM_INFINITY else min(value, hard)
+    resource.setrlimit(which, (value, value))
+
+
 def make_preexec(
     rw_paths: Sequence[str],
     rx_paths: Sequence[str],
     *,
     handled: int = 0,
 ):
-    """``preexec_fn`` that enforces the ruleset or exits. Never returns on failure."""
+    """``preexec_fn`` that enforces the limits and the ruleset or exits. Never returns on failure."""
+    import resource
+
+    processes = _running_now() + PROCESSES_ADDED
     rw = tuple(rw_paths)
     rx = tuple(rx_paths)
     forced = int(handled)
 
     def _preexec() -> None:
+        _limit(resource.RLIMIT_CORE, 0)
+        _limit(resource.RLIMIT_FSIZE, FILE_LIMIT_BYTES)
+        _limit(resource.RLIMIT_NPROC, processes)
         if not _install(rw, rx, forced):
             os._exit(_CONFINEMENT_EXIT)
 
@@ -452,14 +488,17 @@ def confinement_popen_kwargs(
     *,
     handled: int = 0,
     scratch: Optional[Path | str] = None,
+    reads: Iterable[Path | str] = (),
 ) -> dict:
-    """Keyword arguments that enforce confinement.
+    """Keyword arguments that enforce confinement. ``reads``: what the command may read
+    and start beside the system's own folders.
 
     Raises :class:`ConfinementUnavailable` instead of returning an unconfined spawn.
     """
     require_landlock()
     rw = narrow_rw_roots(cwd, extras, scratch=scratch)
     rx = system_rx_paths(executable)
+    rx += [path for path in map(_real, reads) if path not in rx and os.path.exists(path) and path not in _NEVER_READ]
     return {
         "close_fds": True,
         "preexec_fn": make_preexec(rw, rx, handled=handled),
