@@ -36,7 +36,8 @@ import app.factory.flow.flow_run as flow_run
 import app.factory.flow.plan_review as plan_review
 import app.factory.flow.qa_brief as qa_brief
 from app.factory.flow import (
-    architect_order, brief_compiler, build_run, close_declaration, codewhale_worker, collector, factory_stamp, second_look, writer_continuation,
+    architect_order, brief_compiler, build_run, close_declaration, codewhale_worker, collector, factory_stamp, page_walk, second_look,
+    writer_continuation,
 )
 from app.factory.flow.brief_compiler import BLIND_SENTENCE
 from app.factory.flow.build_receipt import RECEIPT_RELPATH, OwnerStopped
@@ -109,10 +110,10 @@ class FakeCodeWhale:
         )
 
 
-def _product(tmp_path, level, steps, paths=("svc/a.py",)):
+def _product(tmp_path, level, steps, paths=("svc/a.py",), records=()):
     product, qa = tmp_path / "product", tmp_path / "qa"
     product.mkdir()
-    make_root(product, list(paths), level=level, write_files=False)
+    make_root(product, list(paths), level=level, write_files=False, records=list(records))
     order = architect_order.load_order(product)
     order = order.model_copy(update={"unassigned_requirements": [ORDER_ONLY]})
     architect_order.write_order(product, order)
@@ -873,6 +874,116 @@ def test_what_stands_in_a_files_place_makes_way_and_the_factorys_papers_go_on(tm
     assert (product / "svc/a.py").read_text(encoding="utf-8") == "svc/a.py\n" and not (product / "svc/a.py").is_symlink()
     assert outside.read_text(encoding="utf-8") == "not the product's\n"
     assert (product / flow_run.FLOW_RUN_RELPATH).read_bytes() == record
+
+
+# ---- the walk: the Writer's main work done on his pages when the build has closed ----
+
+SENDS = [{"do": "send", "name": "in", "as": "Ana", "method": "POST", "path": "/sign-in", "json": {"name": "ana"}}]
+
+
+def _walked(monkeypatch, route):
+    """The plan of this build names *route* as its page; every walk done is counted."""
+    done = []
+    real = page_walk.seen
+    monkeypatch.setattr(page_walk, "page_route", lambda root: route)
+    monkeypatch.setattr(page_walk, "seen", lambda root, receipt: done.append(receipt.round) or real(root, receipt))
+    return done
+
+
+def _looks(product):
+    return [e["detail"] for e in Ledger(product).read() if e["step"] == 7 and e["event"] == "STEP_STARTED" and "second look" in e["detail"]]
+
+
+@pytest.mark.parametrize("route", ["GET /", "GET /counter"])
+def test_a_build_with_a_page_and_no_walk_is_looked_at_once_more_and_what_is_still_met_is_a_note(tmp_path, monkeypatch, route):
+    product, qa = _product(tmp_path, "prototype", FIRST)
+    done = _walked(monkeypatch, route)
+    sheet = whole_sheet(product)
+    better = FakeCodeWhale({"svc/a.py": "put right\n"}, declaration=_said(sheet, walk=SENDS))
+    writer = Passes(_writer(["svc/a.py"], declaration=_said(sheet)), better)
+    _record, receipt = _round(product, qa, writer, None)
+    before, look = writer.prompts
+    no_walk = f'The plan names a page ({route}) and the close declaration has no "walk": nobody has opened a page of this product.'
+    assert all(told in before and told in look for told in page_walk.instructions(product)) and len(page_walk.instructions(product)) == 2
+    assert br.WALK_LEAD in look and no_walk in look and br.WALK_LEAD not in before and no_walk not in before
+    assert br.SHEET_LEAD not in look and look.index(br.WALK_LEAD) < look.index(no_walk)
+    assert receipt.status == "BUILT" and (product / "svc/a.py").read_text(encoding="utf-8") == "put right\n"
+    assert receipt.sheet_open[-1] == f'{br.ON_THE_PAGES} The "walk" has no page step: no page of the product was opened ({route} is the page the plan names).'
+    assert len([line for line in receipt.sheet_open if line.startswith(br.ON_THE_PAGES)]) == 1 and len(receipt.sheet_open) == len(sheet) + 1
+    assert _looks(product) == ["second look: the walk met something"] and done == [1, 1]
+    assert br.load_receipt(product) == receipt
+
+
+@pytest.mark.parametrize("route", ["GET /", "GET /counter"])
+def test_a_look_at_the_walk_that_does_not_close_leaves_the_build_and_the_note(tmp_path, monkeypatch, route):
+    product, qa = _product(tmp_path, "prototype", FIRST)
+    _walked(monkeypatch, route)
+    sheet = whole_sheet(product)
+    writer = Passes(_writer(["svc/a.py"], declaration=_said(sheet)), FakeCodeWhale({"svc/a.py": "broken\n"}, declaration=_said(sheet, walk=SENDS, test_command=RED)))
+    _record, receipt = _round(product, qa, writer, None)
+    assert (receipt.status, len(writer.prompts)) == ("BUILT", 2) and (product / "svc/a.py").read_text(encoding="utf-8") == "svc/a.py\n"
+    assert receipt.sheet_open[-1] == f'{br.ON_THE_PAGES} The plan names a page ({route}) and the close declaration has no "walk": nobody has opened a page of this product.'
+
+
+@pytest.mark.parametrize("route", ["GET /", ""])
+def test_rows_with_no_test_and_what_the_walk_met_go_back_in_one_look(tmp_path, monkeypatch, route):
+    product, qa = _product(tmp_path, "prototype", FIRST)
+    done = _walked(monkeypatch, route)
+    whole = FakeCodeWhale({"svc/a.py": "put right\n"}, declaration=_said(whole_sheet(product), **({"walk": SENDS} if route else {})))
+    writer = Passes(_writer(["svc/a.py"], declaration=_said([])), whole)
+    _record, receipt = _round(product, qa, writer, None)
+    look = writer.prompts[1]
+    assert br.SHEET_LEAD in look and "Row C1 has no test: " in look and (br.WALK_LEAD in look) is bool(route)
+    assert _looks(product) == ["second look: rows of the sheet have no test" + (" and the walk met something" if route else "")]
+    assert done == [1, 1] and bool([line for line in receipt.sheet_open if line.startswith(br.ON_THE_PAGES)]) is bool(route)
+    if route:
+        assert look.index(br.SHEET_LEAD) < look.index("Row C1 has no test: ") < look.index(br.WALK_LEAD)
+
+
+@pytest.mark.parametrize("paths", [["svc/a.py"], ["pkg/x.py", "pkg/y.py"]])
+def test_a_build_with_no_page_is_not_asked_for_a_walk_and_none_is_done_twice(tmp_path, monkeypatch, paths):
+    product, qa = _product(tmp_path, "prototype", FIRST, paths=paths)
+    done = _walked(monkeypatch, "")
+    writer = Passes(_writer(paths, declaration=_said(whole_sheet(product))))
+    _record, receipt = _round(product, qa, writer, None)
+    assert len(writer.prompts) == 1 and page_walk.STEPS_HEADER not in writer.prompts[0] and br.WALK_LEAD not in writer.prompts[0]
+    assert done == [1] and not [line for line in receipt.sheet_open if line.startswith(br.ON_THE_PAGES)] and _looks(product) == []
+
+
+BAKERY_RULES = [architect_order.RecordRule(record="order", once_only=["an order is paid once"], ends=["a cancelled order is not baked"])]
+LIBRARY_RULES = [
+    architect_order.RecordRule(record="loan", needs_first=["the reader is a member before a book is lent"]),
+    architect_order.RecordRule(record="book", once_only=["a book that is out is not lent again"]),
+]
+
+
+@pytest.mark.parametrize("records,told", [
+    (BAKERY_RULES, ["order, happens only once: an order is paid once", "order, how it ends: a cancelled order is not baked"]),
+    (LIBRARY_RULES, ["loan, must exist first: the reader is a member before a book is lent",
+                     "book, happens only once: a book that is out is not lent again"]),
+])
+def test_each_rule_of_a_record_is_a_row_and_one_with_no_test_comes_back_once(tmp_path, records, told):
+    product, qa = _product(tmp_path, "prototype", FIRST, records=records)
+    rows = build_run.sheet_rows(product)
+    rules = [(row, text) for row, text in rows if row.startswith("R")]
+    assert rules == [(f"R{n}", f"{build_run.RULE_ROW} {text}") for n, text in enumerate(told, 1)]
+    assert [row for row, _ in rows][:1] == ["C1"] and brief_compiler.rule_texts(architect_order.load_order(product)) == told
+    left = [entry for entry in whole_sheet(product) if entry["row"] != "R1"]
+    whole = [*left, {"row": "R1", "tests": ["tests/test_a.py::test_broken_and_refused"]}]
+    better = FakeCodeWhale({"svc/a.py": "put right\n", "tests/test_a.py": "def test_broken_and_refused(): ...\n"}, declaration=_said(whole))
+    writer = Passes(_writer(["svc/a.py"], declaration=_said(left)), better)
+    _record, receipt = _round(product, qa, writer, None)
+    before, look = writer.prompts
+    gap = f"Row R1 has no test: {build_run.RULE_ROW} {told[0]}"
+    assert all(f"- {row}: {text}" in before for row, text in rules) and gap in look and gap not in before
+    assert receipt.status == "BUILT" and not [line for line in receipt.sheet_open if line.startswith("Row ") or told[0] in line]
+
+
+@pytest.mark.parametrize("paths", [["svc/a.py"], ["pkg/x.py", "pkg/y.py"]])
+def test_a_product_with_no_rules_of_a_record_has_no_such_row(tmp_path, paths):
+    product, _qa = _product(tmp_path, "prototype", FIRST, paths=paths)
+    assert brief_compiler.rule_texts(architect_order.load_order(product)) == []
+    assert [row for row, _ in build_run.sheet_rows(product) if row.startswith("R")] == []
 
 
 @pytest.mark.parametrize("why", ["the plan has no route for it", "no such record in this product"])
