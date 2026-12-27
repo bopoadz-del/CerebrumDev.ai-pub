@@ -100,14 +100,15 @@ class _Strict(BaseModel):
 
 
 class Cover(_Strict):
-    """What an item covers: one requirement, one unassigned line, one level item or one
-    environment item of the level (by its id)."""
+    """What an item covers: one requirement, one unassigned line, one level item, one
+    environment item of the level or one part of the user's documents (each by its id)."""
 
     capability_id: str | None = None
     requirement: int | None = Field(default=None, ge=0)
     unassigned: int | None = Field(default=None, ge=0)
     level_item: int | None = Field(default=None, ge=0)
     environment: str | None = Field(default=None, min_length=1)
+    document_part: str | None = Field(default=None, min_length=1)
 
     @model_validator(mode="after")
     def _one_form(self) -> "Cover":
@@ -116,12 +117,13 @@ class Cover(_Strict):
             self.unassigned is not None,
             self.level_item is not None,
             self.environment is not None,
+            self.document_part is not None,
         ]
         stray = (self.capability_id is None) != (self.requirement is None)
         if stray or sum(forms) != 1:
             raise ValueError(
-                "a cover is exactly one of {capability_id, requirement}, {unassigned}, {level_item}"
-                " or {environment}"
+                "a cover is exactly one of {capability_id, requirement}, {unassigned}, {level_item},"
+                " {environment} or {document_part}"
             )
         return self
 
@@ -286,7 +288,13 @@ def environment_key(environment_id: str) -> str:
     return f"environment:{environment_id}"
 
 
+def document_part_key(part_id: str) -> str:
+    return f"document_part:{part_id}"
+
+
 def cover_key(cover: Cover) -> str:
+    if cover.document_part is not None:
+        return document_part_key(cover.document_part)
     if cover.environment is not None:
         return environment_key(cover.environment)
     if cover.unassigned is not None:
@@ -297,8 +305,9 @@ def cover_key(cover: Cover) -> str:
 
 
 def coverage_targets(order: architect_order.ArchitectOrder, level_id: str) -> list[Target]:
-    """Every user requirement, every not-at-this-level item and every environment item of
-    the level that the boot receipt does not prove, each with its key and its own text.
+    """Every user requirement, every not-at-this-level item, every environment item of
+    the level that the boot receipt does not prove and every part of the user's documents,
+    each with its key and its own text.
     A capability that quotes no line of the user's (one the Architect added) is one
     target, its description: with none, no item could name the feature it judges."""
     if level_id not in levels.level_ids():
@@ -314,6 +323,14 @@ def coverage_targets(order: architect_order.ArchitectOrder, level_id: str) -> li
     for item in levels.environment_items(level_id):
         if item.get("proof") != BOOT_RECEIPT_PROOF:
             targets.append(Target(key=environment_key(item["id"]), text=item["text"]))
+    for part in order.document_parts:
+        targets.append(Target(
+            key=document_part_key(part.id),
+            text=(
+                f"The {part.kind} {part.id!r} of the user's file {part.document} is in the product as they wrote it, and "
+                f"{part.capability_id} uses it: {part.use}\nTheir words:\n{part.words}"
+            ),
+        ))
     return targets
 
 
@@ -362,7 +379,13 @@ already cover is marked. Do not write a test of one route: the stories below are
   at.
 - Every item carries "covers": the targets it covers, written as {"capability_id", "requirement"},
   {"unassigned"}, {"level_item"} with the index shown on the target's line, or {"environment"} with the id shown
-  on the target's line (an environment item is judged from the product's files: a Grading item).
+  on the target's line (an environment item is judged from the product's files: a Grading item), or
+  {"document_part"} with the id shown on the target's line.
+- A document_part target is a part of the user's documents, with its words. Each has a Grading item of its own that
+  asks two things: the product holds what those words say, with nothing changed or left out, and the product uses it
+  where the target says. A part that lies in a file nothing reads is not used. Name in "evidence" the files the
+  WORK_PLAN gives for that part and the place that uses it. The Grader is shown the words beside your item. A figure
+  a formula or a worked chain leads to is also a good story.
 - MANDATORY: every target listed below that the generated tests do not already cover is covered by at least one
   Grading item. A target the generated tests cover is graded too where a test cannot show the whole of it.
 - An unassigned line that asks for nothing to build (a go-ahead, or who will try the product) is covered by one
@@ -467,7 +490,6 @@ def qa_messages(
     user = (
         f"Product: {order.product_name}\n\nSeed: {seed}\n\n"
         f"Targets (cover every one the generated tests do not):\n{target_lines}\n\n"
-        + (f"The user's documents (judge a formula, a rate or a rule against these words):\n{order.documents}\n\n" if order.documents else "")
         + f"WORK_PLAN.md:\n{work_plan_text}\n\nReply schema:\n{schema}"
     )
     return [{"role": "system", "content": system}, {"role": "user", "content": user}]
