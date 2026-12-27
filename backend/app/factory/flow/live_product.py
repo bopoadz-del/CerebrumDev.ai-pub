@@ -59,10 +59,11 @@ class _Credential(Protocol):
     scheme: str
 
 
-def _free_port() -> int:
-    with socket.socket() as one:
-        one.bind((HOST, 0))
-        return int(one.getsockname()[1])
+def _held_port() -> socket.socket:
+    """A free port, held: until it is closed the system gives that port to nobody else."""
+    one = socket.socket()
+    one.bind((HOST, 0))
+    return one
 
 
 class LiveProduct:
@@ -88,6 +89,7 @@ class LiveProduct:
         self._people: Dict[str, httpx.Client] = {}
         self._asked: Dict[str, str] = {}
         self.outside: Optional[Outside] = None
+        self._held: Optional[socket.socket] = None
         try:
             self._holder = self.ground.parent
             self._as_built = self._holder / "as_built"
@@ -96,8 +98,10 @@ class LiveProduct:
             (self._own / "python").mkdir(parents=True)
             self._path = clean_path(self.ground, self._own / "python")
             self.outside = Outside(self._own)
-            # after its servers have theirs: a port let go of before could be given to one of them
-            self.port = _free_port()
+            # Held until the product starts: two products are open at once when a fault is tried
+            # again, and with one port for both the first would answer for the second.
+            self._held = _held_port()
+            self.port = int(self._held.getsockname()[1])
             self.address = f"http://{HOST}:{self.port}"
         except BaseException:
             self.close()
@@ -111,6 +115,7 @@ class LiveProduct:
 
     def close(self) -> None:
         self.stop()
+        self._let_go()
         if self._browser is not None:
             self._browser.close()
         for person in self._people.values():
@@ -118,6 +123,10 @@ class LiveProduct:
         if self.outside is not None:
             self.outside.close()
         self._round.__exit__(None, None, None)
+
+    def _let_go(self) -> None:
+        if self._held is not None:
+            self._held.close()
 
     # ---- start and stop
 
@@ -196,6 +205,7 @@ class LiveProduct:
 
     def _answers_after(self, argv: List[str]) -> bool:
         beside = [packages_dir(self.ground), self._holder / "outside", self._own]
+        self._let_go()
         with open(self._own / "output.txt", "ab") as output:
             try:
                 self._process, self._mark = start_product(

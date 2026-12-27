@@ -29,7 +29,7 @@ from __future__ import annotations
 import json
 from enum import Enum
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, ValidationError
 
@@ -101,6 +101,59 @@ RECORD_RULES = {
 }
 
 
+#: What a part of a user's document can be: what it is, and how the Writer builds it.
+DOCUMENT_KINDS = {
+    "formula": (
+        "a calculation, a rate, a limit or a rule that gives one answer from given values",
+        "code works it out exactly as written, on every route that needs it; an assistant calls that code and "
+        "never works it out itself",
+    ),
+    "knowledge": (
+        "facts to look up: a price list, a table, a definition, a property of a thing",
+        "data the product loads and looks up, each entry kept as written and shown with the document it comes from",
+    ),
+    "teaching": (
+        "how this user judges, their rules of thumb among it: what comes first, which source wins, what is never guessed, who may say yes",
+        "data given to the assistant with every question it bears on; with no assistant, shown to the person at the "
+        "step where they decide",
+    ),
+    "skill": (
+        "a method: how a piece of work is done from start to finish, step by step",
+        "data that holds the steps in their order, which the assistant follows; with no assistant, the steps the "
+        "product takes the person through",
+    ),
+    "worked_chain": (
+        "a worked example: a case worked through, from what was given over each step to its result",
+        "data given to the assistant as an example of the work, and a test of the Writer's own that the product "
+        "comes to the same result from the same values",
+    ),
+}
+DocumentKind = Literal["formula", "knowledge", "teaching", "skill", "worked_chain"]
+LineRange = tuple[StrictInt, StrictInt]
+
+
+class DraftDocumentPart(BaseModel):
+    """One part of the user's documents as the LLM sorts it: line numbers, no words."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    id: str = Field(pattern=r"^[a-z0-9_]+$")
+    kind: DocumentKind
+    document: str = Field(min_length=1)
+    lines: list[LineRange] = Field(min_length=1)
+    capability_id: str = Field(min_length=1)
+    use: RuleLine
+
+
+class DraftSetAside(BaseModel):
+    """Lines of the user's documents the product needs nothing of, and why."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    lines: list[LineRange] = Field(min_length=1)
+    why: RuleLine
+
+
 class ArchitectDraft(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
@@ -110,6 +163,8 @@ class ArchitectDraft(BaseModel):
     locale: Locale | None = None
     capabilities: list[DraftCapability]
     records: list[RecordRule] = Field(default_factory=list)
+    document_parts: list[DraftDocumentPart] = Field(default_factory=list)
+    document_set_aside: list[DraftSetAside] = Field(default_factory=list)
 
 
 class OrderCapability(BaseModel):
@@ -120,6 +175,27 @@ class OrderCapability(BaseModel):
     requirements: list[str] = Field(default_factory=list)
     origin: Origin
     blocks: list[OrderBlock] = Field(default_factory=list)
+
+
+class DocumentPart(BaseModel):
+    """One part of the user's documents, sorted by the Architect; ``words`` are the
+    user's, copied by code."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: str = Field(min_length=1)
+    kind: DocumentKind
+    document: str = Field(min_length=1)
+    capability_id: str = Field(min_length=1)
+    use: str = Field(min_length=1)
+    words: str = Field(min_length=1)
+
+
+class SetAside(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    why: str = Field(min_length=1)
+    words: str = ""
 
 
 class ArchitectOrder(BaseModel):
@@ -135,6 +211,9 @@ class ArchitectOrder(BaseModel):
     out_of_scope: list[str] = Field(default_factory=list)
     #: What the user's uploaded documents say, in their own words (written by code).
     documents: str = ""
+    #: The same documents as the Architect sorted them: what everyone after him works from.
+    document_parts: list[DocumentPart] = Field(default_factory=list)
+    document_set_aside: list[SetAside] = Field(default_factory=list)
 
 
 class OrderError(ValueError):
@@ -274,13 +353,70 @@ def attach_requirements(draft: ArchitectDraft, user_lines: list[str]) -> Archite
     )
 
 
+def _spans(numbers: list[int]) -> str:
+    """Line numbers as a person writes them: ``3, 7 to 9``."""
+    spans: list[list[int]] = []
+    for n in numbers:
+        if spans and n == spans[-1][1] + 1:
+            spans[-1][1] = n
+        else:
+            spans.append([n, n])
+    return ", ".join(str(a) if a == b else f"{a} to {b}" for a, b in spans)
+
+
+def attach_documents(draft: ArchitectDraft, order: ArchitectOrder, documents: str) -> ArchitectOrder:
+    """Copy the user's words into each part the Architect sorted. Code checks facts
+    only: each line exists, each part serves a capability of the draft and has its own
+    id, and no line with words on it is left unsaid. What a part is, he decides."""
+    lines = documents.splitlines()
+    known = {cap.id for cap in draft.capabilities}
+    ids = [part.id for part in draft.document_parts]
+    faults = [f"document part id {i!r} appears more than once" for i in sorted({i for i in ids if ids.count(i) > 1})]
+    said: set[int] = set()
+
+    def words(who: str, ranges: list[LineRange]) -> str:
+        picked: set[int] = set()
+        for first, last in ranges:
+            if 1 <= first <= last <= len(lines):
+                picked.update(range(first, last + 1))
+            else:
+                faults.append(f"{who} cites document lines {first} to {last}, but the documents have lines 1 to {len(lines)}")
+        said.update(picked)
+        text = "\n".join(lines[n - 1] for n in sorted(picked))
+        if picked and not text.strip():
+            faults.append(f"{who} cites only empty lines")
+        return text
+
+    parts = []
+    for part in draft.document_parts:
+        if part.capability_id not in known:
+            faults.append(f"document part {part.id!r} serves {part.capability_id!r}, which is not one of your capabilities")
+        if f"document:{part.document}:" not in lines:
+            faults.append(f"document part {part.id!r} names the document {part.document!r}, which the user did not upload")
+        parts.append((part, words(f"document part {part.id!r}", part.lines)))
+    aside = [(entry, words("document_set_aside", entry.lines)) for entry in draft.document_set_aside]
+    unsaid = [n for n, line in enumerate(lines, start=1) if line.strip() and n not in said]
+    if unsaid:
+        faults.append(f"document lines {_spans(unsaid)} are in no document part and not set aside: sort them, or set them aside and say why")
+    if faults:
+        raise OrderError("; ".join(faults))
+    return order.model_copy(update={
+        "documents": documents,
+        "document_parts": [
+            DocumentPart(id=p.id, kind=p.kind, document=p.document, capability_id=p.capability_id, use=p.use, words=text)
+            for p, text in parts
+        ],
+        "document_set_aside": [SetAside(why=entry.why, words=text) for entry, text in aside],
+    })
+
+
 def order_from_draft(
-    raw: Any, user_lines: list[str], max_capabilities: int
+    raw: Any, user_lines: list[str], max_capabilities: int, documents: str = ""
 ) -> ArchitectOrder:
     """The whole check path: parse, count against the limit, attach the user's words."""
     draft = validate_draft(raw)
     check_count(draft, max_capabilities)
-    return attach_requirements(draft, user_lines)
+    return attach_documents(draft, attach_requirements(draft, user_lines), documents)
 
 
 def write_order(root: str | Path, order: ArchitectOrder) -> Path:

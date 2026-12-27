@@ -1,5 +1,57 @@
 {
   "$defs": {
+    "DocumentPart": {
+      "additionalProperties": false,
+      "description": "One part of the user's documents, sorted by the Architect; ``words`` are the\nuser's, copied by code.",
+      "properties": {
+        "capability_id": {
+          "minLength": 1,
+          "title": "Capability Id",
+          "type": "string"
+        },
+        "document": {
+          "minLength": 1,
+          "title": "Document",
+          "type": "string"
+        },
+        "id": {
+          "minLength": 1,
+          "title": "Id",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "formula",
+            "knowledge",
+            "teaching",
+            "skill",
+            "worked_chain"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "use": {
+          "minLength": 1,
+          "title": "Use",
+          "type": "string"
+        },
+        "words": {
+          "minLength": 1,
+          "title": "Words",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "document",
+        "capability_id",
+        "use",
+        "words"
+      ],
+      "title": "DocumentPart",
+      "type": "object"
+    },
     "Locale": {
       "additionalProperties": false,
       "description": "The country and the currency the user stated, as their standard codes.",
@@ -141,6 +193,26 @@
       "title": "RecordRule",
       "type": "object"
     },
+    "SetAside": {
+      "additionalProperties": false,
+      "properties": {
+        "why": {
+          "minLength": 1,
+          "title": "Why",
+          "type": "string"
+        },
+        "words": {
+          "default": "",
+          "title": "Words",
+          "type": "string"
+        }
+      },
+      "required": [
+        "why"
+      ],
+      "title": "SetAside",
+      "type": "object"
+    },
     "Usage": {
       "enum": [
         "whole",
@@ -159,6 +231,20 @@
         "$ref": "#/$defs/OrderCapability"
       },
       "title": "Capabilities",
+      "type": "array"
+    },
+    "document_parts": {
+      "items": {
+        "$ref": "#/$defs/DocumentPart"
+      },
+      "title": "Document Parts",
+      "type": "array"
+    },
+    "document_set_aside": {
+      "items": {
+        "$ref": "#/$defs/SetAside"
+      },
+      "title": "Document Set Aside",
       "type": "array"
     },
     "documents": {

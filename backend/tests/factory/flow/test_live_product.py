@@ -129,21 +129,65 @@ def test_a_product_that_does_not_start_says_what_it_printed(tmp_path, small, bro
 @pytest.mark.parametrize("server", [0, 1, 2], ids=["mail", "encrypted mail", "web"])
 def test_the_products_port_is_never_one_of_its_own_outside_servers(tmp_path, small, server, monkeypatch):
     """The system may give a port that was let go of to the next one who asks: here it does."""
-    real, serve, let_go, served = live_product._free_port, outside._Quiet.__init__, [], []
+    real, serve, let_go, served = live_product._held_port, outside._Quiet.__init__, [], []
 
     def picks():
-        let_go.append(real())
-        return let_go[-1]
+        held = real()
+        let_go.append(held.getsockname()[1])
+        return held
 
     def serves(self, address, handler):
         serve(self, (address[0], let_go[-1] if let_go and len(served) == server else address[1]), handler)
         served.append(self.server_address[1])
 
-    monkeypatch.setattr(live_product, "_free_port", picks)
+    monkeypatch.setattr(live_product, "_held_port", picks)
     monkeypatch.setattr(outside._Quiet, "__init__", serves)
     with _live(write_product(tmp_path / "product", small), small) as live:
         assert len(served) == 3 and live.port == let_go[-1] and live.port not in served
         assert live.address.endswith(f":{live.port}") and live.clean_start()["started"] is True
+
+
+def _taken(port):
+    with socket.socket() as one:
+        try:
+            one.bind((outside.HOST, port))
+        except OSError:
+            return True
+    return False
+
+
+@pytest.mark.parametrize("small", BOTH, ids=lambda s: s.things)
+def test_two_products_open_at_once_never_answer_for_each_other(tmp_path, small):
+    """A fault is tried again on a second product while the first is open. Before either
+    starts its port is held, so the system cannot give it to the other one."""
+    root = write_product(tmp_path / "product", small)
+    with _live(root, small) as live, _live(root, small) as again:
+        assert live.port != again.port and _taken(live.port) and _taken(again.port)
+        for one in (live, again):
+            assert one.clean_start()["started"] is True
+            one.send("Ana", "POST", "/sign-in", body={"name": "ana"})
+            one.send("Ana", "POST", f"/{small.things}", body={"ref": "R-1"})
+            assert len(one.send("Ana", "GET", f"/{small.things}")["body"]["items"]) == 1
+    with _live(root, small) as never_started:
+        port = never_started.port
+    assert not _taken(port)
+
+
+@pytest.mark.parametrize("small", BOTH, ids=lambda s: s.things)
+def test_the_browser_of_a_product_is_closed_with_it(tmp_path, small, monkeypatch):
+    closed = []
+
+    class Page:
+        def page(self, size, **_):
+            return {"text": size, "cookies": []}
+
+        def close(self):
+            closed.append(small.things)
+
+    monkeypatch.setattr(live_product, "Browser", Page)
+    with _live(write_product(tmp_path / "product", small), small) as live:
+        assert live.page("Ana", "phone")["text"] == "phone" and closed == []
+    assert closed == [small.things]
 
 
 @linux
