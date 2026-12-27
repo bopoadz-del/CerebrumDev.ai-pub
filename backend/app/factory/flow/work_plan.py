@@ -219,6 +219,8 @@ class WorkPlan(_Strict):
     # The plan gate (step 5) refuses a plan when a level check that applies
     # needs a file or route item this map does not provide.
     readiness: Dict[str, Union[str, List[str]]] = Field(default_factory=dict)
+    # Each part of the user's documents the brief gives, mapped to the files that hold and use it.
+    document_parts: Dict[str, List[str]] = Field(default_factory=dict)
     # Two facts the QA Tester generator needs (step 6), declared by the Writer
     # and optional for back-compatibility. ``data_dir_setting`` is the name of
     # the one deploy setting that holds the product's data folder, so the Tester
@@ -340,6 +342,21 @@ def _check_capabilities(plan: WorkPlan, order: ArchitectOrder) -> Iterator[str]:
                 f"capability {cap.capability_id!r} names what the file manifest and route map "
                 f"do not hold: {', '.join(stray)}"
             )
+
+
+def _check_document_parts(plan: WorkPlan, order: ArchitectOrder) -> Iterator[str]:
+    """Every part of the user's documents has its files in the plan, and no other is named."""
+    known, files = {part.id for part in order.document_parts}, {f.path for f in plan.files}
+    for part_id in sorted(known - set(plan.document_parts)):
+        yield f"document_parts lacks {part_id!r}, a part of the user's documents in the brief"
+    for part_id, paths in plan.document_parts.items():
+        if part_id not in known:
+            yield f"document_parts names {part_id!r}, which is no part of the user's documents in the brief"
+        elif not paths:
+            yield f"document_parts gives {part_id!r} no file"
+        absent = [path for path in paths if path not in files]
+        if absent:
+            yield f"document_parts gives {part_id!r} file(s) that are not in files: {', '.join(absent)}"
 
 
 def _listed(ids: set) -> str:
@@ -688,6 +705,7 @@ def check_plan(plan: WorkPlan, order: ArchitectOrder, collection: Collection) ->
         *readiness_faults(plan),
         *_check_capabilities(plan, order),
         *_check_blocks(plan, collection, order),
+        *_check_document_parts(plan, order),
     ]
     if faults:
         raise PlanError(numbered(faults))
@@ -968,6 +986,10 @@ def render_plan(plan: WorkPlan, order: ArchitectOrder) -> str:
         f"- `{_one_line(item)}`: " + ", ".join(f"`{_one_line(p)}`" for p in (provider if isinstance(provider, list) else [provider]))
         for item, provider in plan.readiness.items()
     ])
+    if plan.document_parts:
+        kinds = {part.id: part.kind for part in order.document_parts}
+        lines += ["", "## Parts of the user's documents"]
+        lines += [f"- {part_id} ({kinds.get(part_id, 'unknown')}): {_ticked(paths)}" for part_id, paths in plan.document_parts.items()]
     lines += ["", "## Test facts"]
     lines += rows(_test_fact_lines(plan))
     return "\n".join(lines) + "\n"
