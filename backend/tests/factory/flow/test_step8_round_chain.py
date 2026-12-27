@@ -24,7 +24,7 @@ import app.factory.flow.levels as levels
 import app.factory.flow.qa_brief as qa_brief
 import app.factory.flow.qa_receipts as qa_receipts
 import app.factory.flow.qa_round as qa_round
-from app.factory.flow.architect_order import ArchitectOrder
+from app.factory.flow.architect_order import ArchitectOrder, DocumentPart
 from app.factory.flow.brief_compiler import BLIND_SENTENCE
 
 LEVEL = levels.level_ids()[0]
@@ -350,3 +350,21 @@ def test_both_seats_pass_in_the_same_round_is_a_round_pass(tmp_path, round_, exp
     out, _ = _round(tmp_path, [_probe("p1", "/ping", REQ0)], _llm("met"), round_=round_)
     assert (out.grader.status, out.tester.status) == ("PASS", "PASS")
     assert out.status == expected
+
+
+@pytest.mark.parametrize("part_id, words", [("the_sum", "water = flour x 0.68"), ("the_steps", "weigh first, then fold")])
+def test_the_grader_is_shown_a_document_parts_own_words_and_a_fault_in_it_goes_back_with_them(tmp_path, monkeypatch, part_id, words):
+    """The words the product must hold are what the Grader compares with, and what the
+    Writer is told when it does not; a target without a document part is shown as before."""
+    part = {"id": part_id, "kind": "formula", "document": "dough.md", "capability_id": "cap1", "use": "each order", "words": words}
+    order = _order().model_copy(update={"document_parts": [DocumentPart(**part)]})
+    monkeypatch.setitem(globals(), "_order", lambda: order)
+    seen, answer = [], _llm("not_met")
+
+    def grader(messages):
+        seen.append(messages[1]["content"])
+        return answer(messages)
+
+    out, _ = _round(tmp_path, [_probe("p1", "/ping", REQ0)], grader, grading_cover={"document_part": part_id})
+    assert words in seen[0] and LOOSE not in seen[0]
+    assert out.status == "RETRY" and any(words in line for line in out.feedback)

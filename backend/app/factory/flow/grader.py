@@ -21,11 +21,12 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any, Callable, Dict, List, Mapping, Sequence, Set, Tuple
 
 from app.factory.flow import levels
 from app.factory.flow.build_facts import PLAN_JSON_RELPATH, FactsError, plan_files
-from app.factory.flow.qa_brief import GradingItem
+from app.factory.flow.qa_brief import GradingItem, cover_key
 from app.factory.flow.qa_receipts import GraderReceipt, ItemVerdict, write_grader_receipt
 from app.factory.flow.collector import (
     PACKS_VENDOR_RELPATH,
@@ -213,8 +214,15 @@ def _squash(text: str) -> str:
     return " ".join(text.split())
 
 
-def grading_messages(level_id: str, items: Sequence[GradingItem], files: Mapping[str, str]) -> Messages:
-    listing = "\n".join(f"- {item.id}: {item.criterion} (check: {item.evidence})" for item in items)
+def grading_messages(
+    level_id: str, items: Sequence[GradingItem], files: Mapping[str, str], given: Mapping[str, str] = MappingProxyType({})
+) -> Messages:
+    """``given``: by its key, what a target says where an item cannot be judged without it."""
+    def shown(item: GradingItem) -> str:
+        texts = [given[key] for key in map(cover_key, item.covers) if key in given]
+        return "".join("\n  " + text.replace("\n", "\n  ") for text in texts)
+
+    listing = "\n".join(f"- {item.id}: {item.criterion} (check: {item.evidence}){shown(item)}" for item in items)
     product = "\n".join(f"=== {path} ===\n{text}" for path, text in files.items())
     system = (
         "You are the Grader of a built product. Judge each Grading List item's criterion "
@@ -297,11 +305,12 @@ def run_grading(
     level_id: str,
     llm: LlmCall,
     reply_returns: int,
+    given: Mapping[str, str] = MappingProxyType({}),
 ) -> GraderReceipt:
     """Ask the model, check the reply, write and return ``GRADER_RECEIPT.json``."""
     require_build_ended(build, round_)
     ids = _item_ids(items)
-    messages = grading_messages(level_id, items, files)
+    messages = grading_messages(level_id, items, files, given)
     returned = 0
     while True:
         raw = llm(messages)
