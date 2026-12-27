@@ -8,7 +8,6 @@ that declared spec, never words of the capability description.
 from __future__ import annotations
 
 import json
-import subprocess
 from pathlib import Path
 
 import pytest
@@ -296,6 +295,8 @@ def test_grader_mutant_accept_survivor_reddens(survivor):
 # --- G2 findings F8-F10, F14, F17-F19, F22 --------------------------------
 import subprocess as _sp
 
+from app.factory.flow.product_process import Finished  # noqa: E402
+
 RAISES = [
     "def handle(payload):\n    raise ValueError('always')\n",
     "def handle(payload):\n    raise RuntimeError(str(payload))\n",
@@ -325,9 +326,9 @@ def test_timeout_is_a_fail_with_every_mutant_unkilled(tmp_path, monkeypatch, cid
     (fn,) = fg.derive_functions([cid], ws)
 
     def hang(*a, **k):
-        raise _sp.TimeoutExpired(cmd="python", timeout=k.get("timeout"))
+        raise _sp.TimeoutExpired(cmd="python", timeout=k["timeout_s"])
 
-    monkeypatch.setattr(fg.subprocess, "run", hang)
+    monkeypatch.setattr(fg, "run_product", hang)
     r = fg.run_function(fn, ws)
     assert not r.ok and r.detail == "timeout" and r.mutants_survived == list(fg.MUTANTS)
 
@@ -474,13 +475,13 @@ def test_nonzero_returncode_fails_even_with_a_result(tmp_path, monkeypatch, rc, 
     ws = _workspace(tmp_path, {"cap": READS_INPUT})
     (fn,) = fg.derive_functions(["cap"], ws)
 
-    def fake(cmd, *, input, **kw):
-        spec = json.loads(input)
+    def fake(cmd, *, stdin, **kw):
+        spec = json.loads(stdin)
         Path(spec["out"]).write_text(json.dumps({"nonce": spec["nonce"], "two_input": True,
                                                  "mutants": {m: "killed" for m in spec["mutants"]}}))
-        return subprocess.CompletedProcess(cmd, rc, "", "boom" if rc else "")
+        return Finished(rc, b"", b"boom" if rc else b"")
 
-    monkeypatch.setattr(fg.subprocess, "run", fake)
+    monkeypatch.setattr(fg, "run_product", fake)
     r = fg.run_function(fn, ws)
     assert r.ok is ok
     assert (f"rc={rc}" in r.detail) is (not ok)

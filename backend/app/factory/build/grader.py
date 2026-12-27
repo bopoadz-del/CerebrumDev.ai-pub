@@ -58,6 +58,7 @@ from urllib.parse import urlparse
 
 from app.factory.build.authority import capability_route
 from app.factory.build.deploy_time_settings import SNIPPET as _DEPLOY_TIME_SNIPPET
+from app.factory.flow.product_process import end_product, start_product
 
 logger = logging.getLogger("cerebrumdev.factory.grader")
 
@@ -402,8 +403,11 @@ class GradingBoot:
     """One grading boot: the process, its fresh scratch directory and its
     captured output. ``stop`` ends all three and is safe to repeat."""
 
-    def __init__(self, proc: subprocess.Popen, scratch: Path, log: Any, log_path: Path) -> None:
+    def __init__(
+        self, proc: subprocess.Popen, scratch: Path, log: Any, log_path: Path, mark: Optional[int] = None
+    ) -> None:
         self.proc = proc
+        self.mark = mark
         self.scratch = scratch
         self._log = log
         self._log_path = log_path
@@ -432,10 +436,10 @@ class GradingBoot:
                 try:
                     self.proc.wait(timeout=_BOOT_STOP_GRACE_S)
                 except subprocess.TimeoutExpired:
-                    _signal_boot(self.proc, kill=True)
-                    self.proc.wait(timeout=_BOOT_STOP_GRACE_S)
-            # A pre-serve step outliving its launcher dies with the group.
+                    pass
+            # What outlives its launcher ends too: in its group, or detached.
             _signal_boot(self.proc, kill=True)
+            end_product(self.proc, self.mark)
         finally:
             try:
                 self._log.close()
@@ -543,19 +547,20 @@ def boot_product(
     log_path = scratch / "boot.log"
     log = open(log_path, "wb")  # noqa: SIM115 -- GradingBoot.stop closes it
     try:
-        proc = subprocess.Popen(
+        proc, mark = start_product(
             [sys.executable, "-c", _BOOT_LAUNCHER, json.dumps(boot_plan(root, port))],
-            cwd=str(root),
+            root=root,
             env=boot_env(root, storage, port, source_env),
+            scratch=scratch,
+            stdin=subprocess.DEVNULL,
             stdout=log,
             stderr=subprocess.STDOUT,
-            start_new_session=os.name == "posix",
         )
     except OSError as exc:
         log.close()
         shutil.rmtree(scratch, ignore_errors=True)
         return None, f"product boot did not start: {type(exc).__name__}"
-    boot = GradingBoot(proc, scratch, log, log_path)
+    boot = GradingBoot(proc, scratch, log, log_path, mark)
     base_url = f"http://127.0.0.1:{port}"
     try:
         reason = _await_health(boot, base_url, ready_timeout_s)

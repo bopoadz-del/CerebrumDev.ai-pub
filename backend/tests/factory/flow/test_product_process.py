@@ -81,12 +81,27 @@ elif way == "tester":
 elif way == "gate":
     from app.factory.build.gates import _real_run
     _real_run([sys.executable, "probe.py"], cwd=root, timeout=60)
+elif way == "models":
+    from app.factory.build.declared_specs import specs_from_product_models
+    specs_from_product_models(root)
 elif way == "samples":
     from app.factory.build.payload_helpers import completed_samples
     completed_samples(root, {"things": {}})
+elif way == "harvest":
+    from app.factory.build.coder_session import specs_from_models_source
+    (root / "found.txt").write_text(specs_from_models_source(models)["things"]["entity"])
+elif way == "function":
+    from app.factory.build.product_grader.two_dataset import run_function_pair
+    run_function_pair("probe", {}, {}, root)
+elif way == "boot":
+    from app.factory.build import grader
+    (root / "app" / "main.py").write_text("import app.models\\n")
+    boot, said = grader.boot_product(root, ready_timeout_s=20)
+    if boot:
+        boot.stop()
 print((root / "found.txt").read_text())
 '''
-WAYS = ["self-test", "install", "tester", "gate", "samples"]
+WAYS = ["self-test", "install", "tester", "gate", "models", "samples", "harvest", "function", "boot"]
 
 
 @linux
@@ -329,6 +344,15 @@ def test_the_install_writes_in_the_packages_folder_with_a_home_that_is_gone_afte
     assert (packages / "got.txt").read_text(encoding="utf-8") == words
     home = done.output_tail.split("home=")[1].strip()
     assert home and not os.path.exists(home) and not Path(home).is_relative_to(root)
+
+
+@pytest.mark.parametrize("text", ["", "  \n"])
+def test_a_model_file_with_nothing_in_it_starts_nothing(tmp_path, monkeypatch, text):
+    from app.factory.build.coder_session import specs_from_models_source
+    from app.factory.build.declared_specs import specs_from_product_models
+
+    monkeypatch.setattr(product_process, "run_product", _never)
+    assert specs_from_models_source(text) == {} and specs_from_product_models(tmp_path) == {}
 
 
 def _gate(root, **more):

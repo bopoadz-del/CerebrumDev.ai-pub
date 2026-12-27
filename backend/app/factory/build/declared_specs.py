@@ -72,17 +72,17 @@ def specs_from_product_models(workspace: Path) -> Dict[str, Any]:
     import subprocess
     import sys
 
+    from app.factory.build.gates import product_env
+    from app.factory.flow.product_process import run_product
+
     root = Path(workspace)
     if not (root / "app" / "models.py").is_file():
         return {}
     try:
-        proc = subprocess.run(
-            [sys.executable, "-c", SPECS_DUMP],
-            cwd=str(root), capture_output=True, text=True, timeout=180,
-        )
-        if proc.returncode != 0:
+        done = run_product([sys.executable, "-c", SPECS_DUMP], root=root, env=product_env(root), timeout_s=180)
+        if done.returncode != 0:
             return {}
-        lines = (proc.stdout or "").strip().splitlines()
+        lines = done.out.strip().splitlines()
         out = json.loads(lines[-1]) if lines else {}
         return out if isinstance(out, dict) else {}
     except (OSError, ValueError, subprocess.SubprocessError):
