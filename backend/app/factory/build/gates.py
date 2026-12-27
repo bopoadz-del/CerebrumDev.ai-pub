@@ -125,41 +125,58 @@ class GateContext:
     #: True when CEREBRUM_API_URL is unset — local clone-register reads only.
     store_unwired: bool = False
 
-    def run(self, argv: List[str], *, cwd: Optional[Path] = None) -> subprocess.CompletedProcess:
-        run = self.runner or _real_run
-        return run(argv, cwd=cwd or self.workspace, timeout=self.timeout_s)
+    def run(
+        self, argv: List[str], *, cwd: Optional[Path] = None, scratch: Optional[Path] = None
+    ) -> subprocess.CompletedProcess:
+        """Run the product's code. ``scratch`` is the one folder outside the
+        workspace that the run may read and write."""
+        if self.runner is not None:
+            return self.runner(argv, cwd=cwd or self.workspace, timeout=self.timeout_s)
+        return _real_run(argv, cwd=cwd or self.workspace, timeout=self.timeout_s, scratch=scratch)
+
+    def run_tool(self, argv: List[str]) -> subprocess.CompletedProcess:
+        """Run a tool of the Factory's own (docker), which runs the product in
+        an isolation of its own; it gets none of the server's settings."""
+        run = self.runner or _tool_run
+        return run(argv, cwd=self.workspace, timeout=self.timeout_s)
 
 
-def _real_run(argv: List[str], *, cwd: Path, timeout: float) -> subprocess.CompletedProcess:
+#: What docker's own client reads to find its server.
+_TOOL_NAMES = ("DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "HOME", "USERPROFILE")
+
+
+def _tool_run(argv: List[str], *, cwd: Path, timeout: float) -> subprocess.CompletedProcess:
     import os
 
-    # UTF-8, unconditionally. On Windows a gate subprocess otherwise inherits
-    # the console codepage, and a vendored block that prints one checkmark
-    # ("✓") dies with a charmap UnicodeEncodeError that looks like a
-    # block failure -- measured live on the team block.
-    env = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
-    # The FACTORY's own database binding must never become the workspace's.
-    # DATABASE_URL rode along from Render's auto-injection into the AWS task
-    # env, and every gate subprocess inherited it -- so the emitted platform
-    # under test picked Postgres while its templated migration code assumed
-    # sqlite, and every generation died in the writer-behaviour probe
-    # (ObjectNotExecutableError, 2026-09-27). Now that the emitted product
-    # honours DATABASE_URL end to end, inheriting it here would be worse
-    # than the crash: a product's migrations pointed at the Factory's own
-    # database. A build carries no operator DATABASE_URL; a gate that wants
-    # one must say so explicitly.
-    env.pop("DATABASE_URL", None)
+    from app.factory.flow.build_selftest import PASSTHROUGH
+
+    env = {name: os.environ[name] for name in (*PASSTHROUGH, *_TOOL_NAMES) if name in os.environ}
     return subprocess.run(
-        argv,
-        cwd=str(cwd),
-        capture_output=True,
-        text=True,
-        timeout=timeout,
-        env=env,
-        # A gate must never inherit an interactive stdin -- a subprocess that
-        # blocks on input would stall the build with no diagnosis.
-        stdin=subprocess.DEVNULL,
+        argv, cwd=str(cwd), capture_output=True, text=True, encoding="utf-8", errors="replace",
+        timeout=timeout, env=env, stdin=subprocess.DEVNULL,
     )
+
+
+def product_env(workspace: Path) -> Dict[str, str]:
+    """The environment of the old engine's own runs of a product: nothing of the
+    server's. The database of the product under test is its own default: with the
+    server's DATABASE_URL its migrations would run on the Factory's database.
+
+    UTF-8, unconditionally: on Windows a run otherwise takes the console's codepage, and
+    a vendored block that prints one checkmark dies with a charmap UnicodeEncodeError
+    that looks like a block failure."""
+    from app.factory.flow.build_selftest import minimal_env
+
+    return {**minimal_env(workspace), "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
+
+
+def _real_run(
+    argv: List[str], *, cwd: Path, timeout: float, scratch: Optional[Path] = None
+) -> subprocess.CompletedProcess:
+    from app.factory.flow.product_process import run_product
+
+    done = run_product(argv, root=cwd, env=product_env(Path(cwd)), timeout_s=timeout, scratch=scratch)
+    return subprocess.CompletedProcess(argv, done.returncode, done.out, done.err)
 
 
 # -- suite failure classes (Floor banner is verdict.detail only) ---------
@@ -765,7 +782,8 @@ def gate_suite_green(ctx: GateContext) -> GateResult:
             f"--junitxml={junit_path}",
             "-m",
             marker,
-        ]
+        ],
+        scratch=junit_dir,
     )
     raw = _strip_ansi((proc.stdout or "") + (proc.stderr or ""))
     output = raw.splitlines()

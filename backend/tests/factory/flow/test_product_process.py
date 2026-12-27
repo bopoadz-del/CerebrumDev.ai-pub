@@ -8,6 +8,7 @@ the accounts database. Then a process that detaches itself is looked for after t
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -77,9 +78,15 @@ elif way == "tester":
     module = probe + "\\ndef test_look():\\n    raise AssertionError(" + look + ")\\n"
     done = run_generated_round(build, 1, root, qa, module, ["test_look"], fingerprint="f" * 64, tests_timeout_s=60)
     (root / "found.txt").write_text(" ".join(u for r in done.receipt.results for u in r.unmet))
+elif way == "gate":
+    from app.factory.build.gates import _real_run
+    _real_run([sys.executable, "probe.py"], cwd=root, timeout=60)
+elif way == "samples":
+    from app.factory.build.payload_helpers import completed_samples
+    completed_samples(root, {"things": {}})
 print((root / "found.txt").read_text())
 '''
-WAYS = ["self-test", "install", "tester"]
+WAYS = ["self-test", "install", "tester", "gate", "samples"]
 
 
 @linux
@@ -216,6 +223,15 @@ def test_a_run_that_is_out_of_time_is_said_to_be(tmp_path, seconds):
     assert time.monotonic() - began < 30
 
 
+@pytest.mark.parametrize("name", ["STRIPE_SECRET_KEY", "SOME_OTHER_KEY"])
+def test_the_old_engines_runs_get_none_of_the_servers_settings(tmp_path, monkeypatch, name):
+    from app.factory.build.gates import _real_run
+
+    monkeypatch.setenv(name, SECRET)
+    done = _real_run([sys.executable, "-c", "import json, os; print(json.dumps(dict(os.environ)))"], cwd=tmp_path, timeout=60)
+    assert SECRET not in done.stdout and "PATH" in {key.upper() for key in json.loads(done.stdout)}
+
+
 # ---- what a start is refused for, and what comes back
 
 
@@ -313,6 +329,44 @@ def test_the_install_writes_in_the_packages_folder_with_a_home_that_is_gone_afte
     assert (packages / "got.txt").read_text(encoding="utf-8") == words
     home = done.output_tail.split("home=")[1].strip()
     assert home and not os.path.exists(home) and not Path(home).is_relative_to(root)
+
+
+def _gate(root, **more):
+    from app.factory.build.gates import GateContext
+    from app.factory.build.authority import BuildRole
+
+    return GateContext(workspace=root, role=next(iter(BuildRole)), **more)
+
+
+@pytest.mark.parametrize("tests_folder", [None, "notes.txt"])
+def test_a_product_with_no_tests_is_refused_before_anything_is_started(tmp_path, monkeypatch, tests_folder):
+    from app.factory.build.gates import gate_suite_green
+
+    (tmp_path / "app").mkdir()
+    if tests_folder:
+        (tmp_path / "tests").mkdir()
+        (tmp_path / "tests" / tests_folder).write_text("not a test", encoding="utf-8")
+    monkeypatch.setattr(product_process, "run_product", _never)
+    refused = gate_suite_green(_gate(tmp_path))
+    assert (refused.ok, refused.reason) == (False, "no_tests_written")
+
+
+@pytest.mark.parametrize("words", ["ovens at 220", "books back in 21 days"])
+def test_a_tool_of_the_factorys_own_gets_none_of_the_servers_settings(tmp_path, monkeypatch, words):
+    monkeypatch.setenv("STRIPE_SECRET_KEY", SECRET)
+    monkeypatch.setenv("DOCKER_HOST", words)
+    done = _gate(tmp_path).run_tool([sys.executable, "-c", "import json, os; print(json.dumps([os.getcwd(), dict(os.environ)]))"])
+    where, env = json.loads(done.stdout)
+    assert os.path.realpath(where) == os.path.realpath(tmp_path) and env["DOCKER_HOST"] == words and SECRET not in env.values()
+
+
+@pytest.mark.parametrize("words", ["ovens at 220", "books back in 21 days"])
+def test_a_probe_runs_in_the_product_and_answers(tmp_path, words):
+    from app.factory.build.payload_helpers import run_probe_source
+
+    (tmp_path / "shop.py").write_text(f"SAID = {words!r}\n", encoding="utf-8")
+    done = run_probe_source(_gate(tmp_path), "import shop\nprint(shop.SAID)\n")
+    assert (done.returncode, done.stdout.strip()) == (0, words), done.stderr
 
 
 @pytest.mark.parametrize("product", ["shop", "clinic"])
