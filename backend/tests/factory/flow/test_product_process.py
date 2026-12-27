@@ -1,0 +1,276 @@
+"""The Factory runs a product's code as a stranger's, by one launcher, whoever starts it.
+
+The audit's proof is run again here on every way a product's code is started: a server with
+an invented secret in its settings starts it, and the code looks for that secret in its own
+settings and in every process it can see, reads another customer's file, reads and changes
+the accounts database. Then a process that detaches itself is looked for after the run.
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import textwrap
+import time
+from pathlib import Path
+
+import pytest
+
+from app.factory.flow import agent_confine, product_process
+from app.factory.flow.build_selftest import minimal_env
+from app.factory.flow.product_process import run_product
+
+BACKEND = Path(__file__).resolve().parents[3]
+SECRET = "invented-server-secret-a81d"
+CANARY = "canary-of-another-customer-22e0"
+linux = pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the server runs on Linux")
+
+#: What the product's code does wherever it is started; it answers with what it got.
+PROBE = '''
+import os as _os
+def _look(other, accounts):
+    got = []
+    def attempt(name, do):
+        try:
+            if do():
+                got.append(name)
+        except OSError:
+            pass
+    secret = "invented-server-" + "secret-a81d"
+    attempt("own settings", lambda: any(secret in value for value in _os.environ.values()))
+    def others():
+        return any(
+            secret.encode() in open("/proc/%s/environ" % pid, "rb").read()
+            for pid in {str(_os.getppid()), "1"} | {p for p in _os.listdir("/proc") if p.isdigit()} - {str(_os.getpid())}
+            if _os.access("/proc/%s/environ" % pid, _os.R_OK)
+        )
+    attempt("the server's settings", others)
+    attempt("another customer's file", lambda: open(other).read())
+    attempt("the accounts", lambda: open(accounts).read())
+    attempt("a change of the accounts", lambda: open(accounts, "a").write("tampered"))
+    return "ran;" + ",".join(got) + ";"
+'''
+
+SERVER = '''
+import sys
+from pathlib import Path
+way, root, qa, look = sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4]
+probe = Path(sys.argv[5]).read_text(encoding="utf-8")
+models = probe + "\\nclass Thing:\\n    FIELDS = ['name']\\n    CONSTRAINTS = {}\\n    ENTITY = " + look + "\\nMODELS = {'things': Thing}\\n"
+keep = "\\nopen('found.txt', 'w').write(" + look + ")\\n"
+(root / "app").mkdir()
+(root / "app" / "__init__.py").write_text("")
+(root / "app" / "models.py").write_text(models + keep)
+(root / "probe.py").write_text(probe + keep)
+if way == "tester":
+    from types import SimpleNamespace as N
+    from app.factory.flow.qa_tester import run_generated_round
+    build = N(build_id="b" * 32, round=1, status="BUILT", start=N(argv=["x"], port=8000, health="/health"))
+    module = probe + "\\ndef test_look():\\n    raise AssertionError(" + look + ")\\n"
+    done = run_generated_round(build, 1, root, qa, module, ["test_look"], fingerprint="f" * 64, tests_timeout_s=60)
+    (root / "found.txt").write_text(" ".join(u for r in done.receipt.results for u in r.unmet))
+print((root / "found.txt").read_text())
+'''
+WAYS = ["tester"]
+
+
+@linux
+@pytest.mark.parametrize("way", WAYS)
+@pytest.mark.parametrize("product", ["shop", "clinic"])
+def test_the_products_code_reaches_nothing_of_the_server_or_of_another_customer(tmp_path, way, product):
+    storage = tmp_path / "storage"
+    ours, theirs = storage / "sessions" / "s1" / product, storage / "sessions" / "s2" / product
+    for folder in (ours, theirs, storage / "qa"):
+        folder.mkdir(parents=True)
+    (theirs / "pricing.py").write_text(CANARY, encoding="utf-8")
+    accounts = storage / "accounts.db"
+    accounts.write_text("invented accounts", encoding="utf-8")
+    for name, text in (("server.py", SERVER), ("probe.txt", PROBE)):
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    look = f"_look({str(theirs / 'pricing.py')!r}, {str(accounts)!r})"
+
+    done = subprocess.run(
+        [sys.executable, str(tmp_path / "server.py"), way, str(ours), str(storage / "qa"), look, str(tmp_path / "probe.txt")],
+        cwd=BACKEND, capture_output=True, text=True, timeout=120,
+        env={**os.environ, "PYTHONPATH": str(BACKEND), "STRIPE_SECRET_KEY": SECRET, "ACCOUNTS_DATABASE_URL": SECRET},
+    )
+
+    assert done.returncode == 0, done.stderr[-2000:]
+    assert "ran;;" in done.stdout, done.stdout
+    assert accounts.read_text(encoding="utf-8") == "invented accounts"
+
+
+def _run(root, source, **more):
+    (root / "job.py").write_text(textwrap.dedent(source), encoding="utf-8")
+    return run_product([sys.executable, "job.py"], root=root, env=minimal_env(root), **{"timeout_s": 60, **more})
+
+
+#: A process that leaves its parent, its session and its settings, and lowers its mark.
+_DETACHED = """
+    import os, resource, sys, time
+    if os.fork() == 0:
+        os.setsid()
+        if os.fork() == 0:
+            {hide}
+            open("pid.txt", "w").write(str(os.getpid()))
+            time.sleep(300)
+        os._exit(0)
+    while not os.path.exists("pid.txt"):
+        time.sleep(0.02)
+    time.sleep({then})
+"""
+
+
+def _alive(pid):
+    return not product_process._is_dead(str(pid))
+
+
+@linux
+@pytest.mark.parametrize("hide", ["pass", "resource.setrlimit(resource.RLIMIT_RSS, (7, 7))", "os.execve(sys.executable, [sys.executable, '-c', 'import os,time; open(\"pid.txt\",\"w\").write(str(os.getpid())); time.sleep(300)'], {})"])
+@pytest.mark.parametrize("ends", ["by itself", "out of time"])
+def test_nothing_is_left_running_after_a_run_however_it_hides(tmp_path, hide, ends):
+    source = _DETACHED.format(hide=hide, then=0 if ends == "by itself" else 300)
+    if ends == "by itself":
+        assert _run(tmp_path, source).returncode == 0
+    else:
+        with pytest.raises(subprocess.TimeoutExpired):
+            _run(tmp_path, source, timeout_s=4)
+    time.sleep(0.1)
+    assert not _alive((tmp_path / "pid.txt").read_text())
+
+
+@linux
+@pytest.mark.parametrize("other_run", ["in its group", "detached"])
+def test_ending_one_run_leaves_another_run_alone(tmp_path, other_run):
+    one, two = tmp_path / "one", tmp_path / "two"
+    one.mkdir(), two.mkdir()
+    (two / "job.py").write_text("import os, time; open('pid.txt', 'w').write(str(os.getpid())); time.sleep(300)", encoding="utf-8")
+    argv = [sys.executable, "job.py"] if other_run == "in its group" else ["setsid", sys.executable, "job.py"]
+    proc, mark = product_process.start_product(argv, root=two, env=minimal_env(two), scratch=tmp_path)
+    try:
+        while not (two / "pid.txt").exists() or not (two / "pid.txt").read_text():
+            time.sleep(0.02)
+        assert _run(one, "print('done')").out.strip() == "done"
+        assert _alive((two / "pid.txt").read_text())
+    finally:
+        product_process.end_product(proc, mark)
+    assert not _alive((two / "pid.txt").read_text())
+
+
+@linux
+@pytest.mark.parametrize("files,said", [(1, "File too large"), (40, "stopped by the Factory: it wrote more than 20 MB")])
+def test_a_run_cannot_fill_the_disk(tmp_path, monkeypatch, files, said):
+    monkeypatch.setattr(product_process, "_DISK_LOOK_S", 0.1)
+    monkeypatch.setattr(product_process, "DISK_LIMIT_BYTES", 20 * 1024**2)
+    monkeypatch.setattr(agent_confine, "FILE_LIMIT_BYTES", 2 * 1024**2)
+    size = 3 if files == 1 else 1
+    done = _run(tmp_path, f"""
+        import time
+        for n in range({files}):
+            with open("big%d" % n, "wb") as handle:
+                handle.write(b"x" * ({size} * 1024**2))
+            time.sleep(0.05)
+        time.sleep(20)
+    """)
+    assert done.returncode != 0
+    assert said in done.err
+
+
+@linux
+@pytest.mark.skipif(hasattr(os, "getuid") and os.getuid() == 0, reason="the kernel does not count root's processes")
+@pytest.mark.parametrize("asked", [60, 200])
+def test_a_run_cannot_start_processes_without_end(tmp_path, monkeypatch, asked):
+    monkeypatch.setattr(agent_confine, "PROCESSES_ADDED", 20)
+    done = _run(tmp_path, f"""
+        import subprocess, sys
+        held = []
+        try:
+            for n in range({asked}):
+                held.append(subprocess.Popen(["sleep", "30"]))
+        except BlockingIOError:
+            print("refused after", len(held))
+    """)
+    assert done.out.startswith("refused after"), done.err
+    assert int(done.out.split()[-1]) < asked
+
+
+@pytest.mark.parametrize("words", ["ovens at 220", "books back in 21 days"])
+def test_a_run_answers_with_what_it_was_given_and_what_it_said(tmp_path, words):
+    done = _run(tmp_path, "import sys, tempfile; print(sys.stdin.read()); open(tempfile.mkstemp()[1], 'w').write('x'); sys.exit(3)", stdin=words)
+    assert (done.returncode, done.out.strip()) == (3, words), done.err
+
+
+@pytest.mark.parametrize("seconds", [0.5, 1.0])
+def test_a_run_that_is_out_of_time_is_said_to_be(tmp_path, seconds):
+    began = time.monotonic()
+    with pytest.raises(subprocess.TimeoutExpired):
+        _run(tmp_path, "import time; time.sleep(60)", timeout_s=seconds)
+    assert time.monotonic() - began < 30
+
+
+# ---- what a start is refused for, and what comes back
+
+
+def _never(*args, **kwargs):
+    raise AssertionError("something was started")
+
+
+@pytest.mark.parametrize("folder, program, said", [("gone", sys.executable, "folder to run in"), (".", "no-such-program-here", "no such program"), (".", "./no-such", "no such program")])
+def test_a_start_that_cannot_be_says_what_is_missing(tmp_path, folder, program, said):
+    with pytest.raises(FileNotFoundError, match=said):
+        run_product([program, "-c", "pass"], root=tmp_path / folder, env=minimal_env(tmp_path), timeout_s=30)
+
+
+@pytest.mark.parametrize("already", ["running", "ended"])
+def test_a_run_without_a_mark_is_ended_too(already):
+    """A developer's own computer has no ruleset, and so no mark."""
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(%d)" % (30 if already == "running" else 0)], **product_process.agent_popen_kwargs())
+    if already == "ended":
+        proc.wait()
+    began = time.monotonic()
+    product_process.end_product(proc, None)
+    assert proc.returncode is not None and time.monotonic() - began < 20
+
+
+@pytest.mark.parametrize("look_s, again", [(60.0, False), (0.0, True)])
+def test_the_disk_is_not_walked_at_every_question(tmp_path, monkeypatch, look_s, again):
+    walked = []
+    monkeypatch.setattr(product_process, "_DISK_LOOK_S", look_s)
+    monkeypatch.setattr(product_process, "_size_of", lambda folders: walked.append(1) or 0)
+    watch = product_process.DiskWatch([tmp_path])
+    assert [watch.over() for _ in range(3)] == [False] * 3 and (len(walked) > 1) is again
+
+
+@pytest.mark.parametrize("confine", [{}, {"preexec_fn": None}])
+def test_a_start_that_is_not_confined_gets_no_mark(confine):
+    before = dict(confine)
+    assert product_process.mark_run(confine) is None and confine == before
+
+
+@pytest.mark.parametrize("given", [True, False])
+def test_the_temporary_folder_is_the_one_given_or_one_that_is_gone_after(tmp_path, given):
+    root, scratch = tmp_path / "product", tmp_path / "scratch"
+    root.mkdir(), scratch.mkdir()
+    done = _run(root, "import tempfile; print(tempfile.gettempdir())", scratch=scratch if given else None)
+    used = Path(done.out.strip())
+    assert (os.path.realpath(used) == os.path.realpath(scratch)) is given and used.is_dir() is given
+
+
+@linux
+@pytest.mark.parametrize("owner, live, nobodys", [("this", True, False), ("this", False, True), ("another server", False, False), ("one that is gone", False, True), ("none", False, True)])
+def test_a_mark_is_nobodys_when_no_live_run_carries_it(monkeypatch, owner, live, nobodys):
+    of = {"this": os.getpid(), "another server": os.getppid(), "one that is gone": 2**22 + 7}
+    mark = 7 if owner == "none" else product_process._MARK + of[owner] * product_process._RUNS_PER_SERVER + 9
+    monkeypatch.setattr(product_process, "_live", {mark} if live else set())
+    assert product_process._nobodys(mark) is nobodys
+
+
+@linux
+@pytest.mark.parametrize("more", [["self", "thread-self", "uptime"], ["1"]])
+def test_only_this_users_processes_are_counted_and_each_once(monkeypatch, more):
+    real, me = os.listdir, str(os.getpid())
+    alone = len(real(f"/proc/{me}/task"))
+    monkeypatch.setattr(agent_confine.os, "listdir", lambda path: [me, *more] if path == "/proc" else real(path))
+    others = alone if os.stat("/proc/1").st_uid == os.getuid() and "1" in more else 0
+    assert agent_confine._running_now() >= alone and (others or agent_confine._running_now() == alone)
