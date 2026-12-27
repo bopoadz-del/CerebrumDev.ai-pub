@@ -6,7 +6,8 @@ pulled Store blocks, the pulled packs and the Store files the blocks run on.
 ``owned_record`` takes the record before the Writer's first turn and
 ``owned_copy`` keeps what each file held; ``refuse_changes`` compares the product
 with the record after a pass, names every file created, modified or deleted there
-and takes the change back: a created file is removed, any other is written as it was. Left in place, the
+and takes the change back: a created file is removed with the
+folders it leaves empty, any other is written as it was. Left in place, the
 change would be part of the next round's record and pass as the Factory's own.
 Record and copy stay with the caller and are not written into the product, so a
 pass cannot rewrite what it is compared with.
@@ -107,6 +108,15 @@ def _remove(path: Path) -> None:
         path.unlink(missing_ok=True)
 
 
+def _remove_emptied(workspace: Path, path: Path) -> None:
+    """The folders that held nothing but *path*, up to the Factory-owned one, which stays."""
+    tops = [workspace / rel for rel in OWNED_RELPATHS]
+    for folder in path.parents:
+        if not any(top in folder.parents for top in tops) or any(folder.iterdir()):
+            return
+        folder.rmdir()
+
+
 def refuse_changes(workspace: Path, record: Dict[str, str], copy: Dict[str, Union[bytes, str]]) -> List[str]:
     """``owned_changes``, with each named change taken back from the product."""
     root = Path(workspace)
@@ -114,6 +124,7 @@ def refuse_changes(workspace: Path, record: Dict[str, str], copy: Dict[str, Unio
     for rel, how in changed:  # created first: one may stand where a folder was
         if how == "created":
             _remove(root / rel)
+            _remove_emptied(root, root / rel)
     for rel, how in changed:
         if how == "created":
             continue

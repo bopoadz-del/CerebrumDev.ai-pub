@@ -179,25 +179,35 @@ def test_a_stop_while_the_writer_runs_ends_its_process_group_and_try_again_runs_
     assert json.loads((product / flow_run.FLOW_STOP_RELPATH).read_text(encoding="utf-8"))["step"] == 8
 
 
-# The program writes into the Factory's own folder, names its pid and sleeps.
+# The program writes into the Factory's own folder, or takes a file of it away when it is
+# given no text, names its pid and sleeps.
 OWNED_PROGRAM = """
 import json, os, sys, time
 path = sys.argv[2]
 os.makedirs(os.path.dirname(path), exist_ok=True)
-open(path, "w").write(sys.argv[3])
-open(sys.argv[1], "w").write(json.dumps([os.getpid()]))
+open(path, "w").write(sys.argv[3]) if sys.argv[3] else os.remove(path)
+open(sys.argv[1] + ".part", "w").write(json.dumps([os.getpid()]))
+os.replace(sys.argv[1] + ".part", sys.argv[1])
 time.sleep(60)
 """
 
 
 def _owned_tree(product):
+    """Every file of the Factory's own folder with what it holds, and every folder in it."""
     stamped = product / "factory_stamped"
-    return {p.relative_to(product).as_posix(): p.read_bytes() for p in stamped.rglob("*") if p.is_file()}
+    return {p.relative_to(product).as_posix(): p.read_bytes() if p.is_file() else None for p in stamped.rglob("*")}
 
 
 @pytest.mark.parametrize(
     "existing,written",
-    [({}, ("factory_stamped/probe_new.txt", "new")), ({"factory_stamped/kept.py": "A = 1\n"}, ("factory_stamped/kept.py", "A = 2\n"))],
+    [
+        ({}, ("factory_stamped/probe_new.txt", "new")),
+        ({}, ("factory_stamped/new_folder/deeper/probe.txt", "new")),
+        ({"factory_stamped/kept.py": "A = 1\n"}, ("factory_stamped/kept.py", "A = 2\n")),
+        ({"factory_stamped/kept.py": "A = 1\n"}, ("factory_stamped/kept.py", "")),
+        ({"factory_stamped/inner/only.py": "B = 1\n"}, ("factory_stamped/inner/only.py", "")),
+    ],
+    ids=["a new file", "a new folder", "a changed file", "a file taken away", "the only file of a folder taken away"],
 )
 def test_a_stop_takes_back_what_the_writer_wrote_into_factory_owned_files(tmp_path, monkeypatch, existing, written):
     product, qa, _ = _at_step7(tmp_path)
@@ -217,12 +227,15 @@ def test_a_stop_takes_back_what_the_writer_wrote_into_factory_owned_files(tmp_pa
     monkeypatch.setattr(codewhale_worker, "worker_cli_path", lambda: CLI)
     monkeypatch.setattr(agent_confine, "confinement_popen_kwargs", lambda *a, **k: {})
     binding = TenantStoreBinding(tenant_key="key_owned", store_dir=tmp_path / "tenant", bound_at=0.0)
+    at_stop: list = []
 
     def press_stop():
         deadline = time.monotonic() + 30
         while not pids_file.is_file() and time.monotonic() < deadline:
             time.sleep(0.05)
-        assert (product / written[0]).read_text(encoding="utf-8") == written[1]
+        target = product / written[0]
+        at_stop.append(target.read_text(encoding="utf-8") == written[1] if written[1] else not target.exists())
+        at_stop.append(not _gone(json.loads(pids_file.read_text(encoding="utf-8"))[0]))
         build_receipt.request_stop(product, by="owner")
 
     stopper = threading.Thread(target=press_stop)
@@ -230,6 +243,12 @@ def test_a_stop_takes_back_what_the_writer_wrote_into_factory_owned_files(tmp_pa
     record = _drive(product, qa, binding)
     stopper.join(30)
 
+    assert at_stop == [True, True]  # the program had done its writing and was still running
+    (pid,) = json.loads(pids_file.read_text(encoding="utf-8"))
+    deadline = time.monotonic() + 5
+    while not _gone(pid) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert _gone(pid)  # it would have slept a minute: the Stop ended it
     assert record["outcome"] == "owner_stopped"
     assert _owned_tree(product) == before
 
