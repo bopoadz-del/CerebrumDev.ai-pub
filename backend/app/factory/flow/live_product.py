@@ -95,9 +95,10 @@ class LiveProduct:
             self._own = self._holder / "own"
             (self._own / "python").mkdir(parents=True)
             self._path = clean_path(self.ground, self._own / "python")
+            self.outside = Outside(self._own)
+            # after its servers have theirs: a port let go of before could be given to one of them
             self.port = _free_port()
             self.address = f"http://{HOST}:{self.port}"
-            self.outside = Outside(self._own)
         except BaseException:
             self.close()
             raise

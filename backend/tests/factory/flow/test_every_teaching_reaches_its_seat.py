@@ -16,11 +16,13 @@ import os
 import pytest
 
 import app.factory.flow.architect_draft as architect_draft
+import app.factory.flow.build_round as build_round
 import app.factory.flow.build_run as build_run
 import app.factory.flow.chat as chat
 import app.factory.flow.inspection as inspection
 import app.factory.flow.level_checks as level_checks
 import app.factory.flow.levels as levels
+import app.factory.flow.page_walk as page_walk
 import app.factory.flow.plan_review as plan_review
 import app.factory.flow.qa_brief as qa_brief
 import app.factory.flow.rules as rules
@@ -29,7 +31,7 @@ from app.factory.flow.architect_order import load_order
 from tests.factory.flow import test_seat_calibration_0to4 as seats
 from tests.factory.flow.small_products import BOTH
 from tests.factory.flow.test_architect_draft import BRIEFS, _brief
-from tests.factory.flow.test_build_round_chain import FIRST, _product
+from tests.factory.flow.test_build_round_chain import FIRST, Passes, _product, _round, _said, _writer
 from tests.factory.flow.test_inspection import _subject
 
 LEVELS = levels.level_ids()
@@ -94,6 +96,21 @@ def test_the_writer_who_builds_is_told_his_rules_the_level_and_the_sheet(tmp_pat
     lines = build_run.level_check_lines(product, load_order(product).level)
     assert lines and all(_whole(line) in _whole(told) for line in lines)
     assert build_run.sheet_section(product) in told and (product / build_run.PLAN_RELPATH).read_text(encoding="utf-8").strip() in told
+
+
+@pytest.mark.parametrize("route", ["GET /", "GET /desk"])
+def test_the_writer_of_a_product_with_a_page_is_told_how_to_walk_it_and_what_his_walk_met(tmp_path, monkeypatch, route):
+    """Both passes are real ones of a round: the first holds how the walk is written, in
+    the inspector's own steps, and the look after it holds its lead."""
+    product, qa = _product(tmp_path, "prototype", FIRST)
+    monkeypatch.setattr(page_walk, "page_route", lambda root: route)
+    writer = Passes(_writer(["svc/a.py"], declaration=_said([])), _writer(["svc/a.py"], declaration=_said([])))
+    _round(product, qa, writer, None)
+    first, look = writer.prompts
+    how, steps = page_walk.instructions(product)
+    assert how in first and steps in first and f"({route} is the page the plan names)" in how
+    assert all(step["what"] in first for step in inspection.teaching()["steps"]) and inspection.teaching()["values"] in first
+    assert build_round.WALK_LEAD in look and build_round.SHEET_LEAD in look and how in look and build_round.WALK_LEAD not in first
 
 
 @pytest.mark.parametrize("level_id", LEVELS[:2])

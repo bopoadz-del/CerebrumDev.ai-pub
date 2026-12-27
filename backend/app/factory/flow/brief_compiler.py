@@ -157,14 +157,19 @@ def scratch_lines(order: ArchitectOrder, collection: Collection) -> List[str]:
     return lines
 
 
-def record_lines(order: ArchitectOrder) -> List[str]:
-    """The rules of each kind of record, one line each; nothing when the order has none."""
-    told = [
-        f"- {rule.record}, {said}: {line}"
+def rule_texts(order: ArchitectOrder) -> List[str]:
+    """Each rule of each kind of record as one text, in the order the brief tells them."""
+    return [
+        f"{rule.record}, {said}: {line}"
         for rule in order.records
         for kind, said in RECORD_RULES.items()
         for line in getattr(rule, kind)
     ]
+
+
+def record_lines(order: ArchitectOrder) -> List[str]:
+    """The rules of each kind of record, one line each; nothing when the order has none."""
+    told = [f"- {text}" for text in rule_texts(order)]
     return ["## The rules of each record (each is tried on the finished product)", *told, ""] if told else []
 
 
