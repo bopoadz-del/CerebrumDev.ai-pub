@@ -274,3 +274,15 @@ def test_only_this_users_processes_are_counted_and_each_once(monkeypatch, more):
     monkeypatch.setattr(agent_confine.os, "listdir", lambda path: [me, *more] if path == "/proc" else real(path))
     others = alone if os.stat("/proc/1").st_uid == os.getuid() and "1" in more else 0
     assert agent_confine._running_now() >= alone and (others or agent_confine._running_now() == alone)
+
+
+@linux
+@pytest.mark.parametrize("may_have, asked, becomes", [(None, 4096, 4096), (1024, 4096, 1024), (8192, 4096, 4096)])
+def test_a_limit_is_set_as_asked_and_never_above_what_the_process_may_have(monkeypatch, may_have, asked, becomes):
+    import resource
+
+    done = []
+    monkeypatch.setattr(resource, "getrlimit", lambda which: (0, resource.RLIM_INFINITY if may_have is None else may_have))
+    monkeypatch.setattr(resource, "setrlimit", lambda which, pair: done.append((which, pair)))
+    agent_confine._limit(resource.RLIMIT_FSIZE, asked)
+    assert done == [(resource.RLIMIT_FSIZE, (becomes, becomes))]
