@@ -63,7 +63,14 @@ keep = "\\nopen('found.txt', 'w').write(" + look + ")\\n"
 (root / "app" / "__init__.py").write_text("")
 (root / "app" / "models.py").write_text(models + keep)
 (root / "probe.py").write_text(probe + keep)
-if way == "tester":
+if way == "self-test":
+    from app.factory.flow.build_selftest import run_selftest
+    run_selftest(root, ["python", "probe.py"], 60)
+elif way == "install":
+    from app.factory.flow import build_selftest
+    build_selftest.install_argv = lambda r: [sys.executable, "probe.py"]
+    build_selftest.install_requirements(root, 60)
+elif way == "tester":
     from types import SimpleNamespace as N
     from app.factory.flow.qa_tester import run_generated_round
     build = N(build_id="b" * 32, round=1, status="BUILT", start=N(argv=["x"], port=8000, health="/health"))
@@ -72,7 +79,7 @@ if way == "tester":
     (root / "found.txt").write_text(" ".join(u for r in done.receipt.results for u in r.unmet))
 print((root / "found.txt").read_text())
 '''
-WAYS = ["tester"]
+WAYS = ["self-test", "install", "tester"]
 
 
 @linux
@@ -286,3 +293,14 @@ def test_a_limit_is_set_as_asked_and_never_above_what_the_process_may_have(monke
     monkeypatch.setattr(resource, "setrlimit", lambda which, pair: done.append((which, pair)))
     agent_confine._limit(resource.RLIMIT_FSIZE, asked)
     assert done == [(resource.RLIMIT_FSIZE, (becomes, becomes))]
+
+
+@pytest.mark.parametrize("product", ["shop", "clinic"])
+def test_the_writers_tool_that_is_not_there_is_said_before_anything_starts(tmp_path, monkeypatch, product):
+    from app.factory.flow import codewhale_worker as worker
+
+    monkeypatch.setattr(worker, "worker_cli_path", lambda: None)
+    monkeypatch.setattr(worker, "_require_bound_tenant", lambda store: None)
+    monkeypatch.setattr(worker, "worker_job_slot", _never)
+    with pytest.raises(worker.WorkerError, match=worker.WORKER_CLI_MISSING):
+        worker.run_worker_job("write it", tmp_path, product_id=product)

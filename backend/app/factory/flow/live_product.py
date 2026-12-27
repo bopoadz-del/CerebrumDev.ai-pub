@@ -2,9 +2,9 @@
 copy, with nothing of the Factory's in reach.
 
 ``LiveProduct`` starts the start command the Writer declared, on a bare interpreter with
-only the packages the product lists, under the folder lock the Writer's own tool has
-(``agent_confine``): it can write in its own copy and nowhere else. It can be stopped and
-started again with what it holds, or started clean. People send it requests, each with a
+only the packages the product lists, the one way a customer's code is run
+(``product_process``): it can write in its own copy and nowhere else, within limits, and
+nothing it started stays behind. It can be stopped and started again with what it holds, or started clean. People send it requests, each with a
 sign-in of their own, and look at its pages in a real browser (``live_page``). Its mail
 and its calls to other services go to ``outside``.
 
@@ -20,25 +20,23 @@ import shutil
 import signal
 import socket
 import subprocess
-import sys
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Protocol, Sequence
 
 import httpx
 
-from app.factory.flow.agent_confine import confinement_popen_kwargs
 from app.factory.flow.build_selftest import clean_path, on_bare_python, packages_dir
 from app.factory.flow.live_page import Browser
 from app.factory.flow.outside import HOST, Outside
+from app.factory.flow.product_process import DiskWatch, end_product, start_product
 from app.factory.flow.qa_brief import STARTS_OWN_VARIABLES
 from app.factory.flow.qa_ground import round_ground, start_env
 
 START_WAIT_S = 60.0
 ANSWER_WAIT_S = 30.0
+STOP_WAIT_S = 5.0
 OUTPUT_CHARS = 1500
-#: The locks of a browser and of a product are the server's (Linux); on another system the product runs without.
-HAS_LOCK = sys.platform.startswith("linux")
 
 
 class DidNotStart(RuntimeError):
@@ -78,13 +76,14 @@ class LiveProduct:
         app_entry: Optional[str] = None,
         sign_in_path: str = "",
         credential: Optional[_Credential] = None,
-        lock: bool = HAS_LOCK,
     ) -> None:
         self.start, self.data_dir_setting, self.app_entry = start, data_dir_setting, app_entry
-        self.sign_in_path, self.credential, self.lock = sign_in_path, credential, lock
+        self.sign_in_path, self.credential = sign_in_path, credential
         self._round = round_ground(Path(product_root), settings)
         self.ground, self._sealed = self._round.__enter__()
-        self._process: Optional[subprocess.Popen] = None
+        self._process: Any = None
+        self._mark: Optional[int] = None
+        self._watch: Optional[DiskWatch] = None
         self._browser: Optional[Browser] = None
         self._people: Dict[str, httpx.Client] = {}
         self._asked: Dict[str, str] = {}
@@ -155,27 +154,21 @@ class LiveProduct:
         return self._run()
 
     def stop(self) -> None:
+        """Ask the product to stop, as its user's computer would; then end it and all it started."""
         process, self._process = self._process, None
         if process is None:
             return
-        if os.name == "nt":
-            subprocess.run(["taskkill", "/F", "/T", "/PID", str(process.pid)], capture_output=True, check=False)
-        else:
-            for sent in (signal.SIGTERM, signal.SIGKILL):
-                try:
-                    os.killpg(process.pid, sent)
-                    process.wait(5)
-                except ProcessLookupError:
-                    break
-                except subprocess.TimeoutExpired:
-                    continue
-        process.wait()
+        if os.name != "nt":
+            try:
+                os.killpg(process.pid, signal.SIGTERM)
+                process.wait(STOP_WAIT_S)
+            except (ProcessLookupError, subprocess.TimeoutExpired):
+                pass
+        end_product(process, self._mark)
 
     def _environment(self) -> Dict[str, str]:
         assert self.outside is not None
         env = {**start_env(self.ground, self._sealed), **self._asked, "PATH": self._path, "PORT": str(self.port)}
-        for name in ("TMPDIR", "TEMP", "TMP"):
-            env[name] = str(self._own / "tmp")
         env["SSL_CERT_FILE"] = env["REQUESTS_CA_BUNDLE"] = str(self.outside.certificate["certificate"])
         if self.data_dir_setting:
             env[self.data_dir_setting] = str(self._own / "data")
@@ -202,19 +195,17 @@ class LiveProduct:
         raise DidNotStart(f"the product gave no answer on its health path {self.start.health} after its start. It printed: {said}")
 
     def _answers_after(self, argv: List[str]) -> bool:
-        locked: Dict[str, Any] = {}
-        if self.lock:
-            extras = [packages_dir(self.ground), self._holder / "outside"]
-            locked = confinement_popen_kwargs(self.ground, argv[0], extras, scratch=self._own)
+        beside = [packages_dir(self.ground), self._holder / "outside", self._own]
         with open(self._own / "output.txt", "ab") as output:
             try:
-                self._process = subprocess.Popen(
-                    argv, cwd=self.ground, env=self._environment(), stdin=subprocess.DEVNULL, stdout=output, stderr=output,
-                    start_new_session=True, **locked,
+                self._process, self._mark = start_product(
+                    argv, root=self.ground, env=self._environment(), scratch=self._own / "tmp", beside=beside,
+                    stdin=subprocess.DEVNULL, stdout=output, stderr=output,
                 )
             except OSError as exc:
                 output.write(f"could not start {argv[0]!r}: {exc}\n".encode())
                 return False
+        self._watch = DiskWatch([self.ground, *beside])
         until = time.monotonic() + START_WAIT_S
         while time.monotonic() < until and self._process.poll() is None:
             try:
@@ -254,6 +245,9 @@ class LiveProduct:
         """One request by *person*, with the cookies and the sign-in they have, and what
         came back. A redirect is an answer and is not followed."""
         client, target = self._person(person), self._path_of(path)
+        if self._watch is not None and self._watch.over():
+            self.stop()
+            return {"status": None, "body": self._watch.said(), "seconds": 0.0}
         parts = {
             name: (one.get("filename", name), base64.b64decode(one["content"]) if one.get("base64") else str(one.get("content", "")).encode(), one.get("type"))
             for name, one in (files or {}).items()

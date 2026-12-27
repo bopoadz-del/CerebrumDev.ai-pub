@@ -218,7 +218,7 @@ def test_stop_kills_the_writer_tree_and_frees_the_slot(tmp_path, pressed, stoppe
             time.sleep(0.1)
         assert not _alive(child), "the CLI's child outlived the stop"
     else:
-        os.kill(child, 9)
+        assert not _alive(child), "what the CLI started outlived the pass"
     snap = codewhale_worker.slot_counter().snapshot()
     assert snap["total"] == 0 and snap["by_tenant"] == {}, snap
 
@@ -231,7 +231,7 @@ def test_no_cli_starts_after_a_stop(tmp_path, pressed, stopped):
     assert ("stopped" in result) == stopped, result
     assert (_out(tmp_path) / "started").exists() == (not stopped)
     if not stopped:
-        os.kill(int((_out(tmp_path) / "child.pid").read_text().strip()), 9)
+        assert not _alive(int((_out(tmp_path) / "child.pid").read_text().strip()))
     assert codewhale_worker.slot_counter().snapshot()["total"] == 0
 
 
