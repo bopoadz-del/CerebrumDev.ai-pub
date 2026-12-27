@@ -295,6 +295,26 @@ def test_a_limit_is_set_as_asked_and_never_above_what_the_process_may_have(monke
     assert done == [(resource.RLIMIT_FSIZE, (becomes, becomes))]
 
 
+@linux
+@pytest.mark.parametrize("product, words", [("shop", "ovens at 220"), ("clinic", "books back in 21 days")])
+def test_the_install_writes_in_the_packages_folder_with_a_home_that_is_gone_after(tmp_path, monkeypatch, product, words):
+    from app.factory.flow import build_selftest
+
+    root = tmp_path / product
+    root.mkdir()
+    (root / "fetch.py").write_text(
+        "import os, sys\nopen(os.path.join(sys.argv[1], 'got.txt'), 'w').write(sys.argv[2])\nprint('home=' + os.environ['HOME'])\n",
+        encoding="utf-8",
+    )
+    packages = build_selftest.packages_dir(root)
+    monkeypatch.setattr(build_selftest, "install_argv", lambda r: [sys.executable, "fetch.py", str(packages), words])
+    done = build_selftest.install_requirements(root, 60)
+    assert done is not None and done.exit_code == 0, done
+    assert (packages / "got.txt").read_text(encoding="utf-8") == words
+    home = done.output_tail.split("home=")[1].strip()
+    assert home and not os.path.exists(home) and not Path(home).is_relative_to(root)
+
+
 @pytest.mark.parametrize("product", ["shop", "clinic"])
 def test_the_writers_tool_that_is_not_there_is_said_before_anything_starts(tmp_path, monkeypatch, product):
     from app.factory.flow import codewhale_worker as worker
