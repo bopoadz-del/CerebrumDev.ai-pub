@@ -42,7 +42,17 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-from app.factory.flow import build_run, close_declaration, factory_owned, flow_run, own_files, second_look, store_gate, writer_continuation
+from app.factory.flow import (
+    build_run,
+    close_declaration,
+    factory_owned,
+    flow_run,
+    own_files,
+    page_walk,
+    second_look,
+    store_gate,
+    writer_continuation,
+)
 from app.factory.flow.architect_order import load_order
 from app.factory.flow.build_receipt import BUILT, RECEIPT_RELPATH, BuildReceipt, load_receipt, write_receipt
 from app.factory.flow.build_selftest import install_requirements
@@ -60,10 +70,13 @@ QA_STEP = 8
 #: Passes the Writer has to close one step-7 round: a pass that is not closed
 #: as built is returned to him once, with the facts, before the round ends.
 CLOSE_PASSES = 2
+#: How a line of the walk reads among the notes of a closed build.
+ON_THE_PAGES = "On the pages:"
 #: How much of the self-test's output the Writer is shown when it was red.
 NOT_BUILT_TAIL_CHARS = 2000
 NOT_CLOSED_LEAD = json.loads(RETRY_FACTS_PATH.read_text(encoding="utf-8"))["not_closed_lead"]
 SHEET_LEAD = json.loads(RETRY_FACTS_PATH.read_text(encoding="utf-8"))["sheet_lead"]
+WALK_LEAD = json.loads(RETRY_FACTS_PATH.read_text(encoding="utf-8"))["walk_lead"]
 
 
 def not_built_restart(path: Path = RETRY_FACTS_PATH) -> str:
@@ -284,9 +297,10 @@ def _put_back(root: Path, qa: Path, timeout_s: float) -> BuildReceipt:
 
 def _look_again(
     writer_job: WriterJob, root: Path, qa: Path, record: Dict[str, Any], closed: BuildReceipt,
-    facts: List[str], owned: Any, kept: Any, timeout_s: float,
+    facts: List[str], owned: Any, kept: Any, timeout_s: float, why: str,
 ) -> BuildReceipt:
-    """One more pass of the Writer on a build that closed, with what his sheet lacks.
+    """One more pass of the Writer on a build that closed, with what his sheet lacks and
+    what his walk met.
     Whatever goes wrong in it, the build is the one that closed before; only the owner's
     Stop still stops the run, and the next run finds the copy."""
     try:
@@ -294,7 +308,7 @@ def _look_again(
     except OSError as exc:  # no copy, no look: nothing is changed that cannot be put back
         logger.warning("flow second look not started, no copy: %s", type(exc).__name__)
         return closed
-    Ledger(root).append(BUILD_STEP, StepEvent.started, "second look: rows of the sheet have no test")
+    Ledger(root).append(BUILD_STEP, StepEvent.started, f"second look: {why}")
     try:
         prompt = build_run.execution_handoff(root, facts=facts)
         prompt = flow_run.check_blind(_continued(prompt, root, lead=writer_continuation.ON_DISK), qa, root)
@@ -325,7 +339,7 @@ def run_step7_round(
     facts = retry_facts(record, retry) or flow_run.unjudged_facts(record)
     own_files.make_way(root / store_gate.GATE_RELPATH)
     (root / store_gate.GATE_RELPATH).unlink(missing_ok=True)  # it quotes the Grader's notes; the QA root keeps it
-    instructions = close_declaration.declaration_instructions(load_order(root).level)
+    instructions = [*close_declaration.declaration_instructions(load_order(root).level), *page_walk.instructions(root)]
     # The Factory-owned files are pinned before the first pass. Any write a pass
     # -- or the declared self-test -- makes to one is taken back, and a pass
     # that touched one is never closed as built. This is the guard the old
@@ -364,17 +378,24 @@ def run_step7_round(
             break
         not_closed = [NOT_CLOSED_LEAD, *not_built_facts(receipt)]
     gaps = close_declaration.sheet_gaps(root, build_run.sheet_rows(root), build_run.uncalled_rows(root)) if receipt.status == BUILT else []
-    if gaps:
-        told = [*instructions, SHEET_LEAD, *gaps]
-        receipt = _look_again(writer_job, root, qa, record, receipt, told, owned, kept, timeout_s)
-    return _recorded(root, qa, receipt)
+    walked = page_walk.seen(root, receipt) if receipt.status == BUILT else []
+    if gaps or walked:
+        told = [*instructions, *([SHEET_LEAD, *gaps] if gaps else []), *([WALK_LEAD, *walked] if walked else [])]
+        why = " and ".join([*(["rows of the sheet have no test"] if gaps else []), *(["the walk met something"] if walked else [])])
+        return _recorded(root, qa, _look_again(writer_job, root, qa, record, receipt, told, owned, kept, timeout_s, why))
+    return _recorded(root, qa, receipt, walked)
 
 
-def _recorded(root: Path, qa: Path, receipt: BuildReceipt) -> Tuple[Dict[str, Any], BuildReceipt]:
-    """Write on the receipt what the sheet leaves open, record the round and let the copy go."""
+def _recorded(
+    root: Path, qa: Path, receipt: BuildReceipt, walked: Optional[List[str]] = None
+) -> Tuple[Dict[str, Any], BuildReceipt]:
+    """Write on the receipt what the sheet leaves open and what the walk still meets,
+    record the round and let the copy go. ``walked`` is what the walk met on these very
+    files, where it was just done; after a second look it is done again."""
     if receipt.status == BUILT:
         left = close_declaration.sheet_notes(root, build_run.sheet_rows(root), build_run.uncalled_rows(root))
-        receipt = receipt.model_copy(update={"sheet_open": left})
+        walked = page_walk.seen(root, receipt) if walked is None else walked
+        receipt = receipt.model_copy(update={"sheet_open": [*left, *(f"{ON_THE_PAGES} {said}" for said in walked)]})
         write_receipt(root, receipt)
     record = flow_run.record_step7(root)
     second_look.drop(qa)

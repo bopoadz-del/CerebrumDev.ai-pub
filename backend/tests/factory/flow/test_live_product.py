@@ -120,6 +120,27 @@ def test_a_product_that_does_not_start_says_what_it_printed(tmp_path, small, bro
         live.clean_start()
 
 
+@pytest.mark.parametrize("small", BOTH, ids=lambda s: s.things)
+@pytest.mark.parametrize("server", [0, 1, 2], ids=["mail", "encrypted mail", "web"])
+def test_the_products_port_is_never_one_of_its_own_outside_servers(tmp_path, small, server, monkeypatch):
+    """The system may give a port that was let go of to the next one who asks: here it does."""
+    real, serve, let_go, served = live_product._free_port, outside._Quiet.__init__, [], []
+
+    def picks():
+        let_go.append(real())
+        return let_go[-1]
+
+    def serves(self, address, handler):
+        serve(self, (address[0], let_go[-1] if let_go and len(served) == server else address[1]), handler)
+        served.append(self.server_address[1])
+
+    monkeypatch.setattr(live_product, "_free_port", picks)
+    monkeypatch.setattr(outside._Quiet, "__init__", serves)
+    with _live(write_product(tmp_path / "product", small), small) as live:
+        assert len(served) == 3 and live.port == let_go[-1] and live.port not in served
+        assert live.address.endswith(f":{live.port}") and live.clean_start()["started"] is True
+
+
 @pytest.mark.skipif(not live_product.HAS_LOCK, reason="the folder lock is the server's system's")
 @pytest.mark.parametrize("small", BOTH, ids=lambda s: s.things)
 def test_the_product_can_write_in_its_own_copy_and_nowhere_else(tmp_path, small, monkeypatch):
