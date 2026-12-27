@@ -26,7 +26,7 @@ import pytest
 from app.factory.flow import collector, factory_stamp, levels, money_settings, runner
 from app.factory.flow.architect_order import validate_order
 from app.factory.flow.build_run import execution_handoff
-from app.factory.flow.factory_owned import owned_changes, owned_copy, owned_record, refuse_changes
+from app.factory.flow.factory_owned import OWNED_RELPATHS, owned_changes, owned_copy, owned_record, refuse_changes
 from app.factory.flow.ledger import Ledger
 from app.factory.flow.prompt import FACTORY_FILES_HEADER
 from app.factory.flow.store import MANIFEST, REGISTRY
@@ -311,3 +311,26 @@ def test_refused_changes_are_taken_back_whatever_their_shape(tmp_path, folder):
     assert len(refuse_changes(tmp_path, record, copy)) == 4
     assert owned_record(tmp_path) == record and owned_changes(tmp_path, record) == []
     assert refuse_changes(tmp_path, record, copy) == []
+
+
+@pytest.mark.parametrize("folder,left", [("factory_stamped", False), ("factory_stamped", True), ("vendor/blocks", False)])
+def test_a_folder_made_for_what_is_taken_back_goes_with_it(tmp_path, folder, left):
+    top = tmp_path / next(rel for rel in OWNED_RELPATHS if rel.as_posix().startswith(folder))
+    (top / "sub").mkdir(parents=True)
+    (top / "sub" / "one.py").write_bytes(b"1")
+    record = owned_record(tmp_path)
+    copy = owned_copy(tmp_path, record)
+    (top / "new" / "deeper").mkdir(parents=True)
+    for name in ("new/a.py", "new/deeper/b.py", "new/deeper/c.py", "sub/d.py"):
+        (top / name).write_bytes(b"x")
+    if left:  # byte code is not counted and not taken away, so its folder stays too
+        (top / "new" / "__pycache__").mkdir()
+        (top / "new" / "__pycache__" / "a.pyc").write_bytes(b"x")
+    assert len(refuse_changes(tmp_path, record, copy)) == 4
+    assert (top / "new").exists() is left and not (top / "new" / "deeper").exists()
+    assert sorted(path.name for path in (top / "sub").iterdir()) == ["one.py"]
+    (top / "sub" / "one.py").unlink()
+    (top / "sub").rmdir()
+    (top / "only.py").write_bytes(b"x")
+    if not left:
+        assert len(refuse_changes(tmp_path, {}, {})) == 1 and top.is_dir() and not list(top.iterdir())
