@@ -54,6 +54,7 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Dict, FrozenSet, Iterator, List, Optional, Tuple
 
+from app.factory.flow.product_process import DiskWatch, end_product, mark_run
 from app.factory.flow.agent_process import agent_popen_kwargs, kill_agent_tree, track_agent
 from app.factory.flow.build_receipt import OwnerStopped, check_stop, set_model_call
 from app.factory.flow.factory_owned import OWNED_RELPATHS
@@ -2167,6 +2168,7 @@ def run_worker_job(
         except ConfinementUnavailable as exc:
             drop_scratch(scratch)
             raise WorkerError(f"{WORKER_EXEC_FAILED}: {exc}") from exc
+        mark = mark_run(confine_kw)
         child_env = _child_env(session_id, cli_home)
         if scratch is not None:
             child_env.update(scratch_env(scratch))
@@ -2457,6 +2459,7 @@ def run_worker_job(
         _note_cli_started()
         wait_started = time.monotonic()
         deadline = wait_started + timeout
+        disk = DiskWatch([cwd, *([scratch] if scratch is not None else [])])
         try:
             while True:
                 try:
@@ -2472,6 +2475,8 @@ def run_worker_job(
                         kill_agent_tree(proc)
                         proc.wait()
                         raise
+                    if disk.over():
+                        raise WorkerError(f"{WORKER_EXEC_FAILED}: {disk.said()}")
                     if live_time_left is not None:
                         try:
                             left = live_time_left()
@@ -2545,6 +2550,8 @@ def run_worker_job(
                                 narration["steps"],
                             )
         finally:
+            # Nothing it started outlives the pass, a detached server of its own included.
+            end_product(proc, mark)
             # The scratch is this pass's own; the next pass gets a fresh one.
             drop_scratch(scratch)
             # Drain the remainder so no authored evidence is lost.
