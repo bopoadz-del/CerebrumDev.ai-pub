@@ -196,7 +196,9 @@ refuse that person (it is for another role, or a rule keeps the person who \
 made a record from acting on it), write "refuses_sample_person": true on that \
 route. Its test then checks that the route refuses that person and refuses a \
 request with no sign-in; that the route works for the people who may call it \
-is judged by the Grader. No other route may need such a route first or take \
+is judged by the Grader. That is also so for each route of a role the person gets \
+only after a message has reached them: no test holds what a message carries. No other \
+route may need such a route first or take \
 an id from it. Where a deploy setting names the first administrator, say in \
 the purpose of the route that makes a user which setting it is and what it \
 holds: the tests set it to the values of that route's sample, so that the \

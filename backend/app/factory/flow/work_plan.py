@@ -870,11 +870,42 @@ def _ticked(items: List[str]) -> str:
     return ", ".join(f"`{item}`" for item in items) or "none"
 
 
+def called_before(plan: WorkPlan, key: str) -> List[str]:
+    """The routes the test of ``key`` calls before it, in order, each once: the
+    sign-in and what it needs, then what ``needs_first`` and ``id_sources`` name.
+    It is the generated test's own order (``qa_gen``), so a plan's reader sees what
+    the product will have been through when the call arrives, and nothing more."""
+    routes = {r.key(): r for r in plan.routes}
+    sign_in = plan.readiness.get("sign_in_route")
+    opened = plan.readiness.get("open_routes")
+    unsigned = {sign_in, *(opened if isinstance(opened, list) else ())}
+    done: List[str] = []
+    asked = {key}
+
+    def before(current: str) -> None:
+        route = routes[current]
+        signed = [sign_in] if isinstance(sign_in, str) and current not in unsigned else []
+        for first in (*signed, *route.needs_first, *(ref.from_route for ref in route.id_sources.values())):
+            if first in routes and first not in asked:
+                asked.add(first)
+                before(first)
+                done.append(first)
+
+    before(key)
+    return done
+
+
+def _named_fields(names: List[str], types: Dict[str, str]) -> str:
+    """The fields with the type the plan gives each: the tests check the type, so
+    whoever builds from this text must be able to read it."""
+    return ", ".join(f"{_one_line(n)} ({_one_line(types[n])})" if n in types else _one_line(n) for n in names)
+
+
 def _fields(route: PlannedRoute) -> str:
-    """The route's request and reply field names as the plan gives them, then
-    its two marks; a side or mark the plan names none for is left off the line."""
-    named = [("Request fields", route.request), ("Reply fields", route.reply)]
-    out = "".join(f" {label}: {', '.join(_one_line(n) for n in names)}." for label, names in named if names)
+    """The route's request and reply fields as the plan gives them, each with its
+    type, then its marks; a side or mark the plan names none for is left off the line."""
+    named = [("Request fields", route.request, route.request_types), ("Reply fields", route.reply, route.reply_types)]
+    out = "".join(f" {label}: {_named_fields(names, types)}." for label, names, types in named if names)
     if route.required:
         out += f" Required: {', '.join(_one_line(n) for n in route.required)}."
     for name, values in route.fixed_set.items():
@@ -895,6 +926,11 @@ def _fields(route: PlannedRoute) -> str:
             "the test checks that a made-up one is refused."
         )
     return out
+
+
+def _test_calls(plan: WorkPlan, key: str) -> str:
+    calls = called_before(plan, key)
+    return f" Its test calls only this before it: {', '.join(_one_line(k) for k in calls)}." if calls else ""
 
 
 def _test_fact_lines(plan: WorkPlan) -> List[str]:
@@ -942,7 +978,8 @@ def render_plan(plan: WorkPlan, order: ArchitectOrder) -> str:
     ])
     lines += ["", "## Route map"]
     lines += rows([
-        f"- `{r.key()}` -> `{r.file}`: {_one_line(r.purpose)}.{_fields(r)} Capability: {caps(by_route.get(r.key(), []))}"
+        f"- `{r.key()}` -> `{r.file}`: {_one_line(r.purpose)}.{_fields(r)}{_test_calls(plan, r.key())} "
+        f"Capability: {caps(by_route.get(r.key(), []))}"
         for r in plan.routes
     ])
     lines += ["", "## Capability mapping"]
