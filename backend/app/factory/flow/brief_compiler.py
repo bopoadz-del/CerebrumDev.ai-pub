@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, Dict, List
 
 from app.factory.flow import levels
-from app.factory.flow.architect_order import RECORD_RULES, ArchitectOrder, Origin, OrderCapability, Usage
+from app.factory.flow.architect_order import DOCUMENT_KINDS, RECORD_RULES, ArchitectOrder, Origin, OrderCapability, Usage
 from app.factory.flow.collector import Collection
 from app.factory.flow.store import index_line, pack_index_line
 
@@ -174,15 +174,22 @@ def record_lines(order: ArchitectOrder) -> List[str]:
 
 
 def document_lines(order: ArchitectOrder) -> List[str]:
-    """The user's documents as a quote, so that no line of theirs reads as a part of
-    the brief; nothing when they uploaded none."""
-    if not order.documents:
+    """What the user's documents give, as the Architect sorted it: each part with its
+    kind, its use and the user's words as a quote, so that no line of theirs reads as a
+    part of the brief; nothing when they uploaded none."""
+    if not (order.document_parts or order.document_set_aside):
         return []
-    return [
-        "## The user's documents (their own words: a formula, a rate or a rule is built and tested as it stands here)",
-        quoted("\n".join(order.documents.splitlines())),
-        "",
-    ]
+    lines = ["## What the user's documents give (sorted by the Architect, in the user's own words: build each part as its kind)"]
+    for part in order.document_parts:
+        lines += [
+            f"### {part.id}: {part.kind}",
+            f"From the user's file {part.document}. For {part.capability_id}: {part.use}",
+            f"Built as: {DOCUMENT_KINDS[part.kind][1]}.",
+            quoted(part.words),
+            "",
+        ]
+    lines += [f"- Set aside by the Architect, not built from: {entry.why}" for entry in order.document_set_aside]
+    return [*lines, ""]
 
 
 def compile_brief(order: ArchitectOrder, collection: Collection) -> str:

@@ -17,7 +17,7 @@ import json
 from typing import Any, Callable, Dict, List, Sequence
 
 from app.factory.flow import levels
-from app.factory.flow.architect_order import ArchitectOrder, OrderError, Origin, order_from_draft
+from app.factory.flow.architect_order import DOCUMENT_KINDS, ArchitectOrder, OrderError, Origin, order_from_draft
 from app.factory.flow.brief_compiler import KERNEL_RULE, level_kernel_lines
 
 
@@ -59,7 +59,18 @@ Return ONLY a JSON object with this shape:
       "needs_first": ["<what must exist, or be agreed, before it>"],
       "ends": ["<each way it can end, and what must be done before it is closed>"]
     }
-  ]
+  ],
+  "document_parts": [
+    {
+      "id": "<snake_case id, unique>",
+      "kind": "formula | knowledge | teaching | skill | worked_chain",
+      "document": "<the name of the file it stands in, as the line document:<name>: gives it>",
+      "lines": [[<first line>, <last line>]],
+      "capability_id": "<the id of the capability above that uses it>",
+      "use": "<where in the product it is used, and for what>"
+    }
+  ],
+  "document_set_aside": [{"lines": [[<first line>, <last line>]], "why": "<why the product needs nothing of them>"}]
 }
 
 How to fill it:
@@ -101,10 +112,26 @@ How to fill it:
 - Where two lines of the user disagree, or one would let somebody undo the
   other, do not choose in silence: write the stricter one as the rule and name
   both lines in the summary, as a point that is open for the user.
-- Documents the user uploaded, when there are any, stand at the end of the
-  BRIEF. Draft from what they say too, and name the document in the
-  description of a capability that comes from one. The Writer gets them as
-  they stand: say which part of the document counts, do not retell its figures.
+- Documents the user uploaded, when there are any, stand after the BRIEF as THE
+  USER'S DOCUMENTS, each line with its number. Draft from what they say too, and
+  name the document in the description of a capability that comes from one.
+- You alone read those documents for the build, and you sort them: the Writer,
+  the plan review and the Grader work from the parts you name and never see the
+  rest. For each part say in document_parts what it is, by the KINDS OF DOCUMENT
+  PART below. Judge by what the part does for this user, not by its heading or
+  its looks: a table can be a formula, and a story can be a worked chain.
+- A part is one thing that is used by itself. Take with it every line it needs to
+  be read right: its heading, its units, its exceptions, what it holds for. Lines
+  that do two jobs may stand in two parts.
+- Give the numbers of the lines, never their words: the Factory copies the words.
+- "use" says where the product uses the part and what for, so that anyone can see
+  on the finished product whether it is used. A part nobody would use is none.
+- Every line with words on it is in a part or in document_set_aside with the
+  reason: a file's name, a greeting, a page number, what is OUT OF SCOPE or
+  outside the level. A line that says it was not read, or that you cannot make out,
+  is set aside too, and the summary names it as open for the user. With no
+  documents both lists are empty.
+- Where a document and a USER LINE disagree, do as with two lines that disagree.
 - usage "whole": the block does the job as it is. "partial": the Writer takes
   what the product needs from it and changes that to suit, in the product's own
   files, or calls a part of it; say in the suggestion which part serves.
@@ -125,6 +152,11 @@ How to fill it:
   becomes of it when one side goes silent or the same step comes twice. When
   two of your descriptions together would break one of its lines, change them.
 """
+
+
+_KINDS_TOLD = "KINDS OF DOCUMENT PART (what it is, and what the Writer makes of it):\n" + "".join(
+    f"- {kind}: {what}. Built as: {built}.\n" for kind, (what, built) in DOCUMENT_KINDS.items()
+)
 
 
 class ArchitectUnavailable(RuntimeError):
@@ -183,6 +215,11 @@ def out_of_scope_refs(chat_brief: Dict[str, Any]) -> List[int]:
     return [n for n, t in enumerate(spoken, 1) if _turn_index(t) in cited]
 
 
+def documents_of(chat_brief: Dict[str, Any]) -> str:
+    """What the user's uploaded documents say, as the chat handed it on."""
+    return str(chat_brief.get("documents") or "").strip()
+
+
 def _turn_index(turn: Any) -> int:
     """A user turn's place in the chat; a turn without one cannot be ordered."""
     index = turn.get("turn_index") if isinstance(turn, dict) else None
@@ -213,6 +250,7 @@ def draft_messages(
     blocks = "\n".join(store_blocks) or "- (the Store list is empty: every capability is built new)"
     system = (
         _TEACHING
+        + (f"\n{_KINDS_TOLD}" if documents_of(chat_brief) else "")
         + f"\nGOLDEN RULES:\n{rules}\n"
         + f"\nBUILD LEVEL: {level_id}\n{levels.specs_text(level_id)}\n"
         + f"Not at this level:\n{outside}\n"
@@ -223,9 +261,14 @@ def draft_messages(
     lines = user_lines(chat_brief)
     numbered = "\n".join(f"{n}. {line}" for n, line in enumerate(lines, 1)) or "(none)"
     scope = ", ".join(str(n) for n in out_of_scope_refs(chat_brief)) or "(none)"
+    documents = documents_of(chat_brief)
+    listed = "\n".join(f"{n}| {line}" for n, line in enumerate(documents.splitlines(), 1))
+    # The brief's text ends with the documents as they stand; here each line has its number.
+    said = str(chat_brief.get("text") or "").removesuffix(str(chat_brief.get("documents") or ""))
     user = (
         f"USER LINES:\n{numbered}\n\nOUT OF SCOPE (the user's words): lines {scope}"
-        f"\n\nBRIEF (the whole chat, both sides):\n{chat_brief.get('text') or ''}"
+        f"\n\nBRIEF (the whole chat, both sides):\n{said}"
+        + (f"\n\nTHE USER'S DOCUMENTS (line number| the line):\n{listed}" if listed else "")
     )
     return [{"role": "system", "content": system}, {"role": "user", "content": user}]
 
@@ -270,7 +313,7 @@ def draft_order(
 
     A reply that fails a check (shape, the level's limit, a cited line that
     does not exist, the wrong level, a capability marked as the user's that
-    cites no user line) is returned to the LLM with the reason, at most
+    cites no user line, a line of a document left unsaid) is returned to the LLM with the reason, at most
     ``MAX_RETRIES`` times; then ``DraftRefused`` carries the last reason
     (``DraftOverLimit`` included). The list is never cut. The order's level
     is the chosen ``level_id``, its ``out_of_scope`` lines are the user's
@@ -286,7 +329,7 @@ def draft_order(
     while True:
         raw = llm(messages)
         try:
-            order = order_from_draft(_check_level(raw, level_id), lines, limit)
+            order = order_from_draft(_check_level(raw, level_id), lines, limit, documents_of(chat_brief))
             _check_backed(order)
         except OrderError as err:
             failed += 1
@@ -295,10 +338,7 @@ def draft_order(
             messages = _returned(messages, raw, f"Your draft was returned: {err}.")
             continue
         return order.model_copy(
-            update={
-                "out_of_scope": [lines[n - 1] for n in out_of_scope_refs(chat_brief)],
-                "documents": str(chat_brief.get("documents") or "").strip(),
-            }
+            update={"out_of_scope": [lines[n - 1] for n in out_of_scope_refs(chat_brief)]}
         )
 
 

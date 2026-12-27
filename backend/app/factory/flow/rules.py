@@ -113,7 +113,8 @@ Return ONLY a JSON object with this shape:
               "decision": "use_whole | use_part | not_used | build_new",
               "how": "<what is taken from it or called in it and what you change, or how it is built, or why it is not used>",
               "adapter": "<path from files that holds what is taken from a used block, or calls it> | null"}],
-  "readiness": {"<an item from READINESS ITEMS>": "<the path from files, or the METHOD /path from routes, that provides it>"}
+  "readiness": {"<an item from READINESS ITEMS>": "<the path from files, or the METHOD /path from routes, that provides it>"},
+  "document_parts": {"<the id of a part of the user's documents in the brief>": ["<the paths from files that hold it and use it>"]}
 }
 A block you build new ships scratch_blocks/<block id>/block.json in the Store's \
 block.json form (inputs, outputs, reads, writes, never, acceptance); list it \
@@ -132,6 +133,12 @@ line has a route that refuses the call that would break it: say in that \
 route's "purpose" what it refuses, and give the route the request fields it \
 needs to tell whether the rule applies. A rule line that no route of your plan \
 refuses is not planned.
+What the user's documents give stands in the brief part by part, sorted by the \
+Architect: each with its kind, what uses it and the user's own words. Build each \
+part as the brief says its kind is built, with nothing of its words changed or \
+left out, and have the capability it is for use it: a part that lies in a file \
+nothing reads is not built. Give every part its files in "document_parts"; with \
+no such part in the brief leave it empty.
 For each route, give its request fields and its reply fields by name: the \
 tests and the code are both written to the names the plan gives. In \
 "required" name the request fields the route refuses the call without; in \
@@ -196,7 +203,9 @@ refuse that person (it is for another role, or a rule keeps the person who \
 made a record from acting on it), write "refuses_sample_person": true on that \
 route. Its test then checks that the route refuses that person and refuses a \
 request with no sign-in; that the route works for the people who may call it \
-is judged by the Grader. No other route may need such a route first or take \
+is judged by the Grader. That is also so for each route of a role the person gets \
+only after a message has reached them: no test holds what a message carries. No other \
+route may need such a route first or take \
 an id from it. Where a deploy setting names the first administrator, say in \
 the purpose of the route that makes a user which setting it is and what it \
 holds: the tests set it to the values of that route's sample, so that the \

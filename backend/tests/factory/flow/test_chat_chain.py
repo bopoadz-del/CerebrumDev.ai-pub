@@ -178,7 +178,9 @@ def test_uploaded_documents_reach_the_chat_and_the_architect_at_the_level_that_r
     digest = uploaded_docs_digest(state)
     read = levels.chat_uploads(level_id)
     assert label in digest and all(text in digest for text in chunks)
-    assert (digest in seen[-1]) is read and (digest in request) is read
+    assert (digest in seen[-1]) is read and digest not in request
+    # the Architect has every line of it once, with its number
+    assert all((f"| {line}\n" in request + "\n") is read for line in digest.strip().splitlines() if line)
     assert not any(text in user for user in (seen[-1], request) for text in chunks) or read
 
     none = SimpleNamespace(chat_history=[], product_design=product, chunks=[], source_files=[])

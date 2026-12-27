@@ -719,3 +719,73 @@ def test_a_record_is_read_back_by_the_get_route_that_ends_in_its_own_id(name, ma
     assert qa_gen._read_of(plan)[maker] == {"route": reader, "param": _by_key(plan, reader).path.rsplit("{", 1)[1][:-1]}
     plan.routes.reverse()
     assert qa_gen._read_of(plan)[maker]["route"] == reader
+
+
+# ---- the plan's text says what a test does before each call -----------------
+
+
+def _calls_made(plan: WorkPlan, product: _Product, key: str) -> List[str]:
+    """What the generated test of ``key`` really sends, up to ``key`` itself."""
+    made = generate_testing(plan, _order(product.name, product.caps), product.level, SEED)
+    module: Dict[str, object] = {"__name__": "generated"}
+    exec(compile(made.module_text, "generated", "exec"), module)
+    sent: List[str] = []
+
+    class _Reply:
+        status_code = 200
+
+        def __init__(self, route):
+            self.route = route
+
+        def json(self):
+            return {field: "x" for field in self.route["reply_types"]}
+
+    def send(client, route, ids, body, headers):
+        sent.append(next(k for k, r in module["ROUTES"].items() if r is route))
+        return _Reply(route)
+
+    module["_send"] = send
+    try:
+        module["_exercise"](None, key)
+    except (AssertionError, AttributeError):
+        pass  # this product answers anything with "x": only the order of the calls is looked at
+    return sent[: sent.index(key)]
+
+
+@pytest.mark.parametrize("name", list(PRODUCTS))
+def test_the_plan_line_of_a_route_names_the_calls_its_test_really_makes(name):
+    product = PRODUCTS[name]
+    plan = product.plan()
+    text = work_plan.render_plan(plan, _order(product.name, product.caps))
+    for route in plan.routes:
+        key = route.key()
+        calls = _calls_made(plan, product, key)
+        assert work_plan.called_before(plan, key) == calls
+        line = next(row for row in text.splitlines() if row.startswith(f"- `{key}` ->"))
+        said = f"Its test calls only this before it: {', '.join(calls)}."
+        assert (said in line) if calls else ("Its test calls" not in line)
+
+
+@pytest.mark.parametrize("name", list(PRODUCTS))
+def test_the_plan_line_of_a_route_gives_every_field_its_type(name):
+    """The Writer builds from this text and the tests check the types."""
+    product = PRODUCTS[name]
+    plan = product.plan()
+    text = work_plan.render_plan(plan, _order(product.name, product.caps))
+    for route in plan.routes:
+        line = next(row for row in text.splitlines() if row.startswith(f"- `{route.key()}` ->"))
+        for field, kind in {**route.request_types, **route.reply_types}.items():
+            assert f"{field} ({kind})" in line
+        assert (f" Required: {', '.join(route.required)}." in line) if route.required else ("Required:" not in line)
+
+
+@pytest.mark.parametrize("name", list(PRODUCTS))
+def test_a_plan_whose_routes_wait_on_each_other_still_has_a_text(name):
+    plan = PRODUCTS[name].plan()
+    plan.readiness["open_routes"] = [route.key() for route in plan.routes]
+    for route in plan.routes:
+        route.needs_first, route.id_sources = [], {}
+    first, second = plan.routes[0], plan.routes[-1]
+    first.needs_first, second.needs_first = [second.key()], [first.key()]
+    assert work_plan.called_before(plan, first.key()) == [second.key()]
+    assert work_plan.called_before(plan, second.key()) == [first.key()]

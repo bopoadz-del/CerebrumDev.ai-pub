@@ -422,8 +422,9 @@ own folder stays as the Store gave it. Ask that the plan says what it takes or c
 starts from nothing on what a pulled block does, say which block does it and ask the Writer to build on it or to say \
 what it cannot do; that alone fails no plan;
 3. whether the plan solves what the user asked, in the user's own words (a plan for a monkey sanctuary is not \
-a plan for a bakery). The rules of each record and the files the user gave stand in the brief below, and they are the \
-user's ask as much as the lines are: for each rule line ask which route of the plan refuses it when it is broken, and \
+a plan for a bakery). The rules of each record and the parts of the user's documents stand in the brief below, and they are the \
+user's ask as much as the lines are. For each part ask where the plan holds it, whether that is how its kind is built, and \
+which route or page uses it; a part that is kept and used by nothing is a finding. Then for each rule line ask which route of the plan refuses it when it is broken, and \
 what the plan asks for before it can tell whether the rule applies. A rule with no such place is a finding;
 4. the Writer's own rule: no placeholder, stub or "later" (every planned file does its job for real), and the plan \
 has the files the level's Environment readiness list needs. The counted facts include, for the level checks that \
@@ -436,6 +437,13 @@ it was approved, a stranger who signs up, one person in two roles, an outside se
 answer to is a finding, and your feedback says what to plan. Never advise the Writer to drop what keeps a line (a \
 setting, a check, a record) because nothing uses it yet: say how to use it. In the last round a line that still has no good place is a finding, and \
 alone no reason to fail a plan that does what the user asked.
+The tests are written by code from this plan. Each starts on an empty product and calls, as one person, only what the \
+route's line names after "Its test calls only this before it", then the route itself with its sample. So take the \
+routes one by one and ask whether the product this plan describes would accept that call at that moment: does that \
+person hold the role by then, is what the call works on there and in the state it needs? Where it would not, say which \
+route has to come first (needs_first), or that the route refuses that person (refuses_sample_person). A role that \
+is given only once a message has reached the person is one that person never holds in a test. A fact left wrong here \
+cannot be put right while building: the product would be right and its test would fail.
 Facts counted by code are given below; you judge what they mean. A fact the plan contradicts (an unmapped \
 capability, an unknown block, a count over the level's limit, a manifest path inside a fetched block's folder, a \
 readiness gap) is a hard fact: your feedback from round 1 must name every hard fact and tell the Writer to fix it. \

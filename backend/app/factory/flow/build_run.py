@@ -55,6 +55,8 @@ SHEET_RULE = (
 )
 #: How a rule of a record stands on the sheet: its test is one that breaks it.
 RULE_ROW = "a rule of a record, shown by a test that breaks it and is refused with nothing stored:"
+#: How a part of the user's documents stands on it: its test is one that sees it used.
+PART_ROW = "a part of the user's documents, shown by a test that uses the product where it says and fails when the part is changed or taken out:"
 # Facts the plan does not show: only the user's intake knows them.
 INTAKE_FACTS = frozenset({Fact.DOCUMENTS, Fact.STATED_SIZE})
 
@@ -87,13 +89,14 @@ def open_points_section(review: PlanReview) -> list[str]:
 
 def sheet_rows(root: Path | str) -> list[tuple[str, str]]:
     """What the product is to meet, as ``(row id, text)``: the order's capabilities, the
-    rules of each record, the lines of the level that this plan brings in, what the plan's
+    rules of each record, the parts of the user's documents, the lines of the level that this plan brings in, what the plan's
     review left open, and the blocks the plan uses. Every text is one the Writer already
     holds."""
     root = Path(root)
     order = load_order(root)
     rows = [("C", f"{cap.id}: {cap.description}") for cap in order.capabilities]
     rows += [("R", f"{RULE_ROW} {text}") for text in rule_texts(order)]
+    rows += [("D", f"{PART_ROW} {part.id} ({part.kind}), for {part.capability_id}: {part.use}") for part in order.document_parts]
     rows += [("M", line) for line in level_check_lines(root, order.level)]
     rows += [("P", point) for point in open_points(load_review(root))]
     rows += [("B", f"the product is built on the block {block}: {how}") for block, how in used_blocks(root)]
