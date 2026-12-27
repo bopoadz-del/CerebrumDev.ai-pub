@@ -44,6 +44,7 @@ from typing import Any, Dict, List, Optional, Sequence
 
 logger = logging.getLogger(__name__)
 
+from ..core.upload_processor import text_of_chunks
 from .blueprint import CapabilitySpec, ProductBlueprint
 from .dual_registry import dual_registered_ids
 from .floor_actions import (
@@ -523,7 +524,8 @@ def uploaded_docs_digest(state: Any) -> str:
     for i, text in enumerate(chunks):
         name = names[i] if i < len(names) else "uploaded"
         by_doc.setdefault(name, []).append(text)
-    bodies = {name: "\n".join(texts).strip() for name, texts in by_doc.items()}
+    whole = getattr(state, "documents", None) or {}
+    bodies = {name: (whole.get(name) or text_of_chunks(texts)).strip() for name, texts in by_doc.items()}
     given = _shares({name: len(body) for name, body in bodies.items() if body}, _UPLOAD_DIGEST_CAP)
     parts = []
     for name in sorted(given):

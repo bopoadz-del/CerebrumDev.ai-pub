@@ -120,6 +120,9 @@ class SessionState(BaseModel):
     # uploaded document can be credited as ``document:<filename>`` when its
     # content informs the draft. Empty when nothing was uploaded.
     source_files: List[str] = Field(default_factory=list)
+    #: The whole text of each uploaded document by its filename. ``chunks`` are for
+    #: search: they repeat a piece of each other and leave blank lines out.
+    documents: Dict[str, str] = Field(default_factory=dict)
     embeddings: List[List[float]] = Field(default_factory=list)
     embedding_meta: Optional[dict] = None
     index_status: Optional[str] = None

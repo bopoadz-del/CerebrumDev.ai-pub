@@ -238,7 +238,22 @@ def _parse_xlsx_local(file_path: str) -> str:
         return ""
 
 
-def chunk_text(text: str, max_chars: int = 800, overlap: int = 100) -> List[str]:
+#: How much of the end of one chunk is said again at the start of the next.
+CHUNK_OVERLAP_CHARS = 100
+
+
+def text_of_chunks(chunks: List[str]) -> str:
+    """The document its chunks came from, each repeated piece said once: for a
+    document that was uploaded before its whole text was kept."""
+    text, before = "", ""
+    for chunk in chunks:
+        said_again = before[-CHUNK_OVERLAP_CHARS:].strip()
+        fresh = chunk[len(said_again):] if said_again and chunk.startswith(said_again + "\n") else "\n" + chunk
+        text, before = text + fresh, chunk
+    return text.strip()
+
+
+def chunk_text(text: str, max_chars: int = 800, overlap: int = CHUNK_OVERLAP_CHARS) -> List[str]:
     """Simple semantic-ish chunking by paragraphs with overlap."""
     paragraphs = [p.strip() for p in text.split("\n") if p.strip()]
     chunks: List[str] = []
@@ -453,6 +468,7 @@ async def _parse_chunk_embed_store(
     all_chunks: List[str] = []
     source_files: List[str] = []
     source_hashes: List[str] = []
+    documents: Dict[str, str] = {}
 
     total = len(file_paths)
     for idx, path in enumerate(file_paths):
@@ -469,6 +485,7 @@ async def _parse_chunk_embed_store(
             if text.strip():
                 chunks = await asyncio.to_thread(chunk_text, text)
                 all_chunks.extend(chunks)
+                documents[file_name] = text
                 source_files.extend([file_name] * len(chunks))
                 source_hashes.extend([file_hash] * len(chunks))
             else:
@@ -501,6 +518,7 @@ async def _parse_chunk_embed_store(
 
     state.corpus = "\n\n".join(kept_chunks + all_chunks)
     state.chunks = kept_chunks + all_chunks
+    state.documents = {**state.documents, **documents}
     state.source_files = kept_files + source_files  # F-10c: per-chunk filename, parallel to chunks
     # Diagnostic (ORDERS_1810Z): stamp the process that persisted these chunks,
     # so a draft served elsewhere can be told apart from a stale cross-worker read.
