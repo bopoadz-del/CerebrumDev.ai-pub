@@ -5,12 +5,17 @@ from __future__ import annotations
 import smtplib
 import socket
 import ssl
+import sys
+import time
 
 import pytest
 
-from app.factory.flow import live_product, outside
+from app.factory.flow import live_product, outside, product_process
 from app.factory.flow.work_plan import Credential
 from tests.factory.flow.small_products import BOTH, write_product
+
+
+linux = pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the server runs on Linux")
 
 
 def _live(root, small, **more):
@@ -185,7 +190,7 @@ def test_the_browser_of_a_product_is_closed_with_it(tmp_path, small, monkeypatch
     assert closed == [small.things]
 
 
-@pytest.mark.skipif(not live_product.HAS_LOCK, reason="the folder lock is the server's system's")
+@linux
 @pytest.mark.parametrize("small", BOTH, ids=lambda s: s.things)
 def test_the_product_can_write_in_its_own_copy_and_nowhere_else(tmp_path, small, monkeypatch):
     monkeypatch.setenv("SOME_LLM_API_KEY", "the server's")
@@ -211,6 +216,72 @@ print("could:", ",".join(found), "keys:", [n for n in os.environ if "KEY" in n],
         live.clean_start()
         assert "could: own,data keys: []" in live.output()
     assert not (tmp_path / "left.txt").exists()
+
+
+@pytest.mark.parametrize("small", BOTH, ids=lambda s: s.things)
+def test_a_product_that_cannot_be_set_up_leaves_nothing(tmp_path, small, monkeypatch):
+    made = []
+
+    def none(folder):
+        made.append(folder)
+        raise OSError("no room is left")
+
+    monkeypatch.setattr(live_product, "Outside", none)
+    with pytest.raises(OSError, match="no room is left"):
+        _live(write_product(tmp_path / "product", small), small)
+    assert made and not made[0].parent.exists()
+
+
+def _with(root, words):
+    main = root / "main.py"
+    main.write_text(words + main.read_text(encoding="utf-8"), encoding="utf-8")
+
+
+@linux
+@pytest.mark.parametrize("small, ended", [(BOTH[0], "stopped"), (BOTH[1], "started clean")])
+def test_nothing_the_product_started_stays_behind(tmp_path, small, ended):
+    root = write_product(tmp_path / "product", small)
+    _with(root, """
+import os, time
+if os.fork() == 0:
+    os.setsid()
+    if os.fork() == 0:
+        open(os.path.join(os.environ["DATA_DIR"], "pid.txt"), "w").write(str(os.getpid()))
+        time.sleep(300)
+    os._exit(0)
+""")
+    with _live(root, small) as live:
+        live.clean_start()
+        held = live.ground.parent / "own" / "data" / "pid.txt"
+        until = time.monotonic() + 10
+        while not (held.is_file() and held.read_text()) and time.monotonic() < until:
+            time.sleep(0.05)
+        left = held.read_text()
+        assert not product_process._is_dead(left)
+        live.stop() if ended == "stopped" else live.clean_start()
+        assert product_process._is_dead(left)
+
+
+@linux
+@pytest.mark.parametrize("small, limit, stopped", [(BOTH[0], 5, True), (BOTH[1], 500, False)])
+def test_a_product_that_fills_the_disk_is_stopped_and_says_so(tmp_path, monkeypatch, small, limit, stopped):
+    monkeypatch.setattr(product_process, "DISK_LIMIT_BYTES", limit * 1024**2)
+    monkeypatch.setattr(product_process, "_DISK_LOOK_S", 0.0)
+    root = write_product(tmp_path / "product", small)
+    _with(root, """
+import threading, time
+def fill():
+    time.sleep(2)
+    with open("filled.bin", "wb") as f:
+        f.write(b"x" * (20 * 1024**2))
+threading.Thread(target=fill, daemon=True).start()
+""")
+    with _live(root, small) as live:
+        live.clean_start()
+        time.sleep(4)
+        said = live.send("Ana", "GET", f"/{small.things}")
+        assert (said["status"] is None and "wrote more than 5 MB" in str(said["body"])) is stopped
+        assert (live._process is None) is stopped
 
 
 @pytest.mark.parametrize("body, text, links", [
