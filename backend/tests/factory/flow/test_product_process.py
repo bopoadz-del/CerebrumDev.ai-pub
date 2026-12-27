@@ -338,6 +338,19 @@ def _gate(root, **more):
     return GateContext(workspace=root, role=next(iter(BuildRole)), **more)
 
 
+@pytest.mark.parametrize("tests_folder", [None, "notes.txt"])
+def test_a_product_with_no_tests_is_refused_before_anything_is_started(tmp_path, monkeypatch, tests_folder):
+    from app.factory.build.gates import gate_suite_green
+
+    (tmp_path / "app").mkdir()
+    if tests_folder:
+        (tmp_path / "tests").mkdir()
+        (tmp_path / "tests" / tests_folder).write_text("not a test", encoding="utf-8")
+    monkeypatch.setattr(product_process, "run_product", _never)
+    refused = gate_suite_green(_gate(tmp_path))
+    assert (refused.ok, refused.reason) == (False, "no_tests_written")
+
+
 @pytest.mark.parametrize("words", ["ovens at 220", "books back in 21 days"])
 def test_a_tool_of_the_factorys_own_gets_none_of_the_servers_settings(tmp_path, monkeypatch, words):
     monkeypatch.setenv("STRIPE_SECRET_KEY", SECRET)
