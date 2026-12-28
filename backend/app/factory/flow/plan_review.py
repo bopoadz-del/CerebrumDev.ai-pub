@@ -30,12 +30,13 @@ from typing import Any, Callable, Dict, List, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from app.factory.flow import levels
+from app.factory.flow import level_checks, levels, work_plan
 from app.factory.flow.architect_order import ORDER_RELPATH, RECORD_RULES, ArchitectOrder, load_order
 from app.factory.flow.brief_compiler import KERNEL_RULE, level_kernel_lines
 from app.factory.flow.collector import pulled_blocks
 from app.factory.flow.ledger import Ledger
 from app.factory.flow.llm import NoJsonObject, extract_json
+from app.factory.flow.plan_size import PlanSize, measure, over_note
 
 REVIEW_SCHEMA = "plan_review.v1"
 REVIEW_RELPATH = "docs/PLAN_REVIEW.json"
@@ -249,6 +250,8 @@ class PlanFacts(BaseModel):
     # a level check that applies needs and this plan provides nothing for, and
     # each readiness entry that points at nothing the plan holds.
     readiness_gap: List[str] = Field(default_factory=list)
+    # How large the plan is beside its level's aim, and the Writer's reason when it is over.
+    size: Optional[PlanSize] = None
 
 
 def _inside_vendor(path: str) -> bool:
@@ -288,19 +291,10 @@ def plan_facts(plan: WorkPlan, manifest: BriefManifest, order: ArchitectOrder) -
     )
 
 
-def _readiness_review(base: Path, order: ArchitectOrder, reviewed: WorkPlan) -> List[str]:
-    """The plan gate over the one kernel. Reads the JSON plan step 4 wrote
-    beside the reviewed file and, for the build level, the level checks its
-    own facts bring in (this level and every level below). Returns the gap:
-    each file or route item those checks need that the plan's readiness map
-    gives nothing for, and each readiness entry that points at a file or
-    route the plan does not hold.
-
-    A JSON plan that is absent, cannot be read, is not a plan, or does not
+def _json_plan(base: Path, reviewed: WorkPlan) -> work_plan.WorkPlan:
+    """The JSON plan step 4 wrote beside the reviewed file. A JSON plan that is absent, cannot be read, is not a plan, or does not
     name the same files and routes as the reviewed file is a plan that cannot
     be read: ``PlanMalformed``, the same as an unreadable WORK_PLAN.md."""
-    from app.factory.flow import level_checks, work_plan
-
     name = PLAN_JSON_RELPATH
     try:
         plan = work_plan.parse_plan((base / PLAN_JSON_RELPATH).read_text(encoding="utf-8"))
@@ -312,6 +306,15 @@ def _readiness_review(base: Path, order: ArchitectOrder, reviewed: WorkPlan) -> 
         {r.key() for r in plan.routes} != {r.key for r in reviewed.routes}
     ):
         raise PlanMalformed(f"{name} and WORK_PLAN.md do not name the same files and routes: write both from one plan")
+    return plan
+
+
+def _readiness_review(base: Path, order: ArchitectOrder, plan: work_plan.WorkPlan) -> List[str]:
+    """The plan gate over the one kernel: for the build level, the level checks
+    the plan's own facts bring in (this level and every level below). Returns
+    the gap: each file or route item those checks need that the plan's readiness
+    map gives nothing for, and each readiness entry that points at a file or
+    route the plan does not hold."""
     # Documents and a stated size bring in only checks that need no item of
     # the plan, so the gap is the same whatever the intake says.
     intake = level_checks.ProductIntake(has_documents=False, stated_size=None)
@@ -361,7 +364,7 @@ class Finding(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     check: Literal["level", "blocks", "user_ask", "writer_rules"]
-    section: Literal["File manifest", "Route map", "Capability mapping", "Block execution"]
+    section: Literal["File manifest", "Route map", "Capability mapping", "Block execution", "Records and their states"]
     says: str = Field(min_length=1)
 
 
@@ -474,7 +477,10 @@ was told those lines and nobody but you sees whether the plan has a place for th
 product ask where the plan keeps it: on which route, and by what the store itself refuses. Then live the product in \
 your head as its people will: a button pressed twice at once, a side that goes silent, a file or a value changed after \
 it was approved, a stranger who signs up, one person in two roles, an outside service that is gone. What the plan has no \
-answer to is a finding, and your feedback says what to plan. Never advise the Writer to drop what keeps a line (a \
+answer to is a finding, and your feedback says what to plan. The plan lists each record's states. Code has checked that \
+each one that is no end has a move out and that what blocks another record names what lifts it; you judge whether each \
+answer is a real one, and whether a state or a block is missing from the list. \
+Never advise the Writer to drop what keeps a line (a \
 setting, a check, a record) because nothing uses it yet: say how to use it. Sometimes the user's own words, or a rule of a \
 record in the brief, rule out what one of those lines asks, and the plan is right to do otherwise. That is an agreed exception, \
 and it goes in "exceptions": in level_line the words of that line, in instead what the plan does, and in words what the user or \
@@ -491,14 +497,15 @@ is given only once a message has reached the person is one that person never hol
 the first administrator in without a proof: ask for one a test can send, such as a one-time setup code that a deploy \
 setting holds and the route's sample carries. A plan where knowing a name or an address is enough is a finding. A fact left wrong here \
 cannot be put right while building: the product would be right and its test would fail.
-Facts counted by code are given below; you judge what they mean. A fact the plan contradicts (an unmapped \
+Facts counted by code are given below; you judge what they mean. Under size stands how large the plan is beside the aim \
+of its level; a plan over it is told so by code and is not held for it, so ask for what is missing, each thing once and in one place. A fact the plan contradicts (an unmapped \
 capability, an unknown block, a count over the level's limit, a manifest path inside a fetched block's folder, a \
 readiness gap) is a hard fact: your feedback from round 1 must name every hard fact and tell the Writer to fix it. \
 You have no tools. The coder's behaviour is given \
 as text, read-only, so you can advise.
 Reply with ONLY a JSON object:
 {"decision": "<one of the allowed decisions>",
- "findings": [{"check": "level | blocks | user_ask | writer_rules", "section": "File manifest | Route map | Capability mapping | Block execution", "says": "..."}],
+ "findings": [{"check": "level | blocks | user_ask | writer_rules", "section": "File manifest | Route map | Capability mapping | Block execution | Records and their states", "says": "..."}],
  "exceptions": [{"level_line": "...", "instead": "...", "words": "..."}],
  "feedback_to_writer": "<what the Writer must change, or say no change is needed>" | null,
  "restart_suggestion": "<for the user: what to do next>" | null,
@@ -628,6 +635,8 @@ class RoundRecord(BaseModel):
     facts: Optional[PlanFacts] = None
     malformed: Optional[str] = None
     verdict: ReviewVerdict
+    # What code told the Writer of the plan's size beside the verdict's own feedback.
+    size_note: Optional[str] = None
 
 
 class PlanReview(BaseModel):
@@ -740,9 +749,10 @@ def review_plan(
         malformed: Optional[str] = None
         try:
             reviewed = read_work_plan(plan_text)
-            gap = _readiness_review(base, order, reviewed)
+            planned = _json_plan(base, reviewed)
             facts = plan_facts(reviewed, manifest, order)
-            facts.readiness_gap = gap
+            facts.readiness_gap = _readiness_review(base, order, planned)
+            facts.size = measure(plan_text, reviewed, order.level, len(order.capabilities), planned.size_reason)
         except PlanMalformed as err:
             malformed = str(err)
         if malformed is not None and round_no < MAX_ROUNDS:
@@ -761,7 +771,11 @@ def review_plan(
             )
         )
         if verdict.decision == "feedback":
-            writer_revise(str(verdict.feedback_to_writer))
+            feedback = str(verdict.feedback_to_writer)
+            if round_no == 1 and facts is not None and facts.size is not None and facts.size.over:
+                rounds[-1].size_note = over_note(plan_text, reviewed, facts.size)
+                feedback += "\n\n" + rounds[-1].size_note
+            writer_revise(feedback)
             continue
         if verdict.decision == "pass":
             outcome = {

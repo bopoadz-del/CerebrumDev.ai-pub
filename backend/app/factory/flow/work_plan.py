@@ -39,11 +39,13 @@ from app.factory.flow.collector import (
 from app.factory.flow.factory_stamp import STORE_RELPATH, writer_lines
 from app.factory.flow.llm import NoJsonObject
 from app.factory.flow.paths import inside_root
+from app.factory.flow.plan_size import aim_lines
 from app.factory.flow.rules import BLIND_SENTENCE, FACTORY_FILES_HEADER, RULES_BLOCK
 
 PLAN_JSON_RELPATH = Path("docs") / "WORK_PLAN.json"
 PLAN_RELPATH = Path("docs") / "WORK_PLAN.md"
 SCRATCH_DIR = "scratch_blocks"
+STATES_SECTION = "Records and their states"
 
 
 class Decision(str, Enum):
@@ -208,6 +210,34 @@ class BlockPlan(_Strict):
     adapter: Optional[str] = None
 
 
+class PlannedMove(_Strict):
+    to: str = Field(min_length=1)
+    by: str = Field(min_length=1)
+    # The route that makes the move; None when no call makes it (a day that passes).
+    route: Optional[str] = None
+
+
+class PlannedBlock(_Strict):
+    """What a state keeps another record from, and how that ends."""
+
+    record: str = Field(min_length=1)
+    what: str = Field(min_length=1)
+    lifted_by: str = ""
+    route: Optional[str] = None
+
+
+class PlannedState(_Strict):
+    name: str = Field(min_length=1)
+    end: bool = False
+    moves: List[PlannedMove] = Field(default_factory=list)
+    blocks: List[PlannedBlock] = Field(default_factory=list)
+
+
+class PlannedRecord(_Strict):
+    record: str = Field(min_length=1)
+    states: List[PlannedState] = Field(min_length=1)
+
+
 class WorkPlan(_Strict):
     files: List[PlannedFile]
     routes: List[PlannedRoute] = Field(default_factory=list)
@@ -221,6 +251,10 @@ class WorkPlan(_Strict):
     readiness: Dict[str, Union[str, List[str]]] = Field(default_factory=dict)
     # Each part of the user's documents the brief gives, mapped to the files that hold and use it.
     document_parts: Dict[str, List[str]] = Field(default_factory=dict)
+    # Each record with its states, the moves between them and what each state blocks.
+    records: List[PlannedRecord] = Field(default_factory=list)
+    # Why the plan is larger than its level's aim, in the Writer's words; None when it is not.
+    size_reason: Optional[str] = None
     # Two facts the QA Tester generator needs (step 6), declared by the Writer
     # and optional for back-compatibility. ``data_dir_setting`` is the name of
     # the one deploy setting that holds the product's data folder, so the Tester
@@ -357,6 +391,47 @@ def _check_document_parts(plan: WorkPlan, order: ArchitectOrder) -> Iterator[str
         absent = [path for path in paths if path not in files]
         if absent:
             yield f"document_parts gives {part_id!r} file(s) that are not in files: {', '.join(absent)}"
+
+
+def _check_records(plan: WorkPlan, order: ArchitectOrder) -> Iterator[str]:
+    """No record is left with no way on: a state that is not an end has a move out, and what
+    keeps another record waiting says how that ends. Whether the answer is a real one is
+    judged in the plan review."""
+    routes = {r.key() for r in plan.routes}
+    names = [_one_line(r.record) for r in plan.records]
+    twice = _duplicates(names)
+    if twice:
+        yield f"these records are given more than once: {', '.join(twice)}"
+    left = [r.record for r in order.records if _one_line(r.record) not in names]
+    if left:
+        yield f'these records of the brief have no states in "records", under the name the brief gives them: {", ".join(left)}'
+    for record in plan.records:
+        states = [s.name for s in record.states]
+        twice = _duplicates(states)
+        if twice:
+            yield f"record {record.record!r} gives these states more than once: {', '.join(twice)}"
+        for state in record.states:
+            where = f"record {record.record!r}, state {state.name!r}"
+            onward = {m.to for m in state.moves} - {state.name}
+            unknown = sorted(onward - set(states))
+            if unknown:
+                yield f"{where} moves to a state the record does not have: {', '.join(unknown)}"
+            if not state.end and not onward:
+                yield f"{where} is no end and has no move out: a record that comes there stays there for good"
+            named = [step.route for step in (*state.moves, *state.blocks) if step.route is not None]
+            stray = sorted(set(named) - routes)
+            if stray:
+                yield f"{where} names a route the plan does not have: {', '.join(stray)}"
+            for block in state.blocks:
+                if _one_line(block.record) not in names:
+                    yield f"{where} blocks {block.record!r}, which is no record of the plan"
+                if not block.lifted_by.strip():
+                    yield f"{where} blocks {block.record!r} ({block.what}) and does not say how that is lifted"
+                elif not onward and block.route is None:
+                    yield (
+                        f"{where} is an end and blocks {block.record!r} ({block.what}): name the route that lifts it, "
+                        "for the record itself moves no more"
+                    )
 
 
 def _listed(ids: set) -> str:
@@ -706,6 +781,7 @@ def check_plan(plan: WorkPlan, order: ArchitectOrder, collection: Collection) ->
         *_check_capabilities(plan, order),
         *_check_blocks(plan, collection, order),
         *_check_document_parts(plan, order),
+        *_check_records(plan, order),
     ]
     if faults:
         raise PlanError(numbered(faults))
@@ -777,7 +853,8 @@ def plan_messages(
     """The one Writer prompt: the shared rules block, the Factory's stamped files,
     the level kernel and the readiness items (system), then the single source —
     ``docs/BUILD_BRIEF.md`` and ``docs/BLOCKS_COLLECTED.json`` (``shown``; user).
-    ``rules`` is the whole block for the plan pass (the default) and the build
+    ``rules`` is the whole block for the plan pass (the default), which is also told
+    how large the plan is meant to be, and the build
     envelope (``rules.BUILD_RULES_BLOCK``) for step 7's handoff."""
     if not isinstance(brief, str) or not brief.strip():
         raise PromptSourceError("the build brief is empty; the Writer cannot plan")
@@ -791,6 +868,9 @@ def plan_messages(
     if stamped:
         parts += ["", FACTORY_FILES_HEADER, *(f"- {text}" for text in stamped)]
     parts += ["", "\n".join(level_kernel_lines(level_id)), "", "\n".join(readiness_item_lines(level_id))]
+    aim = aim_lines(level_id, len(order.capabilities)) if rules is RULES_BLOCK else []
+    if aim:
+        parts += ["", *aim]
     user = (
         brief.rstrip("\n")
         + "\n\n## Blocks collected (docs/BLOCKS_COLLECTED.json)\n"
@@ -969,6 +1049,18 @@ def _test_fact_lines(plan: WorkPlan) -> List[str]:
     return lines
 
 
+def _state_line(record: PlannedRecord, state: PlannedState) -> str:
+    def by_route(route: Optional[str]) -> str:
+        return f" (`{route}`)" if route else ""
+
+    out = f"- {_one_line(record.record)}, `{_one_line(state.name)}`{' (an end)' if state.end else ''}."
+    if state.moves:
+        out += " Moves: " + "; ".join(f"to `{_one_line(m.to)}` by {_one_line(m.by)}{by_route(m.route)}" for m in state.moves) + "."
+    for b in state.blocks:
+        out += f" Blocks {_one_line(b.record)}: {_one_line(b.what)}; lifted by {_one_line(b.lifted_by)}{by_route(b.route)}."
+    return out
+
+
 def render_plan(plan: WorkPlan, order: ArchitectOrder) -> str:
     """WORK_PLAN.md in the form step 5 reads: one line per file, route,
     capability and block, each naming the capability ids it serves."""
@@ -1018,6 +1110,9 @@ def render_plan(plan: WorkPlan, order: ArchitectOrder) -> str:
                 f"- Block: {b.block_id}. Usage: {_USAGE[b.decision]}. Plan: {_one_line(b.how)}. Adapter: {adapter}"
             )
     lines += rows(blocks)
+    if plan.records:
+        lines += ["", f"## {STATES_SECTION}"]
+        lines += [_state_line(record, state) for record in plan.records for state in record.states]
     lines += ["", "## Readiness"]
     lines += rows([
         f"- `{_one_line(item)}`: " + ", ".join(f"`{_one_line(p)}`" for p in (provider if isinstance(provider, list) else [provider]))
