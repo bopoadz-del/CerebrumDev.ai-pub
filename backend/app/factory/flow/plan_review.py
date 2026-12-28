@@ -31,7 +31,7 @@ from typing import Any, Callable, Dict, List, Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from app.factory.flow import levels
-from app.factory.flow.architect_order import ORDER_RELPATH, ArchitectOrder, load_order
+from app.factory.flow.architect_order import ORDER_RELPATH, RECORD_RULES, ArchitectOrder, load_order
 from app.factory.flow.brief_compiler import KERNEL_RULE, level_kernel_lines
 from app.factory.flow.collector import pulled_blocks
 from app.factory.flow.ledger import Ledger
@@ -365,11 +365,23 @@ class Finding(BaseModel):
     says: str = Field(min_length=1)
 
 
+class AgreedException(BaseModel):
+    """Where the plan rightly does otherwise than a line of the level: the line, what the
+    plan does instead, and the words of the user or of the order it rests on."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    level_line: str = Field(min_length=1)
+    instead: str = Field(min_length=1)
+    words: str = Field(min_length=1)
+
+
 class ReviewVerdict(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     decision: Decision
     findings: List[Finding] = Field(default_factory=list)
+    exceptions: List[AgreedException] = Field(default_factory=list)
     feedback_to_writer: Optional[str] = None
     restart_suggestion: Optional[str] = None
     advice_on_coder: Optional[str] = None
@@ -379,8 +391,34 @@ def _filled(text: Optional[str]) -> bool:
     return isinstance(text, str) and bool(text.strip())
 
 
-def validate_verdict(raw: Any, round_no: int, facts: Optional[PlanFacts]) -> ReviewVerdict:
+def _flat(text: str) -> str:
+    return " ".join(text.split())
+
+
+def _exception_faults(exceptions: List[AgreedException], order: ArchitectOrder) -> List[str]:
+    """What is wrong with the quotes of the agreed exceptions. Code finds the words where
+    they are said to stand; whether they carry the exception is the Architect's to judge."""
+    level = [_flat(line) for line in level_kernel_lines(order.level) if line != KERNEL_RULE]
+    said = [line for cap in order.capabilities for line in cap.requirements] + list(order.unassigned_requirements)
+    said += [line for record in order.records for rule in RECORD_RULES for line in getattr(record, rule)]
+    said = [_flat(line) for line in (*said, *(part.words for part in order.document_parts))]
+    faults = []
+    for number, entry in enumerate(exceptions, 1):
+        if not any(_flat(entry.level_line) in line for line in level):
+            faults.append(f"exception {number}: level_line is not the exact words of a line of WHAT THE PRODUCT MUST MEET")
+        if not any(_flat(entry.words) in line for line in said):
+            faults.append(
+                f"exception {number}: words are not the exact words of a line of the user's or of a rule of a record in the "
+                "order; with no such words there is no exception, and the level's line stands whole"
+            )
+    return faults
+
+
+def validate_verdict(
+    raw: Any, round_no: int, facts: Optional[PlanFacts], order: Optional[ArchitectOrder] = None
+) -> ReviewVerdict:
     """Check the reply's shape; raise ``VerdictError`` with the reason for the LLM.
+    ``order``: what the quotes of the agreed exceptions are looked for in.
 
     ``facts`` is None when the plan could not be read (the decision is then
     ``fail`` or ``off_track`` only). The decision itself is never changed here."""
@@ -408,6 +446,8 @@ def validate_verdict(raw: Any, round_no: int, facts: Optional[PlanFacts]) -> Rev
             + "; ".join(hard_facts(facts))
             + ". Decide again."
         )
+    if order is not None and (faults := _exception_faults(verdict.exceptions, order)):
+        raise VerdictError("; ".join(faults))
     return verdict
 
 
@@ -435,7 +475,12 @@ product ask where the plan keeps it: on which route, and by what the store itsel
 your head as its people will: a button pressed twice at once, a side that goes silent, a file or a value changed after \
 it was approved, a stranger who signs up, one person in two roles, an outside service that is gone. What the plan has no \
 answer to is a finding, and your feedback says what to plan. Never advise the Writer to drop what keeps a line (a \
-setting, a check, a record) because nothing uses it yet: say how to use it. In the last round a line that still has no good place is a finding, and \
+setting, a check, a record) because nothing uses it yet: say how to use it. Sometimes the user's own words, or a rule of a \
+record in the brief, rule out what one of those lines asks, and the plan is right to do otherwise. That is an agreed exception, \
+and it goes in "exceptions": in level_line the words of that line, in instead what the plan does, and in words what the user or \
+the rule says, both quotes copied exactly. What you say of it in a finding or to the Writer alone is not kept: the list the \
+product is graded on is written afterwards from the level's lines and your exceptions. With no such words there is no exception, \
+and a plan that departs from the line is a finding. In the last round a line that still has no good place is a finding, and \
 alone no reason to fail a plan that does what the user asked.
 The tests are written by code from this plan. Each starts on an empty product and calls, as one person, only what the \
 route's line names after "Its test calls only this before it", then the route itself with its sample. So take the \
@@ -452,6 +497,7 @@ as text, read-only, so you can advise.
 Reply with ONLY a JSON object:
 {"decision": "<one of the allowed decisions>",
  "findings": [{"check": "level | blocks | user_ask | writer_rules", "section": "File manifest | Route map | Capability mapping | Block execution", "says": "..."}],
+ "exceptions": [{"level_line": "...", "instead": "...", "words": "..."}],
  "feedback_to_writer": "<what the Writer must change, or say no change is needed>" | null,
  "restart_suggestion": "<for the user: what to do next>" | null,
  "advice_on_coder": "<advice on the coder's behaviour>" | null}
@@ -463,7 +509,8 @@ Writer saying it is done is not the answer, and a revision may have dropped what
 approved plan's files, routes and fields and adds none. So where an open point needs one the plan does not have, round 2 is \
 "feedback"; where every open point can be closed inside the files and routes the plan already has, it is "pass". The findings \
 and the advice_on_coder of the round that passes the plan are handed to the Writer with it, to close while building: write \
-them so that they can be acted on, and leave out what is settled."""
+them so that they can be acted on, and leave out what is settled. Only the exceptions of the round that passes the plan are in \
+force: give there every one that the plan you pass still needs, those of the rounds before too."""
 
 
 def coder_trace_text(root: Path) -> str:
@@ -512,6 +559,8 @@ def review_messages(
         lines += ["", f"Round {round_no - 1} feedback sent to the Writer: {earlier.feedback_to_writer or '(none)'}"]
         lines += [f"Your round {round_no - 1} findings:"]
         lines += [f"- [{f.check}] {f.section}: {f.says}" for f in earlier.findings] or ["- (none)"]
+        lines += [f"Your round {round_no - 1} exceptions:"]
+        lines += [f"- {json.dumps(entry.model_dump(), ensure_ascii=False)}" for entry in earlier.exceptions] or ["- (none)"]
         lines += ["The WORK_PLAN.md above is the Writer's revision."]
     if malformed is not None:
         lines += ["", "The plan could not be read, so it cannot pass: " + malformed]
@@ -536,6 +585,7 @@ def ask_reviewer(
     facts: Optional[PlanFacts],
     reviewer: Optional[Reviewer],
     reply_returns: int,
+    order: Optional[ArchitectOrder] = None,
 ) -> ReviewVerdict:
     """Call the injected reviewer. A refused reply goes back to it with the
     reason, at most ``reply_returns`` times; then ``ReviewRefused``. A reply that
@@ -554,7 +604,7 @@ def ask_reviewer(
             ]
             continue
         try:
-            return validate_verdict(raw, round_no, facts)
+            return validate_verdict(raw, round_no, facts, order)
         except VerdictError as err:
             last = str(err)
             reply = raw if isinstance(raw, str) else json.dumps(raw, default=str)
@@ -649,6 +699,11 @@ def open_points(review: PlanReview) -> List[str]:
     return points + ([str(last.advice_on_coder)] if _filled(last.advice_on_coder) else [])
 
 
+def agreed_exceptions(review: PlanReview) -> List[AgreedException]:
+    """Where the approved plan rightly does otherwise than a line of the level."""
+    return list(review.rounds[-1].verdict.exceptions) if review.decision == "approved" and review.rounds else []
+
+
 def _blocked(reason: str, verdict: ReviewVerdict) -> Dict[str, Any]:
     return {"decision": "plan_blocked", "blocked_reason": reason, "restart_suggestion": verdict.restart_suggestion}
 
@@ -693,7 +748,7 @@ def review_plan(
         else:
             earlier = rounds[-1].verdict if rounds else None
             messages = review_messages(order, round_no, plan_text, brief_text, facts, trace, malformed, earlier)
-            verdict = ask_reviewer(messages, round_no, facts, reviewer, reply_returns)
+            verdict = ask_reviewer(messages, round_no, facts, reviewer, reply_returns, order)
         rounds.append(
             RoundRecord(
                 round=round_no,

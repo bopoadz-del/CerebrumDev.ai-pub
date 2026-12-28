@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 from typing import Any, Dict, List
 
-from app.factory.flow import level_checks, plan_review, work_plan
+from app.factory.flow import level_checks, plan_review, qa_brief, work_plan
 from app.factory.flow.architect_order import ArchitectOrder, OrderBlock, OrderCapability, Origin, Usage, write_order
 
 USER_LINES = {"cap_a": "the first thing the user wrote", "cap_b": "the second thing the user wrote"}
@@ -126,13 +126,16 @@ def verdict(decision: str, **fields: Any) -> str:
 
 
 class Scripted:
-    """A reviewer that replays replies and records every prompt it was sent."""
+    """A reviewer that replays replies and records every prompt it was sent. Asked to
+    read its grading list against the plan, it finds nothing to put right."""
 
     def __init__(self, replies: List[str]) -> None:
         self.replies = list(replies)
         self.prompts: List[List[Dict[str, str]]] = []
 
     def __call__(self, messages):
+        if messages and messages[-1]["content"] == qa_brief._READING:
+            return {"corrections": []}
         self.prompts.append(messages)
         return self.replies[len(self.prompts) - 1]
 
