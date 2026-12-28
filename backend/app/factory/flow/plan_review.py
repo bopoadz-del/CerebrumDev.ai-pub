@@ -487,7 +487,9 @@ route's line names after "Its test calls only this before it", then the route it
 routes one by one and ask whether the product this plan describes would accept that call at that moment: does that \
 person hold the role by then, is what the call works on there and in the state it needs? Where it would not, say which \
 route has to come first (needs_first), or that the route refuses that person (refuses_sample_person). A role that \
-is given only once a message has reached the person is one that person never holds in a test. A fact left wrong here \
+is given only once a message has reached the person is one that person never holds in a test. That is no reason to let \
+the first administrator in without a proof: ask for one a test can send, such as a one-time setup code that a deploy \
+setting holds and the route's sample carries. A plan where knowing a name or an address is enough is a finding. A fact left wrong here \
 cannot be put right while building: the product would be right and its test would fail.
 Facts counted by code are given below; you judge what they mean. A fact the plan contradicts (an unmapped \
 capability, an unknown block, a count over the level's limit, a manifest path inside a fetched block's folder, a \

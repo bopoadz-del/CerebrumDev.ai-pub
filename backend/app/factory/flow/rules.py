@@ -209,7 +209,12 @@ route may need such a route first or take \
 an id from it. Where a deploy setting names the first administrator, say in \
 the purpose of the route that makes a user which setting it is and what it \
 holds: the tests set it to the values of that route's sample, so that the \
-person they sign in is that administrator when the sample asks for the role.
+person they sign in is that administrator when the sample asks for the role. \
+Say there too which setting holds what proves that person (a one-time setup \
+code), and make it a request field of the route, in "required" where every call \
+of it needs one, with a made-up value in the sample: the tests set that setting \
+to the same value. A proof that reaches the person in a message is one no test \
+can send, so it is never the only one.
 - The sign-in. When a signed-in request carries a token in a header, give \
 "credential": the sign-in route's reply field that holds the token, the \
 header, and in "scheme" the one word that stands before the token. The tests \
