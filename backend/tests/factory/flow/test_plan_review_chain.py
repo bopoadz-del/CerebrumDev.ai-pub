@@ -14,6 +14,7 @@ import app.factory.flow.plan_review as plan_review
 from app.factory.flow import level_checks, levels
 from app.factory.flow.architect_order import load_order
 from app.factory.flow.ledger import Ledger, StepEvent
+from app.factory.flow.llm import NoJsonObject
 
 from .plan_review_fixtures import BRIEF, USER_LINES, Reviser, Scripted, plan_text, verdict, write_inputs
 
@@ -159,6 +160,48 @@ def test_a_reviewer_that_never_gives_a_valid_verdict_is_refused(tmp_path, return
     write_inputs(tmp_path)
     reviewer = Scripted(["not json at all"] * 5)
     with pytest.raises(plan_review.ReviewRefused):
+        plan_review.review_plan(
+            tmp_path, build_id="b", reviewer=reviewer, writer_revise=Reviser(tmp_path, []), reply_returns=returns
+        )
+    assert len(reviewer.prompts) == returns + 1
+    assert not (tmp_path / "docs" / "PLAN_REVIEW.json").exists()
+
+
+class _Unread(Scripted):
+    """A reviewer whose named calls come back as nothing that can be read."""
+
+    def __init__(self, replies, unread):
+        super().__init__(replies)
+        self.unread = unread
+
+    def __call__(self, messages):
+        reply = super().__call__(messages)
+        if len(self.prompts) in self.unread:
+            raise NoJsonObject(reply)
+        return reply
+
+
+@pytest.mark.parametrize("unread, why", [(1, "the reply is empty"), (2, "the JSON object in the reply is unbalanced")])
+def test_a_reply_that_cannot_be_read_is_asked_for_again_and_the_rounds_before_it_stand(tmp_path, unread, why):
+    write_inputs(tmp_path)
+    replies = [verdict("feedback"), verdict("pass")]
+    replies.insert(unread - 1, why)
+    reviewer, reviser = _Unread(replies, {unread}), Reviser(tmp_path, [plan_text(extra_files=["app/more.py"])])
+    review = plan_review.review_plan(
+        tmp_path, build_id="b1", reviewer=reviewer, writer_revise=reviser, reply_returns=2
+    )
+    assert review.decision == "approved" and [r.round for r in review.rounds] == [1, 2]
+    assert len(reviewer.prompts) == 3 and len(reviser.feedback) == 1
+    asked, again = reviewer.prompts[unread - 1], reviewer.prompts[unread]
+    assert again[: len(asked)] == asked and len(again) == len(asked) + 1
+    assert why in again[-1]["content"]
+
+
+@pytest.mark.parametrize("returns", [0, 2])
+def test_a_reviewer_that_is_never_readable_is_refused_with_the_reason(tmp_path, returns):
+    write_inputs(tmp_path)
+    reviewer = _Unread(["the reply is empty"] * 5, {1, 2, 3, 4, 5})
+    with pytest.raises(plan_review.ReviewRefused, match="the reply is empty"):
         plan_review.review_plan(
             tmp_path, build_id="b", reviewer=reviewer, writer_revise=Reviser(tmp_path, []), reply_returns=returns
         )

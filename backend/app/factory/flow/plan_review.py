@@ -538,12 +538,21 @@ def ask_reviewer(
     reply_returns: int,
 ) -> ReviewVerdict:
     """Call the injected reviewer. A refused reply goes back to it with the
-    reason, at most ``reply_returns`` times; then ``ReviewRefused``."""
+    reason, at most ``reply_returns`` times; then ``ReviewRefused``. A reply that
+    could not be read at all is asked for again the same way, and counts as one
+    of the returns: the rounds before it stand."""
     if reviewer is None:
         raise ReviewerUnavailable("no reviewer is configured; nothing was reviewed")
     last = ""
     for _ in range(reply_returns + 1):
-        raw = reviewer(messages)
+        try:
+            raw = reviewer(messages)
+        except NoJsonObject as err:
+            last = str(err)
+            messages = messages + [
+                {"role": "user", "content": f"Your reply could not be read: {err}. Send the whole verdict again."}
+            ]
+            continue
         try:
             return validate_verdict(raw, round_no, facts)
         except VerdictError as err:
