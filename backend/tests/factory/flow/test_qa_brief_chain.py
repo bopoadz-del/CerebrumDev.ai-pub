@@ -92,10 +92,20 @@ def _full_reply(order, level, drop=()):
 
 
 class Scripted:
-    def __init__(self, replies):
+    """Replays the lists, then the readings of the list against the plan; with none given
+    a reading finds nothing to put right."""
+
+    def __init__(self, replies, readings=()):
         self.replies, self.seen = list(replies), []
+        self.readings, self.asked_to_read = list(readings), []
 
     def __call__(self, messages):
+        if self.asked_to_read or messages[-1]["content"] == qa_brief._READING:
+            self.asked_to_read.append(messages)
+            said = self.readings.pop(0) if self.readings else {"corrections": []}
+            if isinstance(said, Exception):
+                raise said
+            return said
         self.seen.append(messages)
         return self.replies.pop(0)
 
@@ -207,9 +217,9 @@ def test_a_reply_the_seat_cannot_read_goes_back_to_the_model_and_the_brief_is_wr
     with no return to the model."""
     product, qa, order, _ = _make(tmp_path, level, n_caps, n_lines, build_id)
     good = _full_reply(order, level)
-    llm, sent = _seat([bad, json.dumps(good)])
+    llm, sent = _seat([bad, json.dumps(good), '{"corrections": []}'])
     qa_brief.write_qa_brief(product, qa, llm, build_id=build_id, reply_returns=2)
-    assert len(sent) == 2
+    assert len(sent) == 3 and sent[2]["messages"][-1]["content"] == qa_brief._READING
     returned = sent[1]["messages"]
     assert returned[:-1] == sent[0]["messages"]
     assert returned[-1]["role"] == "user" and returned[-1]["content"].startswith("Your reply could not be read: ")

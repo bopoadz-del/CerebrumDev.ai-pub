@@ -9,7 +9,8 @@ targets the generated tests already cover) and checks the reply: every target
 is covered by a generated test or a Grading item, as it was when the Architect
 wrote both lists. A reply that
 fails a check goes back to the LLM with the reason, at most ``reply_returns``
-times. Code never picks, adds, cuts or fills a grading item; with no LLM
+times. The Architect is shown what he ruled when he approved the plan, and reads his
+list once against it before it is sealed. Code never picks, adds, cuts or fills a grading item; with no LLM
 nothing is written.
 
 Output: ``<qa_root>/QA_BRIEF.json`` (``qa_brief.v1``). ``qa_root`` lies outside
@@ -21,6 +22,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 from pathlib import Path
 from typing import Any, Callable, Literal
@@ -48,6 +50,9 @@ WORK_PLAN_RELPATH = "docs/WORK_PLAN.md"
 BOOT_RECEIPT_PROOF = "boot_receipt"
 
 Messages = list[dict[str, str]]
+Llm = Callable[[Messages], Any]
+
+log = logging.getLogger(__name__)
 
 
 # ---- errors ---------------------------------------------------------------
@@ -239,6 +244,21 @@ class QaReply(_Strict):
         return self
 
 
+class Correction(_Strict):
+    """An item a product built exactly to the approved plan would have failed, put right."""
+
+    item_id: str = Field(min_length=1)
+    plan_says: str = Field(min_length=1)
+    criterion: str = Field(min_length=1)
+    evidence: str = Field(min_length=1)
+
+
+class PlanReading(_Strict):
+    """The Architect's one reading of his list against the approved plan, before it is sealed."""
+
+    corrections: list[Correction] = Field(default_factory=list)
+
+
 class QaBrief(QaReply):
     schema_: Literal["qa_brief.v1"] = Field(alias="schema")
     build_id: str = Field(min_length=1)
@@ -249,6 +269,8 @@ class QaBrief(QaReply):
     #: manifest), sealed beside this brief. It is folded into ``fingerprint``.
     testing_sha256: str = Field(min_length=1)
     fingerprint: str = Field(min_length=1)
+    #: What the reading of the list against the plan put right; None: the list was not read against it.
+    plan_reading: PlanReading | None = None
 
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
@@ -406,6 +428,10 @@ already cover is marked. Do not write a test of one route: the stories below are
 - A Grading item asks one thing: is the feature there, in real code, and does it work. A build is held only for
   that. The lines under WHAT THE PRODUCT MUST MEET are what the Writer was told; they are not targets, and no
   Grading item asks for one of them. What could be better about a feature that works is not a Grading item.
+- Your plan review is shown below: the exceptions you agreed and what you last found. The approved plan is what the
+  Writer builds, and no item asks for what it rightly does not do. Where an agreed exception stands, the level's line
+  does not hold for what the exception names: write the item with the exception in it. Everything the exception does not
+  name stays as the line says.
 - Stories. They hold no build: what one finds is told to the user as something to fix later, so be exact, and
   never expect what the user's words, the level or the plan do not say. Each generated test tries one route, once, as one person. A fault that shows only when work is undone
   and done again, when a total is changed from two sides, or when somebody else tries the step passes them all.
@@ -476,10 +502,12 @@ def qa_messages(
     targets: list[Target],
     covered_by_tests: frozenset[str] = frozenset(),
     must_meet: list[str] | tuple = (),
+    review: plan_review.PlanReview | None = None,
 ) -> Messages:
     """The Architect's prompt. Code writes no grading item; it only states which
     targets the generated tests already cover, so the Architect grades the rest,
-    and shows the level requirements the Writer builds to (``must_meet``)."""
+    and shows the level requirements the Writer builds to (``must_meet``) and what
+    the Architect ruled when he approved the plan (``review``)."""
     system = "\n\n".join(
         [
             _TEACHING,
@@ -499,9 +527,23 @@ def qa_messages(
     user = (
         f"Product: {order.product_name}\n\nSeed: {seed}\n\n"
         f"Targets (cover every one the generated tests do not):\n{target_lines}\n\n"
+        + (f"{_ruled(review)}\n\n" if review is not None else "")
         + f"WORK_PLAN.md:\n{work_plan_text}\n\nReply schema:\n{schema}"
     )
     return [{"role": "system", "content": system}, {"role": "user", "content": user}]
+
+
+def _ruled(review: plan_review.PlanReview) -> str:
+    """What the Architect ruled when he approved the plan, as the seat that writes the lists is shown it."""
+    agreed = [
+        f'- The level says: "{entry.level_line}" The plan does instead: {entry.instead} It rests on: "{entry.words}"'
+        for entry in plan_review.agreed_exceptions(review)
+    ] or ["- (none: every line of the level holds whole)"]
+    found = [f"- {point}" for point in plan_review.open_points(review)] or ["- (nothing)"]
+    return "\n".join([
+        "Exceptions you agreed when you approved the plan:", *agreed, "",
+        "What you still found then; the Writer has it and closes it while he builds:", *found,
+    ])
 
 
 def check_qa_reply(
@@ -570,10 +612,68 @@ def numbered(faults: list[str]) -> str:
     return " ".join(f"{n}) {fault}" for n, fault in enumerate(faults, 1))
 
 
+# ---- the list against the plan, once ----------------------------------------
+
+_READING = """Your lists are in order. Before they are sealed, read the Grading List once against the approved plan. The
+Writer builds that plan as it stands, with the exceptions and the findings above, and adds nothing to it. So think of a
+product built exactly to it, with every part done well, and take your items one by one: would that product fail this item?
+It would where the plan decides otherwise than the item asks: a field it says cannot be changed, a step it gives to another
+role, a route it leaves out for a reason it states. Give each such item again, put right:
+- "plan_says": the words of the plan, or of an exception, that decide it, copied exactly. Where the plan says nothing
+  about it there is nothing to put right: the item stays, and the Writer can still meet it.
+- "criterion" and "evidence": the whole item again, changed only in what the plan decides otherwise. It still asks for all
+  that its target's own words ask; an item that asks only that stays as it is.
+Reply with one JSON object {"corrections": [{"item_id", "plan_says", "criterion", "evidence"}]} and nothing else; with
+nothing to put right the list is empty."""
+
+
+def check_plan_reading(raw: Any, grading: list[GradingItem], decided: str) -> PlanReading:
+    """Facts only: the shape, each correction on an item of the list, once, and its words
+    in ``decided`` (the plan and the agreed exceptions). Whether they decide it is not for code."""
+    try:
+        reading = PlanReading.model_validate(raw if isinstance(raw, dict) else extract_json(raw))
+    except NoJsonObject as exc:
+        raise QaError(str(exc)) from exc
+    except ValidationError as exc:
+        raise QaError("; ".join(f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in exc.errors())) from exc
+    ids, flat = [item.id for item in grading], " ".join(decided.split())
+    named = [correction.item_id for correction in reading.corrections]
+    faults = [f"{name}: no item of the Grading List has this id" for name in dict.fromkeys(named) if name not in ids]
+    faults += [f"{name}: put right more than once" for name in dict.fromkeys(named) if named.count(name) > 1]
+    faults += [
+        f"{correction.item_id}: plan_says is not the exact words of the plan or of an agreed exception"
+        for correction in reading.corrections
+        if " ".join(correction.plan_says.split()) not in flat
+    ]
+    if faults:
+        raise QaError(numbered(faults))
+    return reading
+
+
+def _read_against_plan(llm: Llm, messages: Messages, grading: list[GradingItem], decided: str, reply_returns: int) -> PlanReading | None:
+    """Ask once. A reply that cannot be taken goes back like any other; when none can, the
+    list stands as it was written and the brief says it was not read: a good list is not lost for it."""
+    for _ in range(reply_returns + 1):
+        raw: Any = None
+        try:
+            raw = llm(list(messages))
+            return check_plan_reading(raw, grading, decided)
+        except (NoJsonObject, QaError) as exc:
+            reason = str(exc)
+        if raw is not None:
+            messages = [*messages, {"role": "assistant", "content": raw if isinstance(raw, str) else json.dumps(raw)}]
+        messages = [*messages, {"role": "user", "content": f"Your reply was returned: {reason}\nReply again with the whole JSON object."}]
+    log.warning("the grading list was not read against the plan: %s", reason)
+    return None
+
+
+def _put_right(grading: list[GradingItem], reading: PlanReading | None) -> list[GradingItem]:
+    """The list with each corrected item in its place; what an item covers is not touched."""
+    new = {c.item_id: {"criterion": c.criterion, "evidence": c.evidence} for c in (reading.corrections if reading else [])}
+    return [item.model_copy(update=new.get(item.id, {})) for item in grading]
+
+
 # ---- the chain ------------------------------------------------------------
-
-Llm = Callable[[Messages], Any]
-
 
 def write_qa_brief(
     product_root: str | Path,
@@ -584,8 +684,9 @@ def write_qa_brief(
     reply_returns: int,
 ) -> Path:
     """Gate, order, plan, seed, targets; the code-generated Testing List; the
-    Architect's Grading List, settings and stories; the checks; the Testing
-    List again with those stories in it; then the sealed files.
+    Architect's Grading List, settings and stories; the checks; his one reading
+    of the list against the plan; the Testing List again with those stories in
+    it; then the sealed files.
 
     Code generates the Testing List from the approved plan first. When the plan
     cannot drive the generator, ``qa_gen`` refuses and this raises it (a QA
@@ -607,7 +708,7 @@ def write_qa_brief(
     from app.factory.flow.build_run import level_check_lines
 
     must_meet = level_check_lines(Path(product_root), order.level)
-    messages = qa_messages(order, plan_text, order.level, seed, targets, covered, must_meet)
+    messages = qa_messages(order, plan_text, order.level, seed, targets, covered, must_meet, review)
     attempts = reply_returns + 1
     reason = ""
     reply: QaReply | None = None
@@ -636,6 +737,11 @@ def write_qa_brief(
             ]
     if reply is None:
         raise QaRefused(attempts, reason)
+    said = {"role": "assistant", "content": raw if isinstance(raw, str) else json.dumps(raw)}
+    reading = _read_against_plan(
+        llm, [*messages, said, {"role": "user", "content": _READING}], reply.grading, f"{plan_text}\n{_ruled(review)}", reply_returns
+    )
+    grading = _put_right(reply.grading, reading)
     generated = qa_gen.generate_testing(plan, order, order.level, seed, reply.stories)
     testing_sha = qa_gen.generated_fingerprint(generated.module_text, generated.manifest)
     brief = QaBrief(
@@ -645,8 +751,9 @@ def write_qa_brief(
         seed=seed,
         approved_plan_sha256=review.approved_plan_sha256,
         testing_sha256=testing_sha,
-        fingerprint=fingerprint(reply.grading, reply.settings, testing_sha),
-        grading=reply.grading,
+        fingerprint=fingerprint(grading, reply.settings, testing_sha),
+        plan_reading=reading,
+        grading=grading,
         settings=reply.settings,
     )
     qa.mkdir(parents=True, exist_ok=True)
