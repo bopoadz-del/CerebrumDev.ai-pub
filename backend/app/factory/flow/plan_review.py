@@ -651,11 +651,19 @@ class PlanReview(BaseModel):
     # The JSON plan step 4 wrote beside WORK_PLAN.md: the gate read it and the
     # build reads it, so an approval is of the two together.
     approved_plan_json_sha256: Optional[str] = None
+    # The version the one technical audit left (``plan_audit``): it is in force from then on.
+    locked_plan_sha256: Optional[str] = None
+    locked_plan_json_sha256: Optional[str] = None
     approved_order_sha256: Optional[str] = None
     approved_brief_sha256: Optional[str] = None
     restart_suggestion: Optional[str] = None
     coder_trace: Literal["present", "absent"]
     rounds: List[RoundRecord]
+
+    @property
+    def plan_in_force(self) -> Optional[str]:
+        """The sha256 of the WORK_PLAN.md that is built and tested."""
+        return self.locked_plan_sha256 or self.approved_plan_sha256
 
 
 def sha256_of(path: Path) -> str:
@@ -686,8 +694,8 @@ def require_approved(root: str | Path) -> PlanReview:
     if review.decision != "approved":
         raise PlanNotApproved(f"the plan review is {review.decision} ({review.blocked_reason}): nothing may be coded")
     for relpath, approved in (
-        (PLAN_RELPATH, review.approved_plan_sha256),
-        (PLAN_JSON_RELPATH, review.approved_plan_json_sha256),
+        (PLAN_RELPATH, review.plan_in_force),
+        (PLAN_JSON_RELPATH, review.locked_plan_json_sha256 or review.approved_plan_json_sha256),
         (ORDER_RELPATH, review.approved_order_sha256),
         (BRIEF_RELPATH, review.approved_brief_sha256),
     ):

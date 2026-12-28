@@ -700,7 +700,7 @@ def write_qa_brief(
     order = architect_order.load_order(product_root)
     plan_text = (Path(product_root) / WORK_PLAN_RELPATH).read_text(encoding="utf-8")
     plan = work_plan.parse_plan((Path(product_root) / work_plan.PLAN_JSON_RELPATH).read_bytes())
-    seed = qa_seed(build_id, review.approved_plan_sha256)
+    seed = qa_seed(build_id, review.plan_in_force)
     generated = qa_gen.generate_testing(plan, order, order.level, seed)
     targets = coverage_targets(order, order.level)
     covered = frozenset(cover_key(Cover(**cover)) for entry in generated.manifest for cover in entry["covers"])
@@ -749,7 +749,7 @@ def write_qa_brief(
         build_id=build_id,
         level=order.level,
         seed=seed,
-        approved_plan_sha256=review.approved_plan_sha256,
+        approved_plan_sha256=review.plan_in_force,
         testing_sha256=testing_sha,
         fingerprint=fingerprint(grading, reply.settings, testing_sha),
         plan_reading=reading,

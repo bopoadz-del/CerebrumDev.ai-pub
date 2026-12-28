@@ -23,12 +23,14 @@ import app.factory.flow.inspection as inspection
 import app.factory.flow.level_checks as level_checks
 import app.factory.flow.levels as levels
 import app.factory.flow.page_walk as page_walk
+import app.factory.flow.plan_audit as plan_audit
 import app.factory.flow.plan_review as plan_review
 import app.factory.flow.qa_brief as qa_brief
 import app.factory.flow.rules as rules
 import app.factory.flow.work_plan as wp
 from app.factory.flow.architect_order import DOCUMENT_KINDS, load_order
 from tests.factory.flow import test_seat_calibration_0to4 as seats
+from tests.factory.flow.audited_products import BUILD, NAMES, Architect, product_with_a_plan
 from tests.factory.flow.small_products import BOTH
 from tests.factory.flow.test_architect_draft import BRIEFS, _brief
 from tests.factory.flow.test_build_round_chain import FIRST, Passes, _product, _round, _said, _writer
@@ -143,3 +145,11 @@ def test_every_rule_of_a_level_that_code_does_not_measure_is_given_to_the_writer
     order = LEVELS.index(level_id)
     taught = [c for c in data["checks"] if c["runner"] is None and LEVELS.index(c["level"]) <= order]
     assert taught and all(any(_whole(c["requirement"]) in _whole(line) for line in lines) for c in taught)
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_the_architect_who_audits_the_technical_part_is_told_his_teaching(tmp_path, name):
+    architect = Architect()
+    plan_audit.audit_plan(product_with_a_plan(tmp_path / "product", name), BUILD, llm=architect, limit_s=30)
+    assert architect.asked and all(messages[0]["content"] == plan_audit._TEACHING for messages in architect.asked)
+    assert all(field in plan_audit._TEACHING for fields in plan_audit.FIELDS.values() for field in fields)
