@@ -110,6 +110,8 @@ class GraderReceipt(_Form):
     verdicts: List[ItemVerdict]
     level_breaches: List[str] = Field(default_factory=list)
     advisory: List[str] = Field(default_factory=list)
+    #: Beside each note the item of the list it is on; empty where no item asks for it.
+    advisory_items: List[str] = Field(default_factory=list)
     reason: str = ""
 
     @model_validator(mode="after")

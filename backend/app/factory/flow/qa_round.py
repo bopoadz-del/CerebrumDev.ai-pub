@@ -20,7 +20,7 @@ texts of what it COVERS in the user's own order and level (a requirement, an
 unassigned line, a not-at-this-level item), which the Writer already holds.
 No probe, expectation, criterion or evidence of the lists is ever sent.
 After those texts comes what was found wrong in the product: what a failed
-generated test saw, and what the Grader found (the ``why`` of its verdict). The
+generated test saw, and what the Grader found (the ``why`` of its verdict, then his notes). The
 order's text says what was asked, not what is wrong, and a Writer told only
 what was asked has nothing to fix. A finding of the Grader that carries a text
 of the sealed lists is left out, so the lists still never reach the Writer.
@@ -103,6 +103,12 @@ def _test_func(node_id: str) -> str:
     return node_id.rsplit("::", 1)[-1].split("[")[0]
 
 
+def _carries_sealed(said: str, sealed: Sequence[str]) -> bool:
+    """Whether what was said holds a text of the sealed lists, however either is broken into lines."""
+    flat = " ".join(said.split())
+    return any(piece and piece in flat for piece in (" ".join(text.split()) for text in sealed))
+
+
 def _failed_behaviour(
     tester: TesterReceipt,
     grader: GraderReceipt,
@@ -140,9 +146,14 @@ def _failed_behaviour(
             # (pilot): three items came back as their requirement lines alone
             # and all three were still not met after the Writer's second pass.
             found = " ".join(verdict.why.split())
-            if found and not any(text and text in found for text in sealed):
+            if found and not _carries_sealed(found, sealed):
                 lines.append(FOUND_LEAD + found)
     lines += list(grader.level_breaches)
+    # His notes hold no build. A note the Writer never hears of is one nobody can put
+    # right: a pilot was held in its last round for two things that had been notes in the first.
+    for note in (" ".join(said.split()) for said in grader.advisory):
+        if note and not _carries_sealed(note, sealed):
+            lines.append(NOTE_LEAD + note)
     return list(dict.fromkeys(lines))
 
 
@@ -191,6 +202,7 @@ def run_qa_round(
     settings: Optional[Mapping[str, str]] = None,
     withheld: Sequence[str] = (),
     inspectors: Sequence[Inspector] = (),
+    last: Optional[GraderReceipt] = None,
 ) -> RoundOutcome:
     """Run the Grader, then the code-generated Tester in-process, on the built
     product and decide the round. ``testing_module`` is the sealed pytest module
@@ -198,7 +210,8 @@ def run_qa_round(
     (``could_not_run``) is a QA fault: the round HOLDs with the reason and sends
     the Writer no feedback, never charging the product. The first of ``inspectors``
     uses the product of every round that was judged, so that one return to the Writer
-    carries all there is; each further one only a product that has passed so far."""
+    carries all there is; each further one only a product that has passed so far. ``last``
+    is what the Grader said in the round before."""
     if not (isinstance(max_rounds, int) and not isinstance(max_rounds, bool) and max_rounds >= 1):
         raise MaxRoundsInvalid(f"max_rounds must be a whole number of 1 or more, not {max_rounds!r}")
     targets: Dict[str, str] = {t.key: t.text for t in coverage_targets(order, level_id)}
@@ -213,6 +226,7 @@ def run_qa_round(
         llm=llm,
         reply_returns=reply_returns,
         given={key: text for key, text in targets.items() if key.startswith(document_part_key(""))},
+        last=last,
     )
     tested = qa_tester.run_generated_round(
         build,

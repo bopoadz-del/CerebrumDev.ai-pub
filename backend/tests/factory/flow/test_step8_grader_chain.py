@@ -77,7 +77,7 @@ def test_run_grading_passes_only_when_every_item_is_met_with_real_evidence(
     [
         (_reply(_v("g1"), _v("g2", "not_met", "", "no total")), "FAIL"),
         (_reply(_v("g1"), _v("g2", evidence="show(total)"), level_breaches=["a role screen"]), "FAIL"),
-        (_reply(_v("g1"), _v("g2", evidence="show(total)"), advisory=["slow"]), "PASS"),
+        (_reply(_v("g1"), _v("g2", evidence="show(total)"), advisory=[{"item_id": "", "note": "slow"}]), "PASS"),
     ],
 )
 def test_run_grading_a_breach_fails_even_when_unlisted_and_advisory_does_not(tmp_path, reply, status):
@@ -198,7 +198,7 @@ def test_collect_evidence_reads_text_files_skips_binary_and_names_what_has_no_ro
           "2) the evidence for g1 is not an excerpt"]),
         (_reply(_v("g1", "maybe"), _v("g2", evidence="no file holds this"), advisory="x"),
          ["1) the verdict for g1 must be", "2) the evidence for g2 is not an excerpt",
-          "3) advisory must be a list of strings"]),
+          "3) advisory must be a list of objects"]),
     ],
 )
 def test_check_reply_names_every_fault_in_one_return(tmp_path, bad, faults):
@@ -329,5 +329,43 @@ def test_grading_messages_teach_what_holds_a_build_and_what_is_a_note(index):
     """The Grader had no word on when a small thing is a note, and held a finished build for a
     button whose step the server refused."""
     said = " ".join(grader.grading_messages(LEVEL, [ITEMS[index]], FILES)[0]["content"].split())
-    for taught in ("holds the whole build", "a rule that the server keeps is kept", "you can name no such harm, the item is \"met\"", "Never lower an item that fails to an advisory"):
+    for taught in ("holds the whole build", "a rule that the server keeps is kept", "you can name no such harm, the item is \"met\"",
+                   "A note in advisory is one of two things and nothing else", "is \"not_met\" in the round you first see it"):
         assert taught in said
+
+
+@pytest.mark.parametrize(
+    "note, fault",
+    [
+        ({"item_id": "g2", "note": "the total leaves out what was returned"}, "is on g2 and does not say in still_right"),
+        ({"item_id": "g1", "note": "the oldest row is cut off", "still_right": "  "}, "is on g1 and does not say in still_right"),
+        ({"item_id": "g7", "note": "an unused helper"}, "names 'g7', which is no item"),
+        ({"item_id": "", "note": " "}, "has no note"),
+        ("an unused helper", "must be a list of objects"),
+    ],
+)
+def test_a_note_on_a_listed_item_says_what_is_right_all_the_same_or_the_item_fails(tmp_path, note, fault):
+    """In five whole runs 46 of 63 notes were on items of the list that had been judged met."""
+    met = [_v("g1"), _v("g2", evidence="show(total)")]
+    assert fault in grader._check_reply(_reply(*met, advisory=[note]), ["g1", "g2"], FILES)
+    failed = _reply(_v("g1"), _v("g2", "not_met", "", "what was returned is left out"))
+    assert _grade(tmp_path, Scripted(_reply(*met, advisory=[note]), failed)).status == "FAIL"
+
+
+@pytest.mark.parametrize("item, right", [("g2", "the figure is right"), ("", None)])
+def test_a_note_that_breaks_nothing_is_kept_with_the_item_it_is_on(tmp_path, item, right):
+    note = {"item_id": item, "note": "the label is in another currency", **({"still_right": right} if right else {})}
+    receipt = _grade(tmp_path, Scripted(_reply(_v("g1"), _v("g2", evidence="show(total)"), advisory=[note])))
+    assert (receipt.status, receipt.advisory, receipt.advisory_items) == ("PASS", [note["note"]], [item])
+
+
+@pytest.mark.parametrize("verdict, why, breaches", [("not_met", "no total\n  on the page", ["a role screen"]), ("met", "", [])])
+def test_the_grader_is_shown_what_he_said_in_the_round_before(tmp_path, verdict, why, breaches):
+    first = _grade(tmp_path, Scripted(_reply(
+        _v("g1"), _v("g2", verdict, "show(total)", why), level_breaches=breaches, advisory=[{"item_id": "", "note": "a slow list"}])))
+    llm = Scripted(_reply(_v("g1"), _v("g2", evidence="show(total)")))
+    grader.run_grading(Build(round=2), 2, tmp_path / "qa", ITEMS, FILES, fingerprint="fp1", level_id=LEVEL, llm=llm, reply_returns=0, last=first)
+    told = llm.seen[0][1]["content"]
+    assert "in the round before" in told and f"- g2: {verdict}. {' '.join(why.split())}" in told and "- note: a slow list" in told
+    assert all(f"- the level does not allow: {breach}" in told for breach in breaches)
+    assert "in the round before" not in grader.grading_messages(LEVEL, ITEMS, FILES)[1]["content"]
