@@ -342,6 +342,88 @@ def test_load_refuses_missing_and_tampered_brief(tmp_path):
         qa_brief.load_qa_brief(qa)
 
 
+def _seal_as_written(doc):
+    """The seal as the Factory of any day made it: over the lists as they stand in the file."""
+    body = {"grading": [{k: v for k, v in item.items() if k != "id"} for item in doc["grading"]], "testing_sha256": doc["testing_sha256"]}
+    if doc["settings"]:
+        body["settings"] = [{k: v for k, v in setting.items() if v is not None} for setting in doc["settings"]]
+    return hashlib.sha256(json.dumps(body, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def _sealed_doc(tmp_path, level, n_caps, n_lines, build_id):
+    product, qa, order, _ = _make(tmp_path, level, n_caps, n_lines, build_id, plan=PLAN + "The deploy sets `SHOP_NAME`.\n")
+    reply = {**_full_reply(order, level), "settings": [{"name": "SHOP_NAME", "value": f"shop of {build_id}"}]}
+    path = qa_brief.write_qa_brief(product, qa, Scripted([json.dumps(reply)]), build_id=build_id, reply_returns=0)
+    return qa, path, json.loads(path.read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("field", [name for name in qa_brief.Cover.model_fields if name != "unassigned"])
+@pytest.mark.parametrize("level,n_caps,n_lines,build_id", CASES)
+def test_a_brief_sealed_before_a_field_was_there_still_matches_its_seal(tmp_path, level, n_caps, n_lines, build_id, field):
+    """Every brief sealed before a cover got a new field was refused, though nobody had touched it."""
+    qa, path, doc = _sealed_doc(tmp_path, level, n_caps, n_lines, build_id)
+    before = [item.criterion for item in qa_brief.load_grading_list(qa)]
+    for item in doc["grading"]:
+        item["covers"] = [{k: v for k, v in cover.items() if k != field or v is not None} for cover in item["covers"]]
+    doc["fingerprint"] = _seal_as_written(doc)
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    assert [item.criterion for item in qa_brief.load_qa_brief(qa).grading] == before
+    assert "test_the_app_boots" in qa_brief.load_testing_module(qa)
+
+
+@pytest.mark.parametrize("level,n_caps,n_lines,build_id", CASES)
+def test_a_brief_sealed_today_matches_with_its_empty_fields_and_under_other_ids(tmp_path, level, n_caps, n_lines, build_id):
+    qa, path, doc = _sealed_doc(tmp_path, level, n_caps, n_lines, build_id)
+    assert all(cover["document_part"] is None for item in doc["grading"] for cover in item["covers"])
+    assert doc["settings"][0]["from_value"] is None and doc["fingerprint"] == _seal_as_written(doc)
+    for n, item in enumerate(doc["grading"]):
+        item["id"] = f"other_{n}"
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    assert qa_brief.load_qa_brief(qa).fingerprint == doc["fingerprint"]
+
+
+def _another_criterion(doc):
+    doc["grading"][-1]["criterion"] = "changed after sealing"
+
+
+def _another_start_value(doc):
+    doc["settings"][0]["value"] = "changed after sealing"
+
+
+def _other_tests(doc):
+    doc["testing_sha256"] = "0" * 64
+
+
+def _a_field_taken_out(doc):
+    del doc["grading"][0]["covers"][0]["document_part"]
+
+
+@pytest.mark.parametrize("change", [_another_criterion, _another_start_value, _other_tests, _a_field_taken_out])
+@pytest.mark.parametrize("level,n_caps,n_lines,build_id", CASES)
+def test_a_brief_changed_after_sealing_is_refused(tmp_path, level, n_caps, n_lines, build_id, change):
+    qa, path, doc = _sealed_doc(tmp_path, level, n_caps, n_lines, build_id)
+    change(doc)
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    with pytest.raises(qa_brief.QaError, match="the fingerprint does not match"):
+        qa_brief.load_qa_brief(qa)
+
+
+@pytest.mark.parametrize("level,n_caps,n_lines,build_id", CASES)
+def test_a_brief_in_another_form_is_refused_by_field_and_none_of_its_text_is_told(tmp_path, level, n_caps, n_lines, build_id):
+    qa, path, doc = _sealed_doc(tmp_path, level, n_caps, n_lines, build_id)
+    secret = doc["grading"][0]["criterion"]
+    doc["testing"] = [{"probe": secret}]
+    del doc["testing_sha256"]
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    with pytest.raises(qa_brief.QaError, match="not in the form this Factory reads") as refused:
+        qa_brief.load_qa_brief(qa)
+    said = str(refused.value)
+    assert "testing_sha256: missing" in said and "testing: extra_forbidden" in said and secret not in said
+    path.write_bytes(b"\xff\xfe\x00")
+    with pytest.raises(qa_brief.QaError, match="not readable text"):
+        qa_brief.load_qa_brief(qa)
+
+
 @pytest.mark.parametrize("level", ["prototype", "pilot"])
 def test_blind_leaks_reports_missing_sentence_and_copied_text(tmp_path, level):
     product, qa, order, _ = _make(tmp_path, level, 2, 3, "b")
