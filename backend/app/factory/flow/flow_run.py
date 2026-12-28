@@ -37,7 +37,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from app.factory.flow import architect_order, build_facts, build_receipt, build_run, grader, plan_review, qa_brief
-from app.factory.flow import brief_compiler, inspection, inspection_round, pilot_label, qa_receipts, qa_round, store_gate, work_plan, writer_note
+from app.factory.flow import brief_compiler, inspection, inspection_round, own_files, pilot_label, qa_receipts, qa_round, store_gate, work_plan, writer_note
 from app.factory.flow.build_receipt import NOT_BUILT
 from app.factory.flow.prompt import WriterPrompt
 
@@ -217,7 +217,7 @@ def write_flow_run(product_root: Path, record: Dict[str, Any]) -> Path:
     checked = flow_run_record(record.get("build_id", ""), record.get("outcome", ""), record.get("steps", []), record.get("not_proven"))
     path = Path(product_root) / FLOW_RUN_RELPATH
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(checked, indent=2, sort_keys=True), encoding="utf-8")
+    own_files.replace_text(path, json.dumps(checked, indent=2, sort_keys=True))
     return path
 
 
@@ -710,8 +710,14 @@ def check_blind(prompt: str, qa_root: Path, product_root: Path) -> str:
     the Factory wrote into it (``held``), which the Writer holds by being sent
     it; a plain text has no such part. The check is
     ``qa_brief.blind_leaks``; this code compares strings and does not judge.
-    A leak refuses the prompt with every leak named."""
+    A leak refuses the prompt with every leak named. In the first round the Writer
+    starts before the lists are written (``beside_build``): until step 6 is recorded
+    there is no list text that could be in a prompt, and only the sentence is asked for."""
     sealed = qa_brief.sealed_root(product_root, qa_root)
+    if not any(entry["step"] == 6 for entry in load_flow_run(product_root)["steps"]):
+        if qa_brief.BLIND_SENTENCE not in prompt:
+            raise BlindRuleBroken("the blind sentence is missing")
+        return prompt
     held = _held_by_the_writer(Path(product_root), Path(qa_root))
     if isinstance(prompt, WriterPrompt):
         held = f"{held}\n\0\n{prompt.held}"

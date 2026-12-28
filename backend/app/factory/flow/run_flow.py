@@ -48,6 +48,8 @@ from typing import Any, Callable, Dict, List, Optional
 
 from app.core.model_ladder import NOT_CONFIGURED, PAYMENT_REFUSED, ModelUnavailable
 from app.factory.flow import build_receipt, build_round, build_selftest, flow_run, plan_audit, roles, runner
+from app.factory.flow.beside_build import Beside, Left, SealFailed
+from app.factory.flow.build_round import SEAL_STEP
 from app.factory.flow.collector import seal_collection
 from app.factory.flow.llm import CallStopped, Post
 from app.factory.flow.step_events import StepEvents
@@ -101,7 +103,8 @@ def drive(
     ``built`` is called after each step 7 that recorded what it built.
     ``inspection`` has step 8 use the running product too (``_inspectors``).
     ``audit_s`` is how long the Architect has for his one audit of the approved plan's
-    technical part (``plan_audit``), before the tests are made from it; 0 is none.
+    technical part (``plan_audit``). The Writer builds meanwhile: step 6 then goes on
+    beside step 7 (``beside_build``). 0 is no audit, and step 6 then runs before step 7.
 
     What step 7 installs for the Factory's own runs of the product
     (``build_selftest.install_requirements``) is not kept past this call,
@@ -125,7 +128,7 @@ def drive(
         5: lambda: flow_run.run_step5(
             root, reviewer=calls["architect"], writer_revise=runner.writer_reviser(root, calls["writer"])
         ),
-        6: lambda: _step6(),
+        6: lambda: _seal_and_build() if audit_s > 0 else flow_run.run_step6(root, qa, llm=calls["architect"]),
         7: lambda: build_round.run_step7_from_roles(
             root,
             qa,
@@ -138,10 +141,21 @@ def drive(
         9: lambda: flow_run.run_step9(root, qa, store),
     }
 
-    def _step6() -> Any:
-        if audit_s > 0:
-            plan_audit.audit_and_lock(root, qa, record["build_id"], llm=calls["architect"], limit_s=audit_s)
-        return flow_run.run_step6(root, qa, llm=calls["architect"])
+    def _seal(side: Beside) -> None:
+        """Beside the build: the audit with its note, then the lists from the locked plan."""
+        plan_audit.audit_and_lock(root, qa, record["build_id"], llm=side.ask, limit_s=audit_s, should_stop=side.gone)
+        side.note_is_there()
+        if flow_run.next_step(flow_run.load_flow_run(root)) == SEAL_STEP:
+            flow_run.run_step6(root, qa, llm=side.ask)
+
+    def _seal_and_build() -> Any:
+        side = Beside(calls["architect"], lambda side: _until_sealed(root, lambda: _seal(side), events, side.gone), should_stop)
+        try:
+            return build_round.run_step7_from_roles(
+                root, qa, retry=None, timeout_s=timeout_s, tenant_store=tenant_store, product_id=product_id, beside=side
+            )
+        finally:
+            side.leave()
 
     def _step8() -> Any:
         if 7 not in ran:
@@ -176,13 +190,18 @@ def drive(
             if step is None:
                 break
             before = record
-            ran.add(step)
-            record = _run_until_done(root, step, steps[step], events)
+            # Beside the build, step 6 has lines of its own; the run stands at step 7.
+            stands = build_round.BUILD_STEP if step == SEAL_STEP and audit_s > 0 else step
+            ran.add(stands)
+            try:
+                record = _run_until_done(root, stands, steps[step], events)
+            except SealFailed as exc:
+                raise (exc.__cause__ or exc) from None
             if record["outcome"] in flow_run.STOPPED_OUTCOMES:
                 break
-            flow_run.require_progress(before, record, step)
-            events.ended(step, record["steps"][-1]["status"])
-            if step == build_round.BUILD_STEP and built is not None:
+            flow_run.require_progress(before, record, stands)
+            events.ended(stands, record["steps"][-1]["status"])
+            if stands == build_round.BUILD_STEP and built is not None:
                 built()
     finally:
         build_selftest.remove_packages(root)
@@ -228,7 +247,7 @@ WAITS_S = (15.0, 90.0)
 def _is_final(error: BaseException) -> bool:
     """No repeat helps: a model with no account or key behind it stays so."""
     kind = error.kind if isinstance(error, ModelUnavailable) else ""
-    return kind in (PAYMENT_REFUSED, NOT_CONFIGURED) or isinstance(error, roles.RoleNotConfigured)
+    return kind in (PAYMENT_REFUSED, NOT_CONFIGURED) or isinstance(error, (roles.RoleNotConfigured, SealFailed))
 
 
 def _run_until_done(root: Path, step: int, work: Callable[[], Any], events: StepEvents) -> Dict[str, Any]:
@@ -246,9 +265,9 @@ def _run_until_done(root: Path, step: int, work: Callable[[], Any], events: Step
     return _run_one(root, step, work, events)
 
 
-def _wait(root: Path, seconds: float) -> None:
+def _wait(root: Path, seconds: float, gone: Callable[[], bool] = lambda: False) -> None:
     until = time.monotonic() + seconds
-    while time.monotonic() < until and not build_receipt.stop_requested(root):
+    while time.monotonic() < until and not build_receipt.stop_requested(root) and not gone():
         time.sleep(min(1.0, max(0.0, until - time.monotonic())))
 
 
@@ -262,10 +281,33 @@ def _run_one(root: Path, step: int, work: Callable[[], Any], events: StepEvents)
         work()
     except (CallStopped, build_receipt.OwnerStopped):
         return stop_run(root, step, events)
+    except SealFailed:
+        raise  # step 6 wrote its own refusal
     except Exception as exc:
         events.refused(step, exc)
         raise
     return flow_run.load_flow_run(root)
+
+
+def _until_sealed(root: Path, work: Callable[[], None], events: StepEvents, gone: Callable[[], bool]) -> None:
+    """Step 6 beside the build: run again when it raised, as any step is, with its own
+    lines in the ledger. A stop goes up as it is: the round beside it ends the run."""
+    for wait in (*WAITS_S, None):
+        try:
+            build_receipt.check_stop(root)
+            events.started(SEAL_STEP)
+            work()
+            events.ended(SEAL_STEP, "written")
+            return
+        except CallStopped:
+            raise
+        except Exception as exc:
+            events.refused(SEAL_STEP, exc)
+            if wait is None or _is_final(exc):
+                raise SealFailed("the sealed lists were not written") from exc
+        _wait(root, wait, gone)
+        if gone():
+            raise Left("the round this stood beside has ended")
 
 
 def stop_run(product_root: Path, step: int, events: StepEvents) -> Dict[str, Any]:
