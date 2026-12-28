@@ -52,6 +52,7 @@ from app.factory.flow import (
     second_look,
     store_gate,
     writer_continuation,
+    writer_note,
 )
 from app.factory.flow.architect_order import load_order
 from app.factory.flow.build_receipt import BUILT, RECEIPT_RELPATH, BuildReceipt, load_receipt, write_receipt
@@ -72,6 +73,7 @@ QA_STEP = 8
 CLOSE_PASSES = 2
 #: How a line of the walk reads among the notes of a closed build.
 ON_THE_PAGES = "On the pages:"
+NOTE_NOT_READ = "The Writer closed the build without saying that he read the note he was sent"
 #: How much of the self-test's output the Writer is shown when it was red.
 NOT_BUILT_TAIL_CHARS = 2000
 NOT_CLOSED_LEAD = json.loads(RETRY_FACTS_PATH.read_text(encoding="utf-8"))["not_closed_lead"]
@@ -97,6 +99,10 @@ class WorkerPassNotBuilt(RuntimeError):
     """The CodeWhale pass did not end in a closed build: a bad exit, or a
     missing/invalid close declaration. ``str(err)`` is the named fact worded
     for the Writer."""
+
+
+class NoteNotRead(WorkerPassNotBuilt):
+    """The close declaration does not name the note in force: the Writer is told once."""
 
 
 def rounds_run(record: Dict[str, Any]) -> int:
@@ -189,9 +195,11 @@ def _close_pass(
     owned: Any,
     kept: Any,
     timeout_s: float,
+    note_in: Optional[Path] = None,
 ) -> BuildReceipt:
     """Close the build from the pass just made; a pass that cannot be closed is
-    a named fact (``WorkerPassNotBuilt``)."""
+    a named fact (``WorkerPassNotBuilt``). ``note_in`` is the QA root when the note
+    in force must have been read (``NoteNotRead``)."""
     refused = factory_owned.refuse_changes(root, owned, kept)
     if not _ended_well(receipt_w):
         raise WorkerPassNotBuilt(
@@ -207,6 +215,9 @@ def _close_pass(
         declaration = close_declaration.read_close_declaration(root)
     except close_declaration.CloseDeclarationError as exc:
         raise WorkerPassNotBuilt(close_declaration.declaration_fact(exc)) from exc
+    left = writer_note.unread(root, note_in, record["build_id"]) if note_in is not None else None
+    if left is not None:
+        raise NoteNotRead(left)
     _refuse_links(root)
     try:
         receipt = build_run.close_build(
@@ -312,7 +323,7 @@ def _look_again(
     try:
         prompt = build_run.execution_handoff(root, facts=facts)
         prompt = flow_run.check_blind(_continued(prompt, root, lead=writer_continuation.ON_DISK), qa, root)
-        again = _close_pass(root, record, writer_job(prompt, root), owned, kept, timeout_s)
+        again = _close_pass(root, record, writer_job(prompt, root), owned, kept, timeout_s, qa)
         if again.status == BUILT:
             return again
     except Exception as exc:  # noqa: BLE001 — a look that fails is no failure of the build
@@ -339,7 +350,12 @@ def run_step7_round(
     facts = retry_facts(record, retry) or flow_run.unjudged_facts(record)
     own_files.make_way(root / store_gate.GATE_RELPATH)
     (root / store_gate.GATE_RELPATH).unlink(missing_ok=True)  # it quotes the Grader's notes; the QA root keeps it
-    instructions = [*close_declaration.declaration_instructions(load_order(root).level), *page_walk.instructions(root)]
+    if retry is not None and retry.notes:
+        writer_note.deliver(root, qa, record["build_id"], by=f"grader {retry.round}", lines=[f"- {note}" for note in retry.notes],
+                            heading=f"From the Grader, after round {retry.round}: seen in the product, and no reason it came back")
+    writer_note.stand(root, qa, record["build_id"])
+    instructions = [*close_declaration.declaration_instructions(load_order(root).level), *page_walk.instructions(root),
+                    *writer_note.instructions(qa, record["build_id"])]
     # The Factory-owned files are pinned before the first pass. Any write a pass
     # -- or the declared self-test -- makes to one is taken back, and a pass
     # that touched one is never closed as built. This is the guard the old
@@ -353,8 +369,12 @@ def run_step7_round(
     # Gone on with after a round that did not close: the facts it ended with come first.
     unclosed = bool(record["steps"]) and record["steps"][-1]["step"] == BUILD_STEP
     not_closed: List[str] = [NOT_CLOSED_LEAD, *not_built_facts(load_receipt(root))] if unclosed else []
-    for attempt in range(1, CLOSE_PASSES + 1):
-        last = attempt == CLOSE_PASSES
+    # A pass that did all but read the note comes back once for it, and that one is not
+    # taken from his passes. Told once and still not read, it is said on the closed build.
+    attempt, passes, note_in = 0, CLOSE_PASSES, qa
+    while True:
+        attempt += 1
+        last = attempt == passes
         prompt = build_run.execution_handoff(root, facts=[*instructions, *facts, *not_closed])
         if facts:
             prompt = _continued(prompt, root, lead=writer_continuation.ON_DISK)
@@ -368,7 +388,11 @@ def run_step7_round(
             factory_owned.refuse_changes(root, owned, kept)
             raise
         try:
-            receipt = _close_pass(root, record, receipt_w, owned, kept, timeout_s)
+            receipt = _close_pass(root, record, receipt_w, owned, kept, timeout_s, note_in)
+        except NoteNotRead as exc:
+            passes, note_in = passes + 1, None
+            not_closed = [NOT_CLOSED_LEAD, str(exc)]
+            continue
         except WorkerPassNotBuilt as exc:
             if last:
                 raise
@@ -395,6 +419,8 @@ def _recorded(
     if receipt.status == BUILT:
         left = close_declaration.sheet_notes(root, build_run.sheet_rows(root), build_run.uncalled_rows(root))
         walked = page_walk.seen(root, receipt) if walked is None else walked
+        note = writer_note.unread(root, qa, receipt.build_id)
+        left += [NOTE_NOT_READ] if note is not None else []
         receipt = receipt.model_copy(update={"sheet_open": [*left, *(f"{ON_THE_PAGES} {said}" for said in walked)]})
         write_receipt(root, receipt)
     record = flow_run.record_step7(root)

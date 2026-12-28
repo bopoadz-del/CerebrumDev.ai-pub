@@ -37,7 +37,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from app.factory.flow import architect_order, build_facts, build_receipt, build_run, grader, plan_review, qa_brief
-from app.factory.flow import brief_compiler, inspection, inspection_round, pilot_label, qa_receipts, qa_round, store_gate, work_plan
+from app.factory.flow import brief_compiler, inspection, inspection_round, pilot_label, qa_receipts, qa_round, store_gate, work_plan, writer_note
 from app.factory.flow.build_receipt import NOT_BUILT
 from app.factory.flow.prompt import WriterPrompt
 
@@ -690,12 +690,17 @@ def held_text(product_root: Path) -> str:
     return "\n".join(texts)
 
 
+def _held_by_the_writer(root: Path, qa: Path) -> str:
+    """``held_text``, and the note he was given while he built (``writer_note``)."""
+    return "\n".join([held_text(root), writer_note.given(qa, load_flow_run(root)["build_id"])])
+
+
 def withheld_texts(product_root: Path, qa_root: Path) -> List[str]:
     """The sealed brief's own texts that the Writer does not already hold: the
     ones ``check_blind`` refuses a prompt for. Step 8 leaves out a finding of
     the Grader that carries one, so a retry's prompt is never refused for it."""
     root = Path(product_root)
-    held = held_text(root)
+    held = _held_by_the_writer(root, Path(qa_root))
     return [text for _, text in qa_brief.sealed_pieces(qa_brief.sealed_root(root, Path(qa_root))) if text not in held]
 
 
@@ -707,7 +712,7 @@ def check_blind(prompt: str, qa_root: Path, product_root: Path) -> str:
     ``qa_brief.blind_leaks``; this code compares strings and does not judge.
     A leak refuses the prompt with every leak named."""
     sealed = qa_brief.sealed_root(product_root, qa_root)
-    held = held_text(product_root)
+    held = _held_by_the_writer(Path(product_root), Path(qa_root))
     if isinstance(prompt, WriterPrompt):
         held = f"{held}\n\0\n{prompt.held}"
     leaks = qa_brief.blind_leaks(prompt, sealed, held)
