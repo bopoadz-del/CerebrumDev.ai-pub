@@ -45,8 +45,8 @@ from app.factory.flow import flow_run, pilot_label
 from app.factory.flow.architect_order import load_order
 from app.factory.flow.build_facts import PLAN_JSON_RELPATH, plan_files
 from app.factory.flow.build_round import BUILD_STEP
-from app.factory.flow.grader import FACTORY_RECORDS, RECORDS_DIR, WORKSPACE_DIRS
-from app.factory.flow.own_files import holds_packages, is_its_own, make_way, not_its_own
+from app.factory.flow.grader import WORKSPACE_DIRS
+from app.factory.flow.own_files import RECORDS_DIR, holds_packages, is_factory_record, is_its_own, make_way, not_its_own
 from app.factory.flow_adapter import flow_build_in_flight, qa_root_for
 
 logger = logging.getLogger("cerebrumdev.factory.flow")
@@ -136,7 +136,7 @@ def ships(workspace: Path) -> Callable[[Path], bool]:
         return known[folder]
 
     def goes(rel: Path) -> bool:
-        if not is_its_own(root, rel) or (rel.parts[0] == RECORDS_DIR and len(rel.parts) == 2 and rel.name.lower() in FACTORY_RECORDS):
+        if not is_its_own(root, rel) or is_factory_record(rel):
             return False
         if rel.as_posix() in own:
             return True

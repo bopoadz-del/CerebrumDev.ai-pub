@@ -22,7 +22,7 @@ from typing import List
 from app.factory.flow import own_files
 from app.factory.flow.build_receipt import RECEIPT_RELPATH, BuildReceipt
 from app.factory.flow.close_declaration import CLOSE_DECLARATION_RELPATH
-from app.factory.flow.grader import WORKSPACE_DIRS, is_factory_record, product_tree
+from app.factory.flow.grader import WORKSPACE_DIRS, product_tree
 
 FOLDER = "second_look"
 FILES = "files"
@@ -32,7 +32,7 @@ _PAPERS = frozenset({Path(RECEIPT_RELPATH), CLOSE_DECLARATION_RELPATH})
 
 
 def _files(root: Path) -> List[Path]:
-    return [rel for rel in product_tree(root, set(WORKSPACE_DIRS)) if rel in _PAPERS or not is_factory_record(rel)]
+    return [rel for rel in product_tree(root, set(WORKSPACE_DIRS)) if rel in _PAPERS or not own_files.is_factory_record(rel)]
 
 
 def keep(root: Path, qa_root: Path, receipt: BuildReceipt) -> None:

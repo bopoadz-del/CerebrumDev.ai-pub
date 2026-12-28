@@ -17,11 +17,13 @@ import shutil
 import stat
 import tempfile
 from contextlib import contextmanager
+from functools import partial
 from pathlib import Path
 from typing import Dict, Iterator, List, Mapping, Optional, Protocol, Sequence, Tuple
 
 from app.factory.flow.build_selftest import minimal_env, packages_dir
 from app.factory.flow.codewhale_worker import WORKER_CLI_HOME_DIR
+from app.factory.flow.own_files import is_factory_record
 
 
 class BuildNotEnded(RuntimeError):
@@ -106,12 +108,16 @@ def repoint_setting(product_root: Path, ground: Path, value: str, holder: Option
     return str(relocated) + (os.sep if value.endswith(("/", os.sep)) else "")
 
 
-def _round_ignore(folder: str, names: List[str]) -> List[str]:
-    """For ``copytree``: the coder's folders (``ROUND_SKIP_DIRS``) and every
+def _round_ignore(root: Path, folder: str, names: List[str]) -> List[str]:
+    """For ``copytree``: the coder's folders (``ROUND_SKIP_DIRS``), the Factory's own
+    papers of the build, which no user of the product gets, and every
     entry that is not a regular file, a folder or a link (a socket, a pipe, a
     device), which no copy can take."""
     skipped = []
     for name in names:
+        if is_factory_record((Path(folder) / name).relative_to(root)):
+            skipped.append(name)
+            continue
         mode = os.lstat(os.path.join(folder, name)).st_mode
         if name in ROUND_SKIP_DIRS or not (stat.S_ISREG(mode) or stat.S_ISDIR(mode) or stat.S_ISLNK(mode)):
             skipped.append(name)
@@ -150,8 +156,8 @@ def round_ground(
     (stored data, uploads, a database) never reaches the next round, the
     Grader's evidence or the package; the copy is removed when the round ends,
     however it ends, and the product root is left as it was found. The copy
-    leaves out the coder's own folders (``ROUND_SKIP_DIRS``) and what is not a
-    file, folder or link; a link into the root points into the copy. The
+    leaves out the coder's own folders (``ROUND_SKIP_DIRS``), the Factory's papers
+    of the build (``is_factory_record``) and what is not a file, folder or link; a link into the root points into the copy. The
     packages the Factory installed beside the root
     (``build_selftest.packages_dir``) are copied beside the copy, so the product
     imports them as it does from the root and its imports never write into the
@@ -160,7 +166,7 @@ def round_ground(
     holder = Path(tempfile.mkdtemp(prefix="tester_round_"))
     try:
         ground = holder / root.name
-        shutil.copytree(root, ground, symlinks=True, ignore=_round_ignore)
+        shutil.copytree(root, ground, symlinks=True, ignore=partial(_round_ignore, root))
         _retarget_links(root, ground)
         if packages_dir(root).is_dir():
             shutil.copytree(packages_dir(root), packages_dir(ground), symlinks=True)
