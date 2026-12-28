@@ -137,10 +137,11 @@ def test_a_planted_dead_end_goes_back_to_the_writer(name, fault, said):
         assert repr(last[0]) in told or repr(first[0]) in told
 
 
-def test_a_plan_with_no_table_is_still_read_and_shown_as_before():
-    _record, raw = PRODUCTS["tools"]
+@pytest.mark.parametrize("name", ["tools", "clinic"])
+def test_a_plan_with_no_table_is_still_read_and_shown_as_before(name):
+    record, raw = PRODUCTS[name]
     plan = work_plan.parse_plan({k: v for k, v in raw.items() if k != "records"})
-    assert plan.records == [] and work_plan.STATES_SECTION not in work_plan.render_plan(plan, _order("repair"))
+    assert plan.records == [] and work_plan.STATES_SECTION not in work_plan.render_plan(plan, _order(record))
 
 
 # ---- the size ------------------------------------------------------------------
@@ -151,9 +152,10 @@ def test_the_aim_follows_the_number_of_features(features, words, files, routes):
     assert levels.plan_size("pilot", features) == {"words": words, "files": files, "routes": routes}
 
 
-def test_a_level_without_an_aim_tells_and_measures_nothing():
-    assert levels.plan_size("production", 30) is None and plan_size.aim_lines("production", 30) == []
-    assert plan_size.measure("a b", None, "production", 30, None) is None
+@pytest.mark.parametrize("features", [3, 30])
+def test_a_level_without_an_aim_tells_and_measures_nothing(features):
+    assert levels.plan_size("production", features) is None and plan_size.aim_lines("production", features) == []
+    assert plan_size.measure("a b", None, "production", features, None) is None
 
 
 @pytest.mark.parametrize("data", [{"words_per_feature": 650}, [], "large", {k: 0 for k in levels._PLAN_SIZE}, {k: True for k in levels._PLAN_SIZE}])
@@ -223,15 +225,17 @@ def test_only_what_is_over_is_named(over, said, unsaid):
     assert said in note and unsaid not in note and "Drop nothing the user asked for" in note
 
 
-def test_the_longest_come_first_and_only_a_few_are_named():
-    ids = [f"part{n}" for n in range(8)]
-    text = plan_text(ids).replace("serves part6", "serves part6 " + "and so on " * 20)
+@pytest.mark.parametrize("word, long", [("part", 6), ("visit", 2)])
+def test_the_longest_come_first_and_only_a_few_are_named(word, long):
+    ids = [f"{word}{n}" for n in range(8)]
+    text = plan_text(ids).replace(f"serves {word}{long}", f"serves {word}{long} " + "and so on " * 20)
     size = plan_size.PlanSize(is_={"words": 500}, aim={"words": 1}, over={"words": 499})
     longest = plan_size.over_note(text, plan_review.read_work_plan(text), size).split("The longest lines: ")[1].split(".\n")[0]
-    assert longest.startswith("File manifest: `app/part6.py` (") and longest.count("; ") == plan_size.NAMED - 1
+    assert longest.startswith(f"File manifest: `app/{word}{long}.py` (") and longest.count("; ") == plan_size.NAMED - 1
 
 
-def test_a_finding_may_name_the_states_and_the_architect_is_told_to_judge_them():
-    said = plan_review.Finding(check="user_ask", section=work_plan.STATES_SECTION, says="a refused one stays refused")
+@pytest.mark.parametrize("says", ["a refused referral stays refused", "a tool that is given up blocks the loan for good"])
+def test_a_finding_may_name_the_states_and_the_architect_is_told_to_judge_them(says):
+    said = plan_review.Finding(check="user_ask", section=work_plan.STATES_SECTION, says=says)
     assert said.section == work_plan.STATES_SECTION and work_plan.STATES_SECTION in plan_review._TEACHING
     assert "you judge whether each answer is a real one" in plan_review._TEACHING
