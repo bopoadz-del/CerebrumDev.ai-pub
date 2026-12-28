@@ -351,11 +351,20 @@ def fingerprint(
     start settings when the brief has any, and the sha256 of the code-generated
     Testing List. The seal therefore covers the grading list, the settings and
     the generated tests together."""
-    body: dict[str, Any] = {
-        "grading": [item.model_dump(mode="json", exclude={"id"}) for item in grading],
-    }
+    return _seal(
+        [item.model_dump(mode="json") for item in grading],
+        [setting.model_dump(mode="json") for setting in settings],
+        testing_sha256,
+    )
+
+
+def _seal(grading: list[dict[str, Any]], settings: list[dict[str, Any]], testing_sha256: str) -> str:
+    """``fingerprint`` of the lists as plain JSON. A brief that is loaded is checked by its own
+    JSON: today's model writes every field it has, so a field it got after the brief
+    was sealed would change the seal of a file nobody touched."""
+    body: dict[str, Any] = {"grading": [{key: value for key, value in item.items() if key != "id"} for item in grading]}
     if settings:
-        body["settings"] = [setting.model_dump(mode="json", exclude_none=True) for setting in settings]
+        body["settings"] = [{key: value for key, value in setting.items() if value is not None} for setting in settings]
     if testing_sha256:
         body["testing_sha256"] = testing_sha256
     canonical = json.dumps(body, sort_keys=True, separators=(",", ":"))
@@ -658,10 +667,18 @@ def load_qa_brief(qa_root: str | Path) -> QaBrief:
     if not path.is_file():
         raise QaBriefNotFound(str(path))
     try:
-        brief = QaBrief.model_validate_json(path.read_text(encoding="utf-8"))
+        text = path.read_text(encoding="utf-8")
+        brief = QaBrief.model_validate_json(text)
     except ValidationError as exc:
-        raise QaError(f"{path.name} does not match {QA_BRIEF_SCHEMA}: {exc}") from exc
-    if brief.fingerprint != fingerprint(brief.grading, brief.settings, brief.testing_sha256):
+        # By field, never by content: the lists are sealed and this is read by others.
+        wrong = "; ".join(f"{'.'.join(map(str, fault['loc'])) or 'the file'}: {fault['type']}" for fault in exc.errors())
+        raise QaError(
+            f"{path.name} is not in the form this Factory reads ({QA_BRIEF_SCHEMA}), so its seal cannot be checked: {wrong}"
+        ) from None
+    except UnicodeDecodeError as exc:
+        raise QaError(f"{path.name} is not readable text: {exc.reason}") from None
+    written = json.loads(text)
+    if brief.fingerprint != _seal(written["grading"], written.get("settings", []), written["testing_sha256"]):
         raise QaError(f"{path.name}: the fingerprint does not match the grading list, settings and tests")
     return brief
 
