@@ -129,6 +129,24 @@ def instructions(qa_root: Path, build_id: str) -> List[str]:
     ]
 
 
+def coming() -> List[str]:
+    """What the first message says when the audit goes on while he builds."""
+    name = NOTE_RELPATH.as_posix()
+    return [
+        "The Architect goes through the technical part of the plan now, line by line, while you build: the fields and types, the "
+        f"samples, what each route does and what is called before it, what each file is for. One note with his corrections will come "
+        f"while you work. No message can reach you, so you have to look: it will be the file {name}, and the plan's own files in "
+        f"{own_files.RECORDS_DIR}/ are then the corrected ones.",
+        "Start now, with what is least likely to change, and do not wait for it. Look for the file after each part you finish, and "
+        "always once more before you close. What it corrects wins over the technical part of the plan you were given, also in what you "
+        "have already built and tested.",
+        "A helper sees none of your messages: hand on to each helper you started what the note corrects in its files.",
+        "The note needs no answer. That takes nothing else away: the further look at rows of the sheet with no test and the walk "
+        "through the pages after you close stay as they are. Never change the note.",
+        close_instruction(),
+    ]
+
+
 def close_instruction() -> str:
     return (
         f'In the close declaration say that you read the note: "{NOTE}": "<the sha256 of {NOTE_RELPATH.as_posix()} as you read it, '

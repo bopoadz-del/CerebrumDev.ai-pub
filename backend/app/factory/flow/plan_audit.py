@@ -268,7 +268,8 @@ def _ask(
 
 
 def _all_parts(
-    asks: List[Callable[[], _Part]], groups: List[List[Item]], limit_s: float, clock: Callable[[], float]
+    asks: List[Callable[[], _Part]], groups: List[List[Item]], limit_s: float, clock: Callable[[], float],
+    should_stop: Callable[[], bool],
 ) -> List[_Part]:
     """Ask every part, some side by side, until the time is over. A question that is still
     out then is not waited for: its answer comes to nobody."""
@@ -302,6 +303,8 @@ def _all_parts(
     for thread in threads:
         while thread.is_alive() and not stopped and clock() < until:
             thread.join(0.05)
+            if should_stop():
+                raise CallStopped("the audit was stopped")
     with lock:
         if stopped:
             raise stopped[0]
@@ -390,16 +393,9 @@ def _texts(plan: work_plan.WorkPlan, order: ArchitectOrder) -> Dict[str, str]:
         return {rel: (Path(folder) / rel).read_text(encoding="utf-8") for rel in (plan_review.PLAN_RELPATH, plan_review.PLAN_JSON_RELPATH)}
 
 
-def _replace(path: Path, text: str) -> None:
-    """A reader finds the whole old file or the whole new one."""
-    own_files.make_way(path)
-    beside = path.with_name(path.name + ".part")
-    beside.write_bytes(text.encode("utf-8"))
-    beside.replace(path)
-
-
 def audit_plan(
-    root: Path | str, build_id: str, *, llm: Any, limit_s: float, clock: Callable[[], float] = time.monotonic
+    root: Path | str, build_id: str, *, llm: Any, limit_s: float, clock: Callable[[], float] = time.monotonic,
+    should_stop: Callable[[], bool] = lambda: False,
 ) -> Audit:
     """The Architect's one pass over the approved plan. It writes nothing."""
     root = Path(root)
@@ -412,7 +408,7 @@ def audit_plan(
     asks = [
         lambda items=items: _ask(llm, audit_messages(root, shown, items, review), items, plan, order, collection) for items in groups
     ]
-    parts = _all_parts(asks, groups, limit_s, clock)
+    parts = _all_parts(asks, groups, limit_s, clock, should_stop)
     locked, taken, not_taken = plan, [], [said for part in parts for said in part.not_taken]
     for part in parts:
         for correction in part.corrections:
@@ -443,23 +439,25 @@ def lock(root: Path | str, qa_root: Path | str, audit: Audit) -> None:
     if any(text in line and text not in held for text in sealed for line in lines):
         raise qa_brief.QaError("the Architect's note holds a text of the sealed lists")
     qa.mkdir(parents=True, exist_ok=True)
-    _replace(qa / RECORD, audit.model_dump_json(indent=2) + "\n")
+    own_files.replace_text(qa / RECORD, audit.model_dump_json(indent=2) + "\n")
     if audit.changes:
         for rel, text in audit.locked.items():
-            _replace(root / rel, text)
+            own_files.replace_text(root / rel, text)
         review = plan_review.load_review(root)
         review = review.model_copy(update={
             "locked_plan_sha256": plan_review.sha256_of(root / plan_review.PLAN_RELPATH),
             "locked_plan_json_sha256": plan_review.sha256_of(root / plan_review.PLAN_JSON_RELPATH),
         })
-        _replace(root / plan_review.REVIEW_RELPATH, review.model_dump_json(indent=2, by_alias=True) + "\n")
+        own_files.replace_text(root / plan_review.REVIEW_RELPATH, review.model_dump_json(indent=2, by_alias=True) + "\n")
     writer_note.deliver(root, qa, audit.build_id, by=BY, heading=HEADING, lines=lines)
 
 
-def audit_and_lock(root: Path | str, qa_root: Path | str, build_id: str, *, llm: Any, limit_s: float) -> Audit:
+def audit_and_lock(
+    root: Path | str, qa_root: Path | str, build_id: str, *, llm: Any, limit_s: float, should_stop: Callable[[], bool] = lambda: False
+) -> Audit:
     """The audit of this build: made once, however often the run is picked up again."""
     audit = load(qa_root, build_id)
     if audit is None:
-        audit = audit_plan(root, build_id, llm=llm, limit_s=limit_s)
+        audit = audit_plan(root, build_id, llm=llm, limit_s=limit_s, should_stop=should_stop)
     lock(root, qa_root, audit)
     return audit

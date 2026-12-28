@@ -50,13 +50,15 @@ from app.factory.flow import (
     own_files,
     page_walk,
     plan_audit,
+    plan_review,
     second_look,
     store_gate,
     writer_continuation,
     writer_note,
 )
 from app.factory.flow.architect_order import load_order
-from app.factory.flow.build_receipt import BUILT, RECEIPT_RELPATH, BuildReceipt, load_receipt, write_receipt
+from app.factory.flow.beside_build import Beside
+from app.factory.flow.build_receipt import BUILT, RECEIPT_RELPATH, BuildReceipt, ReceiptError, load_receipt, write_receipt
 from app.factory.flow.build_selftest import install_requirements
 from app.factory.flow.codewhale_worker import WorkerReceipt, WorkerWallTimeout, run_worker_job_with_stall_retry
 from app.factory.flow.grader import WORKSPACE_DIRS
@@ -67,6 +69,7 @@ from app.factory.flow.qa_round import RoundOutcome
 logger = logging.getLogger("cerebrumdev.factory.flow")
 
 RETRY_FACTS_PATH = Path(__file__).resolve().parent / "standards" / "retry_facts.json"
+SEAL_STEP = 6
 BUILD_STEP = 7
 QA_STEP = 8
 #: Passes the Writer has to close one step-7 round: a pass that is not closed
@@ -301,10 +304,14 @@ def _put_back(root: Path, qa: Path, timeout_s: float) -> BuildReceipt:
     """The build as it first closed: its files, its receipt and, for the Factory's own
     runs of it, its requirements."""
     second_look.put_back(root, qa)
+    _install_again(root, timeout_s)
+    return load_receipt(root)
+
+
+def _install_again(root: Path, timeout_s: float) -> None:
     installed = install_requirements(root, timeout_s)
     if installed is not None and installed.exit_code != 0:
         raise WorkerPassNotBuilt(f"the product's requirements did not install again (exit {installed.exit_code})")
-    return load_receipt(root)
 
 
 def _look_again(
@@ -342,12 +349,16 @@ def run_step7_round(
     writer_job: WriterJob,
     retry: Optional[RoundOutcome],
     timeout_s: float,
+    beside: Optional[Beside] = None,
 ) -> Tuple[Dict[str, Any], BuildReceipt]:
     """Run one step-7 round: the Writer's pass, then the close from its
-    declaration; record it as the run's step 7 and return record and receipt."""
+    declaration; record it as the run's step 7 and return record and receipt.
+    ``beside`` is what goes on while he builds, in the first round (``beside_build``):
+    the plan's audit with its note, and step 6."""
     root, qa = Path(product_root), Path(qa_root)
     record = flow_run.load_flow_run(root)
-    flow_run.require_next(record, 7, max_rounds=flow_run.MAX_ROUNDS)
+    sealed = any(entry["step"] == SEAL_STEP for entry in record["steps"])
+    flow_run.require_next(record, BUILD_STEP if beside is None or sealed else SEAL_STEP, max_rounds=flow_run.MAX_ROUNDS)
     facts = retry_facts(record, retry) or flow_run.unjudged_facts(record)
     own_files.make_way(root / store_gate.GATE_RELPATH)
     (root / store_gate.GATE_RELPATH).unlink(missing_ok=True)  # it quotes the Grader's notes; the QA root keeps it
@@ -355,8 +366,12 @@ def run_step7_round(
         writer_note.deliver(root, qa, record["build_id"], by=f"grader {retry.round}", lines=[f"- {note}" for note in retry.notes],
                             heading=f"From the Grader, after round {retry.round}: seen in the product, and no reason it came back")
     writer_note.stand(root, qa, record["build_id"])
-    instructions = [*close_declaration.declaration_instructions(load_order(root).level), *page_walk.instructions(root),
-                    *writer_note.instructions(qa, record["build_id"])]
+
+    def instructions() -> List[str]:
+        awaited = beside is not None and not writer_note.has(qa, record["build_id"], plan_audit.BY)
+        return [*close_declaration.declaration_instructions(load_order(root).level), *page_walk.instructions(root),
+                *(writer_note.coming() if awaited else writer_note.instructions(qa, record["build_id"]))]
+
     # The Factory-owned files are pinned before the first pass. Any write a pass
     # -- or the declared self-test -- makes to one is taken back, and a pass
     # that touched one is never closed as built. This is the guard the old
@@ -364,7 +379,11 @@ def run_step7_round(
     # CodeWhale pass: CodeWhale writes files, so code polices the Factory's own.
     if second_look.kept(qa, record["build_id"], rounds_run(record) + 1):
         # This round had closed, and its second look was cut off: it goes on as it closed.
-        return _recorded(root, qa, _put_back(root, qa, timeout_s))
+        return _recorded(root, qa, _put_back(root, qa, timeout_s), beside=beside)
+    if _closed_unrecorded(root, record):
+        # It closed, and the run ended before it could be recorded: nothing is built again.
+        _install_again(root, timeout_s)
+        return _recorded(root, qa, load_receipt(root), beside=beside)
     owned = factory_owned.owned_record(root)
     kept = factory_owned.owned_copy(root, owned)
     # Gone on with after a round that did not close: the facts it ended with come first.
@@ -376,15 +395,19 @@ def run_step7_round(
     while True:
         attempt += 1
         last = attempt == passes
-        prompt = build_run.execution_handoff(root, facts=[*instructions, *facts, *not_closed])
+        prompt = build_run.execution_handoff(root, facts=[*instructions(), *facts, *not_closed])
         if facts:
             prompt = _continued(prompt, root, lead=writer_continuation.ON_DISK)
         prompt = flow_run.check_blind(prompt, qa, root)
+        if beside is not None:
+            beside.start()
         # A pass the owner stops still has its writes to the Factory's own
         # files taken back, so a run picked up again starts from the
         # Factory's copies; a pass that returns is checked in ``_close_pass``.
         try:
             receipt_w = _coder_pass(writer_job, prompt, root, qa)
+            if beside is not None:
+                beside.wait_note()
         except BaseException:
             factory_owned.refuse_changes(root, owned, kept)
             raise
@@ -405,17 +428,17 @@ def run_step7_round(
     gaps = close_declaration.sheet_gaps(root, build_run.sheet_rows(root), build_run.uncalled_rows(root)) if receipt.status == BUILT else []
     walked = page_walk.seen(root, receipt) if receipt.status == BUILT else []
     if gaps or walked:
-        told = [*instructions, *([SHEET_LEAD, *gaps] if gaps else []), *([WALK_LEAD, *walked] if walked else [])]
+        told = [*instructions(), *([SHEET_LEAD, *gaps] if gaps else []), *([WALK_LEAD, *walked] if walked else [])]
         why = " and ".join([*(["rows of the sheet have no test"] if gaps else []), *(["the walk met something"] if walked else [])])
-        return _recorded(root, qa, _look_again(writer_job, root, qa, record, receipt, told, owned, kept, timeout_s, why))
-    return _recorded(root, qa, receipt, walked)
+        return _recorded(root, qa, _look_again(writer_job, root, qa, record, receipt, told, owned, kept, timeout_s, why), beside=beside)
+    return _recorded(root, qa, receipt, walked, beside)
 
 
 def _recorded(
-    root: Path, qa: Path, receipt: BuildReceipt, walked: Optional[List[str]] = None
+    root: Path, qa: Path, receipt: BuildReceipt, walked: Optional[List[str]] = None, beside: Optional[Beside] = None
 ) -> Tuple[Dict[str, Any], BuildReceipt]:
     """Write on the receipt what the sheet leaves open and what the walk still meets,
-    record the round and let the copy go. ``walked`` is what the walk met on these very
+    let the copy go and record the round, once step 6 is recorded. ``walked`` is what the walk met on these very
     files, where it was just done; after a second look it is done again."""
     if receipt.status == BUILT:
         left = close_declaration.sheet_notes(root, build_run.sheet_rows(root), build_run.uncalled_rows(root))
@@ -425,9 +448,21 @@ def _recorded(
         left += plan_audit.open_lines(qa, receipt.build_id)
         receipt = receipt.model_copy(update={"sheet_open": [*left, *(f"{ON_THE_PAGES} {said}" for said in walked)]})
         write_receipt(root, receipt)
-    record = flow_run.record_step7(root)
     second_look.drop(qa)
-    return record, receipt
+    if beside is not None:
+        beside.wait_sealed()
+    return flow_run.record_step7(root), receipt
+
+
+def _closed_unrecorded(root: Path, record: Dict[str, Any]) -> bool:
+    """This round's build stands closed on disk and no entry of the record is of it."""
+    try:
+        receipt = load_receipt(root)
+    except ReceiptError:  # none, or none that can be read
+        return False
+    named = {file["sha256"] for entry in record["steps"] if entry["step"] == BUILD_STEP for file in entry["files"]}
+    of_this_round = receipt.build_id == record["build_id"] and receipt.round == rounds_run(record) + 1
+    return of_this_round and receipt.status == BUILT and plan_review.sha256_of(root / RECEIPT_RELPATH) not in named
 
 
 def run_step7_from_roles(
@@ -439,6 +474,7 @@ def run_step7_from_roles(
     tenant_store: Any = None,
     product_id: str = "",
     progress: Optional[Callable[[str, Dict[str, Any]], None]] = None,
+    beside: Optional[Beside] = None,
 ) -> Tuple[Dict[str, Any], BuildReceipt]:
     """``run_step7_round`` with the Writer built from the moved CodeWhale worker.
     The worker reads its own settings; no model role is passed and there is no
@@ -460,4 +496,5 @@ def run_step7_from_roles(
         writer_job=writer_job,
         retry=retry,
         timeout_s=timeout_s,
+        beside=beside,
     )

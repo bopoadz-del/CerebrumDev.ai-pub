@@ -49,7 +49,8 @@ def the_forgotten_field(name: str) -> dict:
 def code_of(name: str, corrected: bool) -> dict:
     """The product's files, as the approved plan has them or as the correction asks."""
     _key, _setting, _field, file, edits = PROOFS[name]
-    files = dict(PRODUCTS[name].files)
+    planned = {file.path: "# nothing to say here\n" for file in PRODUCTS[name].plan().files}
+    files = {**planned, **PRODUCTS[name].files}
     for old, new in edits if corrected else []:
         files[file] = files[file].replace(old, new)
     return files

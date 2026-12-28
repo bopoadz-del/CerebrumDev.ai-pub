@@ -58,7 +58,7 @@ def wired(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(flow_run, "run_step9", lambda root, qa, store: (_append(root, 9, "STORE_GREEN", "store_green"), None))
 
-    def round_(product_root, qa_root, *, writer_job, retry, timeout_s):
+    def round_(product_root, qa_root, *, writer_job, retry, timeout_s, beside=None):
         receipt = writer_job("the handoff", product_root)
         return _append(product_root, 7, "BUILT"), receipt
 

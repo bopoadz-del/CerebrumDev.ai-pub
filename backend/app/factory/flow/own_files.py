@@ -96,3 +96,12 @@ def make_way(path: Path) -> None:
         path.unlink()
     elif path.is_dir():
         shutil.rmtree(path)
+
+
+def replace_text(path: Path, text: str) -> None:
+    """Write one of the Factory's papers so that a reader meanwhile finds the whole old
+    file or the whole new one."""
+    make_way(path)
+    beside = path.with_name(path.name + ".part")
+    beside.write_bytes(text.encode("utf-8"))
+    beside.replace(path)

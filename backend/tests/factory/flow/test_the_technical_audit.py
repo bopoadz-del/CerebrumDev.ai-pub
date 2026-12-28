@@ -12,14 +12,13 @@ import time
 
 import pytest
 
-from app.factory.flow import build_run, plan_audit, plan_review, qa_brief, run_flow, work_plan, writer_note
+from app.factory.flow import build_run, plan_audit, plan_review, qa_brief, work_plan, writer_note
 from app.factory.flow.architect_order import load_order
 from app.factory.flow.llm import CallStopped, NoJsonObject
 from app.factory.flow.qa_gen import generate_testing
 from app.factory.flow.qa_tester import run_generated_round
 from tests.factory.flow.audited_products import BUILD, NAMES, Architect, code_of, product_with_a_plan, the_forgotten_field
 from tests.factory.flow import test_flow_run_step8_9 as step8_9
-from tests.factory.flow.role_post import role_env
 from tests.factory.flow.test_qa_gen import PRODUCTS, SEED, _Build, _Start
 from tests.factory.flow.test_the_first_administrator_proves_it import CODE, PROOFS
 
@@ -214,25 +213,6 @@ def test_the_owners_stop_is_no_unfinished_audit(tmp_path):
     with pytest.raises(CallStopped):
         plan_audit.audit_and_lock(root, qa, BUILD, llm=stops, limit_s=30)
     assert plan_audit.load(qa, BUILD) is None and not (root / writer_note.NOTE_RELPATH).exists()
-
-
-@pytest.mark.parametrize("audit_s, audited", [(30.0, True), (0.0, False)])
-@pytest.mark.parametrize("name", NAMES)
-def test_the_run_audits_before_the_lists_are_made(tmp_path, monkeypatch, name, audit_s, audited):
-    """The run's own driver: the lists of step 6 come from the locked plan, and it is the Architect who audits."""
-    root, qa = product_with_a_plan(tmp_path / "product", name), tmp_path / "qa"
-    seen = []
-
-    def step6(product_root, qa_root, *, llm):
-        seen.append((plan_audit.load(qa_root, BUILD) is not None, llm.role))
-        raise CallStopped("far enough")
-
-    monkeypatch.setattr(run_flow.flow_run, "run_step6", step6)
-    monkeypatch.setattr(plan_audit, "audit_plan", lambda root, build_id, *, llm, limit_s: seen.append((llm.role, limit_s)) or plan_audit.Audit(
-        build_id=build_id, approved={}, locked={}))
-    run_flow.drive({}, root, qa, tmp_path / "store", session_id="s", timeout_s=5, evidence_max_bytes=10, boot_timeout_s=5,
-                   env=role_env(), post=lambda *a, **k: None, audit_s=audit_s)
-    assert seen == ([("architect", audit_s)] if audited else []) + [(audited, "architect")]
 
 
 @pytest.mark.parametrize("name", NAMES)

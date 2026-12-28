@@ -67,6 +67,7 @@ FACT_KEYS = (
 CHAT_STEP = 1  # the chat (step 1) is never in the run record: it is done once a run exists
 STEPS_TOTAL = flow_run.LAST_STEP
 BUILD_STEP = flow_run.RETRY[1]  # step 7, the step the QA retry returns to
+SEAL_STEP = build_round.SEAL_STEP  # step 6, which may go on beside step 7
 QA_STEP = flow_run.RETRY[0]  # step 8, the Tester and Grader round
 RETRY_STATUS = "RETRY"  # qa_round.RoundOutcome.status when step 8 sends the build back
 NOT_BUILT_OUTCOME = "not_built"  # flow_run.OUTCOMES: a step-7 round spent its passes without closing
@@ -157,6 +158,11 @@ def in_progress_step(record: Dict[str, Any], events: List[Dict[str, Any]]) -> in
     last = steps[-1]
     if last["step"] == QA_STEP and last["status"] == RETRY_STATUS:
         return BUILD_STEP
+    beside = [e for e in events if e.get("step") in (SEAL_STEP, BUILD_STEP)]
+    if last["step"] == SEAL_STEP - 1 and any(e["step"] == BUILD_STEP for e in beside):
+        # The Writer builds while step 6 goes on beside him; it is step 6 only where that was refused.
+        refused = (beside[-1]["step"], beside[-1].get("event")) == (SEAL_STEP, StepEvent.refused.value)
+        return SEAL_STEP if refused else BUILD_STEP
     return min(last["step"] + 1, STEPS_TOTAL)
 
 
@@ -202,6 +208,13 @@ def step_started_at(record: Dict[str, Any], events: List[Dict[str, Any]], step: 
     if not record["steps"]:
         starts = [e["at"] for e in events if e.get("step") == step and e.get("event") == StepEvent.started.value]
         return max(starts) if starts else _mtime(Path(workspace) / CHAT_BRIEF_RELPATH)
+    if step == BUILD_STEP:
+        # Step 6 may be recorded while he builds: his round began with its own line.
+        ended = max((e["at"] for e in events if e.get("event") == StepEvent.done.value and e.get("step") != SEAL_STEP), default=0.0)
+        starts = [e["at"] for e in events
+                  if (e.get("step"), e.get("event")) == (step, StepEvent.started.value) and not e.get("detail") and e["at"] >= ended]
+        if starts:
+            return max(starts)
     return _mtime(Path(workspace) / flow_run.FLOW_RUN_RELPATH)
 
 
