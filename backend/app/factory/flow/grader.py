@@ -36,7 +36,7 @@ from app.factory.flow.collector import (
     load_collection,
 )
 from app.factory.flow.factory_stamp import STORE_RELPATH
-from app.factory.flow.own_files import holds_packages
+from app.factory.flow.own_files import holds_packages, is_factory_record
 from app.factory.flow.qa_ground import BuiltProduct, require_build_ended
 
 Messages = List[Dict[str, str]]
@@ -61,26 +61,6 @@ WORKSPACE_DIRS = frozenset({
     ".codewhale-home", ".codewhale", ".git", "node_modules", "__pycache__",
     ".pytest_cache", ".mypy_cache", ".ruff_cache", ".venv", "venv",
 })
-
-
-RECORDS_DIR = "docs"
-STOPS_DIR = "flow_stops"
-#: The Factory's own records in ``docs/``: none is the product's, also when a plan lists one.
-FACTORY_RECORDS = frozenset({
-    "architect_order.json", "block_certificate.json", "blocks_collected.json", "build_brief.md", "build_ledger.json",
-    "build_receipt.json", "chat_brief.json", "close_declaration.json", "coder_brief.md", "coder_control.json", "flow_error.json",
-    "flow_ledger.jsonl", "flow_run.json", "flow_stop.json", "plan_review.json", "saved.json", "store_gate.json",
-    "store_recommendations.json", "work_plan.json", "work_plan.md", "writer_argv.json", "writer_progress.jsonl", "writer_prompt.txt",
-})
-
-
-def is_factory_record(relative: Path) -> bool:
-    """The Factory's own paper of the build: the plan, the brief, the reviews. What a plan
-    says is no proof of the product."""
-    parts = relative.parts
-    return parts[0] == RECORDS_DIR and (
-        (len(parts) == 2 and relative.name.lower() in FACTORY_RECORDS) or (len(parts) > 2 and parts[1] == STOPS_DIR)
-    )
 
 
 COPIES_ENTRY = "vendor (files copied from the Store)"
