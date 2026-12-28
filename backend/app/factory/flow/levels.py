@@ -129,6 +129,24 @@ def max_capabilities(level_id: str) -> int:
     return int(level(level_id)["max_capabilities"])
 
 
+_PLAN_SIZE = ("words_per_feature", "least_words", "most_words", "base_files", "files_per_feature", "most_files", "routes_per_feature")
+
+
+def plan_size(level_id: str, features: int) -> dict[str, int] | None:
+    """How large a work plan of *features* features is meant to be at this level, in words,
+    files and routes (the level's ``plan_size``); None for a level that sets no aim."""
+    data = level(level_id).get("plan_size")
+    if data is None:
+        return None
+    if not isinstance(data, dict) or set(data) != set(_PLAN_SIZE) or not all(type(n) is int and n > 0 for n in data.values()):
+        raise LevelDataError(f"build level {level_id!r} has a plan_size without the whole numbers {', '.join(_PLAN_SIZE)}")
+    return {
+        "words": min(max(data["words_per_feature"] * features, data["least_words"]), data["most_words"]),
+        "files": min(data["base_files"] + data["files_per_feature"] * features, data["most_files"]),
+        "routes": data["routes_per_feature"] * features,
+    }
+
+
 def chat_uploads(level_id: str) -> bool:
     """Whether the chat at this level may read the user's uploaded documents
     (the level's ``chat_uploads`` flag). A level without a true/false flag is

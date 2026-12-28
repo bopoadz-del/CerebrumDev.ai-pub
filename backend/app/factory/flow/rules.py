@@ -114,7 +114,16 @@ Return ONLY a JSON object with this shape:
               "how": "<what is taken from it or called in it and what you change, or how it is built, or why it is not used>",
               "adapter": "<path from files that holds what is taken from a used block, or calls it> | null"}],
   "readiness": {"<an item from READINESS ITEMS>": "<the path from files, or the METHOD /path from routes, that provides it>"},
-  "document_parts": {"<the id of a part of the user's documents in the brief>": ["<the paths from files that hold it and use it>"]}
+  "document_parts": {"<the id of a part of the user's documents in the brief>": ["<the paths from files that hold it and use it>"]},
+  "records": [{"record": "<a record the product keeps>",
+               "states": [{"name": "<a state it can be in>",
+                           "end": <true only where the record is finished>,
+                           "moves": [{"to": "<another state of it>", "by": "<who makes the move>",
+                                      "route": "<METHOD /path that makes it> | null when a day passing makes it"}],
+                           "blocks": [{"record": "<another record of this list>",
+                                       "what": "<what that one cannot do meanwhile>",
+                                       "lifted_by": "<what ends it>", "route": "<METHOD /path that ends it> | null"}]}]}],
+  "size_reason": "<only where the plan is larger than it is meant to be: why>" | null
 }
 A block you build new ships scratch_blocks/<block id>/block.json in the Store's \
 block.json form (inputs, outputs, reads, writes, never, acceptance); list it \
@@ -139,6 +148,12 @@ part as the brief says its kind is built, with nothing of its words changed or \
 left out, and have the capability it is for use it: a part that lies in a file \
 nothing reads is not built. Give every part its files in "document_parts"; with \
 no such part in the brief leave it empty.
+In "records" give every record that is worked on after it is made, those of the \
+brief under the name the brief gives them: each state it can be in, the moves \
+out of it, who makes each and by which route, and what the state keeps another \
+record from. A state that is not an end has a move out of it. What keeps \
+another record waiting says what ends that; where the state is an end, it is a \
+route that works on something else, for this record moves no more.
 For each route, give its request fields and its reply fields by name: the \
 tests and the code are both written to the names the plan gives. In \
 "required" name the request fields the route refuses the call without; in \

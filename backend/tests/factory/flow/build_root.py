@@ -18,6 +18,8 @@ from app.factory.flow.work_plan import (
     CapabilityPlan,
     Decision,
     PlannedFile,
+    PlannedRecord,
+    PlannedState,
     WorkPlan,
     check_plan,
     scratch_manifest_path,
@@ -57,6 +59,7 @@ def make_root(root: Path, paths: list[str], *, level: str = "prototype", scratch
         capabilities=[CapabilityPlan(capability_id="cap-a", files=list(paths), approach=approach)],
         blocks=[BlockPlan(block_id=PULLED, decision=Decision.use_whole, how="use it"),
                 *(BlockPlan(block_id=b, decision=Decision.build_new, how="build it") for b in scratch)],
+        records=[PlannedRecord(record=rule.record, states=[PlannedState(name="kept", end=True)]) for rule in order.records],
     )
     check_plan(plan, order, collection)
     write_plan(root, plan, order)
