@@ -452,6 +452,11 @@ def record_step7(product_root: Path) -> Dict[str, Any]:
     return updated
 
 
+def _said_before(kept: Path) -> Optional[qa_receipts.GraderReceipt]:
+    """The Grader's receipt of the round before, from its kept copies; None when no round was judged."""
+    return qa_receipts.load_receipts(kept)[1] if (kept / qa_receipts.GRADER_FILE).is_file() else None
+
+
 def run_step8(
     product_root: Path,
     qa_root: Path,
@@ -511,6 +516,7 @@ def run_step8(
             root, qa, order, receipt,
             fingerprint=brief.fingerprint, llms=inspector_llms, before=qa / ROUNDS_DIR / str(_rounds(record)),
         ),
+        last=_said_before(qa / ROUNDS_DIR / str(_rounds(record))),
     )
     receipts = (*ROUND_RECEIPTS, *qa_receipts.INSPECTION_FILES[: len(outcome.inspections)])
     keep_round(qa, _rounds(record) + 1, receipts)

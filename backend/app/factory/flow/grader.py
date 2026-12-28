@@ -13,7 +13,7 @@ breach of the build's level. Code produces the facts and checks the reply:
   for a refused reply: our own failure is never a PASS and never a FAIL.
 
 A breach of the level fails the Grader even when the list did not name it;
-other findings off the list are recorded as advisory.
+a finding that breaks nothing, or that no item asks for, is a note (``advisory``).
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ import json
 import os
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any, Callable, Dict, List, Mapping, Sequence, Set, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 from app.factory.flow import levels
 from app.factory.flow.build_facts import PLAN_JSON_RELPATH, FactsError, plan_files
@@ -215,9 +215,14 @@ def _squash(text: str) -> str:
 
 
 def grading_messages(
-    level_id: str, items: Sequence[GradingItem], files: Mapping[str, str], given: Mapping[str, str] = MappingProxyType({})
+    level_id: str,
+    items: Sequence[GradingItem],
+    files: Mapping[str, str],
+    given: Mapping[str, str] = MappingProxyType({}),
+    last: Optional[GraderReceipt] = None,
 ) -> Messages:
-    """``given``: by its key, what a target says where an item cannot be judged without it."""
+    """``given``: by its key, what a target says where an item cannot be judged without it.
+    ``last``: what this seat said of the build in the round before, on the same list."""
     def shown(item: GradingItem) -> str:
         texts = [given[key] for key in map(cover_key, item.covers) if key in given]
         return "".join("\n  " + text.replace("\n", "\n  ") for text in texts)
@@ -228,31 +233,69 @@ def grading_messages(
         "You are the Grader of a built product. Judge each Grading List item's criterion "
         "from the product's files only; the check after it is the stated way to check it. Reply with one JSON object: "
         '{"verdicts": [{"item_id", "verdict": "met" | "not_met", "evidence", "why"}], '
-        '"level_breaches": [...], "advisory": [...]}. '
+        '"level_breaches": [...], "advisory": [{"item_id", "note", "still_right"}]}. '
         "Give exactly one verdict per item. For \"met\", evidence is a verbatim excerpt "
         "copied from a product file. For a criterion about an absence (something the product must not have), "
         "quote the file that would hold it if it were there, and say in \"why\" what you searched. "
         "For a file that is not there, name it in \"why\"; the \"=== path ===\" lines are the frame "
         "around each file, not product text. "
         "List in level_breaches anything the product has that "
-        "the level does not allow; list other findings that no item names in advisory.\n"
+        "the level does not allow.\n"
         "How to judge. One \"not_met\" holds the whole build and sends it back, so ask of each item: is the feature "
         "there, in real code, and does it work? Read the whole path of it, the page and the server together: a rule "
         "that the server keeps is kept, whatever the page still offers, and one that only the page keeps is not. \"not_met\" is for a feature that is not there, is a stub, "
         "gives a wrong result, or lets a person do or see what the criterion forbids; \"why\" then says what that "
         "person loses, gets wrong or gets away with. If the feature works and you can name no such harm, the item is "
-        "\"met\", also when its words ask for a little more than the product shows: write what could be better in "
-        "advisory, where the user reads it as something to fix later. Never lower an item that fails to an advisory, "
-        "and hold a build for how a thing is offered only when a person cannot do the main work with it, and code "
-        "measured why. Looks and wording alone are advisory."
+        "\"met\". Hold a build for how a thing is offered only when a person cannot do the main work with it, and code "
+        "measured why.\n"
+        "A note in advisory is one of two things and nothing else. Either no item asks for what you found: then item_id "
+        "is \"\". Or an item asks for it and nothing is broken: a word, a label or a look is wrong while every step works "
+        "and every result is right, such as the wrong currency's name beside a right figure: then item_id is that item, "
+        "and still_right says what a person does with it and gets right all the same. What an item asks for and the "
+        "product does not do, or does wrong, is \"not_met\" in the round you first see it, however small and however rare, "
+        "and never a note: when you cannot write still_right truthfully, that is what you have found."
     )
     user = (
         f"Level specs:\n{levels.specs_text(level_id)}\n\n"
         "Not at this level:\n"
         + "\n".join(f"- {entry}" for entry in levels.not_at_this_level(level_id))
-        + f"\n\nGrading List:\n{listing}\n\nProduct files:\n{product}"
+        + f"\n\nGrading List:\n{listing}{_last_round(last)}\n\nProduct files:\n{product}"
     )
     return [{"role": "system", "content": system}, {"role": "user", "content": user}]
+
+
+def _last_round(last: Optional[GraderReceipt]) -> str:
+    """What the seat said in the round before; nothing in the first round."""
+    if last is None:
+        return ""
+    told = [f"- {v.item_id}: {v.verdict}. {' '.join(v.why.split())}" for v in last.verdicts]
+    told += [f"- the level does not allow: {breach}" for breach in last.level_breaches]
+    told += [f"- note: {' '.join(note.split())}" for note in last.advisory]
+    return (
+        "\n\nWhat you said of this build in the round before. The Writer was told what was not met and your notes, and "
+        "has worked on the product since. Judge the files as they are now. Where an item was met and is \"not_met\" now, "
+        "say in \"why\" what changed in the code, or that it was so before and you had not seen it:\n" + "\n".join(told)
+    )
+
+
+def _note_faults(notes: Any, ids: List[str]) -> List[str]:
+    """What is wrong with the notes. A note on an item of the list says what is right in
+    spite of it; without that it is an item that failed, and its place is a verdict."""
+    if not (isinstance(notes, list) and all(isinstance(entry, dict) for entry in notes)):
+        return ["advisory must be a list of objects with item_id, note and still_right"]
+    faults: List[str] = []
+    for n, entry in enumerate(notes, 1):
+        item = entry.get("item_id", "")
+        if not str(entry.get("note") or "").strip():
+            faults.append(f"advisory entry {n} has no note")
+        if item and item not in ids:
+            faults.append(f"advisory entry {n} names {item!r}, which is no item of the Grading List; use \"\" when no item asks for it")
+        elif item and not str(entry.get("still_right") or "").strip():
+            faults.append(
+                f"advisory entry {n} is on {item} and does not say in still_right what a person gets right all the same; "
+                "if the item asks for it and the product does not do it, the verdict is \"not_met\" and there is no note"
+            )
+    return faults
 
 
 def _check_reply(raw: Any, ids: List[str], files: Mapping[str, str]) -> str:
@@ -287,10 +330,10 @@ def _check_reply(raw: Any, ids: List[str], files: Mapping[str, str]) -> str:
                     f"the evidence for {v.get('item_id')} is not an excerpt of any product file; "
                     "copy it character for character (case counts) from one file"
                 )
-    for key in ("level_breaches", "advisory"):
-        value = raw.get(key, [])
-        if not (isinstance(value, list) and all(isinstance(entry, str) for entry in value)):
-            faults.append(f"{key} must be a list of strings")
+    breaches = raw.get("level_breaches", [])
+    if not (isinstance(breaches, list) and all(isinstance(entry, str) for entry in breaches)):
+        faults.append("level_breaches must be a list of strings")
+    faults += _note_faults(raw.get("advisory", []), ids)
     return " ".join(f"{n}) {fault}" for n, fault in enumerate(faults, 1))
 
 
@@ -306,11 +349,12 @@ def run_grading(
     llm: LlmCall,
     reply_returns: int,
     given: Mapping[str, str] = MappingProxyType({}),
+    last: Optional[GraderReceipt] = None,
 ) -> GraderReceipt:
     """Ask the model, check the reply, write and return ``GRADER_RECEIPT.json``."""
     require_build_ended(build, round_)
     ids = _item_ids(items)
-    messages = grading_messages(level_id, items, files, given)
+    messages = grading_messages(level_id, items, files, given, last)
     returned = 0
     while True:
         raw = llm(messages)
@@ -343,7 +387,8 @@ def run_grading(
         status="PASS" if clean else "FAIL",
         verdicts=verdicts,
         level_breaches=breaches,
-        advisory=list(raw.get("advisory", [])),
+        advisory=[str(entry["note"]) for entry in raw.get("advisory", [])],
+        advisory_items=[str(entry.get("item_id") or "") for entry in raw.get("advisory", [])],
         reason="" if clean else "; ".join(
             [v.item_id for v in verdicts if v.verdict != "met"] + breaches
         ),

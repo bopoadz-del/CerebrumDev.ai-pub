@@ -287,7 +287,10 @@ def test_run_step8_keeps_each_rounds_receipts_apart(tmp_path, fixed, second_stat
     flow_run.record_step7(product)
     if fixed:
         (product / "server.py").write_text(SERVER.replace("__OK__", "True"), encoding="utf-8")
-    record, second = flow_run.run_step8(product, qa, llm=_met, evidence_max_bytes=100_000, boot_timeout_s=120)
+    seen = []
+    record, second = flow_run.run_step8(product, qa, llm=lambda said: seen.append(said) or _met(said), evidence_max_bytes=100_000, boot_timeout_s=120)
+    # The Grader is shown his own round before, and only his own.
+    assert "in the round before" in seen[0][1]["content"] and "- g1: met. w" in seen[0][1]["content"]
     assert (second.round, second.status, [e["step"] for e in record["steps"]]) == (2, second_status, [2, 3, 4, 5, 6, 7, 8, 7, 8])
     for name in flow_run.ROUND_RECEIPTS:
         assert (qa / flow_run.ROUNDS_DIR / "1" / name).read_bytes() == round1[name]

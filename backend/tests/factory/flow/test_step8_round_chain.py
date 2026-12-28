@@ -368,3 +368,54 @@ def test_the_grader_is_shown_a_document_parts_own_words_and_a_fault_in_it_goes_b
     out, _ = _round(tmp_path, [_probe("p1", "/ping", REQ0)], grader, grading_cover={"document_part": part_id})
     assert words in seen[0] and LOOSE not in seen[0]
     assert out.status == "RETRY" and any(words in line for line in out.feedback)
+
+
+@pytest.mark.parametrize(
+    "note, sent",
+    [
+        ("the list has\n  no pages", "the list has no pages"),
+        ("the reset link has no address", "the reset link has no address"),
+        (f"it asks for more: {CRITERION}", None),
+    ],
+)
+@pytest.mark.parametrize("verdict", ["met", "not_met"])
+def test_the_graders_notes_go_to_the_writer_and_hold_no_build(tmp_path, verdict, note, sent):
+    """A pilot was held in its last round for two things that were notes in the first; the
+    Writer had never been told of either. A note with a text of the sealed lists stays out."""
+    judged = _llm(verdict)
+
+    def llm(messages):
+        return {**judged(messages), "advisory": [{"item_id": "", "note": note}]}
+
+    failing = [_probe("p1", "/missing" if verdict == "met" else "/ping", REQ0), _probe("p2", "/ping", REQ1)]
+    out, qa = _round(tmp_path, failing, llm)
+    assert out.status == "RETRY"
+    assert [line for line in out.feedback if line.startswith(qa_round.NOTE_LEAD)] == ([qa_round.NOTE_LEAD + sent] if sent else [])
+    assert qa_brief.blind_leaks("\n".join(out.feedback) + "\n" + BLIND_SENTENCE, qa) == []
+
+
+@pytest.mark.parametrize("note", ["the list has no pages", "an unused helper stands in the code"])
+def test_a_note_alone_holds_no_build(tmp_path, note):
+    judged = _llm()
+    out, _ = _round(tmp_path, [_probe("p1", "/ping", REQ0)],
+                    lambda messages: {**judged(messages), "advisory": [{"item_id": "", "note": note}]})
+    assert (out.status, out.feedback, out.grader.advisory) == ("PASS", [], [note])
+
+
+@pytest.mark.parametrize("sealed", ["each loan shows\n  the day it is due", "the price of a loaf  is shown in the shop's own money"])
+@pytest.mark.parametrize("place", ["note", "why"])
+def test_a_sealed_text_written_over_two_lines_still_stays_out(tmp_path, sealed, place):
+    said = "the page is missing it: " + " ".join(sealed.split())
+    judged = _llm("not_met")
+
+    def llm(messages):
+        reply = judged(messages)
+        if place == "why":
+            return {**reply, "verdicts": [{**v, "why": said} for v in reply["verdicts"]]}
+        return {**reply, "advisory": [{"item_id": "", "note": said}]}
+
+    out, _ = _round(tmp_path, [_probe("p1", "/ping", REQ0)], llm, withheld=[sealed])
+    assert out.status == "RETRY" and not any(said in line for line in out.feedback)
+    (tmp_path / "told").mkdir()
+    told, _ = _round(tmp_path / "told", [_probe("p1", "/ping", REQ0)], llm)
+    assert any(said in line for line in told.feedback)
