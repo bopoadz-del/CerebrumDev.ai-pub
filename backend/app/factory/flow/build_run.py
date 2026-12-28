@@ -77,7 +77,7 @@ def approved_plan_section(root: Path, review: PlanReview) -> str:
     review approved. ``require_approved`` has already matched the file to it."""
     plan = (root / PLAN_RELPATH).read_text(encoding="utf-8").rstrip("\n")
     return "\n".join(
-        [APPROVED_PLAN_HEADER, f"(docs/WORK_PLAN.md, sha256 {review.approved_plan_sha256})", APPROVED_PLAN_RULE, "", plan]
+        [APPROVED_PLAN_HEADER, f"(docs/WORK_PLAN.md, sha256 {review.plan_in_force})", APPROVED_PLAN_RULE, "", plan]
     )
 
 

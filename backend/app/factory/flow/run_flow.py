@@ -47,7 +47,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 from app.core.model_ladder import NOT_CONFIGURED, PAYMENT_REFUSED, ModelUnavailable
-from app.factory.flow import build_receipt, build_round, build_selftest, flow_run, roles, runner
+from app.factory.flow import build_receipt, build_round, build_selftest, flow_run, plan_audit, roles, runner
 from app.factory.flow.collector import seal_collection
 from app.factory.flow.llm import CallStopped, Post
 from app.factory.flow.step_events import StepEvents
@@ -82,6 +82,7 @@ def drive(
     product_id: str = "",
     built: Optional[Callable[[], Any]] = None,
     inspection: bool = False,
+    audit_s: float = 0.0,
 ) -> Dict[str, Any]:
     """Run a started run from the step its record takes next
     (``flow_run.next_step``) until no step comes next, and return the last
@@ -99,6 +100,8 @@ def drive(
 
     ``built`` is called after each step 7 that recorded what it built.
     ``inspection`` has step 8 use the running product too (``_inspectors``).
+    ``audit_s`` is how long the Architect has for his one audit of the approved plan's
+    technical part (``plan_audit``), before the tests are made from it; 0 is none.
 
     What step 7 installs for the Factory's own runs of the product
     (``build_selftest.install_requirements``) is not kept past this call,
@@ -122,7 +125,7 @@ def drive(
         5: lambda: flow_run.run_step5(
             root, reviewer=calls["architect"], writer_revise=runner.writer_reviser(root, calls["writer"])
         ),
-        6: lambda: flow_run.run_step6(root, qa, llm=calls["architect"]),
+        6: lambda: _step6(),
         7: lambda: build_round.run_step7_from_roles(
             root,
             qa,
@@ -134,6 +137,11 @@ def drive(
         8: lambda: _step8(),
         9: lambda: flow_run.run_step9(root, qa, store),
     }
+
+    def _step6() -> Any:
+        if audit_s > 0:
+            plan_audit.audit_and_lock(root, qa, record["build_id"], llm=calls["architect"], limit_s=audit_s)
+        return flow_run.run_step6(root, qa, llm=calls["architect"])
 
     def _step8() -> Any:
         if 7 not in ran:

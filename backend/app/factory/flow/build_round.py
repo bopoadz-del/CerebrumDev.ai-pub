@@ -49,6 +49,7 @@ from app.factory.flow import (
     flow_run,
     own_files,
     page_walk,
+    plan_audit,
     second_look,
     store_gate,
     writer_continuation,
@@ -421,6 +422,7 @@ def _recorded(
         walked = page_walk.seen(root, receipt) if walked is None else walked
         note = writer_note.unread(root, qa, receipt.build_id)
         left += [NOTE_NOT_READ] if note is not None else []
+        left += plan_audit.open_lines(qa, receipt.build_id)
         receipt = receipt.model_copy(update={"sheet_open": [*left, *(f"{ON_THE_PAGES} {said}" for said in walked)]})
         write_receipt(root, receipt)
     record = flow_run.record_step7(root)
