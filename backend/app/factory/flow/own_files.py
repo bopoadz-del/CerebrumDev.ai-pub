@@ -23,7 +23,7 @@ RECORDS_DIR = "docs"
 STOPS_DIR = "flow_stops"
 #: The Factory's own records in ``docs/``: none is the product's, also when a plan lists one.
 FACTORY_RECORDS = frozenset({
-    "architect_order.json", "block_certificate.json", "blocks_collected.json", "build_brief.md", "build_ledger.json",
+    "architect_note.md", "architect_order.json", "block_certificate.json", "blocks_collected.json", "build_brief.md", "build_ledger.json",
     "build_receipt.json", "chat_brief.json", "close_declaration.json", "coder_brief.md", "coder_control.json", "flow_error.json",
     "flow_ledger.jsonl", "flow_run.json", "flow_stop.json", "plan_review.json", "saved.json", "store_gate.json",
     "store_recommendations.json", "work_plan.json", "work_plan.md", "writer_argv.json", "writer_progress.jsonl", "writer_prompt.txt",

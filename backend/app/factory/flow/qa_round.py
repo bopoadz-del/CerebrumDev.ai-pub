@@ -86,6 +86,9 @@ class RoundOutcome:
     unjudged: bool = False
     #: What came of using the running product; none where the inspection is off.
     inspections: Sequence[InspectionReceipt] = ()
+    #: The Grader's notes that carry nothing of the sealed lists: they stand in ``feedback``
+    #: and go into the Writer's note (``writer_note``), the same ones.
+    notes: Sequence[str] = ()
 
 
 def _texts_for_covers(covers: Sequence, targets: Mapping[str, str], who: str) -> List[str]:
@@ -151,10 +154,14 @@ def _failed_behaviour(
     lines += list(grader.level_breaches)
     # His notes hold no build. A note the Writer never hears of is one nobody can put
     # right: a pilot was held in its last round for two things that had been notes in the first.
-    for note in (" ".join(said.split()) for said in grader.advisory):
-        if note and not _carries_sealed(note, sealed):
-            lines.append(NOTE_LEAD + note)
+    lines += [NOTE_LEAD + note for note in free_notes(grader, sealed)]
     return list(dict.fromkeys(lines))
+
+
+def free_notes(grader: GraderReceipt, sealed: Sequence[str]) -> List[str]:
+    """The Grader's notes, each on one line, less any that carries a text of the sealed lists."""
+    said = dict.fromkeys(" ".join(note.split()) for note in grader.advisory)
+    return [note for note in said if note and not _carries_sealed(note, sealed)]
 
 
 def hold_reasons(tester: TesterReceipt, grader: GraderReceipt, inspections: Sequence[InspectionReceipt] = ()) -> List[str]:
@@ -292,9 +299,10 @@ def decide_round(
         tester, grader, testing_manifest, grading_items, booted, targets, withheld
     )
     sealed = [*(text for item in grading_items for text in (item.criterion, item.evidence)), *withheld]
+    notes = free_notes(grader, sealed)
     feedback += [inspection_mod.fault_line(item, sealed) for item in proven]
     feedback += [inspection_mod.untried_line(said, sealed) for said in untried]
     if round_ >= max_rounds or (judged and not proven):
         reasons = hold_reasons(tester, grader, inspections)
-        return RoundOutcome("HOLD", round_, tester, grader, feedback, reasons, inspections=inspections)
-    return RoundOutcome("RETRY", round_, tester, grader, feedback, inspections=inspections)
+        return RoundOutcome("HOLD", round_, tester, grader, feedback, reasons, inspections=inspections, notes=notes)
+    return RoundOutcome("RETRY", round_, tester, grader, feedback, inspections=inspections, notes=notes)

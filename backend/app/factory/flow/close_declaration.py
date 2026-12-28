@@ -15,6 +15,7 @@ file, ``docs/CLOSE_DECLARATION.json``, read once after the pass:
   (``sheet_gaps``): a sheet that is missing or malformed closes no build and stops none.
 - ``walk``: the product's main work done once on its pages, as steps; code does it in
   a real browser when the build has closed (``page_walk``). Read apart as the sheet is.
+- ``note``: the hash of the note the Factory wrote him (``writer_note``), as he read it.
 
 Code validates the file; a missing or malformed declaration is returned to the
 Writer as a named fact (``declaration_fact``), never a raw error. This module
@@ -37,6 +38,8 @@ from app.factory.flow.paths import inside_root
 CLOSE_DECLARATION_RELPATH = Path("docs") / "CLOSE_DECLARATION.json"
 SHEET = "sheet"
 WALK = "walk"
+#: The hash of the note as the Writer read it (``writer_note``), read apart as the two above are.
+NOTE = "note"
 
 
 class CloseDeclaration(BaseModel):
@@ -98,6 +101,7 @@ def read_close_declaration(root: Path | str) -> CloseDeclaration:
         )
     data.pop(SHEET, None)
     data.pop(WALK, None)
+    data.pop(NOTE, None)
     try:
         declaration = CloseDeclaration.model_validate(data)
     except ValidationError as exc:
