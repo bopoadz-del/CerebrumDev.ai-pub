@@ -211,16 +211,18 @@ def test_a_first_message_that_names_the_level_and_describes_the_product_is_the_b
     level, the brief kept only what came after it, and the build was started on the word "Yes"."""
     told = f"Let build {level_id} level platform for handy. Customers post jobs, contractors bid, 5 % platform fee"
     session, model = cs.ChatSession(), _Drafts(level_id)
-    brief = chat.chat_turn(session, told, model).chat_brief
+    first = chat.chat_turn(session, told, model)
+    brief = first.chat_brief
+    assert first.message.startswith("Drafted.")  # and at a level with a number of questions, what is still open
     assert f"[0] {told}" in model.seen[-1]
     assert architect_draft.user_lines(brief) == [told] and brief["features"] == [{"turn_index": 0, "text": told}]
     later = chat.chat_turn(session, "Yes", model).chat_brief
     taught = levels.asking_for(level_id) is not None
     assert architect_draft.user_lines(later) == [told, "Yes\n(said in answer to: Drafted.)" if taught else "Yes"]
     # both sides: a "Yes" says nothing without what it answers
-    assert later["text"].startswith(f"User: {told}\nFloor: Drafted.\nUser: Yes")
+    assert later["text"].startswith(f"User: {told}\nFloor: {first.message}\nUser: Yes")
     asked = architect_draft.draft_messages(later, level_id, [])[1]["content"]
-    assert f"1. {told}" in asked and "Floor: Drafted.\nUser: Yes" in asked
+    assert f"1. {told}" in asked and f"Floor: {first.message}\nUser: Yes" in asked
 
 
 @pytest.mark.parametrize("level_id,told", [(LEVELS[0], "A diary for one gardener"), (LEVELS[1], "A jobs board for plumbers")])
