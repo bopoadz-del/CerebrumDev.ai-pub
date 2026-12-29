@@ -468,13 +468,22 @@ def inspect(
 
 FOUND_LEAD = "Found by using the running product: "
 NOT_TRIED_LEAD = "Could not be tried on the running product: "
+#: What stands where a text was cut (``qa_gen``'s ``_words``).
+CUT = "..."
+#: The shortest beginning of a sealed value that is covered before a cut.
+PART_CHARS = 4
 REDACTED = "(a value of the Factory's own start)"
 
 
 def hidden(text: str, withheld: Sequence[str]) -> str:
-    """``text`` with every sealed value in it covered."""
-    for sealed in sorted((w for w in withheld if w), key=len, reverse=True):
-        text = text.replace(sealed, REDACTED).replace(json.dumps(sealed, ensure_ascii=False)[1:-1], REDACTED)
+    """``text`` with every sealed value in it covered, also where only its beginning stands before a cut."""
+    values = sorted((w for w in withheld if w), key=len, reverse=True)
+    forms = [form for w in values for form in dict.fromkeys((w, json.dumps(w, ensure_ascii=False)[1:-1], " ".join(w.split()))) if form]
+    for form in forms:
+        text = text.replace(form, REDACTED)
+    for form in forms:
+        for end in range(len(form) - 1, PART_CHARS - 1, -1) if CUT in text else ():
+            text = text.replace(form[:end] + CUT, REDACTED + CUT)
     return text
 
 
