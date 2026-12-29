@@ -16,6 +16,7 @@ import os
 import shutil
 import subprocess
 import sys
+import sysconfig
 import tempfile
 import time
 import venv
@@ -109,8 +110,9 @@ def clean_process_fact() -> str:
         f"and a clean environment: only {', '.join(PASSTHROUGH)} are passed through from its own; "
         f"{', '.join(SET_BY_START)} are each set to the product root. Before it, the Factory installs "
         f"{REQUIREMENTS_NAME} (asking for built wheels, with {CONSTRAINTS_RELPATH} when that file is there) into a "
-        "folder of its own that follows the product root on PYTHONPATH; an install that fails is the red "
-        "result. Nothing of your own shell reaches the command (no activated environment, no variable you "
+        "folder of its own that follows the product root on PYTHONPATH and that the interpreter knows by itself "
+        "too, so a test that starts Python with another PYTHONPATH still finds it; an install that fails is the "
+        "red result. Nothing of your own shell reaches the command (no activated environment, no variable you "
         "exported, no package you installed, no other working directory): what it imports is the product's "
         f"own files, what {REQUIREMENTS_NAME} names and what Python itself comes with. A bare "
         f"interpreter of the Factory's stands first on PATH under the name python, and the programs of the packages in {REQUIREMENTS_NAME} next: what your tests need (the test runner too) is in {REQUIREMENTS_NAME}, or the "
@@ -156,15 +158,20 @@ def clean_path(root: Path, folder: Path) -> str:
     """Where a product's own runs look for a program: the bare interpreter made in
     *folder* first, then the programs of the packages the product lists."""
     programs = str(packages_dir(root) / "bin")
-    return os.pathsep.join([bare_python(folder), programs, os.environ.get("PATH", os.defpath)])
+    return os.pathsep.join([bare_python(folder, packages_dir(root)), programs, os.environ.get("PATH", os.defpath)])
 
 
-def bare_python(folder: Path) -> str:
-    """Make an interpreter in *folder* that has nothing installed, and return the
-    folder its programs are in. The Factory's own interpreter has a test runner and a
-    web framework of its own: a product that forgot to list one passed here and failed
-    on every other computer."""
+def bare_python(folder: Path, packages: Path) -> str:
+    """Make an interpreter in *folder* that has only *packages*, what the product lists,
+    and return the folder its programs are in. The Factory's own interpreter has a test
+    runner and a web framework of its own: a product that forgot to list one passed here
+    and failed on every other computer. The interpreter itself knows where *packages* is,
+    as one they were installed into does: a product's test that starts Python with a
+    PYTHONPATH of its own finds them here as it does on every other computer."""
     venv.EnvBuilder(with_pip=False, symlinks=os.name != "nt").create(folder)
+    base = str(folder)
+    site_packages = Path(sysconfig.get_path("purelib", "venv", {"base": base, "platbase": base}))
+    (site_packages / "product_packages.pth").write_text(f"{packages.resolve()}\n", encoding="utf-8")
     return str(folder / ("Scripts" if os.name == "nt" else "bin"))
 
 

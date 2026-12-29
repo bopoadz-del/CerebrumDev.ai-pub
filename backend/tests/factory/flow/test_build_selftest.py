@@ -94,6 +94,27 @@ def test_what_the_product_forgot_to_list_is_not_there_when_its_tests_run(tmp_pat
     assert again.exit_code == 0 and "found 42" in again.output_tail
 
 
+@pytest.mark.parametrize("package, path_of_its_own", [("weblib", "the root"), ("sheetlib", "")])
+def test_a_product_test_that_starts_python_with_its_own_path_finds_what_is_installed(tmp_path, package, path_of_its_own):
+    """A real pilot was stopped for this: its test started Python with PYTHONPATH set to
+    the product root, which works wherever the packages are installed, and here lost them."""
+    root = tmp_path / "product"
+    root.mkdir()
+    (root / "own.py").write_text("NAME = 'own file'\n", encoding="utf-8")
+    (root / "check.py").write_text(
+        "import os, subprocess, sys\n"
+        f"env = {{**os.environ, 'PYTHONPATH': os.getcwd() if {path_of_its_own!r} else ''}}\n"
+        f"code = 'import {package}, own; print({package}.ANSWER, own.NAME)'\n"
+        "sys.exit(subprocess.run([sys.executable, '-c', code], env=env).returncode)\n", encoding="utf-8")
+    missing = run_selftest(root, ["python", "check.py"], 60)
+    assert missing.exit_code == 1 and f"No module named '{package}'" in missing.output_tail
+    listed = packages_dir(root) / package
+    listed.mkdir(parents=True)
+    (listed / "__init__.py").write_text(f"ANSWER = 'found {package}'\n", encoding="utf-8")
+    found = run_selftest(root, ["python", "check.py"], 60)
+    assert found.exit_code == 0 and f"found {package} own file" in found.output_tail
+
+
 @pytest.mark.skipif(os.name == "nt", reason="a program is started by its first line on the server's system only")
 @pytest.mark.parametrize("name", ["runner-one", "checker"])
 def test_a_program_the_factory_has_installed_runs_on_the_bare_interpreter_too(tmp_path, monkeypatch, name):
