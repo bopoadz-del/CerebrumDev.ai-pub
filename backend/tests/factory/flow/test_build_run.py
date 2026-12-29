@@ -329,9 +329,9 @@ def test_the_handoff_is_the_step_four_source_under_the_build_envelope_plus_the_a
     handoff = execution_handoff(tmp_path, facts=[])
     assert handoff == expected
     assert handoff.count(brief.rstrip("\n")) == 1
-    # Same single source and same level/readiness/Factory-files text as step 4;
-    # only the pass rules differ.
-    assert user == plan_user
+    # Same single source and same level/readiness/Factory-files text as step 4; only the
+    # pass rules differ, and step 3's list is named as the file it is.
+    assert plan_user["content"].replace(col.shown(blocks).rstrip("\n"), wp.BLOCKS_IN_THE_FILE) == user["content"] != plan_user["content"]
     assert system["content"].startswith(rules.BUILD_RULES_BLOCK)
     assert plan_system["content"].startswith(rules.RULES_BLOCK)
     # The plan pass alone is told how large the plan is meant to be: the plan is written by then.

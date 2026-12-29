@@ -369,8 +369,8 @@ def run_step7_round(
 
     def instructions() -> List[str]:
         awaited = beside is not None and not writer_note.has(qa, record["build_id"], plan_audit.BY)
-        return [*close_declaration.declaration_instructions(load_order(root).level), *page_walk.instructions(root),
-                *(writer_note.coming() if awaited else writer_note.instructions(qa, record["build_id"]))]
+        return [*(writer_note.coming() if awaited else writer_note.instructions(qa, record["build_id"])),
+                *page_walk.instructions(root), *close_declaration.declaration_instructions(load_order(root).level)]
 
     # The Factory-owned files are pinned before the first pass. Any write a pass
     # -- or the declared self-test -- makes to one is taken back, and a pass
@@ -395,7 +395,7 @@ def run_step7_round(
     while True:
         attempt += 1
         last = attempt == passes
-        prompt = build_run.execution_handoff(root, facts=[*instructions(), *facts, *not_closed])
+        prompt = build_run.execution_handoff(root, facts=[*not_closed, *facts, *instructions()])
         if facts:
             prompt = _continued(prompt, root, lead=writer_continuation.ON_DISK)
         prompt = flow_run.check_blind(prompt, qa, root)
@@ -428,7 +428,7 @@ def run_step7_round(
     gaps = close_declaration.sheet_gaps(root, build_run.sheet_rows(root), build_run.uncalled_rows(root)) if receipt.status == BUILT else []
     walked = page_walk.seen(root, receipt) if receipt.status == BUILT else []
     if gaps or walked:
-        told = [*instructions(), *([SHEET_LEAD, *gaps] if gaps else []), *([WALK_LEAD, *walked] if walked else [])]
+        told = [*([SHEET_LEAD, *gaps] if gaps else []), *([WALK_LEAD, *walked] if walked else []), *instructions()]
         why = " and ".join([*(["rows of the sheet have no test"] if gaps else []), *(["the walk met something"] if walked else [])])
         return _recorded(root, qa, _look_again(writer_job, root, qa, record, receipt, told, owned, kept, timeout_s, why), beside=beside)
     return _recorded(root, qa, receipt, walked, beside)

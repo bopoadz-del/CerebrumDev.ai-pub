@@ -840,6 +840,15 @@ def _source_faults(brief: str, blocks_collected: str, order: ArchitectOrder, col
     return faults
 
 
+#: What the build pass is told of step 3's list in place of the list itself, which was
+#: five sixths of a real brief: its line for each block stands in the brief above.
+BLOCKS_IN_THE_FILE = (
+    "This list is a file and is not repeated here. The line of each block stands above, under the blocks pulled. Its whole "
+    "card, with every input, output and rule, is in that file: under \"pulled\" by the block's id, a pack's under \"packs\". "
+    "Before you use a block, look its card up there by its id."
+)
+
+
 def plan_messages(
     brief: str,
     blocks_collected: str,
@@ -855,7 +864,8 @@ def plan_messages(
     ``docs/BUILD_BRIEF.md`` and ``docs/BLOCKS_COLLECTED.json`` (``shown``; user).
     ``rules`` is the whole block for the plan pass (the default), which is also told
     how large the plan is meant to be, and the build
-    envelope (``rules.BUILD_RULES_BLOCK``) for step 7's handoff."""
+    envelope (``rules.BUILD_RULES_BLOCK``) for step 7's handoff. The build pass works in
+    the folder that holds step 3's list, so it is given the file's name and not the list."""
     if not isinstance(brief, str) or not brief.strip():
         raise PromptSourceError("the build brief is empty; the Writer cannot plan")
     if not isinstance(blocks_collected, str) or not blocks_collected.strip():
@@ -868,13 +878,14 @@ def plan_messages(
     if stamped:
         parts += ["", FACTORY_FILES_HEADER, *(f"- {text}" for text in stamped)]
     parts += ["", "\n".join(level_kernel_lines(level_id)), "", "\n".join(readiness_item_lines(level_id))]
-    aim = aim_lines(level_id, len(order.capabilities)) if rules is RULES_BLOCK else []
+    planning = rules is RULES_BLOCK
+    aim = aim_lines(level_id, len(order.capabilities)) if planning else []
     if aim:
         parts += ["", *aim]
     user = (
         brief.rstrip("\n")
         + "\n\n## Blocks collected (docs/BLOCKS_COLLECTED.json)\n"
-        + shown(blocks_collected).rstrip("\n")
+        + (shown(blocks_collected).rstrip("\n") if planning else BLOCKS_IN_THE_FILE)
         + "\n"
     )
     return [{"role": "system", "content": "\n".join(parts)}, {"role": "user", "content": user}]
