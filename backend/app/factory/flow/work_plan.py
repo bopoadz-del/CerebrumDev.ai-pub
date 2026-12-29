@@ -532,6 +532,23 @@ def _check_rules(record: PlannedRecord, routes: Set[str]) -> Iterator[str]:
             yield f"{where}, rule {_one_line(door.rule)!r}: these doors are no route of the plan: {', '.join(stray)}"
 
 
+def second_time_answers(plan: WorkPlan) -> Dict[str, str]:
+    """What the plan answers of the second time, one entry for each thing a story can try, under
+    an id of its own: the three questions, each thing that rests on a field that can be
+    corrected, and the timestamp of the rules about time. The doors are ``qa_story``'s."""
+    said: List[str] = []
+    for record in plan.records:
+        rules = record.rules
+        if rules is None:
+            continue
+        named = _one_line(record.record)
+        said += [f"{named}. {asked}: {_one_line(getattr(rules, name))}" for name, asked in RULE_QUESTIONS.items()]
+        said += [f"{named}. When {_one_line(entry.field)} is corrected: {_one_line(change)}" for entry in rules.corrected for change in entry.changes]
+        if rules.time_field.strip():
+            said.append(f"{named}. A rule about time goes by {_one_line(rules.time_field)}: just before the time, at it and after it")
+    return {f"a{n}": line for n, line in enumerate(said, 1)}
+
+
 def _without_rules(plan: WorkPlan) -> Iterator[str]:
     left = [record.record for record in plan.records if record.rules is None]
     if left:

@@ -24,7 +24,7 @@ from app.factory.flow.work_plan import PlannedRoute, WorkPlan, _path_params
 
 #: A story is a piece of one person's work, not a test plan; the bounds keep one
 #: reply readable and one story runnable in a single process.
-MAX_STORIES = 6
+MAX_STORIES = 12
 MAX_STEPS = 40
 STORY_ID = r"^[a-z][a-z0-9_]*$"
 _NUMBERS = ("number", "whole_number")
@@ -94,6 +94,8 @@ class Story(_Strict):
 
     id: str = Field(pattern=STORY_ID)
     covers: List[Dict[str, Any]] = Field(min_length=1)
+    #: The plan's answers on the second time that this story tries (``work_plan.second_time_answers``).
+    tries: List[str] = Field(default_factory=list)
     steps: List[StoryStep] = Field(min_length=2, max_length=MAX_STEPS)
 
     @model_validator(mode="after")
@@ -237,4 +239,4 @@ def untried_doors(stories: Sequence[Story], plan: WorkPlan) -> List[str]:
 
 def story_specs(stories: Sequence[Story]) -> List[Dict[str, Any]]:
     """The stories as the sealed test module runs them."""
-    return [story.model_dump(mode="json", exclude_none=True, exclude={"covers"}) for story in stories]
+    return [story.model_dump(mode="json", exclude_none=True, exclude={"covers", "tries"}) for story in stories]

@@ -25,7 +25,7 @@ import json
 import logging
 import re
 from pathlib import Path
-from typing import Any, Callable, Literal
+from typing import Any, Callable, Literal, Mapping
 
 import bcrypt
 from pydantic import (
@@ -215,6 +215,13 @@ class StartSetting(_Strict):
         return COMPUTED_SETTING_METHODS[self.method](self.from_value)
 
 
+class NotTried(_Strict):
+    """An answer of the plan on the second time that no story tries, and why."""
+
+    answer: str = Field(min_length=1)
+    why: str = Field(min_length=1)
+
+
 class QaReply(_Strict):
     """``qa_reply.v1``: what the Architect LLM writes — the Grading List, the
     start settings and the stories. The Testing List is written by code
@@ -224,6 +231,7 @@ class QaReply(_Strict):
     grading: list[GradingItem] = Field(min_length=1)
     settings: list[StartSetting] = Field(default_factory=list)
     stories: list[qa_story.Story] = Field(default_factory=list)
+    not_tried: list[NotTried] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def _each_setting_once(self) -> "QaReply":
@@ -282,6 +290,8 @@ class QaBrief(QaReply):
     plan_reading_fell: list[FallenCorrection] = Field(default_factory=list)
     #: The doors the plan names for its rules that no story tries (``qa_story.untried_doors``). A report; it holds nothing.
     doors_untried: list[str] = Field(default_factory=list)
+    #: The plan's answers on the second time that no story tries, each with the Architect's reason. A report too.
+    answers_untried: list[str] = Field(default_factory=list)
 
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
@@ -457,8 +467,9 @@ already cover is marked. Do not write a test of one route: the stories below are
   and done again, when a total is changed from two sides, or when somebody else tries the step passes them all.
   A story is one user's piece of work from start to finish, and what must be true along the way. Code runs it on the
   built product. Write as many as the user's rules and the lines under WHAT THE PRODUCT MUST MEET need, one for each
-  thing that must hold, and at most six. Leave out what the level or the product does not have, and draw the rest
-  from this product's own rules, in this order:
+  thing that must hold, and at most twelve. Leave out what the level or the product does not have, and draw the rest
+  from this product's own rules and from what the plan answers of the second time, below. Give them in the order of the
+  harm a fault would do to the people who use the product, the most dangerous first. What stories are for:
   1. The main piece of work, with its figures worked out by you.
   2. A wrong value put right after it is locked. Take the value a person measures, counts or signs off for this one
      piece of work, not a price or a setting it is multiplied by: enter it wrong, take it through every step that
@@ -473,8 +484,17 @@ already cover is marked. Do not write a test of one route: the stories below are
      total, or the list, that it would have doubled, and expect it as after the first.
   5. A step only one role may take: refused to another role, then taken by the right one. Where two sides make a
      deal, also the side that proposed new terms: refused when it accepts them itself, then accepted by the other.
-  6. One customer asking for another's record.
-- A story is {"id", "covers", "steps"}: "covers" as on a Grading item, and the steps in the order they are done.
+  6. One customer asking for another's record. Where a person may belong to several customers, close that person in one
+     of them and check what they can still do in the other.
+  7. THE PLAN'S ANSWERS ON THE SECOND TIME, listed below under that name, each with its id. The plan says there what the
+     product does when there are two alike, when two act at the same moment, when what was refused is raised again, what
+     becomes of each thing that rests on a corrected value, and which moment a rule about time goes by. Try what the
+     answer says, not only that the call is taken: after a correction read again what rested on the old value, such as
+     the approval, the judgment or the total, and expect what the plan says of it. One story may try several answers of
+     one piece of work; put their ids in its "tries". Name every other answer in "not_tried" with the reason: it does
+     not apply, no route shows it, or there was no room. An answer without a story is told as not tried, never as good.
+  8. Each door the plan names for a rule ("Kept on"): the call that would break the rule, sent there.
+- A story is {"id", "covers", "tries", "steps"}: "covers" as on a Grading item, "tries" the ids of the answers it tries, and the steps in the order they are done.
   A step is {"name", "call", "person", "signs_in", "send", "ids", "outcome", "expect", "days_later", "keeps_sign_in",
   "at_once"}; give "name" and "call", and
   the others only where they are needed.
@@ -522,7 +542,7 @@ already cover is marked. Do not write a test of one route: the stories below are
   from the plan as it is written, so a setting a sign-in checks a person against is made from the values the
   plan's sign-in sample sends. The data-folder setting is set by the Tester to a fresh folder; do not list it. Leave out a setting no test stands on; when none does, the list is
   empty.
-- Reply with one JSON object {"settings": [...], "stories": [...], "grading": [...]} and nothing else. Each item
+- Reply with one JSON object {"settings": [...], "stories": [...], "not_tried": [{"answer", "why"}], "grading": [...]} and nothing else. Each item
   and each story has a unique "id"."""
 
 
@@ -536,12 +556,13 @@ def qa_messages(
     must_meet: list[str] | tuple = (),
     review: plan_review.PlanReview | None = None,
     forms: list[str] | tuple = (),
+    answers: Mapping[str, str] | None = None,
 ) -> Messages:
     """The Architect's prompt. Code writes no grading item; it only states which
     targets the generated tests already cover, so the Architect grades the rest,
     and shows the level requirements the Writer builds to (``must_meet``) and what
     the Architect ruled when he approved the plan (``review``), and the form a start
-    setting must have (``forms``)."""
+    setting must have (``forms``), and what the plan answers of the second time (``answers``)."""
     system = "\n\n".join(
         [
             _TEACHING,
@@ -563,10 +584,13 @@ def qa_messages(
         f"Targets (cover every one the generated tests do not):\n{target_lines}\n\n"
         + (f"{_ruled(review)}\n\n{_fell_away(review)}" if review is not None else "")
         + ("\n".join([FORMS_HEADER, *(f"- {line}" for line in forms)]) + "\n\n" if forms else "")
+        + ("\n".join([ANSWERS_HEADER, *(f"- [{key}] {line}" for key, line in answers.items())]) + "\n\n" if answers else "")
         + f"WORK_PLAN.md:\n{work_plan_text}\n\nReply schema:\n{schema}"
     )
     return [{"role": "system", "content": system}, {"role": "user", "content": user}]
 
+
+ANSWERS_HEADER = "THE PLAN'S ANSWERS ON THE SECOND TIME:"
 
 #: Over what the message says of the form a start setting must have.
 FORMS_HEADER = "WHAT A SETTING MAY HOLD, in the words of the Factory and of the blocks that read it. Every value you give keeps to it:"
@@ -774,6 +798,17 @@ def _put_right(grading: list[GradingItem], reading: PlanReading | None) -> list[
 
 # ---- the chain ------------------------------------------------------------
 
+def _reasons(given: Any) -> list[dict]:
+    """Those of the reasons for an answer without a story that are in their form."""
+    kept = []
+    for one in given if isinstance(given, list) else []:
+        try:
+            kept.append(NotTried.model_validate(one).model_dump())
+        except ValidationError:
+            continue
+    return kept
+
+
 def _with_sound_stories(raw: Any, targets: list[Target], plan: work_plan.WorkPlan, *rest: Any) -> QaReply | None:
     """The last reply without the stories code cannot run, when all else in it is in order. A
     story holds no build, so a wrong one may not end the build either: it alone falls away."""
@@ -792,11 +827,21 @@ def _with_sound_stories(raw: Any, targets: list[Target], plan: work_plan.WorkPla
         if covers <= real and not qa_story.story_faults([*sound, one], plan):
             sound.append(one)
     try:
-        reply = check_qa_reply({**body, "stories": [s.model_dump() for s in sound]}, targets, *rest, story_needed=False)
+        reply = check_qa_reply({**body, "stories": [s.model_dump() for s in sound], "not_tried": _reasons(body.get("not_tried"))}, targets, *rest, story_needed=False)
     except QaError:
         return None
     log.warning("%d of the stories fell away: they cannot be run on this plan", len(given or []) - len(sound))
     return reply
+
+
+def _answers_told(reply: QaReply, plan: work_plan.WorkPlan) -> list[str]:
+    """Each answer of the plan that no story says it tries; the reason is the Architect's own."""
+    tried = {key for story in reply.stories for key in story.tries}
+    why = {entry.answer: " ".join(entry.why.split()) for entry in reply.not_tried}
+    return [
+        f"{line} Not tried: {why.get(key, 'no reason was given')}"
+        for key, line in work_plan.second_time_answers(plan).items() if key not in tried
+    ]
 
 
 def write_qa_brief(
@@ -832,7 +877,8 @@ def write_qa_brief(
     from app.factory.flow.build_run import level_check_lines
 
     must_meet = level_check_lines(Path(product_root), order.level)
-    messages = qa_messages(order, plan_text, order.level, seed, targets, covered, must_meet, review, setting_forms(product_root, plan))
+    messages = qa_messages(order, plan_text, order.level, seed, targets, covered, must_meet, review, setting_forms(product_root, plan),
+                           work_plan.second_time_answers(plan))
     money = bool(factory_stamp.money_lines(Path(product_root)))
     attempts = reply_returns + 1
     reason = ""
@@ -883,6 +929,8 @@ def write_qa_brief(
         plan_reading=reading,
         plan_reading_fell=fell,
         doors_untried=qa_story.untried_doors(reply.stories, plan),
+        answers_untried=_answers_told(reply, plan),
+        not_tried=reply.not_tried,
         grading=grading,
         settings=reply.settings,
         stories=reply.stories,
