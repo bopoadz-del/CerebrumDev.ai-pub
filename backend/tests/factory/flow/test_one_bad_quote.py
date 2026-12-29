@@ -113,6 +113,33 @@ def test_what_he_does_with_the_returned_exception(tmp_path, row, second, agreed,
 
 
 @pytest.mark.parametrize("row", [TOOLS, FLOWERS], ids=lambda row: row[0])
+@pytest.mark.parametrize("case, fallen", [
+    ("the line was misquoted", []), ("the line is quoted shorter", []), ("one of two misquoted lines", [2]), ("another one in its place", [0]),
+    ("left out beside one with the same words", [0]),
+])
+def test_an_exception_that_was_put_right_is_no_fault_of_the_plan(tmp_path, row, case, fallen):
+    _inputs(tmp_path, row)
+    good, off = _entry(row, line=1, instead="kept as it is"), {**_entry(row), "level_line": "the level says so"}
+    also = {**_entry(row, row[2], instead="in another way"), "level_line": "the level says more"}
+    short = LEVEL_LINES[0][: len(LEVEL_LINES[0]) // 2]
+    first, then = {
+        "the line was misquoted": ([off, good], [_entry(row), good]),
+        "the line is quoted shorter": ([_entry(row, row[4])], [{**_entry(row), "level_line": short, "instead": "said anew"}]),
+        "one of two misquoted lines": ([off, good, also], [_entry(row), good]),
+        "another one in its place": ([off], [_entry(row, row[2], 2, "a thing of its own")]),
+        "left out beside one with the same words": ([off, good], [good]),
+    }[case]
+    review, *_ = _review(tmp_path, [verdict("feedback"), verdict("pass", exceptions=first), verdict("pass", exceptions=then)])
+    fell = plan_review.fallen_exceptions(review)
+    if case == "the line is quoted shorter":
+        # Whether half a line is a line of the level is the check's to say; it is told once, not twice.
+        assert len(fell) + len(plan_review.agreed_exceptions(review)) == 1
+    else:
+        assert [e.level_line for e in fell] == [first[n]["level_line"] for n in fallen] and len(plan_review.agreed_exceptions(review)) == len(then)
+    assert len(plan_review.fault_lines(review)) == len(fell)
+
+
+@pytest.mark.parametrize("row", [TOOLS, FLOWERS], ids=lambda row: row[0])
 def test_what_fell_away_in_one_round_is_shown_in_the_next(tmp_path, row):
     _inputs(tmp_path, row)
     bad = verdict("feedback", exceptions=[_entry(row, row[4])])
