@@ -56,8 +56,11 @@ class ChatSession:
     level: Optional[str] = None
     #: A level the model heard the user name, waiting for the user's Save.
     proposed_level: Optional[str] = None
-    #: How many of the saved level's questions the chat has asked.
+    #: How many of the saved level's questions the chat has asked: a question asked again,
+    #: because its answer was not whole, is still one.
     questions_asked: int = 0
+    #: Which of them, by the id the model gave with each.
+    asked_ids: List[str] = field(default_factory=list)
     features_so_far: Optional[int] = None
     #: The pending blueprint (step 2's architect order), once one is drafted.
     blueprint: Optional[ArchitectOrder] = None
@@ -130,6 +133,7 @@ def set_level(session: ChatSession, level_id: str) -> ChatSession:
         return session
     session.level = level_id
     session.questions_asked = 0
+    session.asked_ids = []
     session.features_so_far = None
     session.chat_brief = None
     return session
@@ -165,6 +169,22 @@ def question_limit(session: ChatSession) -> Optional[int]:
     return len(levels.questions_for(session.level))
 
 
+def is_a_new_question(session: ChatSession, question_id: str) -> bool:
+    """Whether the level has this question and the chat has not asked it yet."""
+    ids = [q["id"] for q in levels.questions_for(session.level)] if session.level is not None else []
+    return question_id in ids and question_id not in session.asked_ids
+
+
+def count_question(session: ChatSession, question_id: str) -> None:
+    """One question was asked. One that was asked before is not counted again; one that
+    came without an id of the level's is counted, for nobody can say which it was."""
+    if session.level is None or question_id in session.asked_ids:
+        return
+    if is_a_new_question(session, question_id):
+        session.asked_ids.append(question_id)
+    session.questions_asked += 1
+
+
 def uploads_digest(session: ChatSession) -> str:
     """The uploaded-documents digest, only when the saved level's data lets its
     chat read uploads; otherwise nothing reaches the chat."""
@@ -186,6 +206,7 @@ def session_facts(session: ChatSession) -> str:
         f"Blueprint pending: {'yes' if blueprint_pending(session) else 'no'}.",
         f"Blueprint approved (level and brief frozen): {'yes' if frozen(session) else 'no'}.",
         f"Build: {session.build.value}{at}.",
+        *([f"Questions of this level you have asked: {', '.join(session.asked_ids) or 'none'}."] if session.level is not None and limit is not None else []),
     ]
     return "\n".join(lines)
 

@@ -39,6 +39,8 @@ from app.factory.flow.chat_session import (
     blueprint_pending,
     frozen,
     asked_before,
+    count_question,
+    is_a_new_question,
     question_limit,
     record_turn,
     render_conversation,
@@ -107,6 +109,8 @@ class Decision:
     out_of_scope: List[int] = field(default_factory=list)
     #: At a level taught how to ask: how many features the talk has reached, as the model counts them.
     features_so_far: Optional[int] = None
+    #: Which of the level's questions ``ask_user`` asks.
+    question_id: str = ""
 
 
 @dataclass
@@ -144,6 +148,7 @@ platform they want built. You answer every user turn with ONE JSON object:
 {"action": "ask_user | reply | draft_platform | start_coder",
  "message": "<what you say to the user>",
  "level": "<a build level id the user named in so many words, else \\"\\">",
+ "question_id": "<with ask_user: the id of the level's question you ask, the same id when you ask it again; else \\"\\">",
  "answered": [{"question_id": "<id of the level's question>", "turn_index": <USER TURN number>}],
  "features": [<USER TURN numbers that name a feature the user wants>],
  "out_of_scope": [<USER TURN numbers that say what the user does not want>]}
@@ -377,6 +382,7 @@ def read_decision(raw: Any) -> tuple[Optional[Decision], List[str]]:
         features=_read(faults, _whole_numbers, data, "features", []),
         out_of_scope=_read(faults, _whole_numbers, data, "out_of_scope", []),
         features_so_far=_read(faults, _count, data, "features_so_far", None),
+        question_id=_read(faults, _text, data, "question_id", ""),
     )
     if action not in Action.__members__:
         return None, faults
@@ -427,7 +433,8 @@ def _check_ask(session: ChatSession, decision: Decision) -> Optional[str]:
     if blueprint_pending(session) or frozen(session) or session.build is not BuildState.none:
         return "a blueprint exists or a build exists: the intake questions are over."
     limit = question_limit(session)
-    if session.level is not None and limit is not None and session.questions_asked >= limit:
+    all_asked = session.level is not None and limit is not None and session.questions_asked >= limit
+    if all_asked and not is_a_new_question(session, decision.question_id):
         return (
             f"all {limit} questions of the {session.level} level have been asked: "
             "draft from what the user said, or reply."
@@ -438,6 +445,11 @@ def _check_ask(session: ChatSession, decision: Decision) -> Optional[str]:
         if reached >= most:
             return f"the talk has reached the {most} features the {session.level} level holds: draft, and tell the user that the level is full."
     return _check_says_something(session, decision)
+
+
+#: What the brief and the user are told of the level's questions that have no answer.
+OPEN_HEADER = "WHAT THE USER HAS NOT ANSWERED of what this level asks, when the brief was written:"
+STILL_OPEN = "Still open, and you can tell me now:"
 
 
 def brief_of(session: ChatSession, decision: Decision) -> Dict[str, Any]:
@@ -455,6 +467,11 @@ def brief_of(session: ChatSession, decision: Decision) -> Dict[str, Any]:
         render_conversation(session.conversation),
         asked=asked_before(session) if levels.asking_for(session.level) else None,
     )
+    # What nobody answered stands in the brief, so that whoever reads it does not take it for settled.
+    said = {row["question_id"] for row in brief["answers"]}
+    brief["open"] = [q for q in levels.questions_for(session.level) if q["id"] not in said]
+    if brief["open"]:
+        brief["text"] += "\n\n" + "\n".join([OPEN_HEADER, *(f"- {q['text']}" for q in brief["open"])]) + "\n"
     # What the uploaded documents say goes on with the brief to the Architect,
     # at a level whose chat reads them (``uploads_digest``), and by itself to
     # everyone after the Architect.
@@ -645,7 +662,7 @@ def apply_decision(session: ChatSession, message: str, decision: Decision) -> Ch
     if action is Action.start_coder:
         reply = ChatReply(kind=ReplyKind.pointer, ok=True, control=Control.approve)
     elif action is Action.ask_user:
-        session.questions_asked += 1 if session.level is not None else 0
+        count_question(session, decision.question_id)
         reply = ChatReply(kind=ReplyKind.ask, ok=True)
     elif action is Action.draft_platform:
         session.chat_brief = brief_of(session, decision)
@@ -655,6 +672,10 @@ def apply_decision(session: ChatSession, message: str, decision: Decision) -> Ch
     else:
         reply = ChatReply(kind=ReplyKind.reply, ok=True)
     reply.message = decision.message
+    if action is Action.draft_platform and question_limit(session) is not None:
+        # At a level taught how to ask, the model says it in words of its own (``_taught_intake``).
+        unsaid = [q["text"] for q in session.chat_brief["open"] if q["text"] not in reply.message]
+        reply.message += f"\n\n{STILL_OPEN} " + " ".join(unsaid) if unsaid else ""
     reply.controls = controls(session)
     return reply
 
