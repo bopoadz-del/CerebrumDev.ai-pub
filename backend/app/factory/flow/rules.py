@@ -260,7 +260,7 @@ the build. No code is written until the \
 plan is approved. Plan every piece to do its real job: no placeholder, no \
 stub, no "later", and no rule keyed on one name, one product or one project."""
 
-BUILD_PASS_RULES = """HOW THIS BUILD PASS RUNS. The work plan at the end of this brief is \
+BUILD_PASS_RULES = """HOW THIS BUILD PASS RUNS. The work plan further down in this brief is \
 approved. You write the production code now, in the current working \
 directory: every file in the plan's file manifest and every route in its \
 route map, each doing its real job, with the request and reply field names \

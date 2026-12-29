@@ -49,6 +49,7 @@ OPEN_POINTS_RULE = (
     "for a file, a route or a field the plan does not have, the plan stands: do what can be done without it."
 )
 SHEET_HEADER = "THE SHEET (what this product is to meet; you fill it in when you close the build):"
+FACTS_HEADER = "## Facts (of this pass, in the order they matter; the rest of the brief follows)"
 SHEET_RULE = (
     "For each row name the test of yours that shows it, or say in one line why it cannot be kept inside the plan. "
     "A row you cannot name a test for is work that is not done yet."
@@ -192,8 +193,9 @@ def execution_handoff(root: Path | str, *, facts: list[str]) -> str:
     under the build envelope of the shared rules block, which tells the coder
     this pass writes the code and carries no plan-pass instruction, followed by
     the approved WORK_PLAN.md block (hash-matched
-    to ``approved_plan_sha256``), the review's open points, the sheet, one two-fails alert per closed work item, and
-    the facts. Self-contained because the CodeWhale Writer is stateless. Only
+    to ``approved_plan_sha256``), the review's open points, the sheet and one two-fails alert per closed work item.
+    The facts of this pass come before all of it: in two real runs they stood last, and a Writer whose reader
+    cuts a long file never got to them. Self-contained because the CodeWhale Writer is stateless. Only
     for an approved plan (``require_approved``)."""
     root = Path(root)
     review = require_approved(root)
@@ -208,12 +210,10 @@ def execution_handoff(root: Path | str, *, facts: list[str]) -> str:
     alerts = [two_fails_alert(item["agent"], item["work_item_id"]) for item in open_ledger(root).takeovers()]
     if alerts:
         sections.append("\n".join(alerts))
-    head = "\n\n".join(sections)
+    body = held = "\n\n".join(sections) + "\n"
     if facts:
-        body = head + "\n\n## Facts\n" + "\n".join(f"- {fact}" for fact in facts) + "\n"
-        held = head + "\n\n## Facts\n" + "\n".join("- \0" for _ in facts) + "\n"
-    else:
-        body = held = head + "\n"
+        body = f"{FACTS_HEADER}\n" + "\n".join(f"- {fact}" for fact in facts) + f"\n\n{body}"
+        held = f"{FACTS_HEADER}\n" + "\n".join("- \0" for _ in facts) + f"\n\n{held}"
     prompt = WriterPrompt(body)
     prompt.held = held
     return prompt

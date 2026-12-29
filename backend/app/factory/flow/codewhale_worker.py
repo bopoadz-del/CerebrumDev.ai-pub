@@ -2027,7 +2027,9 @@ def run_worker_job(
             "Your complete brief is in docs/writer_prompt.txt (UTF-8, in the "
             "current working directory). Read that file FIRST and follow it "
             "exactly as if its contents were this message. It is the entire "
-            "task; nothing else will be sent."
+            f"task; nothing else will be sent. It has {len(prompt.splitlines())} lines. One read of a "
+            "long file may be cut short: read on, part by part, until you have "
+            "read its last line, before you write anything."
         )
 
         # E4: persist how the coder was invoked, so "what did the writer
