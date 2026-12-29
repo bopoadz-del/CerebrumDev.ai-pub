@@ -227,7 +227,7 @@ GO_ON = (
 #: What a pass that comes back to a finished product is told.
 ON_DISK = (
     "YOUR PRODUCT IS ON DISK -- you wrote it in an earlier pass; do not write it again.",
-    "Keep what works. Change what the Facts at the end name, and what a test of yours "
+    "Keep what works. Change what the Facts below name, and what a test of yours "
     "shows to be wrong. Run all your tests before you close.",
 )
 
