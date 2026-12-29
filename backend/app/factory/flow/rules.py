@@ -124,7 +124,8 @@ Return ONLY a JSON object with this shape:
                                       "route": "<METHOD /path that makes it> | null when a day passing makes it"}],
                            "blocks": [{"record": "<another record of this list>",
                                        "what": "<what that one cannot do meanwhile>",
-                                       "lifted_by": "<what ends it>", "route": "<METHOD /path that ends it> | null"}]}]}],
+                                       "lifted_by": "<what ends it>", "route": "<METHOD /path that ends it> | null",
+                                       "never_lifted": "<only where it is meant to last for good, and then alone: why>"}]}]}],
   "size_reason": "<only where the plan is larger than it is meant to be: why>" | null
 }
 A block you build new ships scratch_blocks/<block id>/block.json in the Store's \
@@ -155,7 +156,9 @@ brief under the name the brief gives them: each state it can be in, the moves \
 out of it, who makes each and by which route, and what the state keeps another \
 record from. A state that is not an end has a move out of it. What keeps \
 another record waiting says what ends that; where the state is an end, it is a \
-route that works on something else, for this record moves no more.
+route that works on something else, for this record moves no more. Where it is \
+meant to last for good, say that in "never_lifted" with the reason, and name \
+nothing that lifts it; never name a route that does not really lift it.
 For each route, give its request fields and its reply fields by name: the \
 tests and the code are both written to the names the plan gives. In \
 "required" name the request fields the route refuses the call without; in \

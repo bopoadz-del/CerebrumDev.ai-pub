@@ -20,7 +20,7 @@ import re
 from collections import Counter
 from enum import Enum
 from pathlib import Path, PurePosixPath
-from typing import Any, Callable, Dict, Iterator, List, Literal, Optional, Sequence, Tuple, Union
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Literal, Mapping, Optional, Sequence, Set, Tuple, Union
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationError
 
@@ -224,6 +224,8 @@ class PlannedBlock(_Strict):
     what: str = Field(min_length=1)
     lifted_by: str = ""
     route: Optional[str] = None
+    # Why it is meant to last for good; empty where it ends.
+    never_lifted: str = ""
 
 
 class PlannedState(_Strict):
@@ -395,8 +397,8 @@ def _check_document_parts(plan: WorkPlan, order: ArchitectOrder) -> Iterator[str
 
 def _check_records(plan: WorkPlan, order: ArchitectOrder) -> Iterator[str]:
     """No record is left with no way on: a state that is not an end has a move out, and what
-    keeps another record waiting says how that ends. Whether the answer is a real one is
-    judged in the plan review."""
+    keeps another record waiting says how that ends, or that it never does and why. Whether
+    the answer is a real one is judged in the plan review, which gets ``record_facts``."""
     routes = {r.key() for r in plan.routes}
     names = [_one_line(r.record) for r in plan.records]
     twice = _duplicates(names)
@@ -425,13 +427,66 @@ def _check_records(plan: WorkPlan, order: ArchitectOrder) -> Iterator[str]:
             for block in state.blocks:
                 if _one_line(block.record) not in names:
                     yield f"{where} blocks {block.record!r}, which is no record of the plan"
-                if not block.lifted_by.strip():
-                    yield f"{where} blocks {block.record!r} ({block.what}) and does not say how that is lifted"
+                if block.never_lifted.strip():
+                    if block.lifted_by.strip() or block.route is not None:
+                        yield (
+                            f"{where} blocks {block.record!r} ({block.what}) for good, by \"never_lifted\", and names what lifts it too: "
+                            "give the one that is so"
+                        )
+                elif not block.lifted_by.strip():
+                    yield (
+                        f"{where} blocks {block.record!r} ({block.what}) and does not say how that is lifted; "
+                        "where it is meant to last for good, say why in \"never_lifted\""
+                    )
                 elif not onward and block.route is None:
                     yield (
                         f"{where} is an end and blocks {block.record!r} ({block.what}): name the route that lifts it, "
-                        "for the record itself moves no more"
+                        "for the record itself moves no more; where it is meant to last for good, say why in \"never_lifted\""
                     )
+
+
+def _reached(begin: Iterable[str], onward: Mapping[str, Iterable[str]]) -> Set[str]:
+    """Every state that can be come to from ``begin``, those states with it."""
+    seen: Set[str] = set()
+    ahead = list(begin)
+    while ahead:
+        name = ahead.pop()
+        if name not in seen:
+            seen.add(name)
+            ahead += onward.get(name, ())
+    return seen
+
+
+def record_facts(plan: WorkPlan) -> List[str]:
+    """What the states of the records come to, for whoever reviews the plan: a state nobody
+    can reach, a way round with no end, a block that is never lifted. None of it is a fault
+    by itself: a product may be meant so."""
+    facts: List[str] = []
+    for record in plan.records:
+        named = f"record {record.record!r}"
+        onward = {s.name: [m.to for m in s.moves if m.to != s.name] for s in record.states}
+        back: Dict[str, List[str]] = {}
+        for name, to in onward.items():
+            for other in to:
+                back.setdefault(other, []).append(name)
+        begins = [name for name in onward if name not in back]
+        if len(begins) > 1:
+            facts.append(f"{named}: no move leads to {_quoted(begins)}: it begins in one of them, and nobody can reach the others unless it can begin there too")
+        apart = set(onward) - _reached(begins or list(onward)[:1], onward)
+        if apart:
+            facts.append(f"{named}: no way leads to {_quoted(n for n in onward if n in apart)} from where it begins")
+        endless = set(onward) - _reached([s.name for s in record.states if s.end], back)
+        if endless:
+            facts.append(f"{named}: from {_quoted(n for n in onward if n in endless)} no way leads to an end")
+        facts += [
+            f"{named}, state {state.name!r}: blocks {block.record!r} ({_one_line(block.what)}) and is never lifted, the Writer says: {_one_line(block.never_lifted)}"
+            for state in record.states for block in state.blocks if block.never_lifted.strip()
+        ]
+    return facts
+
+
+def _quoted(names: Iterable[str]) -> str:
+    return ", ".join(repr(name) for name in names)
 
 
 def _listed(ids: set) -> str:
@@ -1068,7 +1123,8 @@ def _state_line(record: PlannedRecord, state: PlannedState) -> str:
     if state.moves:
         out += " Moves: " + "; ".join(f"to `{_one_line(m.to)}` by {_one_line(m.by)}{by_route(m.route)}" for m in state.moves) + "."
     for b in state.blocks:
-        out += f" Blocks {_one_line(b.record)}: {_one_line(b.what)}; lifted by {_one_line(b.lifted_by)}{by_route(b.route)}."
+        ends = f"never lifted: {_one_line(b.never_lifted)}" if b.never_lifted.strip() else f"lifted by {_one_line(b.lifted_by)}{by_route(b.route)}"
+        out += f" Blocks {_one_line(b.record)}: {_one_line(b.what)}; {ends}."
     return out
 
 
