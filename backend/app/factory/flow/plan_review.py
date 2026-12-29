@@ -253,6 +253,9 @@ class PlanFacts(BaseModel):
     readiness_gap: List[str] = Field(default_factory=list)
     # How large the plan is beside its level's aim, and the Writer's reason when it is over.
     size: Optional[PlanSize] = None
+    # States nobody can reach, ways round with no end and blocks that are never lifted
+    # (``work_plan.record_facts``). They return no plan: a product may be meant so.
+    record_facts: List[str] = Field(default_factory=list)
 
 
 def _inside_vendor(path: str) -> bool:
@@ -512,8 +515,10 @@ product ask where the plan keeps it: on which route, and by what the store itsel
 your head as its people will: a button pressed twice at once, a side that goes silent, a file or a value changed after \
 it was approved, a stranger who signs up, one person in two roles, an outside service that is gone. What the plan has no \
 answer to is a finding, and your feedback says what to plan. The plan lists each record's states. Code has checked that \
-each one that is no end has a move out and that what blocks another record names what lifts it; you judge whether each \
-answer is a real one, and whether a state or a block is missing from the list. \
+each one that is no end has a move out and that what blocks another record names what lifts it, or says that it is meant \
+never to end and why. The counted facts name each state nobody can reach, each way round with no end and each block that is \
+never lifted (``record_facts``); any of them may be right; you judge whether each answer is a real one: whether a route that \
+is said to lift a block really does, whether what never ends should, and whether a state or a block is missing from the list. \
 Never advise the Writer to drop what keeps a line (a \
 setting, a check, a record) because nothing uses it yet: say how to use it. Sometimes one of the lines given below under WHAT MAY \
 BE QUOTED rules out what a line of the level asks, and the plan is right to do otherwise. That is an agreed exception, \
@@ -892,6 +897,7 @@ def review_plan(
             planned = _json_plan(base, reviewed)
             facts = plan_facts(reviewed, manifest, order)
             facts.readiness_gap = _readiness_review(base, order, planned)
+            facts.record_facts = work_plan.record_facts(planned)
             facts.size = measure(plan_text, reviewed, order.level, len(order.capabilities), planned.size_reason)
         except PlanMalformed as err:
             malformed = str(err)

@@ -239,3 +239,106 @@ def test_a_finding_may_name_the_states_and_the_architect_is_told_to_judge_them(s
     said = plan_review.Finding(check="user_ask", section=work_plan.STATES_SECTION, says=says)
     assert said.section == work_plan.STATES_SECTION and work_plan.STATES_SECTION in plan_review._TEACHING
     assert "you judge whether each answer is a real one" in plan_review._TEACHING
+
+
+# ---- "never" is an answer, and what the states come to is counted ----
+
+WHY = {"tools": "a tool given up is never lent again; the owner wrote so", "clinic": "never; a visit needs a new referral of its own"}
+
+
+def _never(name, **more):
+    """The block of the product's end state lasts for good, and says why."""
+    def change(raw, states):
+        states[WHERE[name][1]]["blocks"][0].update({"lifted_by": "", "route": None, "never_lifted": WHY[name], **more})
+    return change
+
+
+def _changed(name, change):
+    raw = copy.deepcopy(PRODUCTS[name][1])
+    change(raw, {(r["record"], s["name"]): s for r in raw["records"] for s in r["states"]})
+    return work_plan.parse_plan(raw)
+
+
+@pytest.mark.parametrize("name", list(PRODUCTS))
+def test_never_and_that_is_meant_passes_and_stands_in_the_plan_and_in_the_facts(name):
+    assert _faults(name, _never(name)) == ""
+    plan = _changed(name, _never(name))
+    (record, state), what = WHERE[name][1], WHERE[name][2]
+    line = next(x for x in work_plan.render_plan(plan, _order(PRODUCTS[name][0])).splitlines() if x.startswith(f"- {record}, `{state}` (an end)."))
+    assert line.endswith(f"; never lifted: {WHY[name]}.") and "lifted by" not in line
+    (fact,) = work_plan.record_facts(plan)
+    assert fact.startswith(f"record {record!r}, state {state!r}: blocks {what!r} (") and fact.endswith(f"is never lifted, the Writer says: {WHY[name]}")
+
+
+@pytest.mark.parametrize("name", list(PRODUCTS))
+@pytest.mark.parametrize("more, said", [
+    ({"lifted_by": "a new one"}, "names what lifts it too"), ({"route": "the plan's"}, "names what lifts it too"),
+    ({"never_lifted": " "}, "does not say how that is lifted"), ({"never_lifted": "", "lifted_by": "never; a new one is needed"}, "name the route that lifts it"),
+])
+def test_never_with_a_lift_and_a_never_that_is_not_said_in_its_place_go_back(name, more, said):
+    if "route" in more:
+        more = {"route": "POST " + {"tools": "/loans/swap", "clinic": "/referrals/again"}[name]}
+    told = _faults(name, _never(name, **more))
+    assert said in told and repr(WHERE[name][1][1]) in told
+
+
+@pytest.mark.parametrize("name", list(PRODUCTS))
+def test_a_table_with_nothing_odd_has_no_facts(name):
+    assert work_plan.record_facts(work_plan.parse_plan(PRODUCTS[name][1])) == []
+
+
+ODD = {
+    "a state nobody can reach": (lambda r: r["states"].append(_state("mislaid", end=True)), "no move leads to {first!r}, 'mislaid': it begins in one of them"),
+    "two states nobody can come to": (lambda r: r["states"].extend([_state("lost", moves=[("found", "x", None)]), _state("found", moves=[("lost", "x", None)])]),
+                                      "no way leads to 'lost', 'found' from where it begins"),
+    "a way round with no end": (lambda r: (r["states"][0]["moves"].append({"to": "waits", "by": "x"}), r["states"].extend([_state("waits", moves=[("asks", "x", None)]), _state("asks", moves=[("waits", "x", None)])])),
+                                "from 'waits', 'asks' no way leads to an end"),
+}
+
+
+@pytest.mark.parametrize("name", list(PRODUCTS))
+@pytest.mark.parametrize("odd", list(ODD))
+def test_what_is_odd_in_the_states_is_a_fact_and_returns_no_plan(name, odd):
+    record, first = WHERE[name][0]
+    change, said = ODD[odd]
+
+    def at(raw, _states):
+        change(next(r for r in raw["records"] if r["record"] == record))
+
+    assert _faults(name, at) == ""
+    facts = work_plan.record_facts(_changed(name, at))
+    assert any(fact.startswith(f"record {record!r}: ") and said.format(first=first) in fact for fact in facts)
+
+
+@pytest.mark.parametrize("states, said", [
+    ([_state("on", moves=[("off", "x", None)]), _state("off", moves=[("on", "x", None)])], ["record 'lamp': from 'on', 'off' no way leads to an end"]),
+    ([_state("open", moves=[("held", "x", None), ("open", "x", None)]), _state("held", moves=[("open", "x", None), ("shut", "x", None)]), _state("shut", end=True)], []),
+])
+def test_a_record_that_only_goes_round_begins_where_the_plan_names_it_first(states, said):
+    raw = {**copy.deepcopy(PRODUCTS["tools"][1]), "records": [{"record": "lamp", "states": states}]}
+    assert work_plan.record_facts(work_plan.parse_plan(raw)) == said
+
+
+@pytest.mark.parametrize("told, words", [
+    (rules.PLAN_RULES, 'say that in "never_lifted" with the reason'), (rules.PLAN_RULES, "never name a route that does not really lift it"),
+    (plan_review._TEACHING, "whether a route that is said to lift a block really does"), (plan_review._TEACHING, "(``record_facts``); any of them may be right"),
+])
+def test_both_seats_are_told_that_never_is_an_answer(told, words):
+    assert words in " ".join(told.split())
+
+
+@pytest.mark.parametrize("name", list(PRODUCTS))
+def test_the_architect_gets_the_facts_and_code_returns_no_plan_for_them(tmp_path, name):
+    raw = json.loads(_changed(name, _never(name)).model_dump_json())["records"]
+    raw.append({"record": "lamp", "states": [_state("on", moves=[("off", "x", None)]), _state("off", moves=[("on", "x", None)])]})
+    ids = ("lending", "repairs") if name == "tools" else ("visits", "referrals")
+    write_inputs(tmp_path, ids=ids, plan=plan_text(ids))
+    target = tmp_path / work_plan.PLAN_JSON_RELPATH
+    target.write_text(json.dumps({**json.loads(target.read_text(encoding="utf-8")), "records": raw}), encoding="utf-8")
+    seat = Scripted([verdict("feedback"), verdict("pass")])
+    sent = []
+    done = plan_review.review_plan(tmp_path, build_id="b", reviewer=seat, writer_revise=sent.append, reply_returns=0)
+    assert done.decision == "approved" and len(sent) == 1 and "lamp" not in sent[0] and WHY[name] not in sent[0]
+    facts = done.rounds[-1].facts.record_facts
+    assert len(facts) == 2 and WHY[name] in facts[0] and facts[1] == "record 'lamp': from 'on', 'off' no way leads to an end"
+    assert all(json.dumps(fact, ensure_ascii=False) in seat.prompts[0][1]["content"] for fact in facts)
