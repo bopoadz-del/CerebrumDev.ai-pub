@@ -70,7 +70,10 @@ datetime, list, object, id_ref, file. id_ref is a value that is a record's id; \
 a route that makes a record types the reply field that carries the new \
 record's id as id_ref. file is an uploaded file. A route's reply carries every \
 field you name in "reply", as a key, on the record it answers with or on each \
-record of a list it answers with.
+record of a list it answers with. What was sent is read back as it was sent: a \
+field that the route which makes a record takes and the route which reads that \
+record gives holds the same value in the same form. Where the product keeps it \
+in another form (a time with its seconds, a name in capitals), write the sample in that form.
 - Where an id comes from. For every {parameter} in a route's path, and every \
 request field that holds another record's id, give in "id_sources" the route \
 that makes that record and the reply field it returns the id in. The test \

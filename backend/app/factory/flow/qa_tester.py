@@ -52,6 +52,8 @@ BOOT_TEST_ID = "test_the_app_boots"
 
 #: How many tests run at once, each in a fresh process of its own.
 RUN_AT_ONCE = 4
+#: The outcome of a test that was still running, or not begun, when the time was over.
+LATE = "late"
 RUN_DIR_NAME = "qa_run"
 SETTINGS_NAME = "qa_pytest.ini"
 RECORDER_NAME = "_qa_record.py"
@@ -130,6 +132,8 @@ def _results_from_report(report: dict) -> List[ProbeResult]:
         said = _short(entry.get("longrepr", "") or "")
         if outcome == "passed":
             unmet: List[str] = []
+        elif outcome == LATE:
+            unmet = [said]
         elif outcome == "skipped":
             unmet = [said or "the test was skipped and did not run"]
         else:
@@ -137,7 +141,7 @@ def _results_from_report(report: dict) -> List[ProbeResult]:
         results.append(
             ProbeResult(
                 item_id=entry.get("id") or "unknown",
-                ran=outcome != "skipped",
+                ran=outcome not in ("skipped", LATE),
                 observation=f"outcome={outcome}" + (f" {said}" if unmet else ""),
                 unmet=unmet,
                 calls=entry.get("calls") or [],
@@ -205,18 +209,12 @@ def run_generated_round(
         with ThreadPoolExecutor(max_workers=RUN_AT_ONCE) as pool:
             reports = list(pool.map(run_one, ids))
 
-    if any(one is None for one in reports):
-        receipt = _fail_receipt(
-            build, fingerprint,
-            [ProbeResult(item_id=QA_TESTING_MODULE_NAME, ran=False,
-                         unmet=[f"the generated tests did not finish within {tests_timeout_s}s"],
-                         observation="")],
-            reason=f"the generated tests did not finish within {tests_timeout_s}s",
-        )
-        _write_boot(qa_root, build, start, product_root, booted=False)
-        write_tester_receipt(qa_root, receipt)
-        return GeneratedOutcome(receipt, could_not_run=False)
+    late = [test_id for test_id, one in zip(ids, reports) if one is None]
     for test_id, one in zip(ids, reports):
+        if one is None:  # what the others saw stands beside it
+            report["results"].append({"id": f"{QA_TESTING_MODULE_NAME}::{test_id}", "outcome": LATE,
+                                      "longrepr": f"{test_id} did not finish within the {tests_timeout_s:g}s the tests have"})
+            continue
         report["collect_errors"] += one.get("collect_errors") or []
         if one.get("results"):
             report["results"] += one["results"]
@@ -252,7 +250,10 @@ def run_generated_round(
         status="PASS" if clean else "FAIL",
         results=results,
         notes=[r for r in told if qa_story.is_story_test(r.item_id) and r.unmet],
-        reason="" if clean else "; ".join(r.item_id for r in results if r.unmet),
+        reason="" if clean else "; ".join(
+            [r.item_id for r in results if r.unmet]
+            + ([f"{len(late)} of {len(ids)} generated tests did not finish within {tests_timeout_s:g}s"] if late else [])
+        ),
     )
     _write_boot(qa_root, build, start, product_root, booted=booted)
     write_tester_receipt(qa_root, receipt)

@@ -606,6 +606,7 @@ def check_qa_reply(
     covered_by_tests: frozenset[str] = frozenset(),
     plan: work_plan.WorkPlan | None = None,
     money: bool = False,
+    story_needed: bool = True,
 ) -> QaReply:
     """Facts only: the shape, each cover pointing at a real target, every target
     the generated tests do not cover covered by a Grading item, (given the
@@ -648,7 +649,7 @@ def check_qa_reply(
         wrong += [f"story {story.id}: covers {key}, which is not a target" for key in keys if key not in real]
     if plan is not None:
         wrong += qa_story.story_faults(reply.stories, plan)
-        if not reply.stories:
+        if story_needed and not reply.stories:
             wrong.append("no story is given: the generated tests try one route at a time, so nothing tries the work whole")
     faults = list(wrong)
     gaps = uncovered(reply, targets, covered_by_tests)
@@ -760,6 +761,31 @@ def _put_right(grading: list[GradingItem], reading: PlanReading | None) -> list[
 
 # ---- the chain ------------------------------------------------------------
 
+def _with_sound_stories(raw: Any, targets: list[Target], plan: work_plan.WorkPlan, *rest: Any) -> QaReply | None:
+    """The last reply without the stories code cannot run, when all else in it is in order. A
+    story holds no build, so a wrong one may not end the build either: it alone falls away."""
+    try:
+        body = raw if isinstance(raw, dict) else extract_json(raw)
+    except NoJsonObject:
+        return None
+    real, given = {t.key for t in targets}, body.get("stories")
+    sound: list[qa_story.Story] = []
+    for story in given if isinstance(given, list) else []:
+        try:
+            one = qa_story.Story.model_validate(story)
+            covers = {cover_key(Cover(**cover)) for cover in one.covers}
+        except (TypeError, ValueError):
+            continue
+        if covers <= real and not qa_story.story_faults([*sound, one], plan):
+            sound.append(one)
+    try:
+        reply = check_qa_reply({**body, "stories": [s.model_dump() for s in sound]}, targets, *rest, story_needed=False)
+    except QaError:
+        return None
+    log.warning("%d of the stories fell away: they cannot be run on this plan", len(given or []) - len(sound))
+    return reply
+
+
 def write_qa_brief(
     product_root: str | Path,
     qa_root: str | Path,
@@ -797,6 +823,7 @@ def write_qa_brief(
     money = bool(factory_stamp.money_lines(Path(product_root)))
     attempts = reply_returns + 1
     reason = ""
+    raw: Any = None
     reply: QaReply | None = None
     for _ in range(attempts):
         try:
@@ -821,6 +848,8 @@ def write_qa_brief(
                 {"role": "assistant", "content": raw if isinstance(raw, str) else json.dumps(raw)},
                 {"role": "user", "content": f"Your reply was returned: {reason}\nReply again with the whole corrected JSON object."},
             ]
+    if reply is None and raw is not None:
+        reply = _with_sound_stories(raw, targets, plan, plan_text, covered, plan, money)
     if reply is None:
         raise QaRefused(attempts, reason)
     said = {"role": "assistant", "content": raw if isinstance(raw, str) else json.dumps(raw)}

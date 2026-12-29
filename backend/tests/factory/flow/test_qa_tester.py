@@ -293,3 +293,23 @@ def test_tests_that_run_out_of_time_fail_the_round_without_being_could_not_run(t
     assert outcome.could_not_run is False
     assert outcome.receipt.status == "FAIL" and "did not finish" in outcome.receipt.reason
     assert load_boot_receipt(qa).booted is False
+
+
+@pytest.mark.parametrize("hangs,sound", [
+    ("test_the_shop_closes", ["test_the_app_boots", "test_the_shop_opens"]),
+    ("test_a_visit_is_booked", ["test_the_app_boots", "test_a_visit_is_seen"]),
+])
+def test_one_test_that_never_ends_is_named_and_what_the_others_saw_stands(tmp_path, hangs, sound):
+    """One call that never answered threw away every result, and the Writer was told that
+    the product does not start."""
+    qa, product = tmp_path / "qa", tmp_path / "product"
+    qa.mkdir()
+    product.mkdir()
+    module = "import time\n" + "".join(f"def {name}():\n    pass\n" for name in sound) + f"def {hangs}():\n    time.sleep(600)\n"
+    outcome = run_generated_round(_build(), 1, product, qa, module, [*sound, hangs], fingerprint="f" * 64, tests_timeout_s=12)
+    assert outcome.could_not_run is False and outcome.receipt.status == "FAIL"
+    seen = {r.item_id.rsplit("::", 1)[-1]: r for r in outcome.receipt.results}
+    assert set(seen) == {*sound, hangs} and all(seen[name].ran and not seen[name].unmet for name in sound)
+    assert not seen[hangs].ran and seen[hangs].unmet == [f"{hangs} did not finish within the 12s the tests have"]
+    assert "1 of 3 generated tests did not finish within 12s" in outcome.receipt.reason
+    assert load_boot_receipt(qa).booted is True  # it started: nobody is told that it did not

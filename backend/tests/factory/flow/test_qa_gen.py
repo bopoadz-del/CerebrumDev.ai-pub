@@ -570,7 +570,7 @@ def test_generator_writes_a_valid_module_and_manifest_for_any_product_and_level(
     # it covers no target, and a capability with no other route has none covered.
     refusing = {r.key() for r in plan.routes if r.refuses_sample_person}
     assert covered == {c.capability_id for c in plan.capabilities if set(c.routes) - refusing}
-    assert all(e["covers"] == [] for e in gen.manifest if e["id"] in {qa_gen._test_name(k) for k in refusing})
+    assert all(e["covers"] == [] for e in gen.manifest if e["id"] in qa_gen._test_names(refusing).values())
     route_tests = [e["id"] for e in gen.manifest if e["id"].startswith("test_route_")]
     assert len(route_tests) == len(set(route_tests)) == len(plan.routes)
     for entry in gen.manifest:
@@ -789,3 +789,21 @@ def test_a_plan_whose_routes_wait_on_each_other_still_has_a_text(name):
     first.needs_first, second.needs_first = [second.key()], [first.key()]
     assert work_plan.called_before(plan, first.key()) == [second.key()]
     assert work_plan.called_before(plan, second.key()) == [first.key()]
+
+
+@pytest.mark.parametrize("one,other,name", [
+    ("/stock-count", "/stock/count", "test_route_get_stock_count"),
+    ("/visits/{day}", "/visits/day", "test_route_get_visits_day"),
+])
+def test_two_routes_whose_names_read_alike_are_each_tried(one, other, name):
+    """The two tests had one name, so the second stood in the place of the first."""
+    keys = [f"GET {one}", f"GET {other}", "GET /health"]
+    names = qa_gen._test_names(keys)
+    assert names == {keys[0]: name, keys[1]: f"{name}__2", keys[2]: "test_route_get_health"}
+    plan = WorkPlan(files=[PlannedFile(path="main.py", purpose="app")], routes=[
+        PlannedRoute(method="GET", path=path, file="main.py", purpose="shows", reply=["ok"], reply_types={"ok": "boolean"})
+        for path in (one, other)
+    ], capabilities=[], data_dir_setting="DATA_DIR", app_entry="main:app")
+    ids = [entry["id"] for entry in qa_gen._manifest(plan, _order("a shop", []), "prototype", [])]
+    text = qa_gen._module_text(qa_gen._spec(plan, _order("a shop", []), "prototype", "7" * 64, []))
+    assert ids[:2] == [name, f"{name}__2"] and all(text.count(f"def {test}(client)") == 1 for test in ids[:2])
