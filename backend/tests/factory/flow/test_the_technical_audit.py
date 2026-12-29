@@ -226,12 +226,62 @@ def test_the_lists_are_named_after_the_plan_in_force(tmp_path, name):
 
 
 @pytest.mark.parametrize("name", NAMES)
-def test_nothing_more_is_asked_once_the_time_is_over(tmp_path, monkeypatch, name):
-    monkeypatch.setattr(plan_audit, "SIDE_BY_SIDE", 1)
-    architect = Architect(before=lambda _items, _messages: time.sleep(0.6))
-    _root, _qa, audit = _audited(tmp_path, name, architect, limit_s=0.3)
-    time.sleep(0.8)
-    assert len(architect.asked) == 1 and audit.left
+def test_all_parts_are_asked_at_once_so_that_slow_replies_still_come(tmp_path, monkeypatch, name):
+    """Replies of eight minutes and a limit of ten, a hundredth of a second for each second:
+    were one part to wait for another, it could not be there in time."""
+    monkeypatch.setattr(plan_audit, "ROUTES_AT_ONCE", 1)
+    architect = Architect(the_forgotten_field(name), before=lambda _items, _messages: time.sleep(4.8))
+    root, _qa, audit = _audited(tmp_path, name, architect, limit_s=6.0)
+    assert len(architect.asked) == len(plan_audit.parts_of(_plan(root))) >= 6
+    assert audit.left == [] and len({c.name for c in audit.changes}) == 1
+
+
+@pytest.mark.parametrize("name", NAMES)
+@pytest.mark.parametrize("late", ["never comes", "is an error", "is in no form"])
+def test_a_first_reply_that_went_back_for_a_small_fault_keeps_what_was_good(tmp_path, monkeypatch, name, late):
+    """It holds one good correction and one that code cannot take. The second reply is no use."""
+    good, held = the_forgotten_field(name), threading.Event()
+    bad = {**good, "name": "GET /nowhere"}
+
+    class Architect2(Architect):
+        def __call__(self, messages):
+            if len(messages) == 2:
+                return super().__call__(messages)
+            if late == "never comes":
+                held.wait(20)
+            if late == "is an error":
+                raise RuntimeError("the line broke")
+            return {"nothing": "of it"}
+
+    reply = Architect2(good)
+    plain = reply.__call__
+    seen = []
+
+    def architect(messages):
+        said = plain(messages)
+        if len(messages) == 2 and said["corrections"]:
+            seen.append(messages)
+            said = {**said, "corrections": [*said["corrections"], bad]}
+        return said
+
+    _root, _qa, audit = _audited(tmp_path, name, architect, limit_s=3.0)
+    held.set()
+    assert len(seen) == 1 and {c.name for c in audit.changes} == {good["name"]} and audit.left == []
+    assert len(audit.not_taken) == 1 and "GET /nowhere" in audit.not_taken[0]
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_nothing_more_is_asked_once_the_time_is_over(tmp_path, name):
+    asked = []
+
+    def slow_and_in_no_form(messages):
+        asked.append(messages)
+        time.sleep(0.6)
+        return {"nothing": "of it"}
+
+    root, _qa, audit = _audited(tmp_path, name, slow_and_in_no_form, limit_s=0.3)
+    time.sleep(0.9)
+    assert len(asked) == len(plan_audit.parts_of(_plan(root))) and audit.left
 
 
 @pytest.mark.parametrize("name, fault", [(NAMES[0], "a visit ends before it starts"), (NAMES[1], "a paper is shown to a stranger")])

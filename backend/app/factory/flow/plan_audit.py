@@ -38,9 +38,9 @@ logger = logging.getLogger("cerebrumdev.factory.flow")
 RECORD = "plan_audit.json"
 BY = "architect"
 HEADING = "From the Architect: the technical part of the plan, gone through line by line"
-#: Routes in one question. The questions are asked side by side, so that the limit is enough.
+#: Routes in one question. All questions are asked at once: a reply takes minutes, and in two
+#: real runs the ones that waited for a place never came within the limit.
 ROUTES_AT_ONCE = 10
-SIDE_BY_SIDE = 4
 #: Times a reply that fails its checks goes back.
 RETURNS = 1
 
@@ -229,14 +229,16 @@ def _read(raw: Any, items: List[Item]) -> Reply:
 
 
 def _ask(
-    llm: Any, messages: Messages, items: List[Item], plan: work_plan.WorkPlan, order: ArchitectOrder, collection: Collection
-) -> _Part:
+    llm: Any, messages: Messages, items: List[Item], plan: work_plan.WorkPlan, order: ArchitectOrder, collection: Collection,
+    keep: Callable[[_Part], None], over: Callable[[], bool],
+) -> None:
     """One part of the plan. A reply goes back once with all that is wrong in it; what
-    still cannot be taken then is said, and the rest of the reply stands."""
-    part, names = _Part(items), {name for _, name in items}
+    still cannot be taken then is said, and the rest of the reply stands. What a reply holds
+    is handed on (``keep``) as soon as it is read, so a first reply that goes back for a small
+    fault is not lost when the time ends (``over``) before the second is there."""
+    names = {name for _, name in items}
     for again in range(RETURNS + 1):
         wrong: List[str] = []
-        part.not_taken = []
         try:
             raw = llm(list(messages))
         except NoJsonObject as exc:
@@ -247,7 +249,7 @@ def _ask(
             except AuditFault as exc:
                 wrong = [str(exc)]
             else:
-                part.corrections, seen = [], plan
+                part, seen = _Part(items), plan
                 for correction in reply.corrections:
                     try:
                         if (correction.part, correction.name) not in items:
@@ -260,44 +262,44 @@ def _ask(
                 part.looked = [name for name in reply.looked_at if name in names]
                 missing = [name for _, name in items if name not in part.looked]
                 wrong = [*part.not_taken, *([f"not in looked_at: {', '.join(missing)}"] if missing else [])]
-        if not wrong or again == RETURNS:
-            return part
+                keep(part)
+        if not wrong or again == RETURNS or over():
+            return
         said = [] if raw is None else [{"role": "assistant", "content": raw if isinstance(raw, str) else json.dumps(raw)}]
         messages = [*messages, *said, {"role": "user", "content": "Your reply was returned: " + "; ".join(wrong) + ". Send the whole reply again."}]
-    return part
+
+
+Keep = Callable[[_Part], None]
 
 
 def _all_parts(
-    asks: List[Callable[[], _Part]], groups: List[List[Item]], limit_s: float, clock: Callable[[], float],
+    asks: List[Callable[[Keep, Callable[[], bool]], None]], groups: List[List[Item]], limit_s: float, clock: Callable[[], float],
     should_stop: Callable[[], bool],
 ) -> List[_Part]:
-    """Ask every part, some side by side, until the time is over. A question that is still
-    out then is not waited for: its answer comes to nobody."""
+    """Ask every part at once, until the time is over. A question that is still out then is
+    not waited for: its answer comes to nobody. What the part had given before it stands."""
     until = clock() + limit_s
     done: Dict[int, _Part] = {}
     stopped: List[BaseException] = []
-    waiting = list(range(len(asks)))
     lock = threading.Lock()
 
-    def work() -> None:
-        while True:
-            with lock:
-                if not waiting or stopped or clock() >= until:
-                    return
-                at = waiting.pop(0)
-            try:
-                came = asks[at]()
-            except CallStopped as exc:
-                with lock:
-                    stopped.append(exc)
-                return
-            except Exception as exc:  # noqa: BLE001 — a part that got no answer is one he did not finish
-                logger.warning("flow plan audit: a part got no answer: %s", type(exc).__name__)
-                continue
-            with lock:
-                done[at] = came
+    def over() -> bool:
+        return bool(stopped) or clock() >= until
 
-    threads = [threading.Thread(target=work, name="flow-plan-audit", daemon=True) for _ in range(min(SIDE_BY_SIDE, len(asks)))]
+    def work(at: int) -> None:
+        def keep(part: _Part) -> None:
+            with lock:
+                done[at] = part
+
+        try:
+            asks[at](keep, over)
+        except CallStopped as exc:
+            with lock:
+                stopped.append(exc)
+        except Exception as exc:  # noqa: BLE001 — a part that got no answer is one he did not finish
+            logger.warning("flow plan audit: a part got no answer: %s", type(exc).__name__)
+
+    threads = [threading.Thread(target=work, args=(at,), name="flow-plan-audit", daemon=True) for at in range(len(asks))]
     for thread in threads:
         thread.start()
     for thread in threads:
@@ -406,7 +408,8 @@ def audit_plan(
     groups = parts_of(plan)
     shown = json.dumps(plan.model_dump(mode="json"), ensure_ascii=False)
     asks = [
-        lambda items=items: _ask(llm, audit_messages(root, shown, items, review), items, plan, order, collection) for items in groups
+        lambda keep, over, items=items: _ask(llm, audit_messages(root, shown, items, review), items, plan, order, collection, keep, over)
+        for items in groups
     ]
     parts = _all_parts(asks, groups, limit_s, clock, should_stop)
     locked, taken, not_taken = plan, [], [said for part in parts for said in part.not_taken]
