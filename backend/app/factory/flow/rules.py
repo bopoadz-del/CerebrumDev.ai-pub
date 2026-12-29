@@ -8,6 +8,8 @@ file layout, no specialist list, no Factory-written check command.
 
 from __future__ import annotations
 
+from typing import Sequence
+
 BLIND_SENTENCE = "You do not have access to the test cases. Build the feature as described."
 
 FACTORY_FILES_HEADER = "## Factory files (use them; never create, edit or delete them)"
@@ -278,6 +280,23 @@ and run them. The text of your reply builds nothing: only the files you \
 write on disk count. The pass ends when you have written the close \
 declaration the Facts name."""
 
+#: The answers the Factory's tests take as a refusal: of a request with no sign-in, and of a
+#: person who is signed in (a rule may keep them from acting on their own record: 409).
+NO_SIGN_IN_REFUSALS = (401, 403)
+PERSON_REFUSALS = (401, 403, 409)
+
+
+def one_of(codes: Sequence[int]) -> str:
+    return ", ".join(map(str, codes[:-1])) + f" or {codes[-1]}"
+
+
+REFUSAL_RULES = f"""WHICH ANSWER IS A REFUSAL. The Factory's tests read the status code. \
+A request with no sign-in is refused with {one_of(NO_SIGN_IN_REFUSALS)}. A person who is signed in and \
+may not do the thing is refused with {one_of(PERSON_REFUSALS)}. A value that is missing or not allowed, and a step \
+the record does not allow now, are refused with a code from 400 to 499. A refusal is \
+never an answer below 400 that says in words that something is wrong, and never one of \
+500 or more."""
+
 #: How the Writer tries his own work. An example shows it; it is no list of cases.
 OWN_TESTS_RULES = """HOW TO TEST YOUR OWN WORK. Write each test from the words of the requirement, \
 not from your code: a test written from the code finds the code right. A test is a \
@@ -301,7 +320,7 @@ test lends it to a second reader, is refused, and the first loan still stands.""
 #: Step 7's envelope: the build rules of the same block, with no plan-pass text
 #: (the plan JSON shape and "write only the plan" belong to step 4 alone; a
 #: coder handed them returns a plan and writes no code).
-BUILD_RULES_BLOCK = "\n\n".join([WRITER_TEACHING, BUILD_PASS_RULES, OWN_TESTS_RULES, PASS_RULES, PROCESS_RULES, HELPER_BRIEFING])
+BUILD_RULES_BLOCK = "\n\n".join([WRITER_TEACHING, BUILD_PASS_RULES, REFUSAL_RULES, OWN_TESTS_RULES, PASS_RULES, PROCESS_RULES, HELPER_BRIEFING])
 
 RULES_BLOCK = "\n\n".join(
     [

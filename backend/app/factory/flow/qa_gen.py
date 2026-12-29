@@ -45,7 +45,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Sequence
 
-from app.factory.flow import architect_order, levels, qa_story
+from app.factory.flow import architect_order, levels, qa_story, rules
 from app.factory.flow.work_plan import FIELD_TYPES, PlannedRoute, WorkPlan, _path_params
 
 QA_TESTING_MODULE_NAME = "test_qa_generated.py"
@@ -209,9 +209,8 @@ def _spec(
         "max_capabilities": levels.max_capabilities(level_id),
         "capability_count": len(plan.capabilities),
         "level": level_id,
-        "refusal_statuses": [401, 403],
-        # The person is signed in: a rule may keep them from acting on their own record (409).
-        "person_refusal_statuses": [401, 403, 409],
+        "refusal_statuses": list(rules.NO_SIGN_IN_REFUSALS),
+        "person_refusal_statuses": list(rules.PERSON_REFUSALS),
         "seed": seed,
         "stories": qa_story.story_specs(stories),
     }
@@ -468,6 +467,16 @@ def _check_read_back(client, key, route, ids, body, payload, chain):
         assert stored[field] == value, f"{key}: the {field!r} that was sent was not read back"
 
 
+def _not_refused(reply, codes, whom):
+    """What is wrong with an answer that must refuse ``whom`` with one of ``codes``; "" when nothing is."""
+    if reply.status_code in codes:
+        return ""
+    if 400 <= reply.status_code < 500:
+        named = ", ".join(map(str, codes[:-1])) + " or " + str(codes[-1])
+        return f"refused {whom} with {reply.status_code}; this refusal is answered with {named}"
+    return f"did not refuse {whom} ({reply.status_code})"
+
+
 def _exercise(client, key):
     """Make what the route needs, call it, and check it."""
     route = ROUTES[key]
@@ -480,14 +489,12 @@ def _exercise(client, key):
     body = _body(route, ids)
     reply = _send(client, route, ids, body, headers)
     if route["refuses_sample_person"]:
-        assert reply.status_code in SPEC["person_refusal_statuses"], (
-            f"{key} did not refuse the signed-in sample person ({reply.status_code})"
-        )
+        fault = _not_refused(reply, SPEC["person_refusal_statuses"], "the signed-in sample person")
+        assert not fault, f"{key} {fault}"
         client.cookies.clear()
         no_auth = _send(client, route, ids, body, {})
-        assert no_auth.status_code in SPEC["refusal_statuses"], (
-            f"{key} did not refuse a request with no sign-in ({no_auth.status_code})"
-        )
+        fault = _not_refused(no_auth, SPEC["refusal_statuses"], "a request with no sign-in")
+        assert not fault, f"{key} {fault}"
         return
     if route["sent_to_person"]:
         assert 400 <= reply.status_code < 500, (
@@ -522,9 +529,8 @@ def _exercise(client, key):
     if not route["open"] and not route["is_sign_in"]:
         client.cookies.clear()
         no_auth = _send(client, route, ids, body, {})
-        assert no_auth.status_code in SPEC["refusal_statuses"], (
-            f"{key} did not refuse a request with no sign-in ({no_auth.status_code})"
-        )
+        fault = _not_refused(no_auth, SPEC["refusal_statuses"], "a request with no sign-in")
+        assert not fault, f"{key} {fault}"
 
 
 def _same(one, other, type_name):
