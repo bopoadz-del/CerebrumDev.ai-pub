@@ -112,6 +112,19 @@ How to fill it:
 - Where two lines of the user disagree, or one would let somebody undo the
   other, do not choose in silence: write the stricter one as the rule and name
   both lines in the summary, as a point that is open for the user.
+- Two rules can each be right and still shut each other out. When the lines of
+  one record are written, take them together, and for each ending of the record
+  ask: when this has happened, can what the other lines promise still be done,
+  and by which step? Where one waits for something that can then never come, the
+  user has not said what happens there. Keep both rules, name in the summary the
+  case, the two lines and what is open, as a question to the user, and write in
+  "ends" what is still to be done in that ending, so that the plan gives it a way.
+  An example, a kennel. The user said "a dog goes home only when its stay is paid"
+  and "a dog that falls ill goes home the same day, and the days it was here are
+  charged". The bill is made on the last day of the stay, and for the ill dog that
+  day never comes: it may not leave, or its days are never charged. "ends" says "a
+  stay cut short by illness ends that day, with a bill for the days until then",
+  and the summary asks whether that dog may leave before the bill is paid.
 - Documents the user uploaded, when there are any, stand after the BRIEF as THE
   USER'S DOCUMENTS, each line with its number. Draft from what they say too, and
   name the document in the description of a capability that comes from one.
