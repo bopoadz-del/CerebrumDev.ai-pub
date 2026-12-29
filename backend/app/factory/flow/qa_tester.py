@@ -249,7 +249,8 @@ def run_generated_round(
         fingerprint=fingerprint,
         status="PASS" if clean else "FAIL",
         results=results,
-        notes=[r for r in told if qa_story.is_story_test(r.item_id) and r.unmet],
+        notes=[r for r in told if qa_story.is_story_test(r.item_id) and r.unmet and (r.ran or not qa_story.is_twice(r.item_id))],
+        not_shown=[r.item_id.rsplit("::", 1)[-1] for r in told if qa_story.is_twice(r.item_id) and not r.ran],
         reason="" if clean else "; ".join(
             [r.item_id for r in results if r.unmet]
             + ([f"{len(late)} of {len(ids)} generated tests did not finish within {tests_timeout_s:g}s"] if late else [])

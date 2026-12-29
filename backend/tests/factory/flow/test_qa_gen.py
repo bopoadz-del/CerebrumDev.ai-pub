@@ -135,10 +135,15 @@ def save(name, data):
 ''',
     "main.py": '''
 import re
-from fastapi import FastAPI, Header, HTTPException
+from threading import Lock
+from fastapi import Depends, FastAPI, Header, HTTPException
 from pydantic import BaseModel
 import store
 app = FastAPI()
+ONE = Lock()
+def alone():
+    with ONE:  # its files are read and written whole, so one call at a time changes them
+        yield
 def _user(x_key):
     token = (x_key or "")[len("key "):] if (x_key or "").startswith("key ") else ""
     for user in store.load("users").values():
@@ -151,7 +156,7 @@ def health():
 class Who(BaseModel):
     email: str
     password: str
-@app.post("/users", status_code=201)
+@app.post("/users", status_code=201, dependencies=[Depends(alone)])
 def make_user(b: Who):
     if not re.fullmatch(r"[^@ ]+@[^@ ]+[.][a-z]+", b.email) or len(b.password) < 10:
         raise HTTPException(status_code=422, detail="bad email or password")
@@ -185,7 +190,7 @@ def reset(link: str, b: New):
 class Site(BaseModel):
     name: str
     floors: int
-@app.post("/sites", status_code=201)
+@app.post("/sites", status_code=201, dependencies=[Depends(alone)])
 def make_site(b: Site, x_key: str | None = Header(default=None)):
     _user(x_key)
     sites = store.load("sites")
@@ -207,7 +212,7 @@ def read_site(site_id: str, x_key: str | None = Header(default=None)):
 class Visit(BaseModel):
     kind: str
     note: str = ""
-@app.post("/sites/{site_id}/visits", status_code=201)
+@app.post("/sites/{site_id}/visits", status_code=201, dependencies=[Depends(alone)])
 def make_visit(site_id: str, b: Visit, x_key: str | None = Header(default=None)):
     _user(x_key)
     if site_id not in store.load("sites"):

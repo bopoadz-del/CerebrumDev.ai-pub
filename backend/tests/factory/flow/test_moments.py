@@ -133,7 +133,9 @@ def test_a_rule_about_time_is_kept_and_a_sample_told_from_the_day_goes_through(t
     good = _run(tmp_path / "right", PRODUCTS[name], files=files, plan=plan, stories=[story])
     assert good.status == "PASS" and good.notes == [], [(r.item_id, r.unmet) for r in good.results + good.notes if r.unmet]
     bad = _run(tmp_path / "wrong", PRODUCTS[name], files={**files, file: files[file].replace(old, new)}, plan=plan, stories=[story])
-    assert route_test in _failed(bad) and [_name(note) for note in bad.notes] == [f"test_story_{story.id}"]
+    # The day it keeps is another one, so the record it took is not there as it was sent either.
+    twice = route_test.replace("test_route_", "test_twice_")
+    assert route_test in _failed(bad) and [_name(note) for note in bad.notes] == [f"test_story_{story.id}", twice]
     told = moments.at(story.steps[2].expect[0].equals, "datetime" if name == "sites" else "date", datetime.now(UTC))
     assert f"not {told!r}" in bad.notes[0].unmet[0] and "{'day'" not in bad.notes[0].unmet[0]
 

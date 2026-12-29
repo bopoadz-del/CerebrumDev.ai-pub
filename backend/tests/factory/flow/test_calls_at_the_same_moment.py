@@ -65,7 +65,7 @@ def _sites(lock):
     read.reply_types["visits"] = "whole_number"
     main = PRODUCTS["sites"].files["main.py"]
     old = main[main.index('    visits = store.load("visits")\n    vid ='):main.index('@app.post("/sites/{site_id}/seal")')]
-    main = _put(main, (old, SITES_ONE), ("import re\n", f"import re, contextlib, threading, uuid\nLOCK, KEEP = {lock}, threading.Lock()\n{MET}"),
+    main = _put(main, (old, SITES_ONE), (", dependencies=[Depends(alone)])\ndef make_visit(", ")\ndef make_visit("), ("import re\n", f"import re, contextlib, threading, uuid\nLOCK, KEEP = {lock}, threading.Lock()\n{MET}"),
                 ("    return sites[site_id]\nclass Visit", '    return {**sites[site_id], "visits": sum(v["site"] == site_id for v in store.load("visits").values())}\nclass Visit'))
     # Its little store is written by one call at a time; the rule is the product's own affair.
     store = _put(PRODUCTS["sites"].files["store.py"], ("import json, os\n", "import json, os, threading\nONE = threading.RLock()\n"),
@@ -113,7 +113,7 @@ def _story(name, times=8):
 def _told(tmp_path, name, files, plan, story):
     receipt = _run(tmp_path, PRODUCTS[name], files=files, plan=plan, stories=[story])
     assert receipt.status == "PASS", [(r.item_id, r.unmet) for r in receipt.results if r.unmet]  # a story holds no build
-    return receipt.notes
+    return [note for note in receipt.notes if "::test_story_" in note.item_id]  # what sending each call at once shows is another test's
 
 
 @pytest.mark.parametrize("name,times", [("sites", 8), ("sites", 2), ("tides", 8), ("tides", 3)])
