@@ -351,6 +351,12 @@ def _send(client, route, ids, body, headers, as_planned=True):
     return reply
 
 
+def _words(reply):
+    """The answer's words on one line. A cut is marked: what covers a sealed value looks for it there."""
+    words = " ".join(reply.text.split())
+    return words if len(words) <= 200 else words[:200] + "..."
+
+
 def _sent(client, route, ids, body, headers):
     kwargs = {"headers": headers}
     if body:
@@ -421,7 +427,7 @@ def _made(client, key, chain):
     ids = _ids_for(client, key, chain)
     reply = _send(client, route, ids, _body(route, ids), headers)
     if reply.status_code >= 400:
-        not_ready = _NotReady(key + ", which must come first, answered " + str(reply.status_code) + ": " + reply.text[:200])
+        not_ready = _NotReady(key + ", which must come first, answered " + str(reply.status_code) + ": " + _words(reply))
         not_ready.refused = reply.status_code < 500
         raise not_ready
     chain["made"][key] = _payload(reply)
@@ -512,7 +518,7 @@ def _exercise(client, key):
             f"{key} answered {reply.status_code} to a made-up {', '.join(route['sent_to_person'])}; it must be refused"
         )
         return
-    assert reply.status_code < 400, f"{key} answered {reply.status_code} to the plan's sample request: {reply.text[:200]}"
+    assert reply.status_code < 400, f"{key} answered {reply.status_code} to the plan's sample request: {_words(reply)}"
     payload = _payload(reply)
     _check_reply(key, route, payload)
     _check_read_back(client, key, route, ids, body, payload, chain)
@@ -655,10 +661,10 @@ def _tell(client, story):
             walked.append(done + ", refused")
             continue
         if step["outcome"] == "either":
-            assert reply.status_code < 500, f"{done} answered {reply.status_code}: {reply.text[:200]}{after}"
+            assert reply.status_code < 500, f"{done} answered {reply.status_code}: {_words(reply)}{after}"
             walked.append(f"{done}, answered {reply.status_code}")
             continue
-        assert reply.status_code < 400, f"{done} answered {reply.status_code}: {reply.text[:200]}{after}"
+        assert reply.status_code < 400, f"{done} answered {reply.status_code}: {_words(reply)}{after}"
         payload = _payload(reply)
         replies[step["name"]] = payload if isinstance(payload, dict) else {}
         if step.get("signs_in"):

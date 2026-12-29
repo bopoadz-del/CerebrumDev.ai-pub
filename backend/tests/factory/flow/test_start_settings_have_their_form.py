@@ -152,6 +152,33 @@ def test_the_words_of_the_answer_stand_with_every_test_they_stopped(tmp_path, na
     assert all(words in said for r in receipt.results for said in r.unmet if r.unmet)
 
 
+@pytest.mark.parametrize("name, file, old, new, seen", [
+    ("sites", "main.py", 'return {"token": user["token"]}',
+     'from fastapi.responses import HTMLResponse\n    return HTMLResponse("<!doctype html>\\n<html>\\n  <h1>the secret is too short</h1>\\n</html>\\n", 500)', "<h1>the secret is too short</h1>"),
+    ("shelf", "shelf.py", '    response.set_cookie("seat", "seat-of-" + name)\n    return {"name": name}',
+     '    from fastapi.responses import PlainTextResponse\n    return PlainTextResponse("{\\n  \\"why\\": \\"the seat has no word\\"\\n}" + "\\n." * 300, 500)', '"why": "the seat has no word"'),
+])
+def test_an_answer_of_several_lines_is_told_whole_and_a_cut_is_marked(tmp_path, name, file, old, new, seen):
+    product = PRODUCTS[name]
+    assert old in product.files[file]
+    receipt = _run(tmp_path, product, files={**product.files, file: product.files[file].replace(old, new)})
+    said = [one for r in receipt.results for one in r.unmet if r.unmet]
+    assert said and all(seen in one and "\n" not in one for one in said)
+    assert all((inspection.CUT in one) is (name == "shelf") and len(one) < 400 for one in said)
+
+
+@pytest.mark.parametrize("value", ["Zq9-sealed-value-Zq9", 'a "quoted" long  word'])
+def test_the_beginning_of_a_sealed_value_before_a_cut_is_covered(value):
+    for shown in (json.dumps(value)[1:-1], " ".join(value.split())):
+        for end in range(1, len(shown) + 1):
+            line = inspection.hidden(f"bad: {shown[:end]}{inspection.CUT} (after GET /a)", ["other", value])
+            whole = f"bad: {shown[:end]}{inspection.CUT} (after GET /a)"
+            assert (line == whole) is (end < inspection.PART_CHARS), (end, line)
+            assert end < inspection.PART_CHARS or line == f"bad: {inspection.REDACTED}{inspection.CUT} (after GET /a)"
+    # Without a cut the beginning of a value is a word like any other.
+    assert inspection.hidden(f"bad: {value[:6]} here", [value]) == f"bad: {value[:6]} here"
+
+
 @pytest.mark.parametrize("value, seen", [("Bell-9", "Bell-9 is under 16 letters"), ("tiny secret", "refused: tiny secret, 32 are needed")])
 def test_a_sealed_value_the_answer_repeats_is_covered(value, seen):
     result = ProbeResult(item_id="t::test_route_get_a", ran=True, observation="outcome=failed", unmet=[f"GET /a answered 500: {seen}"])
