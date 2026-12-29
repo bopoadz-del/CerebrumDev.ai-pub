@@ -269,7 +269,11 @@ delete a file inside it. It is what you build from: read the code of each block 
 the plan uses, take what this product needs into the product's own files and change \
 it there to suit, and call what serves as it stands. Never start again from nothing \
 on what a block already does. When a call is refused, read the reason and the \
-block's own code, then call it right or take that part and change it. Write your own tests as said below \
+block's own code, then call it right or take that part and change it. A rule of a \
+block about a secret or a sign-in is never made softer so that a test passes, in \
+your own files neither: where the value a setting was given is what is at fault, \
+leave the rule and say so in the close declaration, in that block's row of the \
+sheet, as its "cannot". Write your own tests as said below \
 and run them. The text of your reply builds nothing: only the files you \
 write on disk count. The pass ends when you have written the close \
 declaration the Facts name."""

@@ -19,6 +19,8 @@ import os
 from pathlib import Path
 
 DECLARED_PATH = Path(__file__).with_name("declared_locale.json")
+TAX_RATE = "PLATFORM_TAX_RATE"
+RATE_LEAD = "PLATFORM_RATE_"
 
 
 class MoneySettingMissing(RuntimeError):
@@ -42,8 +44,9 @@ def _setting(env: str, key: str = "") -> str:
     return value
 
 
-def _figure(env: str, highest: float = math.inf) -> float:
-    value = _setting(env)
+def read_figure(env: str, value: str) -> float:
+    """``value`` as the figure the setting ``env`` holds; refused when it is none."""
+    highest = 1.0 if env == TAX_RATE else math.inf
     try:
         number = float(value)
     except ValueError:
@@ -52,6 +55,10 @@ def _figure(env: str, highest: float = math.inf) -> float:
         allowed = "0 or more" if highest == math.inf else f"from 0 to {highest:g}"
         raise MoneySettingInvalid(f"{env} must be a finite number {allowed}, not {value!r}")
     return number
+
+
+def _figure(env: str) -> float:
+    return read_figure(env, _setting(env))
 
 
 def country() -> str:
@@ -63,11 +70,11 @@ def currency() -> str:
 
 
 def tax_rate() -> float:
-    return _figure("PLATFORM_TAX_RATE", 1.0)
+    return _figure(TAX_RATE)
 
 
 def rate(name: str) -> float:
     """A named rate the operator sets (a fee, an exchange rate, a discount)."""
     if not (name.isidentifier() and name == name.lower()):
         raise ValueError(f"a rate name is lower_snake_case, not {name!r}")
-    return _figure(f"PLATFORM_RATE_{name.upper()}")
+    return _figure(RATE_LEAD + name.upper())

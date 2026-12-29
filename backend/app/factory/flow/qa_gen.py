@@ -411,7 +411,7 @@ def _made(client, key, chain):
     ids = _ids_for(client, key, chain)
     reply = _send(client, route, ids, _body(route, ids), headers)
     if reply.status_code >= 400:
-        not_ready = _NotReady(key + ", which must come first, answered " + str(reply.status_code))
+        not_ready = _NotReady(key + ", which must come first, answered " + str(reply.status_code) + ": " + reply.text[:200])
         not_ready.refused = reply.status_code < 500
         raise not_ready
     chain["made"][key] = _payload(reply)
@@ -494,7 +494,7 @@ def _exercise(client, key):
             f"{key} answered {reply.status_code} to a made-up {', '.join(route['sent_to_person'])}; it must be refused"
         )
         return
-    assert reply.status_code < 400, f"{key} answered {reply.status_code} to the plan's sample request"
+    assert reply.status_code < 400, f"{key} answered {reply.status_code} to the plan's sample request: {reply.text[:200]}"
     payload = _payload(reply)
     _check_reply(key, route, payload)
     _check_read_back(client, key, route, ids, body, payload, chain)

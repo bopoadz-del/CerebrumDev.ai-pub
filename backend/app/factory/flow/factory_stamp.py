@@ -130,6 +130,44 @@ def stamp(workspace: Path, level_id: str, *, locale: Optional[Dict[str, str]] = 
     return [(STAMPED_RELPATH / name).as_posix() for name in files]
 
 
+def money_lines(workspace: Path) -> List[str]:
+    """What the money settings are called and the form each one has; empty where the
+    Factory stamped no money file in *workspace*."""
+    if not (Path(workspace) / STAMPED_RELPATH / MONEY_NAME).is_file():
+        return []
+    return [
+        (
+            f"Read country, currency, tax rate and every other rate from {STAMPED_RELPATH.as_posix()}/{MONEY_NAME} "
+            "(country(), currency(), tax_rate(), rate(name)); never type one into code. tax_rate() is a fraction "
+            "(0.15 is 15 per cent). When it raises "
+            "MoneySettingMissing, answer the request with an error naming the setting, never with a figure."
+        ),
+        (
+            "Each of those is a deploy setting the operator sets: country() reads PLATFORM_COUNTRY (a two-letter "
+            "country code), currency() reads PLATFORM_CURRENCY (a three-letter currency code), tax_rate() reads "
+            "PLATFORM_TAX_RATE, and rate(name) reads PLATFORM_RATE_ followed by the name in capitals (a number, 0 "
+            "or more). The work plan names every one of these settings the product reads, by this exact name, in "
+            "the purpose of the file that reads it: the product is started for its tests with the settings the "
+            "plan names and with no other, so a setting the plan does not name is not set."
+        ),
+    ]
+
+
+def money_fault(name: str, value: str) -> str:
+    """Why *value* is no use in the money setting *name*, by the rule the stamped files
+    read it with; "" when it is good, and for a setting that is none of the Factory's."""
+    try:
+        if name == "PLATFORM_COUNTRY":
+            _code(value, 2, name)
+        elif name == "PLATFORM_CURRENCY":
+            _code(value, 3, name)
+        elif name == money_settings.TAX_RATE or name.startswith(money_settings.RATE_LEAD):
+            money_settings.read_figure(name, value)
+    except (StampError, money_settings.MoneySettingInvalid) as exc:
+        return str(exc)
+    return ""
+
+
 def writer_lines(workspace: Path) -> List[str]:
     """What the Writer is told about the files stamped in *workspace*; empty
     when nothing is stamped."""
@@ -157,21 +195,7 @@ def writer_lines(workspace: Path) -> List[str]:
             "for. Without the folder they are only in memory, and gone when the product stops. If you use a block that "
             "keeps records, make DATA_DIR the plan's data_dir_setting and set it in the product image.",
         ]
-    if (folder / MONEY_NAME).is_file():
-        lines.append(
-            f"Read country, currency, tax rate and every other rate from {STAMPED_RELPATH.as_posix()}/{MONEY_NAME} "
-            "(country(), currency(), tax_rate(), rate(name)); never type one into code. tax_rate() is a fraction "
-            "(0.15 is 15 per cent). When it raises "
-            "MoneySettingMissing, answer the request with an error naming the setting, never with a figure."
-        )
-        lines.append(
-            "Each of those is a deploy setting the operator sets: country() reads PLATFORM_COUNTRY (a two-letter "
-            "country code), currency() reads PLATFORM_CURRENCY (a three-letter currency code), tax_rate() reads "
-            "PLATFORM_TAX_RATE, and rate(name) reads PLATFORM_RATE_ followed by the name in capitals (a number, 0 "
-            "or more). The work plan names every one of these settings the product reads, by this exact name, in "
-            "the purpose of the file that reads it: the product is started for its tests with the settings the "
-            "plan names and with no other, so a setting the plan does not name is not set."
-        )
+    lines += money_lines(workspace)
     if lines:
         also = f" and the whole of {STORE_RELPATH.as_posix()}/" if blocks else ""
         lines.append(f"Copy {STAMPED_RELPATH.as_posix()}/{also} into the product image.")
