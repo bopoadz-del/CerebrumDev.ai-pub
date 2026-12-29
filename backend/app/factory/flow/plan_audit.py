@@ -205,6 +205,7 @@ def audit_messages(root: Path, plan_text: str, items: List[Item], review: plan_r
     lines = [
         "BUILD_BRIEF.md, with the user's words, the rules and the level:",
         (Path(root) / plan_review.BRIEF_RELPATH).read_text(encoding="utf-8"),
+        *plan_review.tests_lines(),
         "The approved plan:", plan_text, "",
         "Agreed exceptions, where the plan rightly does otherwise than a line of the level:", *(agreed or ["(none)"]),
         "What the round that approved it left for the Writer to close:", *(plan_review.open_points(review) or ["(none)"]), "",
