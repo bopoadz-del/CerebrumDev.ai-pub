@@ -329,13 +329,13 @@ def test_the_handoff_is_the_step_four_source_under_the_build_envelope_plus_the_a
     handoff = execution_handoff(tmp_path, facts=[])
     assert handoff == expected
     assert handoff.count(brief.rstrip("\n")) == 1
-    # Same single source and same level/readiness/Factory-files text as step 4; only the
-    # pass rules differ, and step 3's list is named as the file it is.
+    # Same single source and same level/Factory-files text as step 4; only the pass rules
+    # differ, and step 3's list is named as the file it is.
     assert plan_user["content"].replace(col.shown(blocks).rstrip("\n"), wp.BLOCKS_IN_THE_FILE) == user["content"] != plan_user["content"]
     assert system["content"].startswith(rules.BUILD_RULES_BLOCK)
     assert plan_system["content"].startswith(rules.RULES_BLOCK)
-    # The plan pass alone is told how large the plan is meant to be: the plan is written by then.
-    aim = "\n\n" + "\n".join(plan_size.aim_lines(order.level, len(order.capabilities)))
+    # The plan pass alone is told what its own form asks and how large the plan is meant to be: the plan is written by then.
+    aim = "\n\n" + "\n".join(wp.readiness_item_lines(order.level)) + "\n\n" + "\n".join(plan_size.aim_lines(order.level, len(order.capabilities)))
     assert aim.strip() and system["content"][len(rules.BUILD_RULES_BLOCK):] + aim == plan_system["content"][len(rules.RULES_BLOCK):]
     assert handoff.count(rules.BUILD_PASS_RULES) == 1
     assert handoff.count("You are the Writer of a software Factory") == 1

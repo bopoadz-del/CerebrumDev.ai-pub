@@ -649,8 +649,8 @@ SELFTEST_SAID = "boom: the widget is not wired"
 RED_WITH_OUTPUT = [sys.executable, "-c", f"print(bytes.fromhex('{SELFTEST_SAID.encode().hex()}').decode()); raise SystemExit(5)"]
 RETRY_LEAD = json.loads(br.RETRY_FACTS_PATH.read_text(encoding="utf-8"))["lead"].format(round=1)
 NOT_CLOSED_FIRST = [
-    # the declaration carries a field the form does not have (a real run's fault)
-    (dict(declaration={"start": START, "environment": [], "test_command": GREEN, "readiness": "ok"}),
+    # the declaration's start is of another form; what stands beside the form is not looked at
+    (dict(declaration={"start": {"argv": START["argv"]}, "environment": [], "test_command": GREEN, "readiness": "ok"}),
      ["does not meet the form"]),
     # no declaration at all
     (dict(declaration=None), ["no close declaration"]),
