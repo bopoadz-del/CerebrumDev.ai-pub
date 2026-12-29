@@ -84,6 +84,8 @@ class StoryStep(_Strict):
     days_later: int = Field(default=0, ge=0, le=3660)
     #: After days have passed each person signs in again, but for a step that says this.
     keeps_sign_in: bool = False
+    #: The same call, sent this many times at the same moment by the same person with one sign-in.
+    at_once: int = Field(default=1, ge=1, le=8)
     expect: List[Expected] = Field(default_factory=list)
 
 
@@ -199,6 +201,8 @@ def story_faults(stories: Sequence[Story], plan: WorkPlan) -> List[str]:
                 if step.outcome != "works":
                     found.append(f"signs in {step.signs_in!r} by a call that is or may be refused")
                 people.add(step.signs_in)
+            if step.at_once > 1 and step.outcome != "either":
+                found.append(f"is sent {step.at_once} times at once: which of them a right product takes is its own, so the outcome is 'either'")
             if step.outcome != "works" and step.expect:
                 found.append(f"has outcome {step.outcome!r} and still expects fields of the reply")
             for want in step.expect:

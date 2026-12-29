@@ -286,6 +286,7 @@ import inspect
 import json
 import os
 import sys
+import threading
 from datetime import date, datetime, time, timedelta, timezone
 
 import httpx
@@ -345,6 +346,26 @@ def _clock_facts(route, payload):
     return {"real_time": real.isoformat(), "test_time": here.isoformat(), "nearer_to_real": nearer}
 
 
+class _Inside:
+    """How many calls are inside the product at the same moment, counted where a call enters it
+    and where it leaves. What the client measures from outside is no proof of that."""
+
+    def __init__(self):
+        self.lock, self.now, self.most = threading.Lock(), 0, 0
+
+    def __enter__(self):
+        with self.lock:
+            self.now += 1
+            self.most = max(self.most, self.now)
+
+    def __exit__(self, *_exc):
+        with self.lock:
+            self.now -= 1
+
+
+INSIDE = _Inside()
+
+
 def _load_app(data_dir):
     os.environ[SPEC["data_dir_setting"]] = str(data_dir)
     module_name, _, attr = SPEC["app_entry"].partition(":")
@@ -360,9 +381,24 @@ def _client_for(app):
     alike."""
     call = app if inspect.isfunction(app) else getattr(type(app), "__call__", None)
     if inspect.iscoroutinefunction(call):
-        return TestClient(app, raise_server_exceptions=False)
+        async def counted(scope, receive, send):
+            if scope["type"] != "http":
+                return await app(scope, receive, send)
+            with INSIDE:
+                await app(scope, receive, send)
+
+        return TestClient(counted, raise_server_exceptions=False)
+
+    def counted_wsgi(environ, start_response):
+        with INSIDE:
+            answer = app(environ, start_response)
+            try:
+                return list(answer)
+            finally:
+                getattr(answer, "close", lambda: None)()
+
     return httpx.Client(
-        transport=httpx.WSGITransport(app=app, raise_app_exceptions=False), base_url="http://testserver"
+        transport=httpx.WSGITransport(app=counted_wsgi, raise_app_exceptions=False), base_url="http://testserver"
     )
 
 
@@ -407,9 +443,42 @@ CALLS = []
 
 def _send(client, route, ids, body, headers, as_planned=True):
     reply = _sent(client, route, ids, body, headers)
-    CALLS.append({"call": route["key"], "address": _fill(route["path"], ids), "sent": body, "status": reply.status_code,
-                  "answered": reply.text[:400], "as_planned": as_planned, **_clock_facts(route, _payload(reply))})
+    _note(route, ids, body, reply, as_planned)
     return reply
+
+
+def _note(route, ids, body, reply, as_planned, **more):
+    CALLS.append({"call": route["key"], "address": _fill(route["path"], ids), "sent": body, "status": reply.status_code,
+                  "answered": reply.text[:400], "as_planned": as_planned, **more, **_clock_facts(route, _payload(reply))})
+
+
+def _send_at_once(client, route, ids, body, headers, times):
+    """The same call ``times`` times, let go together: the replies, and how many of the calls
+    were inside the product at the same moment."""
+    replies, broken, start = [None] * times, [], threading.Barrier(times)
+
+    def one(n):
+        try:
+            start.wait()
+            replies[n] = _sent(client, route, ids, body, headers)
+        except BaseException as exc:
+            broken.append(exc)
+
+    INSIDE.most, turn = INSIDE.now, sys.getswitchinterval()
+    threads = [threading.Thread(target=one, args=(n,), daemon=True) for n in range(times)]
+    sys.setswitchinterval(1e-5)  # the calls take turns often, as many people on a busy machine do
+    try:
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+    finally:
+        sys.setswitchinterval(turn)
+    if broken:
+        raise broken[0]
+    for reply in replies:
+        _note(route, ids, body, reply, False, at_once=times, inside_together=INSIDE.most)
+    return replies, INSIDE.most
 
 
 def _words(reply):
@@ -728,7 +797,7 @@ def _tell(client, story):
     """Run a story's steps in order on one product and check what each expects.
     A step that is not in the story but that the plan says must come first is
     made once, by the sample person, as in a route test."""
-    chain, replies, walked = {"made": {}}, {}, []
+    chain, replies, walked, apart = {"made": {}}, {}, [], []
     try:
         people = _People(client, chain)
     except _NotReady as exc:
@@ -748,9 +817,19 @@ def _tell(client, story):
             pytest.skip(f"not run: {exc}")
         body = {**_body(route, ids), **{n: v for n, v in ids.items() if n not in route["in_path"]},
                 **resolved(step["send"], route["request_types"], _now())}
-        reply = _send(client, route, ids, body, people.headers(who, route), as_planned=False)
         done = step["call"] + (f" as {who}" if who else "")
         after = f" (after {', '.join(walked)})" if walked else ""
+        times = step["at_once"]
+        if times > 1:
+            answers, together = _send_at_once(client, route, ids, body, people.headers(who, route), times)
+            codes = ", ".join(str(code) for code in sorted(answer.status_code for answer in answers))
+            for answer in answers:
+                assert answer.status_code < 500, f"{done}, {times} times at once, answered {answer.status_code}: {_words(answer)}{after}"
+            walked.append(f"{done}, {times} times at once, {together} of them inside the product together, answered {codes}")
+            if together < 2:
+                apart.append(f"{done}: of {times} calls sent at once no two were inside the product together")
+            continue
+        reply = _send(client, route, ids, body, people.headers(who, route), as_planned=False)
         if step["outcome"] == "refused":
             assert 400 <= reply.status_code < 500, f"{done} answered {reply.status_code}; it must be refused{after}"
             walked.append(done + ", refused")
@@ -771,6 +850,8 @@ def _tell(client, story):
             unmet = _unmet(want, payload, replies, route["reply_types"])
             assert unmet is None, f"{done}: {unmet}{after}"
         walked.append(done)
+    if apart:  # nothing went wrong, and nothing was shown either
+        pytest.skip("not run: " + "; ".join(apart))
 
 
 def test_capability_count_within_the_level_limit():
