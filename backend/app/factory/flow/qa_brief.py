@@ -477,7 +477,8 @@ already cover is marked. Do not write a test of one route: the stories below are
   the others only where they are needed.
   - "call" is a route of the plan as "METHOD /path". Code sends the plan's sample request for it, with your "send"
     laid over it: name only the fields that differ. A second record of a kind needs its own values where two may not
-    be alike.
+    be alike. A date or a datetime is told from the day of the test: {"day": -8} is eight days before it, and
+    {"day": -8, "time": "10:30"} that hour in UTC, for a datetime only. "equals" takes the same form.
   - The story starts on an empty product with the plan's sample person made and signed in: do not make or sign in
     that person again. Another person is made by the route that makes users and signed in by a step on the sign-in
     route with "signs_in": a name you give them; later steps say "person": that name. Each step is done by the

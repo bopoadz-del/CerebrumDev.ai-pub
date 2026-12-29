@@ -24,6 +24,7 @@ from typing import Any, Callable, Dict, Iterable, Iterator, List, Literal, Mappi
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationError
 
+from app.factory.flow import moments
 from app.factory.flow.architect_draft import MAX_RETRIES, LlmCall, Messages
 from app.factory.flow.architect_order import ArchitectOrder, Usage, load_order
 from app.factory.flow.brief_compiler import BRIEF_RELPATH, document_lines, level_kernel_lines, pack_line, pulled_line, quoted, scratch_lines
@@ -84,7 +85,7 @@ SENT_AS = ("json", "form", "query", "multipart")
 
 def value_fits(value: Any, type_name: str) -> bool:
     """Whether a sample value is of the declared type (the type decides, never
-    the field's name)."""
+    the field's name). A date or datetime may be told from the day of the test (``moments``)."""
     if type_name == "whole_number":
         return isinstance(value, int) and not isinstance(value, bool)
     if type_name == "number":
@@ -92,7 +93,7 @@ def value_fits(value: Any, type_name: str) -> bool:
     if type_name == "boolean":
         return isinstance(value, bool)
     if type_name in ("text", "date", "datetime"):
-        return isinstance(value, str)
+        return isinstance(value, str) or moments.fits(value, type_name)
     if type_name == "id_ref":
         return isinstance(value, (str, int)) and not isinstance(value, bool)
     if type_name == "list":
@@ -934,6 +935,8 @@ def plan_messages(
         parts += ["", FACTORY_FILES_HEADER, *(f"- {text}" for text in stamped)]
     planning = rules is RULES_BLOCK
     parts += ["", "\n".join(level_kernel_lines(level_id))]
+    if planning:  # a plan's dates are right only beside the day
+        parts += ["", moments.today_line()]
     if planning:  # they are answered in the plan's own form; the build pass closes on another
         parts += ["", "\n".join(readiness_item_lines(level_id))]
     aim = aim_lines(level_id, len(order.capabilities)) if planning else []
@@ -1078,6 +1081,8 @@ def _fields(route: PlannedRoute) -> str:
         out += f" Fixed set {_one_line(name)}: {', '.join(_one_line(v) for v in values)}."
     if route.sample:
         out += f" Sample request: {json.dumps(route.sample, sort_keys=True)}."
+        if any(moments.fits(value, route.request_types.get(name)) for name, value in route.sample.items()):
+            out += ' There {"day": n} is the day n days after the day of the test, before it when n is below nothing.'
     if route.sent_as:
         out += f" Sent as: {route.sent_as}."
     for name, ref in route.id_sources.items():

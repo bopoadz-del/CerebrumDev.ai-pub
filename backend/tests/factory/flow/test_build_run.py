@@ -307,7 +307,7 @@ def test_the_handoff_is_the_step_four_source_under_the_build_envelope_plus_the_a
     from app.factory.flow import architect_order as ao
     from app.factory.flow import collector as col
     from app.factory.flow import plan_review as pr
-    from app.factory.flow import plan_size
+    from app.factory.flow import moments, plan_size
     from app.factory.flow import work_plan as wp
     from app.factory.flow.build_run import APPROVED_PLAN_HEADER, APPROVED_PLAN_RULE, approved_plan_section, sheet_section
     from app.factory.flow.factory_stamp import writer_lines
@@ -335,7 +335,7 @@ def test_the_handoff_is_the_step_four_source_under_the_build_envelope_plus_the_a
     assert system["content"].startswith(rules.BUILD_RULES_BLOCK)
     assert plan_system["content"].startswith(rules.RULES_BLOCK)
     # The plan pass alone is told what its own form asks and how large the plan is meant to be: the plan is written by then.
-    aim = "\n\n" + "\n".join(wp.readiness_item_lines(order.level)) + "\n\n" + "\n".join(plan_size.aim_lines(order.level, len(order.capabilities)))
+    aim = "\n\n" + moments.today_line() + "\n\n" + "\n".join(wp.readiness_item_lines(order.level)) + "\n\n" + "\n".join(plan_size.aim_lines(order.level, len(order.capabilities)))
     assert aim.strip() and system["content"][len(rules.BUILD_RULES_BLOCK):] + aim == plan_system["content"][len(rules.RULES_BLOCK):]
     assert handoff.count(rules.BUILD_PASS_RULES) == 1
     assert handoff.count("You are the Writer of a software Factory") == 1
