@@ -75,6 +75,14 @@ class EnvironmentEntry(BaseModel):
     id: str = Field(min_length=1)
     paths: list[str]
 
+    @field_validator("paths")
+    @classmethod
+    def _in_the_product(cls, value: list[str]) -> list[str]:
+        for path in value:
+            if not inside_root(path):
+                raise ValueError(f"{path!r} is not a path inside the product root")
+        return value
+
 
 def declared_environment_items(level_id: str) -> list[dict[str, str]]:
     """The level's environment items the Writer declares: every item no receipt
@@ -143,15 +151,6 @@ class BuildReceipt(BaseModel):
     def _hash(cls, value: str) -> str:
         if not _SHA256.match(value):
             raise ValueError("a sha256 must be 64 lowercase hex characters")
-        return value
-
-    @field_validator("environment")
-    @classmethod
-    def _environment_paths(cls, value: list[EnvironmentEntry]) -> list[EnvironmentEntry]:
-        for entry in value:
-            for path in entry.paths:
-                if not inside_root(path):
-                    raise ValueError(f"{path!r} is not a path inside the product root")
         return value
 
     @field_validator("files_written", "manifest_missing")

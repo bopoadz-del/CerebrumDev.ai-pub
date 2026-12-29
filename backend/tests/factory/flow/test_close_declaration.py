@@ -100,7 +100,7 @@ def test_what_stands_beside_the_form_costs_no_pass(tmp_path, beside):
     _write(tmp_path, {**form, **beside})
     assert read_close_declaration(tmp_path).model_dump() == form
     _write(tmp_path, {"start": START, **beside})
-    with pytest.raises(CloseDeclarationError, match="does not meet the form .*test_command$"):
+    with pytest.raises(CloseDeclarationError, match="does not meet the form .*test_command: Field required$"):
         read_close_declaration(tmp_path)
 
 
