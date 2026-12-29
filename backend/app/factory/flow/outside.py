@@ -34,6 +34,8 @@ HOST = "127.0.0.1"
 #: How a service outside behaves: it does its work, it says no, or it never answers.
 WORKS, REFUSES, SILENT = "works", "refuses", "silent"
 BEHAVIOURS = (WORKS, REFUSES, SILENT)
+#: The names of what a run knows of its mail server and its web address (``Outside.places``).
+PLACES = ("mail.host", "mail.port", "mail.encrypted_port", "web.address", "certificate")
 _LINK = re.compile(r"https?://[^\s\"'<>)\]]+")
 _LINE_LIMIT = 65536
 

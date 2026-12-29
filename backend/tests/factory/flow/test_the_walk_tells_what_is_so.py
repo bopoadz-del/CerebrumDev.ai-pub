@@ -16,8 +16,8 @@ from contextlib import contextmanager
 
 import pytest
 
-from app.factory.flow import live_page, page_walk
-from app.factory.flow.inspection_steps import Hand, check_step
+from app.factory.flow import live_page, outside, page_walk
+from app.factory.flow.inspection_steps import COMPARES, STEPS, Hand, check_step
 from tests.factory.flow.small_products import BOTH
 from tests.factory.flow.test_inspection_round import _receipt_of
 from tests.factory.flow.test_page_walk import Page, _look, _met, _root
@@ -197,3 +197,70 @@ def test_a_choice_is_told_with_the_next_thing_that_is_not_so_and_once(small):
 def test_the_writer_is_told_when_a_size_is_needed(tmp_path, small):
     assert '"size" is at the size that person had in their step before; their first one names it.' in page_walk.instructions(_root(tmp_path, small))[0]
     assert json.dumps(page_walk.in_form([])) == json.dumps([page_walk.START])
+
+
+#: A step of every kind, right as it is written: only one thing in it is made odd at a time.
+RIGHT = [
+    {"do": "start", "name": "s", "settings": {}}, {"do": "restart", "name": "r"},
+    {"do": "send", "name": "p", "as": "Ana", "method": "GET", "path": "/", "query": {}, "json": {}, "form": {}, "files": {}, "headers": {}, "times": 2},
+    {"do": "together", "name": "t", "steps": [{"do": "send", "name": n, "method": "GET", "path": "/"} for n in ("x", "y")]},
+    {"do": "page", "name": "g", "as": "Ana", "size": "phone", "path": "/", "steps": [{"press": "Go", "where": "Rye"}, {"fill": "Ref", "with": "1"}], "picture": True},
+    {"do": "mail", "name": "m", "at_least": 1}, {"do": "outside", "name": "o"}, {"do": "service", "name": "v", "mail": "works", "web": "works"},
+    {"do": "read", "name": "f", "file": "a"}, {"do": "shows", "name": "w", "step": "begin", "field": "status", "equals": 1},
+]
+ODD = [["page"], {"width": 390, "height": 844}, [], {}, [{"a": []}], None, 7, 1.5, True, "", "no such word"]
+
+
+@pytest.mark.parametrize("step", RIGHT, ids=lambda step: step["do"])
+def test_a_walk_written_in_any_form_gets_an_answer(step):
+    assert {s["do"] for s in RIGHT} == set(STEPS) and page_walk.faults([step]) == []
+    for key in ["do", *sorted(STEPS[step["do"]] | {"name"})]:
+        for odd in ODD:
+            assert all(isinstance(line, str) for line in page_walk.faults([{**step, key: odd}, step]))
+        for part in range(len(step.get("steps", [])) if key == "steps" else 0):
+            for inner in step["steps"][part]:
+                for odd in ODD:
+                    parts = [{**one, inner: odd} if at == part else one for at, one in enumerate(step["steps"])]
+                    assert all(isinstance(line, str) for line in page_walk.faults([{**step, "steps": parts}]))
+
+
+@pytest.mark.parametrize("small", BOTH, ids=lambda s: s.things)
+@pytest.mark.parametrize("change, why", [
+    ({"size": {"width": 390, "height": 844}}, 'a page step needs a "size"'), ({"do": ["page"]}, '"do" is one of'), ({"size": ["phone"]}, 'a page step needs a "size"'),
+    ({"do": "service", "mail": ["works"]}, "a service is one of"),
+])
+def test_a_list_or_an_object_where_a_word_belongs_is_said(small, change, why):
+    base = {"name": "till"} if change.get("do") == "service" else _look(small, "till")
+    (line,) = page_walk.faults([{**base, **change}])
+    assert line.startswith("Step 1 (till) cannot be done as it is written: ") and why in line
+
+
+@pytest.mark.parametrize("small", BOTH, ids=lambda s: s.things)
+def test_a_value_of_a_step_that_was_not_done_and_a_part_with_two_things_are_said_with_the_rest(small):
+    get = {"do": "send", "method": "GET", "path": "/"}
+    walk = [
+        _look(small, "one"), _look(small, "two", path="{{one.at}}"), _look(small, "three", path="{{later.at}}"),
+        _look(small, "four", steps=[{"fill": "Ref", "with": "no {{later.text}} here"}]), _look(small, "five", steps=[{"press": small.act, "fill": "Ref", "with": "1"}]),
+        {**get, "name": "six", "json": {"rows": [{"id": "{{gone.json.id}}"}]}}, {**get, "name": "seven", "json": {"at": "{{n}} {{web.address}} {{address}}"}},
+        _look(small, "eight", path="/{{n}}"), {"do": "shows", "step": "one", "field": "text", "equals": "{{gone.x}}"},
+        {"do": "start", "name": "again", "settings": {"A": "{{one.at}} {{mail.host}}"}}, _look(small, "nine", path="{{one.at}}"), _look(small, "ten", path="{{again.x}}"),
+        {"do": "together", "name": "both", "steps": [{**get, "name": "l", "path": "/{{r.x}}"}, {**get, "name": "r", "path": "/{{n}}"}]},
+    ]
+    said = page_walk.faults(walk)
+    for (step, why), line in zip([
+        ("three", "{{later.at}} names the step 'later'"), ("four", "{{later.text}} names the step 'later'"), ("five", '"press" or "fill", not both'), ("six", "{{gone.json.id}} names the step 'gone'"),
+        ("eight", "{{n}} names"), ("Step 9", "{{gone.x}} names the step 'gone'"), ("nine", "{{one.at}} names the step 'one'"), ("both", "{{r.x}} names the step 'r'"),
+    ], said, strict=True):
+        assert step in line and why in line
+
+
+@pytest.mark.parametrize("name, field", [("mail.host", "text"), ("web.address", "status"), ("certificate", "at")])
+def test_the_places_a_walk_may_name_are_those_a_run_has(tmp_path, name, field):
+    held = outside.Outside(tmp_path)
+    try:
+        assert set(outside.PLACES) == set(held.places)
+    finally:
+        held.close()
+    for compare in sorted(COMPARES):
+        shows = {"do": "shows", "step": "begin", "field": field, compare: "{{%s}}" % name}
+        assert page_walk.faults([shows]) == [] and len(page_walk.faults([{**shows, compare: "{{%s_else}}" % name}])) == 1
