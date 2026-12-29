@@ -159,6 +159,7 @@ def messages(
     lines = [
         "BUILD_BRIEF.md, with the user's words, the rules and the level:",
         (Path(root) / plan_review.BRIEF_RELPATH).read_text(encoding="utf-8"),
+        *plan_review.tests_lines(),
         "The plan in force:", json.dumps(plan.model_dump(mode="json"), ensure_ascii=False), "",
         "Agreed exceptions, where the plan rightly does otherwise than a line of the level:", *(agreed or ["(none)"]), "",
         "The settings the product was started with:",

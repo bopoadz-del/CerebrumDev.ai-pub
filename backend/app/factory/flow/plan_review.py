@@ -25,6 +25,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Dict, Iterable, List, Literal, NamedTuple, Optional, Sequence
 
@@ -37,6 +38,7 @@ from app.factory.flow.collector import pulled_blocks
 from app.factory.flow.ledger import Ledger
 from app.factory.flow.llm import NoJsonObject, extract_json
 from app.factory.flow.plan_size import PlanSize, measure, over_note
+from app.factory.flow.rules import PLAN_TESTS
 
 REVIEW_SCHEMA = "plan_review.v1"
 REVIEW_RELPATH = "docs/PLAN_REVIEW.json"
@@ -570,6 +572,16 @@ def coder_trace_text(root: Path) -> str:
     return "coder_trace: present\n" + "\n".join(json.dumps(entry, sort_keys=True) for entry in entries)
 
 
+def tests_lines() -> List[str]:
+    """What the Architect is given of the tests wherever he reads a plan: the Writer's own
+    lines on them, and the day it is, for a date in a sample is right only on a day."""
+    return [
+        f"Today is {datetime.now(timezone.utc).date().isoformat()}.",
+        "How the tests are made from the plan, in the words the Writer was given. What they do by themselves is not missing in the plan:",
+        PLAN_TESTS,
+    ]
+
+
 def review_messages(
     order: ArchitectOrder,
     round_no: int,
@@ -605,6 +617,7 @@ def review_messages(
         lines.extend(f'  carries the user\'s line: "{req}"' for req in cap.requirements)
     loose = [f'  "{r}"' for r in order.unassigned_requirements] or ["  (none)"]
     lines += ["The user's lines no capability carries:", *loose, "", *_quotable_lines(order)]
+    lines += ["", *tests_lines()]
     lines += ["", "WORK_PLAN.md:", plan_text, "", "BUILD_BRIEF manifest:", manifest_text]
     if earlier is not None:
         lines += ["", f"Round {round_no - 1} feedback sent to the Writer: {earlier.feedback_to_writer or '(none)'}"]
