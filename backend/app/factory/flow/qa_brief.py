@@ -421,6 +421,15 @@ already cover is marked. Do not write a test of one route: the stories below are
   {"unassigned"}, {"level_item"} with the index shown on the target's line, or {"environment"} with the id shown
   on the target's line (an environment item is judged from the product's files: a Grading item), or
   {"document_part"} with the id shown on the target's line.
+- What the Grader is given: the product's own files, the lines of the level, your Grading List, and the words of each
+  document_part target beside its item. He does not run the product, and he never sees the WORK_PLAN, the user's
+  documents, your review or this message. So a criterion and its evidence name only what he can find in the product's
+  files. Where what is right stands in the plan or in a document, write what it says into the criterion, in its own
+  words and figures: "does what the plan says" and "follows the documents" are items he can never call met.
+  In place of "every loan rule matches the WORK_PLAN": "a member with three open loans is refused a fourth", with the
+  file that refuses it.
+- How he judges: a rule the server keeps is kept, whatever the page still offers. A button or a form shown to somebody
+  whom the server then refuses breaks nothing, so no item asks that it be hidden from them or left out.
 - A document_part target is a part of the user's documents, with its words. Each has a Grading item of its own that
   asks two things: the product holds what those words say, with nothing changed or left out, and the product uses it
   where the target says. A part that lies in a file nothing reads is not used. Name in "evidence" the files the
