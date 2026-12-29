@@ -236,9 +236,34 @@ class PlannedState(_Strict):
     blocks: List[PlannedBlock] = Field(default_factory=list)
 
 
+class CorrectedField(_Strict):
+    """A field that is put right after it was used, and what rested on the old value."""
+
+    field: str = Field(min_length=1)
+    #: Each thing that rests on it and what becomes of it: an approval, a judgment, a total, a file, a button.
+    changes: List[str] = Field(default_factory=list)
+    #: Why nothing rests on it. Exactly one of the two is filled.
+    nothing_because: str = ""
+
+
+class RecordRules(_Strict):
+    """What the product does the second time: with another record like this one, with two people
+    at once, with a refused one that comes back, and with a value put right afterwards."""
+
+    can_there_be_two: str = Field(min_length=1)
+    two_at_once: str = Field(min_length=1)
+    refused_then_raised_again: str = Field(min_length=1)
+    must_never_happen: List[str] = Field(min_length=1)
+    corrected: List[CorrectedField] = Field(default_factory=list)
+    #: The one timestamp the record's rules about time use, where it has any.
+    time_field: str = ""
+
+
 class PlannedRecord(_Strict):
     record: str = Field(min_length=1)
     states: List[PlannedState] = Field(min_length=1)
+    #: None only in a plan that was approved before plans gave them.
+    rules: Optional[RecordRules] = None
 
 
 class WorkPlan(_Strict):
@@ -409,6 +434,7 @@ def _check_records(plan: WorkPlan, order: ArchitectOrder) -> Iterator[str]:
     if left:
         yield f'these records of the brief have no states in "records", under the name the brief gives them: {", ".join(left)}'
     for record in plan.records:
+        yield from _check_rules(record)
         states = [s.name for s in record.states]
         twice = _duplicates(states)
         if twice:
@@ -456,6 +482,43 @@ def _reached(begin: Iterable[str], onward: Mapping[str, Iterable[str]]) -> Set[s
             seen.add(name)
             ahead += onward.get(name, ())
     return seen
+
+
+#: The questions of ``RecordRules`` that one text answers, as a reader of the plan is told them.
+RULE_QUESTIONS = {
+    "can_there_be_two": "Can there be two",
+    "two_at_once": "Two at the same moment",
+    "refused_then_raised_again": "Refused, then raised again",
+}
+
+
+def _check_rules(record: PlannedRecord) -> Iterator[str]:
+    """Each question about the second time has an answer. "Does not apply, because ..." is one;
+    whether an answer is a real one is judged in the plan review."""
+    where, rules = f"record {record.record!r}", record.rules
+    if rules is None:
+        return
+    empty = [name for name in RULE_QUESTIONS if not getattr(rules, name).strip()]
+    if not all(line.strip() for line in rules.must_never_happen):
+        empty.append("must_never_happen")
+    if empty:
+        yield f"{where} gives no answer in \"rules\" to: {', '.join(empty)}"
+    twice = _duplicates([_one_line(entry.field) for entry in rules.corrected])
+    if twice:
+        yield f"{where} gives these corrected fields more than once: {', '.join(twice)}"
+    for entry in rules.corrected:
+        said = [line for line in entry.changes if line.strip()]
+        if len(said) != len(entry.changes) or bool(said) == bool(entry.nothing_because.strip()):
+            yield (
+                f"{where}, corrected field {entry.field!r}: say in \"changes\" what rests on it and what becomes of that, or in "
+                "\"nothing_because\" why nothing does; one of the two, not both and not neither"
+            )
+
+
+def _without_rules(plan: WorkPlan) -> Iterator[str]:
+    left = [record.record for record in plan.records if record.rules is None]
+    if left:
+        yield f'these records have no "rules", which say what happens the second time: {", ".join(left)}'
 
 
 def record_facts(plan: WorkPlan) -> List[str]:
@@ -827,7 +890,7 @@ def _check_credential(plan: WorkPlan) -> Iterator[str]:
         )
 
 
-def check_plan(plan: WorkPlan, order: ArchitectOrder, collection: Collection) -> None:
+def check_plan(plan: WorkPlan, order: ArchitectOrder, collection: Collection, *, approved: bool = False) -> None:
     """Run every check; the plan comes back once with every fault found, numbered."""
     faults = [
         *_check_files(plan),
@@ -838,6 +901,7 @@ def check_plan(plan: WorkPlan, order: ArchitectOrder, collection: Collection) ->
         *_check_blocks(plan, collection, order),
         *_check_document_parts(plan, order),
         *_check_records(plan, order),
+        *([] if approved else _without_rules(plan)),
     ]
     if faults:
         raise PlanError(numbered(faults))
@@ -1122,6 +1186,21 @@ def _test_fact_lines(plan: WorkPlan) -> List[str]:
     return lines
 
 
+def _rules_lines(record: PlannedRecord) -> List[str]:
+    """What the record does the second time, one line for each answer."""
+    named, rules = _one_line(record.record), record.rules
+    if rules is None:
+        return []
+    lines = [f"- {named}. {said}: {_one_line(getattr(rules, name))}" for name, said in RULE_QUESTIONS.items()]
+    lines += [f"- {named}. Must never happen: {_one_line(line)}" for line in rules.must_never_happen]
+    for entry in rules.corrected:
+        rests = "; ".join(_one_line(line) for line in entry.changes) or f"nothing rests on it: {_one_line(entry.nothing_because)}"
+        lines.append(f"- {named}. When `{_one_line(entry.field)}` is corrected: {rests}")
+    if rules.time_field.strip():
+        lines.append(f"- {named}. Every rule about time uses `{_one_line(rules.time_field)}`")
+    return lines
+
+
 def _state_line(record: PlannedRecord, state: PlannedState) -> str:
     def by_route(route: Optional[str]) -> str:
         return f" (`{route}`)" if route else ""
@@ -1186,7 +1265,9 @@ def render_plan(plan: WorkPlan, order: ArchitectOrder) -> str:
     lines += rows(blocks)
     if plan.records:
         lines += ["", f"## {STATES_SECTION}"]
-        lines += [_state_line(record, state) for record in plan.records for state in record.states]
+        for record in plan.records:
+            lines += [_state_line(record, state) for state in record.states]
+            lines += _rules_lines(record)
     lines += ["", "## Readiness"]
     lines += rows([
         f"- `{_one_line(item)}`: " + ", ".join(f"`{_one_line(p)}`" for p in (provider if isinstance(provider, list) else [provider]))

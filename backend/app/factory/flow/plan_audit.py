@@ -165,9 +165,10 @@ def parts_of(plan: work_plan.WorkPlan) -> List[List[Item]]:
 
 
 def _faults(plan: work_plan.WorkPlan, order: ArchitectOrder, collection: Collection) -> str:
-    """What is wrong with a plan by the checks it passed at step 4 and the one step 6 makes."""
+    """What is wrong with a plan by the checks it passed at step 4 and the one step 6 makes. A plan
+    approved before records gave their rules is not held for that: nobody can give them here."""
     try:
-        work_plan.check_plan(plan, order, collection)
+        work_plan.check_plan(plan, order, collection, approved=True)
         qa_gen.generate_testing(plan, order, order.level, "audit")
     except (work_plan.PlanError, qa_gen.QaGenError) as exc:
         return str(exc)

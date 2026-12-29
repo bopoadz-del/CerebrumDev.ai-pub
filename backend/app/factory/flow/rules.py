@@ -216,7 +216,15 @@ Return ONLY a JSON object with this shape:
                            "blocks": [{"record": "<another record of this list>",
                                        "what": "<what that one cannot do meanwhile>",
                                        "lifted_by": "<what ends it>", "route": "<METHOD /path that ends it> | null",
-                                       "never_lifted": "<only where it is meant to last for good, and then alone: why>"}]}]}],
+                                       "never_lifted": "<only where it is meant to last for good, and then alone: why>"}]}],
+               "rules": {"can_there_be_two": "<what makes two of this record the same thing, and what the product does with the second>",
+                         "two_at_once": "<what happens when two people, or one person twice, do the same to it at the same moment, and what keeps it so>",
+                         "refused_then_raised_again": "<what may be done after it was refused, cancelled or undone, and what of the first try still counts>",
+                         "must_never_happen": ["<what must not be so of this record, whatever is done in whatever order>"],
+                         "corrected": [{"field": "<a field that can be put right after it was used>",
+                                        "changes": ["<one thing that rests on it, such as an approval, a judgment, a total, a file or a button, and what becomes of it>"],
+                                        "nothing_because": "<only where nothing rests on it, and then alone: why>"}],
+                         "time_field": "<the one timestamp its rules about time use, or empty>"}}],
   "size_reason": "<only where the plan is larger than it is meant to be: why>" | null
 }
 A block you build new ships scratch_blocks/<block id>/block.json in the Store's \
@@ -250,6 +258,14 @@ another record waiting says what ends that; where the state is an end, it is a \
 route that works on something else, for this record moves no more. Where it is \
 meant to last for good, say that in "never_lifted" with the reason, and name \
 nothing that lifts it; never name a route that does not really lift it.
+In "rules" say of each of these records what happens the second time, for a product that \
+is right once is often wrong then: when there is another like it, when two people act at \
+the same moment, when what was refused comes back, and when a value is put right after \
+something was built on it. Give each field that can be corrected, with everything that \
+rests on it: what was approved or judged on the old value does not stand for the new one \
+by itself, so say whether it is asked again, by whom and on which route. "Does not \
+apply, because ..." is an answer where that is so; a word that only fills the place is \
+none. A rule about time uses one timestamp of the record, always the same.
 For each route, give its request fields and its reply fields by name: the \
 tests and the code are both written to the names the plan gives. In \
 "required" name the request fields the route refuses the call without; in \

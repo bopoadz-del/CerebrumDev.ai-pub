@@ -34,6 +34,17 @@ def whole_sheet(root: Path) -> list[dict]:
     return [{"row": row, "cannot": "a stand-in has no tests"} for row, _ in sheet_rows(root)]
 
 
+def second_time(record: str = "it", **changes) -> dict:
+    """The answers of one record's ``rules``, as a plan gives them."""
+    return {
+        "can_there_be_two": f"two of {record} for the same thing are one: the second is refused",
+        "two_at_once": "the first is kept and the other is told so; the store itself refuses the second",
+        "refused_then_raised_again": "it may be raised again and nothing of the first try counts",
+        "must_never_happen": [f"{record} is never counted twice"],
+        **changes,
+    }
+
+
 def make_root(root: Path, paths: list[str], *, level: str = "prototype", scratch: list[str] | None = None,
               write_files: bool = True, approach: str = "build it", records: list | None = None) -> Path:
     """``paths`` are the product files capability ``cap-a`` is built in.
@@ -59,7 +70,7 @@ def make_root(root: Path, paths: list[str], *, level: str = "prototype", scratch
         capabilities=[CapabilityPlan(capability_id="cap-a", files=list(paths), approach=approach)],
         blocks=[BlockPlan(block_id=PULLED, decision=Decision.use_whole, how="use it"),
                 *(BlockPlan(block_id=b, decision=Decision.build_new, how="build it") for b in scratch)],
-        records=[PlannedRecord(record=rule.record, states=[PlannedState(name="kept", end=True)]) for rule in order.records],
+        records=[PlannedRecord(record=rule.record, states=[PlannedState(name="kept", end=True)], rules=second_time(rule.record)) for rule in order.records],
     )
     check_plan(plan, order, collection)
     write_plan(root, plan, order)

@@ -520,6 +520,12 @@ each one that is no end has a move out and that what blocks another record names
 never to end and why. The counted facts name each state nobody can reach, each way round with no end and each block that is \
 never lifted (``record_facts``); any of them may be right; you judge whether each answer is a real one: whether a route that \
 is said to lift a block really does, whether what never ends should, and whether a state or a block is missing from the list. \
+Beside the states stands what each record does the second time: when there is another like it, when two act at the same moment, \
+when what was refused is raised again, when a value is corrected after it was used, and what must never happen. Code has checked \
+that each has an answer. You judge whether it is one: whether a route and the store really keep it so, whether a field that can be \
+corrected is missing, whether something that rests on it is missing (an approval, a judgment, a total, a file, a button), and \
+whether "does not apply" is true. A rule about time goes by one timestamp: where the user's own words give two for one rule, \
+settle which it is in your feedback, before you approve the plan. \
 Never advise the Writer to drop what keeps a line (a \
 setting, a check, a record) because nothing uses it yet: say how to use it. Sometimes one of the lines given below under WHAT MAY \
 BE QUOTED rules out what a line of the level asks, and the plan is right to do otherwise. That is an agreed exception, \
