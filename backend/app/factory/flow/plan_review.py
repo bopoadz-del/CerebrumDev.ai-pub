@@ -651,19 +651,45 @@ class Taken(NamedTuple):
     fell: List[FallenException]
 
 
-def _settled(verdict: ReviewVerdict, order: Optional[ArchitectOrder], returned: Sequence[AgreedException]) -> Taken:
+def _alike(one: AgreedException, other: AgreedException) -> bool:
+    """Whether two exceptions share a part: the line, what is done instead or the words, whole or quoted shorter."""
+    pairs = [(_flat(getattr(one, part)), _flat(getattr(other, part))) for part in ("level_line", "instead", "words")]
+    return any(a in b or b in a for a, b in pairs)
+
+
+def _left_out(before: Sequence[AgreedException], returned: Sequence[AgreedException], now: Sequence[AgreedException]) -> List[AgreedException]:
+    """Those of ``returned`` that he did not give again. The quote he puts right may be the
+    level's line itself, so one that is new in ``now`` and shares a part with a returned
+    one is that one, put right; each stands for one only."""
+    lines = {_flat(entry.level_line) for entry in now}
+    stood = {_flat(entry.level_line) for entry in before}
+    new = [entry for entry in now if _flat(entry.level_line) not in stood]
+    out: List[AgreedException] = []
+    for entry in returned:
+        if _flat(entry.level_line) in lines:
+            continue
+        again = next((one for one in new if _alike(entry, one)), None)
+        if again is None:
+            out.append(entry)
+        else:
+            new = [one for one in new if one is not again]
+    return out
+
+
+def _settled(
+    verdict: ReviewVerdict, order: Optional[ArchitectOrder], returned: Sequence[AgreedException],
+    before: Sequence[AgreedException] = (),
+) -> Taken:
     """The verdict as it was given, without the exceptions whose quotes are not found.
-    ``returned``: those that went back once; one he then left out fell away as well, so
-    that a plan which does otherwise than the level is never passed in silence."""
+    ``returned``: those of ``before``, his first reply, that went back once; one he then left out
+    fell away as well, so that a plan which does otherwise than the level is never passed in silence."""
     if order is None:
         return Taken(verdict, [])
     why = {id(entry): "; ".join(_faults_of(entry, order)) for entry in verdict.exceptions}
-    given = {_flat(entry.level_line) for entry in verdict.exceptions}
     fell = [FallenException(**entry.model_dump(), why=why[id(entry)]) for entry in verdict.exceptions if why[id(entry)]]
     fell += [
         FallenException(**entry.model_dump(), why="it was left out after it was returned: " + "; ".join(_faults_of(entry, order)))
-        for entry in returned
-        if _flat(entry.level_line) not in given
+        for entry in _left_out(before, returned, verdict.exceptions)
     ]
     return Taken(verdict.model_copy(update={"exceptions": [entry for entry in verdict.exceptions if not why[id(entry)]]}), fell)
 
@@ -701,7 +727,7 @@ def ask_reviewer(
             verdict = validate_verdict(raw, round_no, facts)
             faults = _exception_faults(verdict.exceptions, order) if order is not None else []
             if not faults or held is not None or left == 0:
-                return _settled(verdict, order, returned)
+                return _settled(verdict, order, returned, held.exceptions if held is not None else ())
             held, returned = verdict, [entry for entry in verdict.exceptions if order is not None and _faults_of(entry, order)]
             last = "; ".join(faults) + ".\n" + "\n".join(_quotable_lines(order) if order is not None else []) + (
                 "\nAn exception whose quotes are not found this time falls away, and the rest of your verdict is taken"
