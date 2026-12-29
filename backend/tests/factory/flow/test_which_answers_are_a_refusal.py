@@ -56,3 +56,8 @@ def test_the_writer_is_told_the_very_codes_the_tests_take(name):
     spec: dict = {}
     exec("import json\n" + next(line for line in module.splitlines() if line.startswith("SPEC = ")), spec)
     assert (spec["SPEC"]["refusal_statuses"], spec["SPEC"]["person_refusal_statuses"]) == ([401, 403], [401, 403, 409])
+
+
+@pytest.mark.parametrize("codes, said", [((401, 403), "401 or 403"), ((401, 403, 409), "401, 403 or 409")])
+def test_the_answers_are_said_as_a_person_says_them(codes, said):
+    assert rules.one_of(codes) == said and said in rules.REFUSAL_RULES
