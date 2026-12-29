@@ -1,7 +1,8 @@
 // A real browser that live_page.py talks to, one JSON line in and one JSON line out.
-//   {"do": "page", "person", "size": {"width", "height"}, "address"?, "cookies"?, "steps"?, "picture"?}
+//   {"do": "page", "person", "size": {"width", "height"}, "address"?, "cookies"?, "reload"?, "steps"?, "picture"?}
 //   {"do": "forget"}   every person's pages and sign-ins are gone
 // Each person has a browser of their own, which stays as it was left.
+const fs = require('fs');
 const readline = require('readline');
 const { chromium } = require('@playwright/test');
 
@@ -13,21 +14,41 @@ const WAIT_MS = 5000;
 const STREAMS = ['eventsource', 'websocket', 'ping'];
 // What a person can fill in. A form or a group may carry the same label.
 const FIELDS = 'input:not([type=hidden]):not([type=submit]):not([type=button]):not([type=image]):not([type=reset]), textarea, select, [contenteditable]:not([contenteditable=false])';
+// How much of one answer or one saved file is kept, and how many of each.
+const KEPT_CHARS = 200000;
+const KEPT = 60;
 const people = new Map();
 let browser;
+
+// What a call of the page was answered, where it is JSON: the page shows a part of it.
+async function answered(request, heard) {
+  if (!['xhr', 'fetch'].includes(request.resourceType()) || heard.replies.length >= KEPT) return;
+  const reply = await request.response();
+  if (!reply || !/json/.test(reply.headers()['content-type'] || '')) return;
+  const text = await reply.text();
+  if (text.length <= KEPT_CHARS) heard.replies.push({ method: request.method(), path: new URL(request.url()).pathname, status: reply.status(), body: JSON.parse(text) });
+}
+
+// A file the page gave to keep. Only text can be read here; of any other its name is told.
+async function saved(download, heard) {
+  const bytes = fs.readFileSync(await download.path());
+  heard.saved.push({ name: download.suggestedFilename(), text: bytes.includes(0) || /^(%PDF|PK)/.test(bytes.toString('latin1', 0, 4)) ? null : bytes.toString('utf8').slice(0, KEPT_CHARS) });
+}
 
 async function pageOf(person, size) {
   if (!people.has(person)) {
     const context = await browser.newContext({ viewport: size });
     const page = await context.newPage();
-    const heard = { errors: [], dialogs: [], failed: [], status: null };
+    const heard = { errors: [], dialogs: [], failed: [], replies: [], saved: [], reading: [], status: null };
+    const read = (done) => heard.reading.push(done.catch(() => {}));
     page.on('pageerror', (e) => heard.errors.push(String(e.message || e)));
     page.on('console', (m) => { if (m.type() === 'error') heard.errors.push(m.text()); });
     page.on('dialog', async (d) => { heard.dialogs.push(d.message()); await d.accept().catch(() => {}); });
     page.on('response', (r) => { if (r.status() >= 400) heard.failed.push(`${r.status()} ${r.request().method()} ${new URL(r.url()).pathname}`); });
     const open = new Set();
     page.on('request', (r) => { if (!STREAMS.includes(r.resourceType())) open.add(r); });
-    page.on('requestfinished', (r) => open.delete(r));
+    page.on('requestfinished', (r) => { open.delete(r); read(answered(r, heard)); });
+    page.on('download', (d) => read(saved(d, heard)));
     page.on('requestfailed', (r) => open.delete(r));
     people.set(person, { context, page, heard, open });
   }
@@ -151,11 +172,17 @@ const LOOK = () => {
 async function look(ask) {
   const one = await pageOf(ask.person || '', ask.size);
   const { context, page, heard } = one;
-  Object.assign(heard, { errors: [], dialogs: [], failed: [] });
+  Object.assign(heard, { errors: [], dialogs: [], failed: [], replies: [], saved: [], reading: [] });
   if (ask.cookies && ask.cookies.length) await context.addCookies(ask.cookies);
   let status = null;
   if (ask.address) {
     const reply = await page.goto(ask.address, { waitUntil: 'load', timeout: 20000 });
+    status = reply ? reply.status() : null;
+  }
+  let before;
+  if (ask.reload) {
+    before = (await page.evaluate(LOOK)).fields;
+    const reply = await page.reload({ waitUntil: 'load', timeout: 20000 });
     status = reply ? reply.status() : null;
   }
   await quiet(one);
@@ -167,9 +194,11 @@ async function look(ask) {
     await quiet(one);
   }
   const facts = await page.evaluate(LOOK);
+  await Promise.all(heard.reading);
   const picture = await page.screenshot({ type: 'jpeg', quality: 60 });
   return {
     status, at: new URL(page.url()).pathname + new URL(page.url()).search, ...facts, stopped, several, errors: heard.errors.slice(0, 10), messages: heard.dialogs, refused_calls: heard.failed.slice(0, 20),
+    replies: heard.replies, saved: heard.saved, ...(before ? { before } : {}),
     picture_bytes: picture.length, ...(ask.picture ? { picture: picture.toString('base64') } : {}), cookies: await context.cookies(),
   };
 }

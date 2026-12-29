@@ -36,8 +36,8 @@ import app.factory.flow.flow_run as flow_run
 import app.factory.flow.plan_review as plan_review
 import app.factory.flow.qa_brief as qa_brief
 from app.factory.flow import (
-    architect_order, brief_compiler, build_run, close_declaration, codewhale_worker, collector, factory_stamp, page_walk, second_look,
-    writer_continuation,
+    architect_order, brief_compiler, build_run, close_declaration, codewhale_worker, collector, factory_stamp, page_findings, page_walk,
+    second_look, writer_continuation,
 )
 from app.factory.flow.brief_compiler import BLIND_SENTENCE
 from app.factory.flow.build_receipt import RECEIPT_RELPATH, OwnerStopped
@@ -939,7 +939,13 @@ def _walked(monkeypatch, route):
     done = []
     real = page_walk.seen
     monkeypatch.setattr(page_walk, "page_route", lambda root: route)
-    monkeypatch.setattr(page_walk, "seen", lambda root, receipt: done.append(receipt.round) or real(root, receipt))
+
+    def seen(root, receipt, report):
+        assert report.name == page_findings.NAME and root.resolve() not in report.resolve().parents  # the Writer reads none of it
+        done.append(receipt.round)
+        return real(root, receipt, report=report)
+
+    monkeypatch.setattr(page_walk, "seen", seen)
     return done
 
 

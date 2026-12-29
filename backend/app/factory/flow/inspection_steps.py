@@ -28,7 +28,7 @@ STEPS: Dict[str, frozenset] = {
     "restart": frozenset(),
     "send": frozenset({"as", "method", "path", "query", "json", "form", "files", "headers", "times"}),
     "together": frozenset({"steps"}),
-    "page": frozenset({"as", "size", "path", "steps", "picture"}),
+    "page": frozenset({"as", "size", "path", "steps", "picture", "reload"}),
     "mail": frozenset({"at_least"}),
     "outside": frozenset(),
     "service": frozenset({"mail", "web"}),
@@ -160,6 +160,8 @@ def check_step(step: Any, *, inside: bool = False) -> str:
         return f"a page step needs a \"size\": {' or '.join(SIZES)}"
     if do == "page" and not isinstance(step.get("steps", []), list):
         return "the \"steps\" of a page are a list"
+    if do == "page" and not isinstance(step.get("reload", False), bool):
+        return "\"reload\" is true or false"
     if do == "service" and any(not _one_of(step[k], BEHAVIOURS) for k in ("mail", "web") if k in step):
         return f"a service is one of {', '.join(BEHAVIOURS)}"
     if do == "together":
@@ -272,7 +274,8 @@ class Hand:
     def _page(self, step: Mapping[str, Any]) -> Dict[str, Any]:
         asked = self._fill({k: v for k, v in step.items() if k not in ("do", "name")}, {})
         return self.live.page(
-            str(asked.get("as") or ""), asked["size"], asked.get("path"), steps=asked.get("steps") or [], picture=bool(asked.get("picture"))
+            str(asked.get("as") or ""), asked["size"], asked.get("path"), steps=asked.get("steps") or [], picture=bool(asked.get("picture")),
+            **({"reload": True} if asked.get("reload") else {}),
         )
 
     def _mail(self, step: Mapping[str, Any]) -> Dict[str, Any]:
