@@ -282,3 +282,30 @@ def test_the_count_of_features_is_there_after_a_restart(configured, reached, goe
     assert again.features_so_far == reached
     ask = chat.Decision(chat.Action.ask_user, message="next?")
     assert (chat.decision_refusal(again, ask) is None) is goes_on
+
+
+@pytest.mark.parametrize("level_id,told,later,file", [
+    ("pilot", "Lend tools to the members of a club", "a member may hold two tools at most", "rules.txt"),
+    ("prototype", "Book the rooms of a music school", "the big hall is closed on Mondays", "rooms.txt"),
+])
+def test_what_is_said_after_the_blueprint_is_in_the_order_the_build_gets(configured, level_id, told, later, file):
+    """The chat may answer without drafting again; what the user said then reached nobody."""
+    session = cs.ChatSession(level=level_id)
+    drafted = chat.chat_turn(session, told, lambda _m: {"action": "draft_platform", "message": "Here it is.", "features": [0]}).chat_brief
+    assert chat.approved_brief(session) == drafted  # nothing was said since: the brief as it was drafted
+    chat.chat_turn(session, later, lambda _m: {"action": "reply", "message": "Noted."})
+    session.uploaded_digest = f"\n\ndocument:{file}:\nthe words of the file"
+    brief = chat.approved_brief(session)
+    assert [line.split("\n")[0] for line in architect_draft.user_lines(brief)] == [told, later]
+    assert architect_draft.user_lines(drafted) == [told] and session.chat_brief is drafted
+    asked = architect_draft.draft_messages(brief, level_id, [])[1]["content"]
+    said = asked.split("BRIEF (the whole chat, both sides):")[1]
+    assert f"{chat.APPROVED}" in said and f"{chat.SAID_AFTER}\nUser: {later}\nFloor: Noted." in said
+    reads = bool(levels.chat_uploads(level_id))
+    assert (brief.get("documents") == session.uploaded_digest) is reads and asked.count("the words of the file") == int(reads)
+    # a file alone, with no further word, is in it as well; and one taken back is out of it
+    session.conversation = session.conversation[:2]
+    session.chat_brief = {**drafted, "documents": "old", "text": drafted["text"] + "old"}
+    alone = chat.approved_brief(session)
+    assert alone["text"] == drafted["text"] + (session.uploaded_digest if reads else "")
+    assert alone.get("documents") == (session.uploaded_digest if reads else None)

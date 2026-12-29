@@ -16,7 +16,7 @@ import pytest
 from fastapi import BackgroundTasks, HTTPException, Response
 
 from app.factory.floor_actions import FloorAction
-from app.factory.flow.chat_session import ChatSession
+from app.factory.flow.chat_session import ChatSession, Role, Turn
 from app.factory.flow_adapter import FlowBuildInFlight
 import app.routers.chat as chat_router
 import app.routers.flow_build as flow_build_router
@@ -523,9 +523,18 @@ def test_flow_stream_approve_starts_build(monkeypatch: pytest.MonkeyPatch, sid: 
         lambda *a, **k: ({"schema": "chat_brief.v1", "level": "prototype"}, Path("ws"), "b1", "prototype"),
     )
     monkeypatch.setattr(flow_build_router, "_run_flow_build", lambda *a, **k: None)
+    import app.factory.platform_chat_flow as platform_chat_flow
+
+    monkeypatch.setattr(platform_chat_flow, "uploaded_docs_digest", lambda state: "")
+    started: list = []
+    core = flow_build_router.start_flow_core
+    monkeypatch.setattr(flow_build_router, "start_flow_core", lambda *a, **k: started.append(a[2]) or core(*a, **k))
+    session.level = "prototype"
+    session.conversation = [Turn(Role.user, f"said to {sid} after the blueprint")]
     state = _state(session_id=sid)
     chunks = asyncio.run(_collect(chat_router._flow_stream(state, "", FloorAction.APPROVE, None)))
     joined = "".join(chunks)
+    assert [turn["text"] for turn in started[0]["user_turns"]] == [f"said to {sid} after the blueprint"]
     assert "Build started" in joined
     assert "b1" in joined
 
