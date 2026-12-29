@@ -48,7 +48,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 from app.core.model_ladder import NOT_CONFIGURED, PAYMENT_REFUSED, ModelUnavailable
-from app.factory.flow import build_receipt, build_round, build_selftest, flow_run, plan_audit, roles, runner
+from app.factory.flow import approved_papers, build_receipt, build_round, build_selftest, flow_run, plan_audit, roles, runner
 from app.factory.flow.beside_build import Beside, Left, SealFailed
 from app.factory.flow.build_round import SEAL_STEP
 from app.factory.flow.collector import seal_collection
@@ -147,6 +147,7 @@ def drive(
         plan_audit.audit_and_lock(root, qa, record["build_id"], llm=side.ask, limit_s=audit_s, should_stop=side.gone)
         side.note_is_there()
         if flow_run.next_step(flow_run.load_flow_run(root)) == SEAL_STEP:
+            approved_papers.put_back(root, qa, record["build_id"])  # the Writer works meanwhile
             flow_run.run_step6(root, qa, llm=side.ask)
 
     def _seal_and_build() -> Any:
