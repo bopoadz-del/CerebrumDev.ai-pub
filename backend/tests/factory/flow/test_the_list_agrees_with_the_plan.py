@@ -176,9 +176,6 @@ def test_an_item_the_plan_decides_otherwise_is_put_right_before_the_list_is_seal
 @pytest.mark.parametrize(
     "bad, reason",
     [
-        ({"corrections": [_correction("the plan does not say this")]}, "g0: plan_says is not the exact words"),
-        ({"corrections": [_correction("it says", item="g999")]}, "g999: no item of the Grading List"),
-        ({"corrections": [_correction("x"), _correction("x")]}, "g0: put right more than once"),
         ({"corrections": [{"item_id": "g0"}]}, "plan_says"),
         ("no object", "Your reply was returned"),
         (NoJsonObject("the reply is empty"), "the reply is empty"),

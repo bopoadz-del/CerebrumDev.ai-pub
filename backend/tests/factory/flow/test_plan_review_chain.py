@@ -400,7 +400,7 @@ def test_a_pass_against_a_count_over_the_limit_is_refused(count):
 def test_ask_reviewer_returns_the_reason_then_takes_the_next_reply(garbage):
     reviewer = Scripted([garbage, verdict("pass")])
     got = plan_review.ask_reviewer([{"role": "user", "content": "q"}], 2, _clean_facts(), reviewer, 1)
-    assert got.decision == "pass" and len(reviewer.prompts) == 2
+    assert got.verdict.decision == "pass" and got.fell == [] and len(reviewer.prompts) == 2
     assert "Your reply was returned" in reviewer.prompts[1][-1]["content"]
     assert reviewer.prompts[1][-2] == {"role": "assistant", "content": garbage}
     with pytest.raises(plan_review.ReviewerUnavailable):
