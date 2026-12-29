@@ -411,6 +411,22 @@ def pulled_blocks(workspace: Path) -> Dict[str, Dict[str, Any]]:
     return load_collection(workspace).pulled if (Path(workspace) / COLLECTION_RELPATH).is_file() else {}
 
 
+#: The kinds of a card's ``reads`` that are settings of the product's surroundings.
+_SETTING_KINDS = ("env", "config", "credential")
+
+
+def settings_said(block_id: str, card: Dict[str, Any]) -> List[str]:
+    """What a block's card says of itself, when the card states that the block reads a
+    setting; empty when it states none. Which words of it are about the setting is for the
+    reader: code goes by the card's own ``reads``, never by its words."""
+    reads = [r for r in card.get("reads") or [] if isinstance(r, dict) and r.get("kind") in _SETTING_KINDS]
+    if not reads:
+        return []
+    said = [f"{block_id} reads: " + "; ".join(f"{r['kind']} {r.get('scope', '')}".strip() for r in reads)]
+    said += [str(card["description"])] if card.get("description") else []
+    return said + [str(a["check"]) for a in card.get("acceptance") or [] if isinstance(a, dict) and a.get("check")]
+
+
 def shown(blocks_collected: str) -> str:
     """Step 3's list as the Writer reads it: the files the blocks run on are
     counted, not named one by one. A list without them is given as it stands."""

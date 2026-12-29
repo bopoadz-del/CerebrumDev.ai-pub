@@ -36,7 +36,7 @@ from pydantic import (
     model_validator,
 )
 
-from app.factory.flow import architect_order, levels, plan_review, qa_gen, qa_story, work_plan
+from app.factory.flow import architect_order, collector, factory_stamp, levels, plan_review, qa_gen, qa_story, work_plan
 from app.factory.flow.brief_compiler import BLIND_SENTENCE, KERNEL_HEADER
 from app.factory.flow.build_selftest import PASSTHROUGH, SET_BY_START
 from app.factory.flow.llm import NoJsonObject, extract_json
@@ -492,7 +492,8 @@ already cover is marked. Do not write a test of one route: the stories below are
   test stands on (what a sign-in checks a person against, who the first administrator is and what proves it, what it signs with, where the product keeps its
   store, the country, the currency or a rate a route works a figure out with), give that setting under the name
   the plan gives it, with the value the tests use: a country and a currency are the ones the user stated, in
-  the form the plan gives for that setting. You cannot work out
+  the form the plan gives for that setting. Where WHAT A SETTING MAY HOLD says how long a value must be, in what
+  form or between which figures, the value keeps to it: with one that does not, nothing of the product starts. You cannot work out
   a salted hash or any other computed value by hand: where the plan's setting holds one (a password hash a
   sign-in checks the sent password against), give {"name", "from_value": <the plain value>, "method": <how the
   plan says it is made>} in place of "value", and the Tester computes it. The tests send each route's "sample"
@@ -512,11 +513,13 @@ def qa_messages(
     covered_by_tests: frozenset[str] = frozenset(),
     must_meet: list[str] | tuple = (),
     review: plan_review.PlanReview | None = None,
+    forms: list[str] | tuple = (),
 ) -> Messages:
     """The Architect's prompt. Code writes no grading item; it only states which
     targets the generated tests already cover, so the Architect grades the rest,
     and shows the level requirements the Writer builds to (``must_meet``) and what
-    the Architect ruled when he approved the plan (``review``)."""
+    the Architect ruled when he approved the plan (``review``), and the form a start
+    setting must have (``forms``)."""
     system = "\n\n".join(
         [
             _TEACHING,
@@ -537,9 +540,24 @@ def qa_messages(
         f"Product: {order.product_name}\n\nSeed: {seed}\n\n"
         f"Targets (cover every one the generated tests do not):\n{target_lines}\n\n"
         + (f"{_ruled(review)}\n\n{_fell_away(review)}" if review is not None else "")
+        + ("\n".join([FORMS_HEADER, *(f"- {line}" for line in forms)]) + "\n\n" if forms else "")
         + f"WORK_PLAN.md:\n{work_plan_text}\n\nReply schema:\n{schema}"
     )
     return [{"role": "system", "content": system}, {"role": "user", "content": user}]
+
+
+#: Over what the message says of the form a start setting must have.
+FORMS_HEADER = "WHAT A SETTING MAY HOLD, in the words of the Factory and of the blocks that read it. Every value you give keeps to it:"
+
+
+def setting_forms(product_root: str | Path, plan: work_plan.WorkPlan) -> list[str]:
+    """What is known of the form of the settings: the Factory's own lines on money, and
+    what the cards of the plan's blocks say where a card states that it reads a setting."""
+    pulled = collector.pulled_blocks(Path(product_root))
+    taken = (work_plan.Decision.use_whole, work_plan.Decision.use_part)
+    used = [entry.block_id for entry in plan.blocks if entry.block_id in pulled and entry.decision in taken]
+    said = [line for bid in used for line in collector.settings_said(bid, pulled[bid].get("block") or {})]
+    return list(dict.fromkeys([*factory_stamp.money_lines(Path(product_root)), *said]))
 
 
 def _ruled(review: plan_review.PlanReview) -> str:
@@ -574,11 +592,14 @@ def check_qa_reply(
     plan_text: str | None = None,
     covered_by_tests: frozenset[str] = frozenset(),
     plan: work_plan.WorkPlan | None = None,
+    money: bool = False,
 ) -> QaReply:
     """Facts only: the shape, each cover pointing at a real target, every target
     the generated tests do not cover covered by a Grading item, (given the
     approved plan's text) each start setting named as the plan names it, and
-    (given the plan) at least one story, each one code can run on that plan.
+    (given the plan) at least one story, each one code can run on that plan, and (when
+    the Factory stamped its money file: ``money``) each money setting in the form that
+    file reads.
 
     Every fault the checks find is named in one refusal, numbered; a reply that is
     not in the shape is refused on its own, as nothing else can be read."""
@@ -602,6 +623,9 @@ def check_qa_reply(
             for setting in reply.settings
             if not re.search(rf"(?<![A-Za-z0-9_]){re.escape(setting.name)}(?![A-Za-z0-9_])", plan_text)
         ]
+    if money:
+        told = [(s.name, factory_stamp.money_fault(s.name, s.start_value())) for s in reply.settings]
+        wrong += [f"setting {name}: {fault}" for name, fault in told if fault]
     for story in reply.stories:
         try:
             keys = [cover_key(Cover(**cover)) for cover in story.covers]
@@ -756,7 +780,8 @@ def write_qa_brief(
     from app.factory.flow.build_run import level_check_lines
 
     must_meet = level_check_lines(Path(product_root), order.level)
-    messages = qa_messages(order, plan_text, order.level, seed, targets, covered, must_meet, review)
+    messages = qa_messages(order, plan_text, order.level, seed, targets, covered, must_meet, review, setting_forms(product_root, plan))
+    money = bool(factory_stamp.money_lines(Path(product_root)))
     attempts = reply_returns + 1
     reason = ""
     reply: QaReply | None = None
@@ -774,7 +799,7 @@ def write_qa_brief(
             ]
             continue
         try:
-            reply = check_qa_reply(raw, targets, plan_text, covered, plan)
+            reply = check_qa_reply(raw, targets, plan_text, covered, plan, money)
             break
         except QaError as exc:
             reason = str(exc)

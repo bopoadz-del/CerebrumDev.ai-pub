@@ -140,8 +140,9 @@ def _failed_behaviour(
                 # capability maps (a health route, the sign-in) has no order
                 # text, so without this its failure would reach the Writer as
                 # nothing at all.
-                lines += list(result.unmet)
-        lines += [NOTE_LEAD + said for note in tester.notes for said in note.unmet]
+                # A setting's sealed value that the answer repeats is covered.
+                lines += [inspection_mod.hidden(said, withheld) for said in result.unmet]
+        lines += [NOTE_LEAD + inspection_mod.hidden(said, withheld) for note in tester.notes for said in note.unmet]
     for verdict in grader.verdicts:
         if verdict.verdict != "met":
             lines += _texts_for_covers(by_grade[verdict.item_id].covers, targets, f"grading item {verdict.item_id!r}")
