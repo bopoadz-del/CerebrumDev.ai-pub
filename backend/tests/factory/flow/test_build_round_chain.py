@@ -684,7 +684,7 @@ def test_a_pass_that_does_not_close_goes_back_once_with_the_facts_and_the_next_p
         assert (RETRY_LEAD in prompt) == (retry is not None)
 
 
-@pytest.mark.parametrize("first,told", NOT_CLOSED_FIRST[:2])
+@pytest.mark.parametrize("first,told", [NOT_CLOSED_FIRST[1], NOT_CLOSED_FIRST[3]])
 def test_two_passes_that_do_not_close_end_the_round_as_before_with_the_fact(tmp_path, first, told):
     product, qa = _product(tmp_path, "prototype", FIRST)
     before = flow_run.load_flow_run(product)
@@ -693,6 +693,58 @@ def test_two_passes_that_do_not_close_end_the_round_as_before_with_the_fact(tmp_
         _round(product, qa, writer, None)
     assert len(writer.prompts) == br.CLOSE_PASSES == 2
     assert flow_run.load_flow_run(product) == before
+
+
+def _paper(environment, **kw):
+    return {"start": START, "environment": environment, "test_command": GREEN, **kw}
+
+
+WRONG_PAPERS = [
+    (_paper([{"id": "deploy_scripts", "paths": ["/app/ops/deploy_scripts.txt"]}]), "'/app/ops/deploy_scripts.txt' is not a path inside the product root"),
+    (_paper([{"id": "env_settings", "paths": ["notes/own.md"]}]), "no item that was not asked for): deploy_scripts, env_settings\n"),
+    (_paper([{"id": "health_check", "paths": ["svc/a.py"]}]), "no item that was not asked for): deploy_scripts, env_settings, health_check"),
+    (_paper([], start={"argv": START["argv"]}), "start.port: Field required"),
+]
+
+
+@pytest.mark.parametrize("wrong,told", WRONG_PAPERS)
+def test_a_paper_that_is_not_right_is_told_once_beside_the_two_passes(tmp_path, wrong, told):
+    """The product is sound and only its paper is not. It is told once and is no pass of the
+    two; wrong again, it is one of them like any other."""
+    paths = ["svc/a.py", "ops/deploy_scripts.txt", "ops/env_settings.txt"]
+    right = _paper([{"id": item, "paths": [f"ops/{item}.txt"]} for item in ("deploy_scripts", "env_settings")])
+    files = [*paths, "notes/own.md"]
+    product, qa = _product(tmp_path, "pilot", FIRST, paths=paths)
+    writer = Passes(_writer(files, declaration=wrong), _writer(files, declaration={**right, "test_command": RED_WITH_OUTPUT}),
+                    _writer(files, declaration=right))
+    _record, receipt = _round(product, qa, writer, None)
+    assert receipt.status == "BUILT" and len(writer.prompts) == br.CLOSE_PASSES + 1
+    assert told in writer.prompts[1] and told not in writer.prompts[0] and SELFTEST_SAID in writer.prompts[2]
+
+    (tmp_path / "again").mkdir()
+    other, sealed = _product(tmp_path / "again", "pilot", FIRST, paths=paths)
+    stubborn = Passes(*[_writer(files, declaration=wrong)] * 4)
+    try:
+        _record, receipt = _round(other, sealed, stubborn, None)
+        assert receipt.status == "NOT_BUILT"
+    except br.WorkerPassNotBuilt as exc:
+        assert told in str(exc)
+    assert len(stubborn.prompts) == br.CLOSE_PASSES + 1
+
+
+@pytest.mark.parametrize("steps,retry", [(FIRST, None), (AFTER_RETRY, _outcome("RETRY", 1, [ORDER_ONLY]))])
+@pytest.mark.parametrize("last,why", [NOT_CLOSED_FIRST[1], NOT_CLOSED_FIRST[3]])
+def test_a_run_gone_on_with_tells_the_writer_why_the_last_pass_was_refused(tmp_path, steps, retry, last, why):
+    product, qa = _product(tmp_path, "prototype", steps)
+    with pytest.raises(br.WorkerPassNotBuilt):
+        _round(product, qa, Passes(*[_writer(["svc/a.py"], **last)] * 2), retry)
+    (product / close_declaration.CLOSE_DECLARATION_RELPATH).unlink(missing_ok=True)
+    again = _writer(["svc/a.py"])
+    record, receipt = _round(product, qa, again, retry)
+    assert receipt.status == "BUILT" and br.NOT_CLOSED_LEAD in again.prompts[0] and why[0] in again.prompts[0]
+    assert not (qa / br.REFUSED_NAME).exists()  # it is told to the round it was of, and to no later one
+    br._keep_refusal(qa, {**record, "build_id": "another"}, why[0])
+    assert br._kept_refusal(qa, record) == []
 
 
 @pytest.mark.parametrize("missing", [["svc/b.py"], ["svc/b.py", "svc/c.py"]])
@@ -748,7 +800,7 @@ def test_environment_items_with_no_file_declared_are_named_to_the_next_pass(tmp_
     writer = Passes(_writer(paths), _writer(paths, declaration=declared))
     record, receipt = _round(product, qa, writer, None)
     assert receipt.status == "BUILT" and len(writer.prompts) == 2
-    named = "Environment items your close declaration names no file for: " + ", ".join(ids)
+    named = "and no item that was not asked for): " + ", ".join(ids)
     assert named in writer.prompts[1] and named not in writer.prompts[0]
 
 
@@ -1145,3 +1197,32 @@ def test_a_walk_told_of_once_closes_the_build_and_never_undoes_a_second_look(tmp
     assert receipt.status == "BUILT" and len(writer.prompts) == 3 and br.WALK_LEAD in writer.prompts[2]
     assert (product / paths[0]).read_text(encoding="utf-8") == "put right\n"
     assert [line for line in receipt.sheet_open if line.startswith(br.ON_THE_PAGES)] == [f"{br.ON_THE_PAGES} {said}" for said in [*SAID_OF_IT, "The walk was not begun."]]
+
+
+@pytest.mark.parametrize("dockerfile,said", [
+    ('CMD ["uvicorn", "shop.main:app"]\n', 'runs ["uvicorn", "shop.main:app"]'),
+    ("CMD uvicorn clinic.main:app\n", "has no command written as a JSON list"),
+])
+def test_a_start_that_differs_from_the_dockerfile_is_told_when_the_build_closes(tmp_path, dockerfile, said):
+    """The Store gate compares the two at the very end, after all the tests. It is told here,
+    once and beside the two passes; a product that keeps it goes on, and the gate decides."""
+    class Built:
+        def __init__(self, text):
+            self.text = text
+
+        def __call__(self, prompt, root):
+            (root / "Dockerfile").write_text(self.text, encoding="utf-8")
+            return _writer(["svc/a.py"])(prompt, root)
+
+    right = f"CMD {json.dumps(START['argv'])}\n"
+    product, qa = _product(tmp_path, "prototype", FIRST)
+    writer = Passes(Built(dockerfile), Built(right))
+    _record, receipt = _round(product, qa, writer, None)
+    assert receipt.status == "BUILT" and len(writer.prompts) == 2
+    assert said in writer.prompts[1] and said not in writer.prompts[0]
+
+    (tmp_path / "again").mkdir()
+    other, sealed = _product(tmp_path / "again", "prototype", FIRST)
+    kept = Passes(*[Built(dockerfile)] * 3)
+    _record, receipt = _round(other, sealed, kept, None)
+    assert receipt.status == "BUILT" and len(kept.prompts) == 2

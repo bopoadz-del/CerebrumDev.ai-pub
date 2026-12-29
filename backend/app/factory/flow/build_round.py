@@ -110,6 +110,35 @@ class ToldOnce(WorkerPassNotBuilt):
     it is written: the Writer is told once, and it is not taken from his passes."""
 
 
+class PaperNotRight(WorkerPassNotBuilt):
+    """The close declaration is there and is not of the form. The product may be sound, so the
+    first time it is not taken from the Writer's passes."""
+
+
+#: In the QA root: why the last pass of a round was refused, when no receipt says it.
+REFUSED_NAME = "not_closed.json"
+
+
+def _keep_refusal(qa: Path, record: Dict[str, Any], why: str) -> None:
+    said = {"build_id": record["build_id"], "round": rounds_run(record) + 1, "why": why}
+    (qa / REFUSED_NAME).write_text(json.dumps(said), encoding="utf-8")
+
+
+def _kept_refusal(qa: Path, record: Dict[str, Any]) -> List[str]:
+    """What this very round was refused for before the run was gone on with."""
+    try:
+        said = json.loads((qa / REFUSED_NAME).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    return [said["why"]] if (said["build_id"], said["round"]) == (record["build_id"], rounds_run(record) + 1) else []
+
+
+def _only_the_paper(receipt: BuildReceipt) -> bool:
+    """All is there and green, and the declaration alone keeps the build open."""
+    test = receipt.selftest
+    return bool(receipt.environment_missing) and not receipt.manifest_missing and test.exit_code == 0 and not test.timed_out
+
+
 def rounds_run(record: Dict[str, Any]) -> int:
     """How many step-8 rounds the record holds."""
     return sum(flow_run.is_round(entry) for entry in record["steps"])
@@ -188,7 +217,8 @@ def not_built_facts(receipt: BuildReceipt) -> List[str]:
         lines.append("Files of the plan's manifest that are not on disk: " + ", ".join(receipt.manifest_missing))
     if receipt.environment_missing:
         lines.append(
-            "Environment items your close declaration names no file for: " + ", ".join(receipt.environment_missing)
+            "These entries under environment in your close declaration are not as asked (one entry for each item, each of its paths a "
+            "file that is on disk and in the plan's file manifest, and no item that was not asked for): " + ", ".join(receipt.environment_missing)
         )
     return lines
 
@@ -202,10 +232,12 @@ def _close_pass(
     timeout_s: float,
     note_in: Optional[Path] = None,
     walk: bool = False,
+    start_told: bool = False,
 ) -> BuildReceipt:
     """Close the build from the pass just made; a pass that cannot be closed is
     a named fact (``WorkerPassNotBuilt``). ``note_in`` is the QA root when the note
-    in force must have been read; ``walk``, that the walk must be one that can be done (``ToldOnce``)."""
+    in force must have been read; ``walk``, that the walk must be one that can be done (``ToldOnce``).
+    ``start_told``: that the start differs from the Dockerfile was said, or may be, and is now the Store gate's."""
     refused = factory_owned.refuse_changes(root, owned, kept)
     if not _ended_well(receipt_w):
         raise WorkerPassNotBuilt(
@@ -220,11 +252,15 @@ def _close_pass(
     try:
         declaration = close_declaration.read_close_declaration(root)
     except close_declaration.CloseDeclarationError as exc:
-        raise WorkerPassNotBuilt(close_declaration.declaration_fact(exc)) from exc
+        there = (root / close_declaration.CLOSE_DECLARATION_RELPATH).is_file()
+        raise (PaperNotRight if there else WorkerPassNotBuilt)(close_declaration.declaration_fact(exc)) from exc
     left = writer_note.unread(root, note_in, record["build_id"]) if note_in is not None else None
     told = [*([left] if left is not None else []), *(page_walk.form_faults(root) if walk else [])]
     if told:
         raise ToldOnce("\n".join(told))
+    differs = "" if start_told else store_gate.start_differs(root, declaration.start.argv)
+    if differs:
+        raise PaperNotRight(differs)
     _refuse_links(root)
     try:
         receipt = build_run.close_build(
@@ -341,7 +377,8 @@ def _look_again(
     try:
         prompt = build_run.execution_handoff(root, facts=facts)
         prompt = flow_run.check_blind(_continued(prompt, root, lead=writer_continuation.ON_DISK), qa, root)
-        again = _close_pass(root, record, writer_job(prompt, root), owned, kept, timeout_s, qa)
+        stood = closed.start is not None and bool(store_gate.start_differs(root, closed.start.argv))
+        again = _close_pass(root, record, writer_job(prompt, root), owned, kept, timeout_s, qa, start_told=stood)
         if again.status == BUILT:
             return again
     except Exception as exc:  # noqa: BLE001 — a look that fails is no failure of the build
@@ -398,10 +435,12 @@ def run_step7_round(
     kept = factory_owned.owned_copy(root, owned)
     # Gone on with after a round that did not close: the facts it ended with come first.
     unclosed = bool(record["steps"]) and record["steps"][-1]["step"] == BUILD_STEP
-    not_closed: List[str] = [NOT_CLOSED_LEAD, *not_built_facts(load_receipt(root))] if unclosed else []
+    why = _kept_refusal(qa, record) or (not_built_facts(load_receipt(root)) if unclosed else [])
+    not_closed: List[str] = [NOT_CLOSED_LEAD, *why] if why else []
     # A pass that did all but read the note, or wrote a walk nobody can do, comes back once for
     # it, and that one is not taken from his passes. Still open, it is said on the closed build.
-    attempt, passes, note_in = 0, CLOSE_PASSES, qa
+    # So does one whose paper alone was not right, once in the round.
+    attempt, passes, note_in, paper_told = 0, CLOSE_PASSES, qa, False
     while True:
         attempt += 1
         last = attempt == passes
@@ -422,17 +461,22 @@ def run_step7_round(
             factory_owned.refuse_changes(root, owned, kept)
             raise
         try:
-            receipt = _close_pass(root, record, receipt_w, owned, kept, timeout_s, note_in, walk=note_in is not None)
+            receipt = _close_pass(root, record, receipt_w, owned, kept, timeout_s, note_in, walk=note_in is not None, start_told=paper_told)
         except ToldOnce as exc:
             passes, note_in = passes + 1, None
             not_closed = [NOT_CLOSED_LEAD, str(exc)]
             continue
         except WorkerPassNotBuilt as exc:
-            if last:
-                raise
             not_closed = [NOT_CLOSED_LEAD, str(exc)]
+            if isinstance(exc, PaperNotRight) and not paper_told:
+                passes, paper_told = passes + 1, True
+            elif last:
+                _keep_refusal(qa, record, str(exc))
+                raise
             continue
-        if receipt.status == "BUILT" or last:
+        if receipt.status != BUILT and _only_the_paper(receipt) and not paper_told:
+            passes, paper_told = passes + 1, True
+        elif receipt.status == BUILT or last:
             break
         not_closed = [NOT_CLOSED_LEAD, *not_built_facts(receipt)]
     gaps = close_declaration.sheet_gaps(root, build_run.sheet_rows(root), build_run.uncalled_rows(root)) if receipt.status == BUILT else []
@@ -459,6 +503,7 @@ def _recorded(
         receipt = receipt.model_copy(update={"sheet_open": [*left, *(f"{ON_THE_PAGES} {said}" for said in walked)]})
         write_receipt(root, receipt)
     second_look.drop(qa)
+    (qa / REFUSED_NAME).unlink(missing_ok=True)
     if beside is not None:
         beside.wait_sealed()
     return flow_run.record_step7(root), receipt

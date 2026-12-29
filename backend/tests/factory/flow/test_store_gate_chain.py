@@ -392,6 +392,9 @@ def test_boot_fact_failures_name_the_reason(tmp_path, case):
     ('CMDX ["z"]\n', None),
     ('RUN echo CMD ["z"]\n', None),
     ('CMD ["a"]\nCMD ["b"]\n', ["b"]),
+    ('CMD ["a"]\nHEALTHCHECK --interval=30s \\\n  CMD curl -f http://localhost/health\n', ["a"]),
+    ('CMD ["a", \\\n  # the port\n\n  "b"]\n', ["a", "b"]),
+    ('RUN x \\\n  y\nENTRYPOINT ["a"] \\', ["a"]),
 ])
 def test_dockerfile_command_reads_the_exec_form_only(text, expected):
     assert dockerfile_command(text) == expected

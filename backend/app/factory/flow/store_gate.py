@@ -24,7 +24,7 @@ import hashlib
 import json
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
-from typing import Any, Dict, List, Mapping, Optional
+from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 from app.factory.flow import levels
 from app.factory.flow.architect_order import Usage, load_order
@@ -422,11 +422,40 @@ def write_store_recommendations(product_root: Path, qa_root: Path, certificate: 
 INSTRUCTIONS = frozenset(("ENTRYPOINT", "CMD"))
 
 
+def _instructions(text: str) -> List[str]:
+    """The Dockerfile's instructions, each on one line: a line that ends in a backslash goes
+    on in the next, so the CMD of a HEALTHCHECK is no instruction of its own."""
+    whole: List[str] = []
+    held = ""
+    for line in map(str.strip, text.splitlines()):
+        if line.startswith("#") or (held and not line):
+            continue
+        if line.endswith("\\"):
+            held += line[:-1] + " "
+            continue
+        whole.append(held + line)
+        held = ""
+    return [*whole, held] if held else whole
+
+
+def start_differs(product_root: Path | str, argv: Sequence[str]) -> str:
+    """Why ``check_environment`` will not take *argv* as the start of a product with this
+    Dockerfile; "" when it will, or there is no Dockerfile."""
+    path = Path(product_root) / "Dockerfile"
+    if not path.is_file():
+        return ""
+    command = dockerfile_command(path.read_text(encoding="utf-8", errors="replace"))
+    if command == list(argv):
+        return ""
+    runs = "has no command written as a JSON list" if command is None else f"runs {json.dumps(command)}"
+    return f'"argv" under "start" in your close declaration is {json.dumps(list(argv))} and the Dockerfile {runs}: write the two alike'
+
+
 def dockerfile_command(text: str) -> Optional[List[str]]:
     """The exec-form command a Dockerfile runs: its last ENTRYPOINT followed by
     its last CMD. ``None`` when either is in shell form or neither exists."""
     found: Dict[str, Any] = {}
-    for line in text.splitlines():
+    for line in _instructions(text):
         parts = line.split(None, 1)
         word = parts[0].upper() if parts else ""
         if word not in INSTRUCTIONS:

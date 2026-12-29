@@ -109,7 +109,7 @@ def read_close_declaration(root: Path | str) -> CloseDeclaration:
         raise CloseDeclarationError(
             "the close declaration does not meet the form "
             "(start{argv,port,health}, environment[{id,paths}], test_command[...]): "
-            + "; ".join(e["loc"][0] if e.get("loc") else e["msg"] for e in exc.errors())
+            + "; ".join(": ".join([*([".".join(map(str, e["loc"]))] if e["loc"] else []), e["msg"]]) for e in exc.errors())
         ) from exc
     try:
         CloseDeclaration.check_test_command(declaration.test_command)
