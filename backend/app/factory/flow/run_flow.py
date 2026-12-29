@@ -170,6 +170,7 @@ def drive(
             boot_timeout_s=boot_s,
             inspector_llms=inspectors,
             architect=calls["architect"],
+            models=roles.models(env),
         )
 
     def _planned(step: int) -> Any:
@@ -382,6 +383,7 @@ def run_flow(
                 evidence_max_bytes=evidence_max_bytes,
                 boot_timeout_s=boot_timeout_s,
                 architect=calls["architect"],
+                models=roles.models(env),
             )
             if outcome.status != "RETRY":
                 break

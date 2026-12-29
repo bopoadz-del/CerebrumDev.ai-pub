@@ -154,6 +154,13 @@
   "detail": {
     "plan_findings": "Plan review findings",
     "plan_advice": "The Architect's advice",
+    "quality": "What was tried",
+    "quality_kinds": { "routes": "Functions", "stories": "Whole pieces of work", "sent_at_once": "Sent several times at once" },
+    "quality_counts": "{held} held, {failed} failed, {not_run} could not be tried",
+    "quality_time": "The tests took {seconds} of the {limit} seconds they have",
+    "quality_untried": "Not tried",
+    "quality_safety": "Safety rule",
+    "quality_safety_unnamed": "Nobody said which of these are safety rules",
     "grader_notes": "To fix later (none of this stops the build)",
     "hold_reasons": "Hold reasons",
     "build_reasons": "Why the build did not close",

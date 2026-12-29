@@ -1,0 +1,148 @@
+"""What was tried of a product, what came of it, what was not tried, and how long the tests took.
+
+Written by code after each round of step 8 from the receipts and the plan, for the user: into
+``QUALITY_REPORT.json`` beside them and onto the build's page. It judges nothing and holds
+nothing. An answer or a rule of the plan counts as tried only where a story that tries it came
+to its end; one whose story did not hold through no fault of the product was not tried.
+
+Which rules guard people, money or somebody else's data the Architect says when he writes the
+stories (``QaReply.safety``); those that nobody tried come first.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from pathlib import Path
+from typing import Any, Dict, List, Mapping, Optional, Sequence
+
+from app.factory.flow import own_files, page_findings, plan_review, qa_brief, qa_gen, qa_receipts, qa_story, work_plan
+from app.factory.flow.architect_order import load_order
+
+logger = logging.getLogger("cerebrumdev.factory.flow")
+
+NAME = "QUALITY_REPORT.json"
+NOT_SHOWN = {
+    "plan": "the plan speaks against itself there",
+    "story": "the story that tries it expected what is written nowhere",
+    "factory": "the way it was tried did not work",
+    "product": "the product is wrong there, and the plan and the level are silent on it",
+}
+NOT_JUDGED = "the story that tries it did not hold, and nobody judged why"
+NOT_RUN = "the story that tries it could not be run"
+NO_STORY = "no story tries it"
+
+
+def _tests(receipt: qa_receipts.TesterReceipt, ids: Sequence[str]) -> Dict[str, str]:
+    """Each generated test and what came of it: held, failed or not_run."""
+    told = {r.item_id.rsplit("::", 1)[-1]: r for r in (*receipt.results, *receipt.notes)}
+    came = {name: "held" if name not in told or not told[name].unmet else "failed" if told[name].ran else "not_run" for name in ids}
+    return {**came, **{name: "not_run" for name in receipt.not_shown}}
+
+
+def _count(results: Sequence[str]) -> Dict[str, int]:
+    return {what: sum(one == what for one in results) for what in ("held", "failed", "not_run")}
+
+
+def _why_not(story: qa_story.Story, came: Mapping[str, str], judged: Mapping[str, qa_receipts.JudgedFault]) -> str:
+    name = qa_story.test_name(story.id)
+    if came[name] == "not_run":
+        return NOT_RUN
+    return NOT_SHOWN[judged[name].whose] if name in judged else NOT_JUDGED
+
+
+def untried(plan: work_plan.WorkPlan, brief: qa_brief.QaBrief, came: Mapping[str, str], receipt: qa_receipts.TesterReceipt) -> List[Dict[str, Any]]:
+    """Each answer and each door of a rule that nothing has shown, the safety rules first."""
+    judged = {one.name: one for one in receipt.judged if one.kind == "story"}
+    failed = {name for name, one in judged.items() if one.holds()}  # it was tried, and the product is wrong
+    shown = [s for s in brief.stories if came[qa_story.test_name(s.id)] == "held" or qa_story.test_name(s.id) in failed]
+    others = [s for s in brief.stories if s not in shown]
+    safety, said = set(brief.safety or []), {entry.answer: " ".join(entry.why.split()) for entry in brief.not_tried}
+    left: List[Dict[str, Any]] = []
+    tried = {key for story in shown for key in story.tries}
+    for key, line in work_plan.second_time_answers(plan).items():
+        if key not in tried:
+            whys = [_why_not(story, came, judged) for story in others if key in story.tries]
+            left.append({"id": key, "line": line, "why": whys[0] if whys else said.get(key, NO_STORY), "safety": key in safety})
+    called = qa_story.doors_tried(shown)
+    for key, (record, door) in work_plan.rule_doors(plan).items():
+        for route in dict.fromkeys(door.routes):
+            if route not in called:
+                whys = [_why_not(story, came, judged) for story in others if route in qa_story.doors_tried([story])]
+                left.append({"id": f"{key} {route}", "line": f"{record}. {' '.join(door.rule.split())} Tried on {route}",
+                             "why": whys[0] if whys else NO_STORY, "safety": key in safety})
+    for one in receipt.judged:
+        if one.whose == "product" and not one.holds():
+            left.append({"id": one.key, "line": one.said, "why": NOT_SHOWN["product"], "safety": False})
+    return sorted(left, key=lambda one: not one["safety"])
+
+
+def _capabilities(plan: work_plan.WorkPlan, order: Any, manifest: Sequence[Mapping[str, Any]], came: Mapping[str, str],
+                  grading: Sequence[qa_brief.GradingItem], grader: qa_receipts.GraderReceipt) -> List[Dict[str, Any]]:
+    met = {verdict.item_id: verdict.verdict == "met" for verdict in grader.verdicts}
+    told = []
+    for cap in order.capabilities:
+        tests = [entry["id"] for entry in manifest if any(cover.get("capability_id") == cap.id for cover in entry["covers"])]
+        read = [met[item.id] for item in grading if item.id in met and any(cover.capability_id == cap.id for cover in item.covers)]
+        told.append({
+            "id": cap.id, "what": cap.description,
+            "routes": _count([came[name] for name in tests if not qa_story.is_story_test(name)]),
+            "stories": _count([came[name] for name in tests if qa_story.is_story_test(name)]),
+            "read_in_the_code": {"met": sum(read), "not_met": len(read) - sum(read)},
+        })
+    return told
+
+
+def made(root: Path | str, qa_root: Path | str, round_: int, models: Mapping[str, str]) -> Dict[str, Any]:
+    root, qa = Path(root), Path(qa_root)
+    plan = work_plan.parse_plan((root / plan_review.PLAN_JSON_RELPATH).read_bytes())
+    order, brief, manifest = load_order(root), qa_brief.load_qa_brief(qa), qa_brief.load_testing_manifest(qa)
+    receipt, grader = qa_receipts.load_receipts(qa)
+    came = _tests(receipt, [entry["id"] for entry in manifest])
+    pages = page_findings.load(qa)
+    twice = [name for name in came if name.startswith(qa_story.TWICE_LEAD)]
+    stories = [qa_story.test_name(story.id) for story in brief.stories]
+    return {
+        "build_id": brief.build_id, "round": round_, "level": brief.level,
+        "seconds": receipt.seconds, "limit_s": receipt.limit_s,
+        "routes": _count([one for name, one in came.items() if name not in twice and name not in stories]),
+        "stories": _count([came[name] for name in stories]),
+        "sent_at_once": _count([came[name] for name in twice]),
+        "capabilities": _capabilities(plan, order, manifest, came, brief.grading, grader),
+        "faults": [one.model_dump(exclude={"key"}) for one in receipt.judged],
+        "pages": None if pages is None else {"found": pages["counts"], "tried": pages["tried"], "not_tried": len(pages["not_tried"])},
+        "untried": untried(plan, brief, came, receipt),
+        "safety_named": brief.safety is not None,
+        "models": dict(models),
+    }
+
+
+def write(root: Path | str, qa_root: Path | str, round_: int, models: Mapping[str, str], sealed: Sequence[str] = ()) -> None:
+    """The report of the round that was just judged. It is told beside the verdict, so what
+    keeps it from being made is logged and changes nothing of the build."""
+    path = Path(qa_root) / NAME
+    path.unlink(missing_ok=True)
+    try:
+        said = _covered(made(root, qa_root, round_, models), [text for text in sealed if text])
+        own_files.replace_text(path, json.dumps(said, indent=2, ensure_ascii=False) + "\n")
+    except Exception as exc:  # noqa: BLE001 — a report that could not be made is not the product's fault
+        logger.warning("flow quality report: not made: %s", type(exc).__name__)
+
+
+def _covered(value: Any, sealed: Sequence[str]) -> Any:
+    from app.factory.flow.inspection import hidden
+
+    if isinstance(value, dict):
+        return {key: _covered(one, sealed) for key, one in value.items()}
+    if isinstance(value, list):
+        return [_covered(one, sealed) for one in value]
+    return hidden(value, sealed) if isinstance(value, str) else value
+
+
+def load(qa_root: Path | str, build_id: str) -> Optional[Dict[str, Any]]:
+    """This build's last report, or nothing."""
+    try:
+        said = json.loads((Path(qa_root) / NAME).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return said if isinstance(said, dict) and said.get("build_id") == build_id else None

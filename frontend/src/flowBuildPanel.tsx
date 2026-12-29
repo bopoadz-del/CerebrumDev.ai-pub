@@ -18,7 +18,7 @@
 import { useCallback, useEffect, useRef, useState, type Ref } from 'react'
 import { createPortal } from 'react-dom'
 import { downloadProductPackage, product } from './api/factory'
-import type { BuildStatus, FlowStatus } from './api/factory'
+import type { BuildStatus, FlowQuality, FlowStatus } from './api/factory'
 import { ActionBar } from './actionBar'
 import type { ActionId } from './buildActions'
 import { humanError, type ActionOutcome } from './actionResult'
@@ -28,7 +28,7 @@ import { Stepper } from './stepper'
 import { levelWord } from './stepNames'
 import { FlowOrderCard } from './flowBlueprint'
 import { FLOW_NAMES, flowActions, flowEnded, flowToBuild } from './flowRecord'
-import { FLOW_REVIEW_STEP, FLOW_WORDS, type FlowWords } from './flowStepNames'
+import { FLOW_REVIEW_STEP, FLOW_WORDS, fill, type FlowWords } from './flowStepNames'
 
 /** The actions this page carries out for a flow build: each has a flow route (or is local). */
 export const FLOW_PRESSES: ReadonlySet<ActionId> = new Set<ActionId>([
@@ -68,6 +68,7 @@ export function FlowDetail({ status, words = FLOW_WORDS }: { status: FlowStatus;
   const saved = status.saved
   const boot = status.boot
   const unreadable = status.unreadable ?? []
+  const quality = status.quality
   const codes = status.stop?.technical?.reason_chain ?? []
   if (
     !codes.length &&
@@ -75,6 +76,7 @@ export function FlowDetail({ status, words = FLOW_WORDS }: { status: FlowStatus;
     !advice.length &&
     !hold.length &&
     !notes.length &&
+    !quality &&
     !built.length &&
     !checks.length &&
     !receipt &&
@@ -123,6 +125,7 @@ export function FlowDetail({ status, words = FLOW_WORDS }: { status: FlowStatus;
           </ol>
         </>
       )}
+      {quality && <FlowTried quality={quality} words={words} />}
       {notes.length > 0 && (
         <>
           <p className="tech-label">{d.grader_notes}</p>
@@ -176,6 +179,43 @@ export function FlowDetail({ status, words = FLOW_WORDS }: { status: FlowStatus;
         <p className="tech-line" data-testid="flow-unreadable">
           {d.unreadable}: {unreadable.join(', ')}
         </p>
+      )}
+    </div>
+  )
+}
+
+/** What was tried of the product, how long it took, and what nobody tried: the safety rules come first. */
+export function FlowTried({ quality, words = FLOW_WORDS }: { quality: FlowQuality; words?: FlowWords }) {
+  const d = words.detail
+  const kinds = ['routes', 'stories', 'sent_at_once'] as const
+  return (
+    <div data-testid="flow-quality">
+      <p className="tech-label">{d.quality}</p>
+      <ul className="tech-list" data-testid="flow-tried">
+        {kinds.map((kind) => (
+          <li key={kind}>
+            {d.quality_kinds[kind]}: {fill(d.quality_counts, quality[kind])}
+          </li>
+        ))}
+        {quality.seconds !== null && quality.limit_s !== null && (
+          <li>{fill(d.quality_time, { seconds: quality.seconds, limit: quality.limit_s })}</li>
+        )}
+      </ul>
+      {quality.untried.length > 0 && (
+        <>
+          <p className="tech-label">
+            {d.quality_untried} ({quality.untried.length})
+          </p>
+          {!quality.safety_named && <p className="tech-line">{d.quality_safety_unnamed}</p>}
+          <ol className="tech-list" data-testid="flow-untried">
+            {quality.untried.map((one) => (
+              <li key={one.id} data-safety={one.safety}>
+                {one.safety && <strong>{d.quality_safety}: </strong>}
+                {one.line} ({one.why})
+              </li>
+            ))}
+          </ol>
+        </>
       )}
     </div>
   )

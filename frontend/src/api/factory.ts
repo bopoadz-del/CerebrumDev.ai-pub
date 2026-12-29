@@ -502,6 +502,19 @@ export interface FlowGateCheck {
   advisory?: string[]
 }
 
+type TriedCount = { held: number; failed: number; not_run: number }
+
+export type FlowQuality = {
+  seconds: number | null
+  limit_s: number | null
+  routes: TriedCount
+  stories: TriedCount
+  sent_at_once: TriedCount
+  untried: { id: string; line: string; why: string; safety: boolean }[]
+  /** Whether the Architect said which rules guard people, money or somebody else's data. */
+  safety_named: boolean
+}
+
 /** Flow-engine status (the new engine's real vocabulary, ruling 1, plus the
  *  build screen's facts read off the engine's files: flow_status_facts). */
 export interface FlowStatus {
@@ -537,6 +550,8 @@ export interface FlowStatus {
     /** What the Grader saw beside his list: shown, fails nothing. */
     notes?: string[]
   } | null
+  /** What was tried of the product in its last round, what was not (safety rules first), and the time. */
+  quality?: FlowQuality | null
   /** What a finished platform may be called, with all that was not proven of it. */
   label?: { text: string; not_proven: string[]; inspected: string } | null
   /** Where the finished product was saved on GitHub, or why it was not. */
