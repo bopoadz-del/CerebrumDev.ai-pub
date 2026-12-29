@@ -266,6 +266,8 @@ def qa_findings(
     for result in tester.results:
         for unmet in result.unmet:
             rows.append({"seat": "tester", "item_id": result.item_id, "text": unmet, "evidence": result.observation})
+    for one in tester.held_for():
+        rows.append({"seat": "tester", "item_id": one.name, "text": one.told(), "evidence": one.said})
     for verdict in grader.verdicts:
         if verdict.verdict != "met":
             rows.append({"seat": "grader", "item_id": verdict.item_id, "text": verdict.why, "evidence": verdict.evidence})

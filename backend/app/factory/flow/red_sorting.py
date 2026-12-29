@@ -1,4 +1,4 @@
-"""The first run of the tests, before a round is judged: whose is each red?
+"""The first run of the tests in a round, before it is judged: whose is each red?
 
 The tests are written by code from the plan, and the product is started with settings the
 Architect sealed. So a test can be red because the plan's own sample, its order of calls or a
@@ -6,8 +6,10 @@ setting is wrong, and then no Writer can put it right: he may touch none of them
 one such sample failed a right product and held 28 further tests.
 
 Every failed test whose last call was the plan's own (``Red``), and a product that did not
-start, goes to the Architect once per build, with what was called before, what was sent and
-what was answered. Tests that only waited on that call are named with it. He says of each
+start, goes to the Architect once per round and once per failure: one he judged in an earlier
+round is not asked again (owner, 30 Dec; it was once per build). He gets it with what was called before, what was sent and
+what was answered. Tests that only waited on that call are named with it. The run before the first round is
+judged counts as none of the grading rounds, as before. He says of each
 whether the product is wrong or what the Factory gave. What is the Factory's he corrects in
 the technical part of the plan, by the audit's form and checks (``plan_audit``), or in a start
 setting; the plan is locked, settings and tests are sealed again, and the round starts from
@@ -36,15 +38,15 @@ from app.factory.flow.qa_tester import BOOT_TEST_ID
 
 logger = logging.getLogger("cerebrumdev.factory.flow")
 
-RECORD = "red_sorting.json"
+RECORD = "red_sorting.json"  # of the first round; a later one has its number in the name
 BY = "architect after the first tests"
-HEADING = "From the Architect, after the product was first tried: corrections of the plan. They win over all that stands above"
+HEADING = "From the Architect, after the product was tried: corrections of the plan. They win over all that stands above"
 START = "the start of the product"
 #: Times a reply that fails its checks goes back.
 RETURNS = 1
 
-_TEACHING = """You are the Architect of a software Factory. The product is built from the plan you approved, and it was tried \
-for the first time. Code wrote what is tried from that plan: each route is called on an empty product started with the settings you \
+_TEACHING = """You are the Architect of a software Factory. The product is built from the plan you approved, and it was \
+tried. Code wrote what is tried from that plan: each route is called on an empty product started with the settings you \
 sealed, after the calls the plan names before it, with the plan's own sample, signed in as the plan's sample person. Below is each \
 call that did not come out as the plan says, with everything called before it. You do not see the product's code.
 
@@ -115,6 +117,15 @@ class Sorted(BaseModel):
 
     def ours(self) -> bool:
         return any(entry.whose == "ours" for entry in self.judged)
+
+
+def _file(qa_root: Path | str, round_: int) -> Path:
+    return Path(qa_root) / (RECORD if round_ == 1 else RECORD.replace(".", f"_{round_}.", 1))
+
+
+def _judged_before(qa_root: Path | str, build_id: str, round_: int) -> set:
+    earlier = (load(qa_root, build_id, before) for before in range(1, round_))
+    return {(red.call, red.status) for result in earlier if result is not None for red in result.reds}
 
 
 def reds(receipt: TesterReceipt) -> List[Red]:
@@ -251,15 +262,17 @@ def _note(old: work_plan.WorkPlan, new: work_plan.WorkPlan, judged: Sequence[Jud
     return [hidden(plan_audit.change_line(change), keep) for change in plan_audit.changes(old, new, said)]
 
 
-def sort_out(root: Path | str, qa_root: Path | str, receipt: TesterReceipt, *, llm: Any) -> bool:
+def sort_out(root: Path | str, qa_root: Path | str, receipt: TesterReceipt, *, llm: Any, round_: int = 1) -> bool:
     """Ask the Architect whose each red is and put what is ours right. True when something was:
     then the tests are to run again. When he cannot be asked, all goes to the Writer as before."""
     root, qa = Path(root), Path(qa_root)
-    found = reds(receipt)
+    brief = qa_brief.load_qa_brief(qa)
+    before = _judged_before(qa, brief.build_id, round_)
+    found = [red for red in reds(receipt) if (red.call, red.status) not in before]
     if not found:
         return False
     review = plan_review.require_approved(root)
-    order, collection, brief = load_order(root), load_collection(root), qa_brief.load_qa_brief(qa)
+    order, collection = load_order(root), load_collection(root)
     plan = work_plan.parse_plan((root / plan_review.PLAN_JSON_RELPATH).read_bytes())
     plan_text = (root / plan_review.PLAN_RELPATH).read_text(encoding="utf-8")
     try:
@@ -284,30 +297,30 @@ def sort_out(root: Path | str, qa_root: Path | str, receipt: TesterReceipt, *, l
         note=_note(plan, state.plan, judged, sealed, "\n".join([plan_text, *texts.values()])),
     )
     qa.mkdir(parents=True, exist_ok=True)
-    own_files.replace_text(qa / RECORD, result.model_dump_json(indent=2, by_alias=True) + "\n")
-    return in_force(root, qa, brief.build_id)
+    own_files.replace_text(_file(qa, round_), result.model_dump_json(indent=2, by_alias=True) + "\n")
+    return in_force(root, qa, brief.build_id, round_)
 
 
-def load(qa_root: Path | str, build_id: str) -> Optional[Sorted]:
-    """This build's sorting; None when it was not made. Of another build it is none."""
+def load(qa_root: Path | str, build_id: str, round_: int = 1) -> Optional[Sorted]:
+    """This build's sorting in a round; None when it was not made. Of another build it is none."""
     try:
-        result = Sorted.model_validate_json((Path(qa_root) / RECORD).read_text(encoding="utf-8"))
+        result = Sorted.model_validate_json(_file(qa_root, round_).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
     return result if result.build_id == build_id else None
 
 
-def in_force(root: Path | str, qa_root: Path | str, build_id: str) -> bool:
+def in_force(root: Path | str, qa_root: Path | str, build_id: str, round_: int = 1) -> bool:
     """Lock the corrected plan, seal settings and tests again and add to the Writer's note, as
     the record says. The record is on disk first, so a run that was cut off here does the same
     again and asks nobody. True when anything of ours was put right."""
     root, qa = Path(root), Path(qa_root)
-    result = load(qa, build_id)
+    result = load(qa, build_id, round_)
     if result is None or not result.ours():
         return False
     if result.plan:
         plan_audit.put_in_force(root, qa, build_id, result.plan)
     qa_brief.seal_again(root, qa, result.settings)
     if result.note:
-        writer_note.deliver(root, qa, build_id, by=BY, heading=HEADING, lines=result.note)
+        writer_note.deliver(root, qa, build_id, by=BY if round_ == 1 else f"{BY}, round {round_}", heading=HEADING, lines=result.note)
     return True

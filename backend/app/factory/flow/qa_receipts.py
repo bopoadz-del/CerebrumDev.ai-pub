@@ -60,11 +60,38 @@ class ProbeResult(_Form):
         return self
 
 
+class JudgedFault(_Form):
+    """A story that did not hold, or a page finding, and whose fault the Architect says it is."""
+
+    kind: Literal["story", "page"]
+    key: str = Field(min_length=1)
+    name: str
+    said: str
+    whose: Literal["product", "plan", "story", "factory"]
+    #: Where the rule stands that the product breaks. "none": nobody wrote one, and the plan is silent.
+    rule_from: Literal["plan", "level", "none"] = "none"
+    rule: str = ""
+    why: str
+
+    @model_validator(mode="after")
+    def _a_rule_has_words(self) -> "JudgedFault":
+        if bool(self.rule) != (self.rule_from != "none"):
+            raise ValueError("a rule is its words and where they stand")
+        return self
+
+    def holds(self) -> bool:
+        return self.whose == "product" and self.rule_from != "none"
+
+    def told(self) -> str:
+        """For whoever is to put it right, or to know why the build is held."""
+        return f"{self.said} The rule it breaks: {self.rule} ({self.why})"
+
+
 class TesterReceipt(_Form):
-    """``results`` are the tests of the product's functions, and they alone
-    decide the status. ``notes`` are the stories that did not hold (owner, 24
-    Dec: a build is held for its code and its features only): each is something
-    to fix later and holds nothing."""
+    """``results`` are the tests of the product's functions, ``notes`` the stories that did
+    not hold and ``judged`` whose fault each of these and each page finding is. A result that
+    failed fails the round, and so does a fault that is the product's by a rule of the plan or
+    of the level (owner, 30 Dec). Every other story and finding is a note and holds nothing."""
 
     schema_: Literal["qa_receipt.v1"] = Field(SCHEMA, alias="schema")
     role: Literal["tester"] = "tester"
@@ -73,16 +100,27 @@ class TesterReceipt(_Form):
     status: Literal["PASS", "FAIL"]
     results: List[ProbeResult]
     notes: List[ProbeResult] = Field(default_factory=list)
+    judged: List[JudgedFault] = Field(default_factory=list)
     reason: str = ""
+
+    def held_for(self) -> List[JudgedFault]:
+        return [one for one in self.judged if one.holds()]
+
+    def judged_with(self, judged: List[JudgedFault]) -> "TesterReceipt":
+        """This receipt with what the Architect said, and the status that follows from it."""
+        held = [one for one in judged if one.holds()]
+        reason = "; ".join([*([self.reason] if self.reason else []), *(one.name for one in held)])
+        said = {**self.model_dump(by_alias=True), "judged": [one.model_dump() for one in judged], "reason": reason}
+        return TesterReceipt.model_validate({**said, "status": "FAIL" if held else self.status})
 
     @model_validator(mode="after")
     def _status_follows_results(self) -> "TesterReceipt":
-        clean = bool(self.results) and all(r.ran and not r.unmet for r in self.results)
+        clean = bool(self.results) and all(r.ran and not r.unmet for r in self.results) and not self.held_for()
         if self.status == "PASS" and not clean:
             raise ValueError("PASS needs every probe run and met, and at least one probe")
         if self.status == "FAIL" and clean:
             raise ValueError("FAIL with every probe run and met")
-        if self.status == "FAIL" and not (self.reason or any(r.unmet for r in self.results)):
+        if self.status == "FAIL" and not (self.reason or self.held_for() or any(r.unmet for r in self.results)):
             raise ValueError("FAIL gives no reason")
         return self
 

@@ -178,8 +178,8 @@ def check_qa_receipts(qa_root: Path) -> CheckResult:
 
 
 def later_notes(tester: Any, grader: Any) -> List[str]:
-    """What step 8 saw that holds no build: the stories that did not hold, then
-    what the Grader saw beside his list. For the user, to fix later."""
+    """What step 8 saw that holds no build: the stories that did not hold where no rule was
+    found that the product breaks, then what the Grader saw beside his list. For the user, to fix later."""
     told = [f"{_listed_name(n.item_id)}: {said}" for n in tester.notes for said in n.unmet]
     return list(dict.fromkeys(told + list(grader.advisory)))
 
