@@ -740,7 +740,7 @@ def _calls_made(plan: WorkPlan, product: _Product, key: str) -> List[str]:
         def json(self):
             return {field: "x" for field in self.route["reply_types"]}
 
-    def send(client, route, ids, body, headers):
+    def send(client, route, ids, body, headers, as_planned=True):
         sent.append(next(k for k, r in module["ROUTES"].items() if r is route))
         return _Reply(route)
 

@@ -46,7 +46,8 @@ def _wire(monkeypatch, *, plan="approved", rounds=("PASS",)):
         calls.append((7, retry, timeout_s, tenant_store, product_id))
         return {"outcome": "running"}, None
 
-    def step8(root, qa, *, llm, evidence_max_bytes, boot_timeout_s):
+    def step8(root, qa, *, llm, evidence_max_bytes, boot_timeout_s, architect):
+        assert architect is calls[0][1] or architect.role == "architect"  # whose a red is, he says; the Grader judges
         status = statuses.pop(0)
         calls.append((8, llm, evidence_max_bytes, boot_timeout_s))
         outcome = SimpleNamespace(status=status, round=len([c for c in calls if c[0] == 8]))

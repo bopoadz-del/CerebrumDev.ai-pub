@@ -340,7 +340,18 @@ def _body(route, ids):
     return out
 
 
-def _send(client, route, ids, body, headers):
+#: What this test called, in order. ``as_planned``: with the plan's own sample and sign-in.
+CALLS = []
+
+
+def _send(client, route, ids, body, headers, as_planned=True):
+    reply = _sent(client, route, ids, body, headers)
+    CALLS.append({"call": route["key"], "address": _fill(route["path"], ids), "sent": body, "status": reply.status_code,
+                  "answered": reply.text[:400], "as_planned": as_planned})
+    return reply
+
+
+def _sent(client, route, ids, body, headers):
     kwargs = {"headers": headers}
     if body:
         how = route["sent_as"]
@@ -492,7 +503,7 @@ def _exercise(client, key):
         fault = _not_refused(reply, SPEC["person_refusal_statuses"], "the signed-in sample person")
         assert not fault, f"{key} {fault}"
         client.cookies.clear()
-        no_auth = _send(client, route, ids, body, {})
+        no_auth = _send(client, route, ids, body, {}, as_planned=False)
         fault = _not_refused(no_auth, SPEC["refusal_statuses"], "a request with no sign-in")
         assert not fault, f"{key} {fault}"
         return
@@ -510,7 +521,7 @@ def _exercise(client, key):
         if required not in body:
             continue
         short = {k: v for k, v in body.items() if k != required}
-        refused = _send(client, route, ids, short, headers)
+        refused = _send(client, route, ids, short, headers, as_planned=False)
         assert 400 <= refused.status_code < 500, (
             f"{key}: a request missing the required {required!r} was not refused ({refused.status_code})"
         )
@@ -521,14 +532,14 @@ def _exercise(client, key):
         outside = "qa-not-in-the-set"
         while outside in allowed:
             outside += "-x"
-        refused = _send(client, route, ids, {**body, field: outside}, headers)
+        refused = _send(client, route, ids, {**body, field: outside}, headers, as_planned=False)
         assert 400 <= refused.status_code < 500, (
             f"{key}: a {field!r} outside its fixed set was not refused ({refused.status_code})"
         )
 
     if not route["open"] and not route["is_sign_in"]:
         client.cookies.clear()
-        no_auth = _send(client, route, ids, body, {})
+        no_auth = _send(client, route, ids, body, {}, as_planned=False)
         fault = _not_refused(no_auth, SPEC["refusal_statuses"], "a request with no sign-in")
         assert not fault, f"{key} {fault}"
 
@@ -636,7 +647,7 @@ def _tell(client, story):
         except _NotReady as exc:
             pytest.skip(f"not run: {exc}")
         body = {**_body(route, ids), **{n: v for n, v in ids.items() if n not in route["in_path"]}, **step["send"]}
-        reply = _send(client, route, ids, body, people.headers(who, route))
+        reply = _send(client, route, ids, body, people.headers(who, route), as_planned=False)
         done = step["call"] + (f" as {who}" if who else "")
         after = f" (after {', '.join(walked)})" if walked else ""
         if step["outcome"] == "refused":

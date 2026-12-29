@@ -69,6 +69,11 @@ Does what the route is said to do agree with its fields, its reply and the route
 the record to the state it must be in, and does the person who makes the call hold the role by then? Where the plan has a file or \
 a setting, does what is said of it agree with what the routes need from it?
 
+Each route is tried on an empty product, after the calls named before it and no others. So when you change what is called before a \
+route, go on from there: go through every route that is tried after the calls you put in, with its sample, on the records that are \
+there by then, and correct those too, in the same reply. A sample that adds what a call before it has already added is refused by a \
+right product. For this reason alone you may correct a route outside your part.
+
 Correct what is wrong: give the whole new value of each field you set, and why. A correction must hold on its own, so that the \
 plan is still one piece after it. Correct no wording that is right, and nothing you only would have done otherwise: the Writer is \
 building already, and each correction costs him work. Give weight 1 to what makes the product wrong or a right product fail, 2 to \
@@ -250,9 +255,10 @@ def _ask(
                 wrong = [str(exc)]
             else:
                 part, seen = _Part(items), plan
+                moved = any(c.part == "route" and "needs_first" in c.values and ("route", c.name) in items for c in reply.corrections)
                 for correction in reply.corrections:
                     try:
-                        if (correction.part, correction.name) not in items:
+                        if (correction.part, correction.name) not in items and not (moved and correction.part == "route"):
                             raise AuditFault(f"{correction.name} is not in your part")
                         seen = corrected(seen, correction, order, collection)
                         part.corrections.append(correction)
@@ -388,7 +394,7 @@ def load(qa_root: Path | str, build_id: str) -> Optional[Audit]:
     return audit if audit.build_id == build_id else None
 
 
-def _texts(plan: work_plan.WorkPlan, order: ArchitectOrder) -> Dict[str, str]:
+def plan_texts(plan: work_plan.WorkPlan, order: ArchitectOrder) -> Dict[str, str]:
     """The plan's two files, as step 4 writes them."""
     with tempfile.TemporaryDirectory() as folder:
         work_plan.write_plan(Path(folder), plan, order)
@@ -413,23 +419,36 @@ def audit_plan(
     ]
     parts = _all_parts(asks, groups, limit_s, clock, should_stop)
     locked, taken, not_taken = plan, [], [said for part in parts for said in part.not_taken]
-    for part in parts:
-        for correction in part.corrections:
-            try:  # it held in its own part; it must hold beside the corrections of the others too
-                locked = corrected(locked, correction, order, collection)
-                taken.append(correction)
-            except AuditFault as exc:
-                not_taken.append(str(exc))
+    given = [(correction, (correction.part, correction.name) in part.items) for part in parts for correction in part.corrections]
+    # What a route's own part says of it is put in last, and so wins over what another part said.
+    for correction, _own in sorted(given, key=lambda entry: entry[1]):
+        try:  # it held in its own part; it must hold beside the corrections of the others too
+            locked = corrected(locked, correction, order, collection)
+            taken.append(correction)
+        except AuditFault as exc:
+            not_taken.append(str(exc))
     found = changes(plan, locked, taken)
     return Audit(
         build_id=build_id,
         approved=approved,
-        locked=_texts(locked, order) if found else approved,
+        locked=plan_texts(locked, order) if found else approved,
         changes=found,
         faults=list(dict.fromkeys(fault for part in parts for fault in part.faults)),
         left=[name for part in parts for _, name in part.items if name not in part.looked],
         not_taken=not_taken,
     )
+
+
+def put_in_force(root: Path, texts: Dict[str, str]) -> None:
+    """Make ``texts`` the plan's two files, and the review name them as the version in force."""
+    for rel, text in texts.items():
+        own_files.replace_text(root / rel, text)
+    review = plan_review.load_review(root)
+    review = review.model_copy(update={
+        "locked_plan_sha256": plan_review.sha256_of(root / plan_review.PLAN_RELPATH),
+        "locked_plan_json_sha256": plan_review.sha256_of(root / plan_review.PLAN_JSON_RELPATH),
+    })
+    own_files.replace_text(root / plan_review.REVIEW_RELPATH, review.model_dump_json(indent=2, by_alias=True) + "\n")
 
 
 def lock(root: Path | str, qa_root: Path | str, audit: Audit) -> None:
@@ -444,14 +463,7 @@ def lock(root: Path | str, qa_root: Path | str, audit: Audit) -> None:
     qa.mkdir(parents=True, exist_ok=True)
     own_files.replace_text(qa / RECORD, audit.model_dump_json(indent=2) + "\n")
     if audit.changes:
-        for rel, text in audit.locked.items():
-            own_files.replace_text(root / rel, text)
-        review = plan_review.load_review(root)
-        review = review.model_copy(update={
-            "locked_plan_sha256": plan_review.sha256_of(root / plan_review.PLAN_RELPATH),
-            "locked_plan_json_sha256": plan_review.sha256_of(root / plan_review.PLAN_JSON_RELPATH),
-        })
-        own_files.replace_text(root / plan_review.REVIEW_RELPATH, review.model_dump_json(indent=2, by_alias=True) + "\n")
+        put_in_force(root, audit.locked)
     writer_note.deliver(root, qa, audit.build_id, by=BY, heading=HEADING, lines=lines)
 
 

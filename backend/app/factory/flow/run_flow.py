@@ -10,7 +10,8 @@ Step 8 is ``flow_run.run_step8`` and step 9 is ``flow_run.run_step9``.
 Every model call of the run is built here from its own role setting
 (``roles.role_call``, ``FLOW_<ROLE>_LLM_*``) and from nothing else: step 5's
 plan review and step 6's QA lists are the Architect's, step 5's revise is the
-Writer's, step 8's Grader is the grader's. The caller chooses no model; it
+Writer's, step 8's Grader is the grader's, and whose a red of the first tests is, the
+Architect says (``red_sorting``). The caller chooses no model; it
 passes only ``env`` and ``post``. All three roles are read before any step
 runs, so an unset role is refused by name and no step ran.
 
@@ -167,6 +168,7 @@ def drive(
             evidence_max_bytes=evidence_max_bytes,
             boot_timeout_s=boot_s,
             inspector_llms=inspectors,
+            architect=calls["architect"],
         )
 
     def _planned(step: int) -> Any:
@@ -378,6 +380,7 @@ def run_flow(
                 llm=calls["grader"],
                 evidence_max_bytes=evidence_max_bytes,
                 boot_timeout_s=boot_timeout_s,
+                architect=calls["architect"],
             )
             if outcome.status != "RETRY":
                 break

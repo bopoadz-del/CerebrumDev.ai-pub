@@ -50,6 +50,8 @@ class ProbeResult(_Form):
     ran: bool
     observation: str
     unmet: List[str] = Field(default_factory=list)
+    #: What a test that did not pass had called, in order: the route, what was sent, the answer.
+    calls: List[Dict[str, Any]] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def _not_run_is_unmet(self) -> "ProbeResult":

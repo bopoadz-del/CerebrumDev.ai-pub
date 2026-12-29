@@ -211,6 +211,7 @@ def run_qa_round(
     withheld: Sequence[str] = (),
     inspectors: Sequence[Inspector] = (),
     last: Optional[GraderReceipt] = None,
+    tested: Optional[qa_tester.GeneratedOutcome] = None,
 ) -> RoundOutcome:
     """Run the Grader, then the code-generated Tester in-process, on the built
     product and decide the round. ``testing_module`` is the sealed pytest module
@@ -219,7 +220,8 @@ def run_qa_round(
     the Writer no feedback, never charging the product. The first of ``inspectors``
     uses the product of every round that was judged, so that one return to the Writer
     carries all there is; each further one only a product that has passed so far. ``last``
-    is what the Grader said in the round before."""
+    is what the Grader said in the round before, and ``tested`` the Tester's run when it was
+    made already, on these very files and lists."""
     if not (isinstance(max_rounds, int) and not isinstance(max_rounds, bool) and max_rounds >= 1):
         raise MaxRoundsInvalid(f"max_rounds must be a whole number of 1 or more, not {max_rounds!r}")
     targets: Dict[str, str] = {t.key: t.text for t in coverage_targets(order, level_id)}
@@ -236,7 +238,7 @@ def run_qa_round(
         given={key: text for key, text in targets.items() if key.startswith(document_part_key(""))},
         last=last,
     )
-    tested = qa_tester.run_generated_round(
+    tested = tested or qa_tester.run_generated_round(
         build,
         round_,
         product_root,
