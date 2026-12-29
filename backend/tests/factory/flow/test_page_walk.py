@@ -111,8 +111,8 @@ def test_what_the_walk_says_and_is_not_so_is_told_and_the_walk_goes_on(small):
     later = {"do": "shows", "step": "two", "field": "text", "contains": "3 "}
     facts = _met(page, [{"do": "start", "name": "open", "settings": {"A": "1"}}, _look(small, "one"), right, wrong, _look(small, "two"), later])
     assert facts == [
-        f"Step 4: what the walk says is not so on the running product: one: text is 1 {small.thing}",
-        f"Step 6: what the walk says is not so on the running product: two: text is 2 {small.things}",
+        f"Step 4: what the walk says is not so on the running product: one: text is \"1 {small.thing}\".",
+        f"Step 6: what the walk says is not so on the running product: two: text is \"2 {small.things}\".",
     ]
     assert [asked[0] for asked in page.asked] == ["start", "page", "page"] and page.asked[0] == ("start", {"A": "1"})
 
@@ -134,7 +134,7 @@ def test_a_product_that_does_not_start_is_told_and_nothing_else_is_tried(printed
 
 
 @pytest.mark.parametrize("step,why", [
-    ({"do": "dance", "name": "x"}, '"do" is one of'), ({"do": "page", "name": "look", "as": "Ana"}, 'a page step needs a "size"'),
+    ({"do": "dance", "name": "x"}, '"do" is one of'), ({"do": "page", "name": "look", "as": "Ben"}, 'a page step needs a "size"'),
     ("press Save", '"do" is one of'), ({"do": "shows", "step": "nobody", "field": "text", "contains": "x"}, "which was not done since the last start"),
 ])
 def test_a_step_that_is_no_step_ends_the_walk_and_says_why(step, why):
@@ -159,14 +159,13 @@ def test_a_walk_does_one_step_only_so_often(tmp_path, times, done):
     many = {"do": "send", "name": "many", "as": "Ana", "method": "POST", "path": f"/{small.things}", "json": {"ref": "R{{n}}"}, "times": times}
     root = _root(tmp_path, small, route="", walk=[*_work(small)[:2], many, {"do": "shows", "step": "many", "field": "times", "equals": times}])
     facts = page_walk.seen(root, _receipt_of(small, 1))
-    assert facts == ([] if done else [f"Step 3 (many) could not be done: a walk does one step at most {page_walk.MOST_TIMES} times. {page_walk.LEFT_OUT}"])
+    assert facts == ([] if done else [f"Step 3 (many) cannot be done as it is written: a walk does one step at most {page_walk.MOST_TIMES} times.", "The walk was not begun."])
 
 
-@pytest.mark.parametrize("more", [1, 7])
-def test_a_walk_is_done_up_to_its_most_steps(more):
-    looks = [_look(BOTH[0], f"n{n}") for n in range(page_walk.MOST_STEPS + more)]
-    page = Page(*({"text": "x"} for _ in looks))
-    assert _met(page, [{"do": "start", "name": "begin"}, *looks]) == [] and len(page.asked) == page_walk.MOST_STEPS
+@pytest.mark.parametrize("more", [0, 1, 7])
+def test_a_walk_with_more_steps_than_are_done_is_told_so(more):
+    walk = [{"do": "start", "name": "begin"}, *(_look(BOTH[0], f"n{n}") for n in range(page_walk.MOST_STEPS + more - 1))]
+    assert page_walk.faults(walk) == ([f"The walk has {page_walk.MOST_STEPS + more} steps, and at most {page_walk.MOST_STEPS} are done."] if more else [])
 
 
 @pytest.mark.parametrize("small", BOTH, ids=lambda s: s.things)
@@ -214,7 +213,7 @@ def test_the_walk_is_done_on_the_product_as_it_was_built(tmp_path, small):
     assert _tree(good) == as_built  # the product ran in a copy: no file of the build was added, changed or taken away
     bad = _root(tmp_path / "bad", small, "twice", route="", walk=[*_work(small), listed, paid])
     as_built = _tree(bad)
-    assert page_walk.seen(bad, _receipt_of(small, 1)) == ["Step 8: what the walk says is not so on the running product: twice: status is 200"]
+    assert page_walk.seen(bad, _receipt_of(small, 1)) == ["Step 8: what the walk says is not so on the running product: twice: status is \"200\"."]
     assert page_walk.seen(bad, _receipt_of(small, 1), opener=_opener(bad, small)) == page_walk.seen(bad, _receipt_of(small, 1))
     assert _tree(bad) == as_built
     late = _root(tmp_path / "late", small, route="", walk=[step for step in _work(small)[1:] if step["name"] != "in"])

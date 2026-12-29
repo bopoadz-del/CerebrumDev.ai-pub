@@ -1112,3 +1112,35 @@ def test_a_test_that_is_no_name_of_a_file_in_the_product_is_a_gap(tmp_path, name
     assert close_declaration.sheet_gaps(product, [("C1", "a row")]) == [f"Row C1 names a test that is not in the product: {named[0]}"]
     path.write_text(json.dumps(_said([{"row": "C1", "tests": ["svc/a.py::test_two_people", "svc/a.py"]}])), encoding="utf-8")
     assert close_declaration.sheet_gaps(product, [("C1", "a row")]) == []
+
+
+#: A walk nobody can do as it is written, and what is said of each of its steps.
+NO_WALK = [{"do": "page", "name": "in", "as": "Ana", "path": "/"}, {"do": "shows", "step": "gone", "field": "text", "contains": "x"}]
+SAID_OF_IT = ["Step 1 (in) cannot be done as it is written: a page step needs a \"size\": phone or computer.",
+              "Step 2 cannot be done as it is written: shows names the step 'gone', which was not done since the last start."]
+
+
+@pytest.mark.parametrize("paths", [["svc/a.py"], ["pkg/x.py", "pkg/y.py"]])
+def test_a_walk_nobody_can_do_comes_back_with_the_declaration_and_takes_no_pass_and_no_look(tmp_path, monkeypatch, paths):
+    product, qa = _product(tmp_path, "prototype", FIRST, paths=paths)
+    done = _walked(monkeypatch, "")
+    sheet = whole_sheet(product)
+    writer = Passes(_writer(paths, declaration=_said(sheet, walk=NO_WALK)), _writer(paths, declaration=_said(sheet, walk=SENDS, test_command=RED)),
+                    _writer(paths, declaration=_said(sheet)))
+    _record, receipt = _round(product, qa, writer, None)
+    assert receipt.status == "BUILT" and len(writer.prompts) == 3 and done == [1] and _looks(product) == []
+    assert all(said in writer.prompts[1] for said in [*SAID_OF_IT, br.NOT_CLOSED_LEAD]) and "ended with exit 3" in writer.prompts[2]
+
+
+@pytest.mark.parametrize("paths", [["svc/a.py"], ["pkg/x.py", "pkg/y.py"]])
+def test_a_walk_told_of_once_closes_the_build_and_never_undoes_a_second_look(tmp_path, monkeypatch, paths):
+    product, qa = _product(tmp_path, "prototype", FIRST, paths=paths)
+    _walked(monkeypatch, "")
+    sheet = whole_sheet(product)
+    still = [_writer(paths, declaration=_said(sheet, walk=NO_WALK)) for _ in range(2)]
+    better = FakeCodeWhale({paths[0]: "put right\n"}, declaration=_said(sheet, walk=NO_WALK))
+    writer = Passes(*still, better)
+    _record, receipt = _round(product, qa, writer, None)
+    assert receipt.status == "BUILT" and len(writer.prompts) == 3 and br.WALK_LEAD in writer.prompts[2]
+    assert (product / paths[0]).read_text(encoding="utf-8") == "put right\n"
+    assert [line for line in receipt.sheet_open if line.startswith(br.ON_THE_PAGES)] == [f"{br.ON_THE_PAGES} {said}" for said in [*SAID_OF_IT, "The walk was not begun."]]
