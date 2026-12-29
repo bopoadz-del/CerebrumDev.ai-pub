@@ -722,3 +722,32 @@ def test_a_feature_the_architect_added_is_a_target_an_item_can_name(tmp_path, le
             qa_brief.check_qa_reply(reply, targets)
         reply["grading"].append({**reply["grading"][0], "id": "trail", "covers": [covers]})
     assert qa_brief.check_qa_reply(reply, targets).grading
+
+
+NO_ROUTE = {"id": "nowhere", "covers": [], "steps": [{"name": "one", "call": "POST /nowhere", "expect": [{"field": "ok", "equals": True}]}]}
+WRONG_STORIES = [NO_ROUTE, {"id": "shapeless"}, "not a story", {**NO_ROUTE, "id": "covers_nothing_real", "covers": [{"unassigned": 99}]}]
+
+
+@pytest.mark.parametrize("level,n_caps,n_lines,build_id", CASES)
+@pytest.mark.parametrize("wrong", WRONG_STORIES)
+def test_a_story_that_cannot_be_run_falls_away_after_the_returns_and_ends_no_build(tmp_path, level, n_caps, n_lines, build_id, wrong):
+    """A story holds no build, and one that could not be run refused the whole reply until the build ended."""
+    product, qa, order, _ = _make(tmp_path, level, n_caps, n_lines, build_id)
+    good = _full_reply(order, level)
+    llm = Scripted([{**good, "stories": [wrong, *good["stories"]]}] * 3)
+    qa_brief.write_qa_brief(product, qa, llm, build_id=build_id, reply_returns=2)
+    assert len(llm.seen) == 3  # each return is still asked for
+    brief = qa_brief.load_qa_brief(qa)
+    assert [s.id for s in brief.stories] == ["asked_twice"] and [g.criterion for g in brief.grading] == [g["criterion"] for g in good["grading"]]
+    alone = Scripted([{**good, "stories": [wrong]}])
+    qa_brief.write_qa_brief(product, qa, alone, build_id=build_id, reply_returns=0)
+    assert qa_brief.load_qa_brief(qa).stories == []
+
+
+@pytest.mark.parametrize("level,n_caps,n_lines,build_id", CASES)
+def test_a_list_that_leaves_a_target_out_is_still_refused_beside_a_wrong_story(tmp_path, level, n_caps, n_lines, build_id):
+    product, qa, order, _ = _make(tmp_path, level, n_caps, n_lines, build_id)
+    short = _full_reply(order, level, drop=(json.dumps({"level_item": 0}, sort_keys=True),))
+    with pytest.raises(qa_brief.QaRefused):
+        qa_brief.write_qa_brief(product, qa, Scripted([{**short, "stories": [NO_ROUTE]}]), build_id=build_id, reply_returns=0)
+    assert not (qa / "QA_BRIEF.json").exists()

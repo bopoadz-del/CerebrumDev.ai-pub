@@ -219,11 +219,20 @@ def _spec(
 # ---- the coverage manifest -------------------------------------------------
 
 
-def _test_name(route_key: str) -> str:
-    """A unique, valid pytest function name for a route (``POST /a/{b}`` ->
-    ``test_route_post_a_b``), so one route's failure names one test."""
-    slug = re.sub(r"[^a-z0-9]+", "_", route_key.lower()).strip("_")
-    return f"test_route_{slug}"
+def _test_names(route_keys: Sequence[str]) -> Dict[str, str]:
+    """A valid pytest function name for each route (``POST /a/{b}`` ->
+    ``test_route_post_a_b``), so one route's failure names one test. Two routes that would
+    share a name (``/a-b`` and ``/a/b``) are told apart by a number: with one name for both,
+    the second test would stand in the place of the first and that route would go untried."""
+    names: Dict[str, str] = {}
+    for key in route_keys:
+        plain = "test_route_" + re.sub(r"[^a-z0-9]+", "_", key.lower()).strip("_")
+        name, n = plain, 1
+        while name in names.values():
+            n += 1
+            name = f"{plain}__{n}"
+        names[key] = name
+    return names
 
 
 def _manifest(
@@ -241,13 +250,14 @@ def _manifest(
         for key in cap.routes:
             caps_of.setdefault(key, []).append(cap.capability_id)
     entries: List[Dict[str, Any]] = []
+    names = _test_names([route.key() for route in plan.routes])
     for route in plan.routes:
         covers = [
             {"capability_id": c, "requirement": index}
             for c in ([] if route.refuses_sample_person or route.sent_to_person else caps_of.get(route.key(), []))
             for index in range(asked.get(c, 0))
         ]
-        entries.append({"id": _test_name(route.key()), "covers": covers})
+        entries.append({"id": names[route.key()], "covers": covers})
     entries.append({"id": "test_capability_count_within_the_level_limit", "covers": []})
     entries.append({"id": "test_the_app_boots", "covers": []})
     entries += [{"id": qa_story.test_name(story.id), "covers": list(story.covers)} for story in stories]
@@ -690,8 +700,9 @@ def test_the_app_boots(client):
 
 def _module_text(spec: Dict[str, Any]) -> str:
     preamble = _PREAMBLE.replace("__SPEC__", repr(json.dumps(spec, sort_keys=True)))
+    names = _test_names([route["key"] for route in spec["routes"]])
     tests = [
-        f"\n\ndef {_test_name(route['key'])}(client):\n    _exercise(client, {route['key']!r})\n"
+        f"\n\ndef {names[route['key']]}(client):\n    _exercise(client, {route['key']!r})\n"
         for route in spec["routes"]
     ]
     tests += [
