@@ -225,6 +225,27 @@ def test_a_first_message_that_names_the_level_and_describes_the_product_is_the_b
     assert f"1. {told}" in asked and f"Floor: {first.message}\nUser: Yes" in asked
 
 
+@pytest.mark.parametrize("level_id,told,rule", [
+    ("pilot", "Lend tools to the members of a club", "a tool goes out only when the last borrower has returned it"),
+    ("prototype", "Book the rooms of a music school", "a room is held for one hour at the most"),
+    ("production", "Record the hives of a beekeeper", "no honey is sold from a hive under treatment"),
+])
+def test_the_architect_is_given_the_words_the_user_approved(configured, level_id, told, rule):
+    """A real pilot: the chat put its own rules in the blueprint, the user approved it, and
+    the order said that the user had stated no rules. The brief ended before that message."""
+    said = f"Blueprint drafted. I chose one rule: {rule}."
+    session = cs.ChatSession(level=level_id)
+    reply = chat.chat_turn(session, told, lambda _m: {"action": "draft_platform", "message": said, "features": [0]})
+    assert reply.message.startswith(said) and chat.Control.approve in reply.controls
+    asked = architect_draft.draft_messages(reply.chat_brief, level_id, [])[1]["content"]
+    assert f"User: {told}\nFloor: {said}\n\n{chat.APPROVED}" in asked and asked.count(rule) == 1
+    assert architect_draft.user_lines(reply.chat_brief) == [told]  # said by the chat, never the user's own words
+    # the next draft stands in the place of the first: one approval, on the words said last
+    other = chat.chat_turn(session, "Shorter, please", lambda _m: {"action": "draft_platform", "message": "Now without it.", "features": [0]})
+    text = other.chat_brief["text"]
+    assert text.count(chat.APPROVED) == 1 and f"Floor: Now without it.\n\n{chat.APPROVED}" in text
+
+
 @pytest.mark.parametrize("level_id,told", [(LEVELS[0], "A diary for one gardener"), (LEVELS[1], "A jobs board for plumbers")])
 def test_a_session_read_back_after_a_restart_keeps_what_was_said(configured, level_id, told):
     from types import SimpleNamespace

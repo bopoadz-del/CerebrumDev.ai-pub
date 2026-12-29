@@ -450,6 +450,12 @@ def _check_ask(session: ChatSession, decision: Decision) -> Optional[str]:
 #: What the brief and the user are told of the level's questions that have no answer.
 OPEN_HEADER = "WHAT THE USER HAS NOT ANSWERED of what this level asks, when the brief was written:"
 STILL_OPEN = "Still open, and you can tell me now:"
+#: Stands in the brief after the words the user pressed Approve on. A brief is read by the
+#: build alone, and a build starts on that press alone.
+APPROVED = (
+    "THE USER APPROVED the last message above: the build was started on it. What it says the product does, holds to or "
+    "leaves out is agreed and is in your order, a rule the chat chose for the user too; the user's own words above win over it."
+)
 
 
 def brief_of(session: ChatSession, decision: Decision) -> Dict[str, Any]:
@@ -467,6 +473,10 @@ def brief_of(session: ChatSession, decision: Decision) -> Dict[str, Any]:
         render_conversation(session.conversation),
         asked=asked_before(session) if levels.asking_for(session.level) else None,
     )
+    # The words this decision is said to the user in are not in the conversation yet, and
+    # they are what is approved: a real pilot lost the rules that stood only there.
+    if decision.message:
+        brief["text"] += f"\nFloor: {decision.message}\n\n{APPROVED}\n"
     # What nobody answered stands in the brief, so that whoever reads it does not take it for settled.
     said = {row["question_id"] for row in brief["answers"]}
     brief["open"] = [q for q in levels.questions_for(session.level) if q["id"] not in said]
