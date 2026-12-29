@@ -43,6 +43,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from app.factory.flow import (
+    approved_papers,
     build_run,
     close_declaration,
     factory_owned,
@@ -406,6 +407,15 @@ def run_step7_round(
     record = flow_run.load_flow_run(root)
     sealed = any(entry["step"] == SEAL_STEP for entry in record["steps"])
     flow_run.require_next(record, BUILD_STEP if beside is None or sealed else SEAL_STEP, max_rounds=flow_run.MAX_ROUNDS)
+    approved_papers.stand(root, qa, record["build_id"])
+    given_job = writer_job
+
+    def writer_job(prompt: str, root: Path) -> WorkerReceipt:
+        try:
+            return given_job(prompt, root)
+        finally:  # whatever ended the pass, what comes next reads the papers as they were approved
+            approved_papers.put_back(root, qa, record["build_id"])
+
     facts = retry_facts(record, retry) or flow_run.unjudged_facts(record)
     own_files.make_way(root / store_gate.GATE_RELPATH)
     (root / store_gate.GATE_RELPATH).unlink(missing_ok=True)  # it quotes the Grader's notes; the QA root keeps it

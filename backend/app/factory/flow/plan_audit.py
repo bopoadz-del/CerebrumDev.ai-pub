@@ -28,7 +28,7 @@ from typing import Any, Callable, Dict, List, Literal, Optional, Tuple
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from app.factory.flow import own_files, plan_review, qa_brief, qa_gen, work_plan, writer_note
+from app.factory.flow import approved_papers, own_files, plan_review, qa_brief, qa_gen, work_plan, writer_note
 from app.factory.flow.architect_order import ArchitectOrder, load_order
 from app.factory.flow.collector import Collection, load_collection
 from app.factory.flow.llm import CallStopped, Messages, NoJsonObject, extract_json
@@ -440,16 +440,20 @@ def audit_plan(
     )
 
 
-def put_in_force(root: Path, texts: Dict[str, str]) -> None:
-    """Make ``texts`` the plan's two files, and the review name them as the version in force."""
-    for rel, text in texts.items():
-        own_files.replace_text(root / rel, text)
-    review = plan_review.load_review(root)
-    review = review.model_copy(update={
-        "locked_plan_sha256": plan_review.sha256_of(root / plan_review.PLAN_RELPATH),
-        "locked_plan_json_sha256": plan_review.sha256_of(root / plan_review.PLAN_JSON_RELPATH),
-    })
-    own_files.replace_text(root / plan_review.REVIEW_RELPATH, review.model_dump_json(indent=2, by_alias=True) + "\n")
+def put_in_force(root: Path, qa_root: Path, build_id: str, texts: Dict[str, str]) -> None:
+    """Make ``texts`` the plan's two files, and the review name them as the version in force,
+    also in the copy a pass of the Writer is put right from."""
+    with approved_papers.PAPERS_LOCK:
+        approved_papers.put_back(root, qa_root, build_id)  # a pass that runs now may have changed the review
+        for rel, text in texts.items():
+            own_files.replace_text(root / rel, text)
+        review = plan_review.load_review(root)
+        review = review.model_copy(update={
+            "locked_plan_sha256": plan_review.sha256_of(root / plan_review.PLAN_RELPATH),
+            "locked_plan_json_sha256": plan_review.sha256_of(root / plan_review.PLAN_JSON_RELPATH),
+        })
+        own_files.replace_text(root / plan_review.REVIEW_RELPATH, review.model_dump_json(indent=2, by_alias=True) + "\n")
+        approved_papers.renew(root, qa_root, build_id)
 
 
 def lock(root: Path | str, qa_root: Path | str, audit: Audit) -> None:
@@ -464,7 +468,7 @@ def lock(root: Path | str, qa_root: Path | str, audit: Audit) -> None:
     qa.mkdir(parents=True, exist_ok=True)
     own_files.replace_text(qa / RECORD, audit.model_dump_json(indent=2) + "\n")
     if audit.changes:
-        put_in_force(root, audit.locked)
+        put_in_force(root, qa, audit.build_id, audit.locked)
     writer_note.deliver(root, qa, audit.build_id, by=BY, heading=HEADING, lines=lines)
 
 
@@ -474,6 +478,7 @@ def audit_and_lock(
     """The audit of this build: made once, however often the run is picked up again."""
     audit = load(qa_root, build_id)
     if audit is None:
+        approved_papers.put_back(Path(root), Path(qa_root), build_id)
         audit = audit_plan(root, build_id, llm=llm, limit_s=limit_s, should_stop=should_stop)
     lock(root, qa_root, audit)
     return audit

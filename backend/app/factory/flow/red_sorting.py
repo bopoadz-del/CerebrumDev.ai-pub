@@ -306,7 +306,7 @@ def in_force(root: Path | str, qa_root: Path | str, build_id: str) -> bool:
     if result is None or not result.ours():
         return False
     if result.plan:
-        plan_audit.put_in_force(root, result.plan)
+        plan_audit.put_in_force(root, qa, build_id, result.plan)
     qa_brief.seal_again(root, qa, result.settings)
     if result.note:
         writer_note.deliver(root, qa, build_id, by=BY, heading=HEADING, lines=result.note)
