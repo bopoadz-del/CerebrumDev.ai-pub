@@ -6,6 +6,13 @@ const readline = require('readline');
 const { chromium } = require('@playwright/test');
 
 const STEP_MS = 8000;
+// A page is read once none of its calls has been open for QUIET_MS; the longest it is waited for is WAIT_MS.
+const QUIET_MS = 150;
+const WAIT_MS = 5000;
+// Streams stay open for as long as the page does: nobody waits for their end.
+const STREAMS = ['eventsource', 'websocket', 'ping'];
+// What a person can fill in. A form or a group may carry the same label.
+const FIELDS = 'input:not([type=hidden]):not([type=submit]):not([type=button]):not([type=image]):not([type=reset]), textarea, select, [contenteditable]:not([contenteditable=false])';
 const people = new Map();
 let browser;
 
@@ -18,18 +25,41 @@ async function pageOf(person, size) {
     page.on('console', (m) => { if (m.type() === 'error') heard.errors.push(m.text()); });
     page.on('dialog', async (d) => { heard.dialogs.push(d.message()); await d.accept().catch(() => {}); });
     page.on('response', (r) => { if (r.status() >= 400) heard.failed.push(`${r.status()} ${r.request().method()} ${new URL(r.url()).pathname}`); });
-    people.set(person, { context, page, heard });
+    const open = new Set();
+    page.on('request', (r) => { if (!STREAMS.includes(r.resourceType())) open.add(r); });
+    page.on('requestfinished', (r) => open.delete(r));
+    page.on('requestfailed', (r) => open.delete(r));
+    people.set(person, { context, page, heard, open });
   }
   const one = people.get(person);
   await one.page.setViewportSize(size);
   return one;
 }
 
-async function shown(options) {
-  for (const option of options) {
-    const count = await option.count();
-    for (let i = 0; i < Math.min(count, 50); i += 1) {
-      if (await option.nth(i).isVisible().catch(() => false)) return option.nth(i);
+async function quiet({ page, open }) {
+  const end = Date.now() + WAIT_MS;
+  let since = Date.now();
+  while (Date.now() - since < QUIET_MS) {
+    if (Date.now() > end) { open.clear(); return; }  // waited for once, and not again at the next step
+    await page.waitForTimeout(25);
+    if (open.size) since = Date.now();
+  }
+}
+
+async function visible(option) {
+  const seen = [];
+  for (let i = 0; i < Math.min(await option.count(), 50); i += 1) {
+    if (await option.nth(i).isVisible().catch(() => false)) seen.push(option.nth(i));
+  }
+  return seen;
+}
+
+// The first visible thing of the first kind that has one, and how many of the kinds beside it say the same.
+async function shown(groups) {
+  for (const group of groups) {
+    for (const option of group) {
+      const [found] = await visible(option);
+      if (found) return { found, many: (await visible(group.reduce((one, other) => one.or(other)))).length };
     }
   }
   return null;
@@ -52,8 +82,8 @@ async function find(page, step, kinds) {
         for (let i = count - 1; i >= 0; i -= 1) scopes.push(place.nth(i));
       }
       for (const scope of scopes) {
-        const found = await shown(kinds(scope));
-        if (found) return found;
+        const one = await shown(kinds(scope));
+        if (one) return one;
       }
     }
     if (Date.now() > deadline) return null;
@@ -62,25 +92,27 @@ async function find(page, step, kinds) {
 }
 
 const pressable = (name) => (s) => [
-  s.getByRole('button', { name, exact: true }), s.getByRole('link', { name, exact: true }), s.getByRole('tab', { name, exact: true }),
-  s.getByRole('button', { name }), s.getByRole('link', { name }), s.getByRole('menuitem', { name }), s.getByRole('tab', { name }),
-  s.getByLabel(name, { exact: true }), s.getByText(name, { exact: true }), s.getByText(name),
+  [s.getByRole('button', { name, exact: true }), s.getByRole('link', { name, exact: true }), s.getByRole('tab', { name, exact: true })],
+  [s.getByRole('button', { name }), s.getByRole('link', { name }), s.getByRole('menuitem', { name }), s.getByRole('tab', { name })],
+  [s.getByLabel(name, { exact: true })], [s.getByText(name, { exact: true })], [s.getByText(name)],
 ];
-const fillable = (name) => (s) => [
+const fillable = (page, name) => (s) => [
   s.getByLabel(name, { exact: true }), s.getByLabel(name), s.getByPlaceholder(name, { exact: true }), s.getByPlaceholder(name),
   s.locator(`[name=${JSON.stringify(name)}]`),
-];
+].map((option) => [option.and(page.locator(FIELDS))]);
 
-async function take(page, step) {
+async function take(page, step, several) {
   if (step.press !== undefined) {
     const target = await find(page, step, pressable(step.press));
     if (!target) return `nothing on the page can be pressed that says "${step.press}"`;
-    await target.click({ timeout: STEP_MS });
+    if (target.many > 1) several.push({ says: step.press, many: target.many });
+    await target.found.click({ timeout: STEP_MS });
     return '';
   }
   if (step.fill === undefined) return 'a step on a page has "press" or "fill"';
-  const field = await find(page, step, fillable(step.fill));
-  if (!field) return `the page has no field called "${step.fill}"`;
+  const target = await find(page, step, fillable(page, step.fill));
+  if (!target) return `the page has no field called "${step.fill}"`;
+  const field = target.found;
   const kind = await field.evaluate((e) => (e.tagName === 'SELECT' ? 'select' : (e.type || e.tagName).toLowerCase()));
   const value = step.with;
   if (kind === 'select') {
@@ -117,7 +149,8 @@ const LOOK = () => {
 };
 
 async function look(ask) {
-  const { context, page, heard } = await pageOf(ask.person || '', ask.size);
+  const one = await pageOf(ask.person || '', ask.size);
+  const { context, page, heard } = one;
   Object.assign(heard, { errors: [], dialogs: [], failed: [] });
   if (ask.cookies && ask.cookies.length) await context.addCookies(ask.cookies);
   let status = null;
@@ -125,19 +158,18 @@ async function look(ask) {
     const reply = await page.goto(ask.address, { waitUntil: 'load', timeout: 20000 });
     status = reply ? reply.status() : null;
   }
-  const quiet = () => page.waitForLoadState('networkidle', { timeout: 3000 }).catch(() => {});
-  await quiet();
+  await quiet(one);
   let stopped = '';
+  const several = [];
   for (const [at, step] of (ask.steps || []).entries()) {
-    const wrong = await take(page, step).catch((e) => String(e.message || e).split('\n')[0]);
+    const wrong = await take(page, step, several).catch((e) => String(e.message || e).split('\n')[0]);
     if (wrong) { stopped = `step ${at + 1}: ${wrong}`; break; }
-    await page.waitForTimeout(150);
-    await quiet();
+    await quiet(one);
   }
   const facts = await page.evaluate(LOOK);
   const picture = await page.screenshot({ type: 'jpeg', quality: 60 });
   return {
-    status, at: new URL(page.url()).pathname + new URL(page.url()).search, ...facts, stopped, errors: heard.errors.slice(0, 10), messages: heard.dialogs, refused_calls: heard.failed.slice(0, 20),
+    status, at: new URL(page.url()).pathname + new URL(page.url()).search, ...facts, stopped, several, errors: heard.errors.slice(0, 10), messages: heard.dialogs, refused_calls: heard.failed.slice(0, 20),
     picture_bytes: picture.length, ...(ask.picture ? { picture: picture.toString('base64') } : {}), cookies: await context.cookies(),
   };
 }

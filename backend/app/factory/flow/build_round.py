@@ -105,8 +105,9 @@ class WorkerPassNotBuilt(RuntimeError):
     for the Writer."""
 
 
-class NoteNotRead(WorkerPassNotBuilt):
-    """The close declaration does not name the note in force: the Writer is told once."""
+class ToldOnce(WorkerPassNotBuilt):
+    """The close declaration does not name the note in force, or its walk cannot be done as
+    it is written: the Writer is told once, and it is not taken from his passes."""
 
 
 def rounds_run(record: Dict[str, Any]) -> int:
@@ -200,10 +201,11 @@ def _close_pass(
     kept: Any,
     timeout_s: float,
     note_in: Optional[Path] = None,
+    walk: bool = False,
 ) -> BuildReceipt:
     """Close the build from the pass just made; a pass that cannot be closed is
     a named fact (``WorkerPassNotBuilt``). ``note_in`` is the QA root when the note
-    in force must have been read (``NoteNotRead``)."""
+    in force must have been read; ``walk``, that the walk must be one that can be done (``ToldOnce``)."""
     refused = factory_owned.refuse_changes(root, owned, kept)
     if not _ended_well(receipt_w):
         raise WorkerPassNotBuilt(
@@ -220,8 +222,9 @@ def _close_pass(
     except close_declaration.CloseDeclarationError as exc:
         raise WorkerPassNotBuilt(close_declaration.declaration_fact(exc)) from exc
     left = writer_note.unread(root, note_in, record["build_id"]) if note_in is not None else None
-    if left is not None:
-        raise NoteNotRead(left)
+    told = [*([left] if left is not None else []), *(page_walk.form_faults(root) if walk else [])]
+    if told:
+        raise ToldOnce("\n".join(told))
     _refuse_links(root)
     try:
         receipt = build_run.close_build(
@@ -389,8 +392,8 @@ def run_step7_round(
     # Gone on with after a round that did not close: the facts it ended with come first.
     unclosed = bool(record["steps"]) and record["steps"][-1]["step"] == BUILD_STEP
     not_closed: List[str] = [NOT_CLOSED_LEAD, *not_built_facts(load_receipt(root))] if unclosed else []
-    # A pass that did all but read the note comes back once for it, and that one is not
-    # taken from his passes. Told once and still not read, it is said on the closed build.
+    # A pass that did all but read the note, or wrote a walk nobody can do, comes back once for
+    # it, and that one is not taken from his passes. Still open, it is said on the closed build.
     attempt, passes, note_in = 0, CLOSE_PASSES, qa
     while True:
         attempt += 1
@@ -412,8 +415,8 @@ def run_step7_round(
             factory_owned.refuse_changes(root, owned, kept)
             raise
         try:
-            receipt = _close_pass(root, record, receipt_w, owned, kept, timeout_s, note_in)
-        except NoteNotRead as exc:
+            receipt = _close_pass(root, record, receipt_w, owned, kept, timeout_s, note_in, walk=note_in is not None)
+        except ToldOnce as exc:
             passes, note_in = passes + 1, None
             not_closed = [NOT_CLOSED_LEAD, str(exc)]
             continue

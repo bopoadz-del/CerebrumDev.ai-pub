@@ -10,7 +10,6 @@ says by itself whether the same thing happened (``replay``). No step runs a comm
 from __future__ import annotations
 
 import re
-import string
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -120,18 +119,14 @@ COMPARES: Dict[str, Callable[[Any, Any], bool]] = {
 }
 
 
-#: What a step may be called: the name is a file name of its record and a word in a later step.
-NAME_SIGNS = frozenset(string.ascii_letters + string.digits + " _-")
-
-
 def check_step(step: Any, *, inside: bool = False) -> str:
     """Why *step* is no step, or an empty string."""
     if not isinstance(step, dict) or step.get("do") not in STEPS:
         return f"\"do\" is one of {', '.join(sorted(STEPS))}"
     do = step["do"]
     name = step.get("name")
-    if do != "shows" and (not isinstance(name, str) or not name or not NAME_SIGNS.issuperset(name)):
-        return f"a {do} step needs a \"name\" of letters, digits, spaces, - or _"
+    if do != "shows" and (not isinstance(name, str) or not name.strip()):
+        return f"a {do} step needs a \"name\""
     strange = sorted(set(step) - STEPS[do] - {"do", "name"})
     if strange:
         return f"a {do} step does not take {', '.join(strange)}"
@@ -183,7 +178,9 @@ class Hand:
         places = {**self.live.places(), **more}
         if words in places:
             return places[words]
-        step, _, path = words.partition(".")
+        # A name may hold a dot itself: the longest name that was done is the one meant.
+        step = next((name for name in sorted(self.gave, key=len, reverse=True) if words.startswith(f"{name}.")), words.partition(".")[0])
+        path = words[len(step) + 1:]
         if step not in self.gave:
             raise StepRefused(f"{{{{{words}}}}} names the step {step!r}, which was not done since the last start")
         found = take_out(self.gave[step], path)
