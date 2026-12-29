@@ -13,7 +13,7 @@ import re
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Mapping, Sequence, Tuple
+from typing import Any, Callable, Container, Dict, Iterable, List, Mapping, Sequence, Tuple
 
 from app.factory.flow.live_page import SIZES, BrowserFailed
 from app.factory.flow.live_product import DidNotStart, LiveProduct, NotAsked
@@ -49,6 +49,21 @@ class _Missing:
 
 
 MISSING = _Missing()
+
+
+def names_in(value: Any) -> List[str]:
+    """What every ``{{...}}`` in *value* names, in order."""
+    if isinstance(value, dict):
+        return [name for one in value.values() for name in names_in(one)]
+    if isinstance(value, list):
+        return [name for one in value for name in names_in(one)]
+    return _WHOLE.findall(value) if isinstance(value, str) else []
+
+
+def step_of(words: str, done: Iterable[str]) -> str:
+    """The step that *words* take a value from. A name may hold a dot itself: the longest
+    name that was done is the one meant."""
+    return next((name for name in sorted(done, key=len, reverse=True) if words.startswith(f"{name}.")), words.partition(".")[0])
 
 
 def _in_list(rows: Sequence[Any], part: str) -> Any:
@@ -119,9 +134,14 @@ COMPARES: Dict[str, Callable[[Any, Any], bool]] = {
 }
 
 
+def _one_of(value: Any, words: Container[str]) -> bool:
+    """Whether *value* is one of *words*; a list or an object where a word belongs is not."""
+    return isinstance(value, str) and value in words
+
+
 def check_step(step: Any, *, inside: bool = False) -> str:
     """Why *step* is no step, or an empty string."""
-    if not isinstance(step, dict) or step.get("do") not in STEPS:
+    if not isinstance(step, dict) or not _one_of(step.get("do"), STEPS):
         return f"\"do\" is one of {', '.join(sorted(STEPS))}"
     do = step["do"]
     name = step.get("name")
@@ -136,11 +156,11 @@ def check_step(step: Any, *, inside: bool = False) -> str:
         return "a send step needs a \"method\" and a \"path\""
     if do == "send" and not (isinstance(step.get("times", 1), int) and 1 <= step.get("times", 1) <= MOST_TIMES):
         return f"\"times\" is a whole number from 1 to {MOST_TIMES}"
-    if do == "page" and step.get("size") not in SIZES:
+    if do == "page" and not _one_of(step.get("size"), SIZES):
         return f"a page step needs a \"size\": {' or '.join(SIZES)}"
     if do == "page" and not isinstance(step.get("steps", []), list):
         return "the \"steps\" of a page are a list"
-    if do == "service" and any(step[k] not in BEHAVIOURS for k in ("mail", "web") if k in step):
+    if do == "service" and any(not _one_of(step[k], BEHAVIOURS) for k in ("mail", "web") if k in step):
         return f"a service is one of {', '.join(BEHAVIOURS)}"
     if do == "together":
         parts = step.get("steps")
@@ -178,8 +198,7 @@ class Hand:
         places = {**self.live.places(), **more}
         if words in places:
             return places[words]
-        # A name may hold a dot itself: the longest name that was done is the one meant.
-        step = next((name for name in sorted(self.gave, key=len, reverse=True) if words.startswith(f"{name}.")), words.partition(".")[0])
+        step = step_of(words, self.gave)
         path = words[len(step) + 1:]
         if step not in self.gave:
             raise StepRefused(f"{{{{{words}}}}} names the step {step!r}, which was not done since the last start")

@@ -25,8 +25,9 @@ from app.factory.flow import inspection, inspection_round
 from app.factory.flow.build_facts import PLAN_JSON_RELPATH
 from app.factory.flow.build_receipt import BuildReceipt
 from app.factory.flow.close_declaration import CLOSE_DECLARATION_RELPATH, WALK
-from app.factory.flow.inspection_steps import Hand, StepRefused, brief, check_step, take_out
+from app.factory.flow.inspection_steps import COMPARES, Hand, StepRefused, brief, check_step, names_in, step_of, take_out
 from app.factory.flow.live_page import BrowserFailed
+from app.factory.flow.outside import PLACES
 from app.factory.flow.work_plan import parse_plan
 
 logger = logging.getLogger(__name__)
@@ -107,6 +108,20 @@ def _numbered(steps: Sequence[Any]) -> List[Tuple[int, Any]]:
     return list(enumerate(done, 0 if done[0] is START else 1))
 
 
+def _not_done(step: Mapping[str, Any], done: Set[str]) -> str:
+    """The first ``{{...}}`` of *step* that takes a value from a step not done yet, said; "" when there is none."""
+    do = step["do"]
+    if do == "shows":
+        given = [step[k] for k in COMPARES if k in step]
+    else:
+        given = [v for k, v in step.items() if k not in ("do", "name")] if do in ("start", "send", "together", "page") else []
+    known = {*PLACES, "address", *(["n"] if do in ("send", "together") else [])}
+    for words in names_in(given):
+        if words not in known and step_of(words, done) not in done:
+            return f"{{{{{words}}}}} names the step {step_of(words, done)!r}, which was not done since the last start"
+    return ""
+
+
 def _wrong(step: Any, done: Set[str]) -> str:
     """Why *step* cannot be done as it is written, ``done`` being the names before it since the last start."""
     why = check_step(step)
@@ -122,7 +137,9 @@ def _wrong(step: Any, done: Set[str]) -> str:
             return f'a step on a page has "press" or "fill", with the words on the page: {brief(json.dumps(part, ensure_ascii=False))}'
         if "press" not in part and "with" not in part:
             return f'"fill": "{part["fill"]}" has no "with"'
-    return ""
+        if "press" in part and "fill" in part:
+            return f'a step on a page has "press" or "fill", not both: {brief(json.dumps(part, ensure_ascii=False))}'
+    return _not_done(step, done)
 
 
 def faults(steps: Sequence[Any]) -> List[str]:
