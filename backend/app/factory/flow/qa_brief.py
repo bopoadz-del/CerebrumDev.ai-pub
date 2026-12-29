@@ -595,6 +595,10 @@ def _fell_away(review: plan_review.PlanReview) -> str:
     ]) + "\n\n"
 
 
+def names_setting(plan_text: str, name: str) -> bool:
+    return re.search(rf"(?<![A-Za-z0-9_]){re.escape(name)}(?![A-Za-z0-9_])", plan_text) is not None
+
+
 def check_qa_reply(
     raw: Any,
     targets: list[Target],
@@ -630,7 +634,7 @@ def check_qa_reply(
         wrong += [
             f"setting {setting.name}: the WORK_PLAN names no such setting"
             for setting in reply.settings
-            if not re.search(rf"(?<![A-Za-z0-9_]){re.escape(setting.name)}(?![A-Za-z0-9_])", plan_text)
+            if not names_setting(plan_text, setting.name)
         ]
     if money:
         told = [(s.name, factory_stamp.money_fault(s.name, s.start_value())) for s in reply.settings]
@@ -838,16 +842,40 @@ def write_qa_brief(
         plan_reading_fell=fell,
         grading=grading,
         settings=reply.settings,
+        stories=reply.stories,
     )
+    return _write_sealed(qa, brief, generated)
+
+
+def _write_sealed(qa: Path, brief: QaBrief, generated: qa_gen.GeneratedTests) -> Path:
+    """The sealed files: the tests, what each covers, and the brief that names them."""
     qa.mkdir(parents=True, exist_ok=True)
     (qa / qa_gen.QA_TESTING_MODULE_NAME).write_text(generated.module_text, encoding="utf-8")
     (qa / qa_gen.QA_TESTING_MANIFEST_NAME).write_text(
-        json.dumps(generated.manifest_document(build_id=build_id, level=order.level, seed=seed), indent=2) + "\n",
+        json.dumps(generated.manifest_document(build_id=brief.build_id, level=brief.level, seed=brief.seed), indent=2) + "\n",
         encoding="utf-8",
     )
     path = qa / QA_BRIEF_NAME
     path.write_text(brief.model_dump_json(by_alias=True, indent=2) + "\n", encoding="utf-8")
     return path
+
+
+def seal_again(product_root: str | Path, qa_root: str | Path, settings: list[StartSetting]) -> Path:
+    """The same Grading List and stories, sealed again with ``settings`` and with the tests of
+    the plan that is in force now."""
+    review = plan_review.require_approved(product_root)
+    order = architect_order.load_order(product_root)
+    qa = sealed_root(product_root, qa_root)
+    plan = work_plan.parse_plan((Path(product_root) / work_plan.PLAN_JSON_RELPATH).read_bytes())
+    old = load_qa_brief(qa)
+    seed = qa_seed(old.build_id, review.plan_in_force)
+    generated = qa_gen.generate_testing(plan, order, order.level, seed, old.stories)
+    testing_sha = qa_gen.generated_fingerprint(generated.module_text, generated.manifest)
+    brief = old.model_copy(update={
+        "seed": seed, "approved_plan_sha256": review.plan_in_force, "testing_sha256": testing_sha, "settings": list(settings),
+        "fingerprint": fingerprint(old.grading, settings, testing_sha),
+    })
+    return _write_sealed(qa, brief, generated)
 
 
 def load_qa_brief(qa_root: str | Path) -> QaBrief:

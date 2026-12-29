@@ -355,20 +355,21 @@ def test_the_inspection_is_off_until_it_is_switched_on(monkeypatch, said, on):
 
 @pytest.mark.parametrize("on", [False, True])
 def test_the_driver_gives_step_8_its_inspectors_only_when_it_is_on(tmp_path, monkeypatch, on):
-    given = []
+    given, installed = [], []
 
-    def step8(root, qa, *, inspector_llms, **_):
-        given.append(len(inspector_llms))
+    def step8(root, qa, *, inspector_llms, llm, architect, **_):
+        given.append((len(inspector_llms), llm.role, architect.role))
         raise build_round.RetryOutOfTurn("enough")
 
     product, qa = _world(tmp_path, BAKERY if on else LIBRARY)
     monkeypatch.setattr(flow_run, "run_step8", step8)
-    monkeypatch.setattr(run_flow, "_install_for_step8", lambda *_: None)
+    monkeypatch.setattr(run_flow, "_install_for_step8", lambda root, _: installed.append(root))
     monkeypatch.setattr(run_flow, "WAITS_S", ())
     with pytest.raises(build_round.RetryOutOfTurn):
         run_flow.drive({}, product, qa, tmp_path, session_id="s", timeout_s=5, evidence_max_bytes=10, boot_timeout_s=5,
                        env=role_env(), post=RolePost(), inspection=on)
-    assert given == [1 if on else 0]
+    # A run picked up at step 8 installs the product first; the Grader judges, and whose a red is the Architect says.
+    assert given == [(1 if on else 0, "grader", "architect")] and installed == [product]
 
 
 @pytest.mark.parametrize("path, own", [("tests/test_a.py", True), ("app/web/list.spec.ts", True), ("app/tests_of_blood.py", False), ("app/main.py", False)])

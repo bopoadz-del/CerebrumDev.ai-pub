@@ -37,7 +37,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from app.factory.flow import architect_order, build_facts, build_receipt, build_run, grader, plan_review, qa_brief
-from app.factory.flow import brief_compiler, inspection, inspection_round, own_files, pilot_label, qa_receipts, qa_round, store_gate, work_plan, writer_note
+from app.factory.flow import brief_compiler, inspection, inspection_round, own_files, pilot_label, qa_receipts, qa_round, qa_tester, red_sorting, store_gate, work_plan, writer_note
 from app.factory.flow.build_receipt import NOT_BUILT
 from app.factory.flow.prompt import WriterPrompt
 
@@ -457,6 +457,23 @@ def _said_before(kept: Path) -> Optional[qa_receipts.GraderReceipt]:
     return qa_receipts.load_receipts(kept)[1] if (kept / qa_receipts.GRADER_FILE).is_file() else None
 
 
+def _first_tests(
+    root: Path, qa: Path, receipt: build_receipt.BuildReceipt, brief: qa_brief.QaBrief, architect: Any, timeout_s: float
+) -> Optional[qa_tester.GeneratedOutcome]:
+    """The tests' run before the first round is judged. What it showed stands for the round
+    when nothing of ours was wrong; None when something was put right: then they run again."""
+    if red_sorting.load(qa, brief.build_id) is not None:
+        red_sorting.in_force(root, qa, brief.build_id)  # the run was cut off after he was asked
+        return None
+    tested = qa_tester.run_generated_round(
+        receipt, 1, root, qa, qa_brief.load_testing_module(qa), [entry["id"] for entry in qa_brief.load_testing_manifest(qa)],
+        fingerprint=brief.fingerprint, tests_timeout_s=timeout_s, settings=qa_brief.load_start_settings(qa),
+    )
+    if tested.could_not_run or tested.receipt.status == "PASS":
+        return tested
+    return None if red_sorting.sort_out(root, qa, tested.receipt, llm=architect) else tested
+
+
 def run_step8(
     product_root: Path,
     qa_root: Path,
@@ -465,6 +482,7 @@ def run_step8(
     evidence_max_bytes: int,
     boot_timeout_s: float,
     inspector_llms: Sequence[Any] = (),
+    architect: Any = None,
 ) -> Tuple[Dict[str, Any], qa_round.RoundOutcome]:
     """Run one step-8 round under this run's build id: the Tester and the
     Grader on the SAME lists step 6 sealed, against the product step 7 built.
@@ -483,16 +501,24 @@ def run_step8(
     BUILT, the evidence is too large, the Grader refused), its error goes up
     and the record is left as it was.
 
+    Before the first round is judged the tests run once, and ``architect`` says whose each
+    failure on the plan's own sample is (``red_sorting``; None: he is not asked). What is
+    ours is put right, and the round begins with the tests of the corrected plan.
+
     Step 8 runs the code-generated Tester in-process against a clean copy of the
     product (no server, no port); the round's ``BOOT_RECEIPT.json`` records that
     in-process boot for the Store gate's environment check."""
     root, qa = Path(product_root), Path(qa_root)
     record = load_flow_run(root)
     require_next(record, 8, max_rounds=MAX_ROUNDS)
-    brief = qa_brief.load_qa_brief(qa_brief.sealed_root(root, qa))
-    _same_build(record, brief.build_id, "the QA brief")
     receipt = build_receipt.load_receipt(root)
     _same_build(record, receipt.build_id, "the build receipt")
+    brief = qa_brief.load_qa_brief(qa_brief.sealed_root(root, qa))
+    _same_build(record, brief.build_id, "the QA brief")
+    tested = None
+    if architect is not None and _rounds(record) == 0:
+        tested = _first_tests(root, qa, receipt, brief, architect, boot_timeout_s)
+        brief = qa_brief.load_qa_brief(qa)
     order = architect_order.load_order(root)
     outcome = qa_round.run_qa_round(
         receipt,
@@ -517,6 +543,7 @@ def run_step8(
             fingerprint=brief.fingerprint, llms=inspector_llms, before=qa / ROUNDS_DIR / str(_rounds(record)),
         ),
         last=_said_before(qa / ROUNDS_DIR / str(_rounds(record))),
+        tested=tested,
     )
     receipts = (*ROUND_RECEIPTS, *qa_receipts.INSPECTION_FILES[: len(outcome.inspections)])
     keep_round(qa, _rounds(record) + 1, receipts)

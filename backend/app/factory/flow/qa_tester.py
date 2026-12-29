@@ -70,6 +70,7 @@ _collect_errors = []
 
 
 _said = {}
+_calls = {}
 
 
 def pytest_runtest_makereport(item, call):
@@ -79,6 +80,7 @@ def pytest_runtest_makereport(item, call):
         value = call.excinfo.value
         said = getattr(value, "msg", None) or str(value)
         _said[item.nodeid] = str(said).splitlines()[0] if str(said).strip() else type(value).__name__
+        _calls[item.nodeid] = list(getattr(item.module, "CALLS", []))
 
 
 def pytest_runtest_logreport(report):
@@ -87,6 +89,7 @@ def pytest_runtest_logreport(report):
             "id": report.nodeid,
             "outcome": report.outcome,
             "longrepr": "" if report.passed else _said.get(report.nodeid, ""),
+            "calls": [] if report.passed else _calls.get(report.nodeid, []),
         })
 
 
@@ -137,6 +140,7 @@ def _results_from_report(report: dict) -> List[ProbeResult]:
                 ran=outcome != "skipped",
                 observation=f"outcome={outcome}" + (f" {said}" if unmet else ""),
                 unmet=unmet,
+                calls=entry.get("calls") or [],
             )
         )
     return results
