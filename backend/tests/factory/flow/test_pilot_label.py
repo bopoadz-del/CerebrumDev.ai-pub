@@ -75,18 +75,19 @@ def _record(outcome="store_green", inspected=1, **more):
     entry = {"files": [{"file": "f", "sha256": "0" * 64}]}
     steps = [{"step": n, "status": said, **entry} for n, said in ((2, "written"), (3, "written"), (4, "written"), (5, "approved"), (6, "written"), (7, "BUILT"))]
     steps += [{"step": 8, "status": "PASS", "files": files}, {"step": 9, "status": "STORE_GREEN", **entry}]
-    return {"build_id": "b" * 32, "outcome": outcome, "steps": steps, **more}
+    listed = {"safety_untried": []} if outcome == "store_green" and isinstance(more.get("not_proven"), list) else {}
+    return {"build_id": "b" * 32, "outcome": outcome, "steps": steps, **listed, **more}
 
 
 @pytest.mark.parametrize("record, level, text, left, inspected", [
     (_record(not_proven=[]), "pilot", "pilot ready", [], "inspected once"),
     (_record(not_proven=["PostgreSQL"]), "pilot", "pilot ready, except:", ["PostgreSQL"], "inspected once"),
     (_record(inspected=2, not_proven=["x"]), "production", "pilot ready, except:", ["x"], SAID["inspected"][2]),
-    (_record(inspected=0), "pilot", "pilot ready, except:", [SAID["earlier"]], "not inspected"),
+    (_record(inspected=0), "pilot", "pilot ready, except:", [SAID["earlier"], SAID["safety"]["before"]], "not inspected"),
 ])
 def test_pilot_ready_is_said_without_more_only_when_nothing_is_left(record, level, text, left, inspected):
     said = pilot_label.label(record, level)
-    assert said == {"text": text, "not_proven": left, "inspected": inspected}
+    assert said == {"text": text, "blocked": [], "not_proven": left, "inspected": inspected}
     lines = pilot_label.as_text(said).split("\n")
     assert lines[0] == text and lines[1:-1] == [f"- {line}" for line in left] and lines[-1] == f"({inspected})"
 

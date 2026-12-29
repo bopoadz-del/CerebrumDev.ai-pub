@@ -44,7 +44,15 @@
   "earlier": "it was finished before the Factory used its products and tried them",
   "words": {
     "ready": "pilot ready",
-    "except": "pilot ready, except:"
+    "except": "pilot ready, except:",
+    "blocked": "not pilot ready: nobody tried these rules, which guard people, money or data:"
+  },
+  "safety": {
+    "accepted": "{line} (not tried; its owner accepted that on {day})",
+    "also": "Not proven either:",
+    "before": "it was finished before the Factory listed the safety rules that nobody tried",
+    "no_report": "what was tried of this product is not known: its quality report is missing",
+    "not_named": "{count} answers and rules of the plan were not tried, and nobody said which of them guard people, money or data"
   },
   "inspected": [
     "not inspected",

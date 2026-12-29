@@ -222,14 +222,49 @@ export function FlowTried({ quality, words = FLOW_WORDS }: { quality: FlowQualit
 }
 
 /** What the finished platform may be called, and all that was not proven of it. */
-export function FlowReady({ status, words = FLOW_WORDS }: { status: FlowStatus; words?: FlowWords }) {
+export function FlowReady({
+  status,
+  words = FLOW_WORDS,
+  onAccept,
+}: {
+  status: FlowStatus
+  words?: FlowWords
+  /** Takes one untried safety rule as it is; resolves to what went wrong, or null. */
+  onAccept?: (id: string) => Promise<string | null>
+}) {
+  const [asked, setAsked] = useState<string | null>(null)
+  const [wrong, setWrong] = useState<string | null>(null)
   const label = status.label
   if (!label) return <>{words.faces.ready}</>
+  const blocked = label.blocked ?? []
+  const accept = async (id: string) => {
+    if (!onAccept) return
+    setAsked(id)
+    setWrong(await onAccept(id))
+    setAsked(null)
+  }
   return (
     <>
       {words.faces.ready}{' '}
       <span data-testid="flow-label">
         <strong>{label.text}</strong>
+        {blocked.length > 0 && (
+          <span role="list" data-testid="flow-blocked">
+            {blocked.map((one) => (
+              <span role="listitem" key={one.id} style={{ display: 'block' }}>
+                • {one.line}
+                {one.why ? ` (${one.why})` : ''}{' '}
+                {onAccept && (
+                  <button type="button" disabled={asked !== null} onClick={() => void accept(one.id)}>
+                    {words.detail.accept_untried}
+                  </button>
+                )}
+              </span>
+            ))}
+          </span>
+        )}
+        {wrong && <span role="alert">{wrong}</span>}
+        {blocked.length > 0 && label.not_proven.length > 0 && <span>{words.detail.also_not_proven}</span>}
         {label.not_proven.length > 0 && (
           <span role="list">
             {label.not_proven.map((line) => (
@@ -377,6 +412,16 @@ export function FlowBuildPanel({
     [build, face, onRestarted, productTitle, results, sessionId, status, words],
   )
 
+  async function acceptUntried(id: string): Promise<string | null> {
+    try {
+      await product.flowAcceptUntried(sessionId, id)
+      setEpoch((n) => n + 1)
+      return null
+    } catch (e) {
+      return humanError(e, words.detail.accept_failed)
+    }
+  }
+
   async function runAction(id: ActionId) {
     if (pending || !FLOW_PRESSES.has(id)) return
     setOutcome(null)
@@ -427,7 +472,7 @@ export function FlowBuildPanel({
             </>
           ) : undefined
         }
-        note={succeeded ? <FlowReady status={status} words={words} /> : undefined}
+        note={succeeded ? <FlowReady status={status} words={words} onAccept={accessPaused ? undefined : acceptUntried} /> : undefined}
         actions={wide ? bar : undefined}
         steps={
           <>
