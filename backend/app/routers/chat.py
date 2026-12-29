@@ -380,13 +380,16 @@ async def _flow_stream(state, message: str, action, value):
         return
 
     if action is FloorAction.APPROVE:
-        cb = getattr(session, "chat_brief", None)
-        if not cb:
+        if not getattr(session, "chat_brief", None):
             async for chunk in _emit("There is nothing to build yet — draft the platform first."):
                 yield chunk
             return
         from ..factory.blocks_source import resolve_blocks_root
+        from ..factory.platform_chat_flow import uploaded_docs_digest
         from .flow_build import _run_flow_build, start_flow_core
+
+        session.uploaded_digest = uploaded_docs_digest(state)  # a file may have come since the last message
+        cb = flow_chat_mod.approved_brief(session)
 
         store_root = resolve_blocks_root()
         if store_root is None:

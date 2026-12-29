@@ -492,6 +492,35 @@ def brief_of(session: ChatSession, decision: Decision) -> Dict[str, Any]:
     return brief
 
 
+#: Stands over what was said between the blueprint and the press on Approve.
+SAID_AFTER = (
+    "SAID AFTER THAT BLUEPRINT, before the user pressed Approve. The user's words here are in your order like the others, "
+    "and win over the blueprint where the two differ:"
+)
+
+
+def approved_brief(session: ChatSession) -> Dict[str, Any]:
+    """The brief as the build gets it on Approve: the one that was drafted, with every word the
+    user said since and the documents as they are now. The chat may answer such a word without
+    drafting again, and the build then never heard of it."""
+    brief = dict(session.chat_brief or {})
+    turns = list(brief.get("user_turns") or [])
+    spoken = [n for n, turn in enumerate(session.conversation) if turn.role is Role.user]
+    said, documents = str(brief.get("text") or "").removesuffix(brief.get("documents") or ""), uploads_digest(session)
+    if spoken[len(turns):]:
+        taught = session.level is not None and levels.asking_for(session.level) is not None
+        asked = asked_before(session) if taught else [""] * len(spoken)
+        said += f"\n\n{SAID_AFTER}\n{render_conversation(session.conversation[spoken[len(turns)]:])}\n"
+        brief["user_turns"] = turns + [
+            {"turn_index": i, "text": session.conversation[spoken[i]].text, **({"asked": asked[i]} if asked[i].strip() else {})}
+            for i in range(len(turns), len(spoken))
+        ]
+    elif documents == (brief.get("documents") or ""):
+        return brief
+    brief.pop("documents", None)
+    return {**brief, "text": said + documents, **({"documents": documents} if documents else {})}
+
+
 def _check_draft(session: ChatSession, decision: Decision) -> List[str]:
     """Every reason the draft is refused: a frozen or building session, or
     each citation the brief cannot hold."""
