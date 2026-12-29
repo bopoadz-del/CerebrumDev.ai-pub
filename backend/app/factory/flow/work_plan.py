@@ -915,7 +915,7 @@ def plan_messages(
     rules: str = RULES_BLOCK,
 ) -> Messages:
     """The one Writer prompt: the shared rules block, the Factory's stamped files,
-    the level kernel and the readiness items (system), then the single source —
+    the level kernel and, for the plan pass, the readiness items (system), then the single source —
     ``docs/BUILD_BRIEF.md`` and ``docs/BLOCKS_COLLECTED.json`` (``shown``; user).
     ``rules`` is the whole block for the plan pass (the default), which is also told
     how large the plan is meant to be, and the build
@@ -932,8 +932,10 @@ def plan_messages(
     stamped = [text for text in factory_files if text.strip()]
     if stamped:
         parts += ["", FACTORY_FILES_HEADER, *(f"- {text}" for text in stamped)]
-    parts += ["", "\n".join(level_kernel_lines(level_id)), "", "\n".join(readiness_item_lines(level_id))]
     planning = rules is RULES_BLOCK
+    parts += ["", "\n".join(level_kernel_lines(level_id))]
+    if planning:  # they are answered in the plan's own form; the build pass closes on another
+        parts += ["", "\n".join(readiness_item_lines(level_id))]
     aim = aim_lines(level_id, len(order.capabilities)) if planning else []
     if aim:
         parts += ["", *aim]

@@ -100,6 +100,7 @@ def test_the_writer_who_builds_is_told_his_rules_the_level_and_the_sheet(tmp_pat
     assert all(part in rules.BUILD_RULES_BLOCK for part in (rules.WRITER_TEACHING, rules.BUILD_PASS_RULES, rules.OWN_TESTS_RULES))
     lines = build_run.level_check_lines(product, load_order(product).level)
     assert lines and all(_whole(line) in _whole(told) for line in lines)
+    assert "READINESS ITEMS (" not in told  # the plan's form, which the close declaration does not have
     assert build_run.sheet_section(product) in told and (product / build_run.PLAN_RELPATH).read_text(encoding="utf-8").strip() in told
 
 

@@ -80,13 +80,27 @@ def test_a_file_that_is_not_one_json_object_is_refused(tmp_path, text, match):
         {"start": START, "environment": []},  # no test_command
         {"start": START, "environment": [], "test_command": []},  # empty list
         {"environment": [], "test_command": ["x"]},  # no start
-        {"start": START, "test_command": ["x"], "unexpected": 1},  # extra forbidden
+        {"start": {**START, "unexpected": 1}, "test_command": ["x"]},  # a start of another form
         {"start": START, "environment": [], "test_command": ["pytest", ""]},  # empty item
     ],
 )
 def test_a_declaration_that_misses_the_form_is_a_named_reason(tmp_path, data):
     _write(tmp_path, data)
     with pytest.raises(CloseDeclarationError, match="does not meet the form"):
+        read_close_declaration(tmp_path)
+
+
+@pytest.mark.parametrize("beside", [
+    {"readiness": {"health_route": "GET /health"}},
+    {"remarks": ["two tests are slow"], "sheet": [], "walk": [], "note": "ab"},
+])
+def test_what_stands_beside_the_form_costs_no_pass(tmp_path, beside):
+    """A real pilot lost a pass of 34 minutes to one word beside a complete form."""
+    form = {"start": START, "environment": [], "test_command": ["pytest", "-q"]}
+    _write(tmp_path, {**form, **beside})
+    assert read_close_declaration(tmp_path).model_dump() == form
+    _write(tmp_path, {"start": START, **beside})
+    with pytest.raises(CloseDeclarationError, match="does not meet the form .*test_command$"):
         read_close_declaration(tmp_path)
 
 

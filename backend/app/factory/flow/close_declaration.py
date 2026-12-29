@@ -76,7 +76,11 @@ def _relpath(root: Path) -> Path:
 def read_close_declaration(root: Path | str) -> CloseDeclaration:
     """Read and validate ``docs/CLOSE_DECLARATION.json``. Raise
     ``CloseDeclarationError`` with a named reason when it is missing, is not one
-    JSON object, or does not meet the ``CloseDeclaration`` form."""
+    JSON object, or does not meet the ``CloseDeclaration`` form.
+
+    Only the fields of the form are read. The sheet, the walk and the note stand in the
+    same file and are read apart; whatever else the Writer put beside them says nothing
+    about whether the build is done, and does not cost a pass."""
     path = _relpath(Path(root))
     try:
         text = path.read_text(encoding="utf-8")
@@ -99,11 +103,8 @@ def read_close_declaration(root: Path | str) -> CloseDeclaration:
         raise CloseDeclarationError(
             f"the close declaration must be one JSON object, not a {type(data).__name__}"
         )
-    data.pop(SHEET, None)
-    data.pop(WALK, None)
-    data.pop(NOTE, None)
     try:
-        declaration = CloseDeclaration.model_validate(data)
+        declaration = CloseDeclaration.model_validate({k: v for k, v in data.items() if k in CloseDeclaration.model_fields})
     except ValidationError as exc:
         raise CloseDeclarationError(
             "the close declaration does not meet the form "
