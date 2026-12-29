@@ -445,7 +445,7 @@ def _recorded(
         walked = page_walk.seen(root, receipt) if walked is None else walked
         note = writer_note.unread(root, qa, receipt.build_id)
         left += [NOTE_NOT_READ] if note is not None else []
-        left += plan_audit.open_lines(qa, receipt.build_id)
+        left += plan_review.fault_lines(plan_review.load_review(root)) + plan_audit.open_lines(qa, receipt.build_id)
         receipt = receipt.model_copy(update={"sheet_open": [*left, *(f"{ON_THE_PAGES} {said}" for said in walked)]})
         write_receipt(root, receipt)
     second_look.drop(qa)

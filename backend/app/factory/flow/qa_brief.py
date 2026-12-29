@@ -259,6 +259,13 @@ class PlanReading(_Strict):
     corrections: list[Correction] = Field(default_factory=list)
 
 
+class FallenCorrection(_Strict):
+    """A correction that was not taken; its item stands as it was written."""
+
+    item_id: str
+    why: str
+
+
 class QaBrief(QaReply):
     schema_: Literal["qa_brief.v1"] = Field(alias="schema")
     build_id: str = Field(min_length=1)
@@ -271,6 +278,8 @@ class QaBrief(QaReply):
     fingerprint: str = Field(min_length=1)
     #: What the reading of the list against the plan put right; None: the list was not read against it.
     plan_reading: PlanReading | None = None
+    #: The corrections of that reading that fell away, each with the reason.
+    plan_reading_fell: list[FallenCorrection] = Field(default_factory=list)
 
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
@@ -527,7 +536,7 @@ def qa_messages(
     user = (
         f"Product: {order.product_name}\n\nSeed: {seed}\n\n"
         f"Targets (cover every one the generated tests do not):\n{target_lines}\n\n"
-        + (f"{_ruled(review)}\n\n" if review is not None else "")
+        + (f"{_ruled(review)}\n\n{_fell_away(review)}" if review is not None else "")
         + f"WORK_PLAN.md:\n{work_plan_text}\n\nReply schema:\n{schema}"
     )
     return [{"role": "system", "content": system}, {"role": "user", "content": user}]
@@ -544,6 +553,19 @@ def _ruled(review: plan_review.PlanReview) -> str:
         "Exceptions you agreed when you approved the plan:", *agreed, "",
         "What you still found then; the Writer has it and closes it while he builds:", *found,
     ])
+
+
+def _fell_away(review: plan_review.PlanReview) -> str:
+    """The exceptions no quote was found for. The plan is approved as it is and the Writer
+    builds it, so its own words still decide an item; the user is told of it on the finished build."""
+    fell = plan_review.fallen_exceptions(review)
+    if not fell:
+        return ""
+    return "\n".join([
+        "Exceptions that fell away, because the words they rest on were not found. The level's line stands and is told to the "
+        "user as a fault in the plan. The Writer builds the approved plan all the same: do not fail him for what it decides.",
+        *(f'- The level says: "{entry.level_line}" The plan does instead: {entry.instead}' for entry in fell),
+    ]) + "\n\n"
 
 
 def check_qa_reply(
@@ -619,52 +641,78 @@ Writer builds that plan as it stands, with the exceptions and the findings above
 product built exactly to it, with every part done well, and take your items one by one: would that product fail this item?
 It would where the plan decides otherwise than the item asks: a field it says cannot be changed, a step it gives to another
 role, a route it leaves out for a reason it states. Give each such item again, put right:
-- "plan_says": the words of the plan, or of an exception, that decide it, copied exactly. Where the plan says nothing
-  about it there is nothing to put right: the item stays, and the Writer can still meet it.
+- "plan_says": the words that decide it, copied exactly from one line of WORK_PLAN.md or from one exception you agreed.
+  The level's own lines, the targets and the order decide nothing here. Where no line of the plan decides it there is
+  nothing to put right: leave the item out. It stays as it is, and the Writer can still meet it.
 - "criterion" and "evidence": the whole item again, changed only in what the plan decides otherwise. It still asks for all
   that its target's own words ask; an item that asks only that stays as it is.
 Reply with one JSON object {"corrections": [{"item_id", "plan_says", "criterion", "evidence"}]} and nothing else; with
 nothing to put right the list is empty."""
 
 
-def check_plan_reading(raw: Any, grading: list[GradingItem], decided: str) -> PlanReading:
-    """Facts only: the shape, each correction on an item of the list, once, and its words
-    in ``decided`` (the plan and the agreed exceptions). Whether they decide it is not for code."""
+def _read_reading(raw: Any) -> PlanReading:
     try:
-        reading = PlanReading.model_validate(raw if isinstance(raw, dict) else extract_json(raw))
+        return PlanReading.model_validate(raw if isinstance(raw, dict) else extract_json(raw))
     except NoJsonObject as exc:
         raise QaError(str(exc)) from exc
     except ValidationError as exc:
         raise QaError("; ".join(f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in exc.errors())) from exc
-    ids, flat = [item.id for item in grading], " ".join(decided.split())
-    named = [correction.item_id for correction in reading.corrections]
-    faults = [f"{name}: no item of the Grading List has this id" for name in dict.fromkeys(named) if name not in ids]
-    faults += [f"{name}: put right more than once" for name in dict.fromkeys(named) if named.count(name) > 1]
-    faults += [
-        f"{correction.item_id}: plan_says is not the exact words of the plan or of an agreed exception"
-        for correction in reading.corrections
-        if " ".join(correction.plan_says.split()) not in flat
-    ]
-    if faults:
-        raise QaError(numbered(faults))
-    return reading
 
 
-def _read_against_plan(llm: Llm, messages: Messages, grading: list[GradingItem], decided: str, reply_returns: int) -> PlanReading | None:
-    """Ask once. A reply that cannot be taken goes back like any other; when none can, the
-    list stands as it was written and the brief says it was not read: a good list is not lost for it."""
-    for _ in range(reply_returns + 1):
+def _reading_faults(reading: PlanReading, grading: list[GradingItem], decided: str) -> dict[str, str]:
+    """Facts only, by item: each correction is on an item of the list, once, and its words stand
+    in ``decided`` (the plan and the agreed exceptions). Whether they decide it is not for code."""
+    ids, named = [item.id for item in grading], [correction.item_id for correction in reading.corrections]
+    faults: dict[str, str] = {}
+    for correction in reading.corrections:
+        name = correction.item_id
+        if name not in ids:
+            faults[name] = "no item of the Grading List has this id"
+        elif named.count(name) > 1:
+            faults[name] = "put right more than once"
+        elif not plan_review.is_quoted(correction.plan_says, [decided]):
+            faults[name] = "plan_says is not the exact words of the plan or of an agreed exception"
+    return faults
+
+
+def _without(reading: PlanReading, faults: dict[str, str], returned: dict[str, str]) -> tuple[PlanReading, list[FallenCorrection]]:
+    """The reading without the items at fault. One that was ``returned`` and then left out is named as well."""
+    kept = [correction for correction in reading.corrections if correction.item_id not in faults]
+    named = {correction.item_id for correction in reading.corrections}
+    left_out = {name: f"left out after it was returned: {why}" for name, why in returned.items() if name not in named}
+    return PlanReading(corrections=kept), [FallenCorrection(item_id=name, why=why) for name, why in {**faults, **left_out}.items()]
+
+
+def _read_against_plan(
+    llm: Llm, messages: Messages, grading: list[GradingItem], decided: str, reply_returns: int
+) -> tuple[PlanReading | None, list[FallenCorrection]]:
+    """Ask once. A reply that cannot be read goes back like any other; when none can, the
+    list stands as it was written and the brief says it was not read: a good list is not lost for it.
+    A correction that cannot be taken goes back once; then it alone falls away."""
+    held: PlanReading | None = None
+    returned: dict[str, str] = {}
+    for left in range(reply_returns, -1, -1):
         raw: Any = None
         try:
             raw = llm(list(messages))
-            return check_plan_reading(raw, grading, decided)
+            reading = _read_reading(raw)
+            faults = _reading_faults(reading, grading, decided)
+            if not faults or held is not None or left == 0:
+                return _without(reading, faults, returned)
+            held, returned = reading, faults
+            reason = numbered([f"{name}: {why}" for name, why in faults.items()]) + (
+                "\nCopy one line as it stands in WORK_PLAN.md or in an exception you agreed. Where none decides the item, leave it "
+                "out. A correction that cannot be taken this time falls away, and the others are kept."
+            )
         except (NoJsonObject, QaError) as exc:
             reason = str(exc)
         if raw is not None:
             messages = [*messages, {"role": "assistant", "content": raw if isinstance(raw, str) else json.dumps(raw)}]
         messages = [*messages, {"role": "user", "content": f"Your reply was returned: {reason}\nReply again with the whole JSON object."}]
+    if held is not None:
+        return _without(held, returned, {})
     log.warning("the grading list was not read against the plan: %s", reason)
-    return None
+    return None, []
 
 
 def _put_right(grading: list[GradingItem], reading: PlanReading | None) -> list[GradingItem]:
@@ -738,7 +786,7 @@ def write_qa_brief(
     if reply is None:
         raise QaRefused(attempts, reason)
     said = {"role": "assistant", "content": raw if isinstance(raw, str) else json.dumps(raw)}
-    reading = _read_against_plan(
+    reading, fell = _read_against_plan(
         llm, [*messages, said, {"role": "user", "content": _READING}], reply.grading, f"{plan_text}\n{_ruled(review)}", reply_returns
     )
     grading = _put_right(reply.grading, reading)
@@ -753,6 +801,7 @@ def write_qa_brief(
         testing_sha256=testing_sha,
         fingerprint=fingerprint(grading, reply.settings, testing_sha),
         plan_reading=reading,
+        plan_reading_fell=fell,
         grading=grading,
         settings=reply.settings,
     )
