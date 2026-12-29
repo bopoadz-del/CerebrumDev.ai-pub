@@ -190,8 +190,10 @@ def _route_spec(route: PlannedRoute, open_routes: List[str], sign_in: Optional[s
 
 
 def _spec(
-    plan: WorkPlan, order: architect_order.ArchitectOrder, level_id: str, seed: str, stories: Sequence[qa_story.Story]
+    plan: WorkPlan, order: architect_order.ArchitectOrder, level_id: str, seed: str, stories: Sequence[qa_story.Story],
+    clock_start: Optional[str] = None,
 ) -> Dict[str, Any]:
+    """``clock_start``: the day the tests begin on, as 2030-12-28; None is the day they run."""
     open_routes = _routes_item(plan, "open_routes")
     sign_in = _route_item(plan, "sign_in_route")
     credential = plan.credential
@@ -213,6 +215,7 @@ def _spec(
         "refusal_statuses": list(rules.NO_SIGN_IN_REFUSALS),
         "person_refusal_statuses": list(rules.PERSON_REFUSALS),
         "seed": seed,
+        "clock_start": clock_start,
         "stories": qa_story.story_specs(stories),
     }
 
@@ -283,16 +286,19 @@ import inspect
 import json
 import os
 import sys
-from datetime import datetime, time, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 
 import httpx
 import pytest
+import time_machine
 from starlette.testclient import TestClient
 
 SPEC = json.loads(__SPEC__)
 ROUTES = {route["key"]: route for route in SPEC["routes"]}
-#: When this test began (each has a process of its own): a day told in a sample or a story is told from here.
-CLOCK = {"now": datetime.now(timezone.utc).replace(microsecond=0)}
+#: The hour, in UTC, at which each test begins: from UTC-10 to UTC+13 it is the same date everywhere.
+START_HOUR = 10
+#: ``start``: when this test began, on its own clock; ``travel``: what moves that clock; ``day``: how many days on it is.
+CLOCK = {"day": 0}
 
 
 __MOMENTS__
@@ -301,6 +307,42 @@ class _NotReady(Exception):
     """Something the route needs first did not succeed; the route was not run."""
 
     refused = False
+
+
+def _now():
+    """The time on this test's clock: a day told in a sample or a story is told from here."""
+    return datetime.now(timezone.utc).replace(microsecond=0)
+
+
+def _first_moment():
+    first = SPEC["clock_start"]
+    day = date.fromisoformat(first) if first else datetime.now(timezone.utc).date()
+    return datetime.combine(day, time(START_HOUR), tzinfo=timezone.utc)
+
+
+def _wait_until(day):
+    """Move the clock to ``day`` days after the start; it never goes back. Whether it moved."""
+    if day <= CLOCK["day"]:
+        return False
+    CLOCK["travel"].move_to(CLOCK["start"] + timedelta(days=day))
+    CLOCK["day"] = day
+    return True
+
+
+def _clock_facts(route, payload):
+    """After the clock was moved: the real time, the test's, and the reply's datetimes that lie
+    nearer to the real one, as they do where a product takes its time from a clock of another
+    program. Facts for whoever judges a story that did not hold; nothing is decided here."""
+    if not CLOCK["day"]:
+        return {}
+    real, here = time_machine.escape_hatch.datetime.datetime.now(timezone.utc), datetime.now(timezone.utc)
+    nearer = []
+    for record in payload if isinstance(payload, list) else [payload]:
+        for name, kind in route["reply_types"].items() if isinstance(record, dict) else ():
+            said = moment(record.get(name)) if kind == "datetime" else None
+            if said is not None and abs(said - real) < abs(said - here) and name not in nearer:
+                nearer.append(name)
+    return {"real_time": real.isoformat(), "test_time": here.isoformat(), "nearer_to_real": nearer}
 
 
 def _load_app(data_dir):
@@ -328,8 +370,11 @@ def _client_for(app):
 def client(tmp_path):
     folder = tmp_path / "qa_data"
     folder.mkdir()
-    with _client_for(_load_app(folder)) as running:
-        yield running
+    start = _first_moment()
+    with time_machine.travel(start, tick=True) as travel:
+        CLOCK.update(start=start, travel=travel, day=0)
+        with _client_for(_load_app(folder)) as running:
+            yield running
 
 
 def _payload(reply):
@@ -353,7 +398,7 @@ def _body(route, ids):
     for field in route["id_sources"]:
         if field in route["request"] and field not in route["in_path"]:
             out[field] = ids[field]
-    return resolved(out, route["request_types"], CLOCK["now"])
+    return resolved(out, route["request_types"], _now())
 
 
 #: What this test called, in order. ``as_planned``: with the plan's own sample and sign-in.
@@ -363,7 +408,7 @@ CALLS = []
 def _send(client, route, ids, body, headers, as_planned=True):
     reply = _sent(client, route, ids, body, headers)
     CALLS.append({"call": route["key"], "address": _fill(route["path"], ids), "sent": body, "status": reply.status_code,
-                  "answered": reply.text[:400], "as_planned": as_planned})
+                  "answered": reply.text[:400], "as_planned": as_planned, **_clock_facts(route, _payload(reply))})
     return reply
 
 
@@ -591,7 +636,7 @@ def _unmet(want, reply, replies, types):
         held = len(got) if isinstance(got, list) else None
         return None if held == want["count"] else f"{field} holds {held} records, not {want['count']}"
     if "equals" in want:
-        right = at(want["equals"], kind, CLOCK["now"])
+        right = at(want["equals"], kind, _now())
         return None if _same(got, right, kind) else f"{field} is {got!r}, not {right!r}"
     ref = want.get("same_as") or want["differs_from"]
     before = replies[ref["step"]].get(ref["field"])
@@ -606,13 +651,35 @@ class _People:
     own token and cookies."""
 
     def __init__(self, client, chain):
-        self.client, self.known = client, {None: {"headers": {}, "cookies": httpx.Cookies()}}
-        guarded = next((r for r in SPEC["routes"] if not r["open"] and not r["is_sign_in"]), None)
-        if guarded is not None:
-            self._keep(None, _headers_for(client, guarded, chain))
+        self.client, self.known, self.chain = client, {None: {"headers": {}, "cookies": httpx.Cookies()}}, chain
+        self.guarded = next((r for r in SPEC["routes"] if not r["open"] and not r["is_sign_in"]), None)
+        self.waited, self.sign_ins = set(), {}
+        if self.guarded is not None:
+            self._keep(None, _headers_for(client, self.guarded, chain))
 
     def _keep(self, name, headers):
         self.known[name] = {"headers": headers, "cookies": httpx.Cookies(self.client.cookies)}
+        self.waited.discard(name)
+
+    def time_passed(self):
+        """Nobody sits before the page for days: who comes back signs in again."""
+        self.waited = set(self.known)
+
+    def come_back(self, name):
+        """Sign ``name`` in again, the way they signed in first, when time has passed since."""
+        if name not in self.waited or not SPEC["sign_in_route"]:
+            return
+        self.client.cookies = httpx.Cookies()
+        if name is None:
+            self.chain.pop("headers", None)
+            self.chain["made"].pop(SPEC["sign_in_route"], None)
+            if self.guarded is not None:
+                self._keep(None, _headers_for(self.client, self.guarded, self.chain))
+            return
+        route, ids, body = self.sign_ins[name]
+        reply = _send(self.client, route, ids, body, {}, as_planned=False)
+        assert reply.status_code < 400, f"{name} came back and could not sign in again ({reply.status_code}): {_words(reply)}"
+        self.signed_in(name, _payload(reply))
 
     def headers(self, name, route):
         """The client carries this person's cookies from here on, and the
@@ -668,13 +735,19 @@ def _tell(client, story):
         pytest.skip(f"not run: {exc}")
     for step in story["steps"]:
         route, who = ROUTES[step["call"]], step.get("person")
-        people.headers(None, route)
+        if _wait_until(step["days_later"]):
+            people.time_passed()
+            walked.append(f"{CLOCK['day']} days after the start")
         try:
+            if not step["keeps_sign_in"]:
+                people.come_back(None)
+                people.come_back(who)
+            people.headers(None, route)
             ids = _story_ids(client, route, step, chain, replies, walked)
         except _NotReady as exc:
             pytest.skip(f"not run: {exc}")
         body = {**_body(route, ids), **{n: v for n, v in ids.items() if n not in route["in_path"]},
-                **resolved(step["send"], route["request_types"], CLOCK["now"])}
+                **resolved(step["send"], route["request_types"], _now())}
         reply = _send(client, route, ids, body, people.headers(who, route), as_planned=False)
         done = step["call"] + (f" as {who}" if who else "")
         after = f" (after {', '.join(walked)})" if walked else ""
@@ -691,6 +764,7 @@ def _tell(client, story):
         replies[step["name"]] = payload if isinstance(payload, dict) else {}
         if step.get("signs_in"):
             people.signed_in(step["signs_in"], payload)
+            people.sign_ins[step["signs_in"]] = (route, ids, body)
         else:
             chain["made"][step["call"]] = payload
         for want in step["expect"]:
@@ -733,16 +807,18 @@ def generate_testing(
     level_id: str,
     seed: str,
     stories: Sequence[qa_story.Story] = (),
+    clock_start: Optional[str] = None,
 ) -> GeneratedTests:
     """The code-written Testing List for ``plan`` at ``level_id``, with the
-    Architect's ``stories`` (already checked against the plan). Refuses and
+    Architect's ``stories`` (already checked against the plan); ``clock_start``
+    as in ``_spec``. Refuses and
     holds (``QaGenRefused``) when the plan lacks what the generator needs."""
     if level_id not in levels.level_ids():
         raise QaGenError(f"unknown build level {level_id!r}")
     reasons = _missing(plan)
     if reasons:
         raise QaGenRefused("the approved plan cannot drive the QA generator: " + "; ".join(reasons))
-    spec = _spec(plan, order, level_id, seed, stories)
+    spec = _spec(plan, order, level_id, seed, stories, clock_start)
     return GeneratedTests(module_text=_module_text(spec), manifest=_manifest(plan, order, level_id, stories))
 
 

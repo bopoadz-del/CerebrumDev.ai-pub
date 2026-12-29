@@ -477,8 +477,13 @@ already cover is marked. Do not write a test of one route: the stories below are
   the others only where they are needed.
   - "call" is a route of the plan as "METHOD /path". Code sends the plan's sample request for it, with your "send"
     laid over it: name only the fields that differ. A second record of a kind needs its own values where two may not
-    be alike. A date or a datetime is told from the day of the test: {"day": -8} is eight days before it, and
-    {"day": -8, "time": "10:30"} that hour in UTC, for a datetime only. "equals" takes the same form.
+    be alike. A date or a datetime is told from the day that step is done: {"day": -8} is eight days before it,
+    and {"day": -8, "time": "10:30"} that hour in UTC, for a datetime only. "equals" takes the same form.
+  - "days_later" is on which day after the start of the story, at 10:00 UTC, a step is done; the steps after it are done
+    on that day too until one gives a later one. Use it where a rule waits for time to pass: the step refused before the
+    time, and the same step done after it. Each person then signs in again by themselves. Where the plan says how long a
+    sign-in lasts, "keeps_sign_in": true does a step with the sign-in from before the wait: it works before that time and
+    is refused after it. To check a record later, read it; what is sent again is told from the new day.
   - The story starts on an empty product with the plan's sample person made and signed in: do not make or sign in
     that person again. Another person is made by the route that makes users and signed in by a step on the sign-in
     route with "signs_in": a name you give them; later steps say "person": that name. Each step is done by the

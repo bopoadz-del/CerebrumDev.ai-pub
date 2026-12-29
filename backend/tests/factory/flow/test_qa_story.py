@@ -202,6 +202,7 @@ def _changed(change):
     (lambda s: s[5].update(ids={"site_id": _from("listed", "site_id")}), "from 'listed', which is not an earlier step"),
     (lambda s: s[5].update(ids={"site_id": _from("not_you", "site_id")}), "from step 'not_you', which is or may be refused"),
     (lambda s: s[5].update(ids={"site_id": _from("first", "visit_id")}), "whose route POST /sites does not reply with it"),
+    (lambda s: (s[2].update(days_later=8), s[3].update(days_later=3)), "is done 3 days after the start, and a step before it 8"),
     (lambda s: s[2].update(person="chairman"), "is done by 'chairman', whom no earlier step signs in"),
     (lambda s: s[2].update(signs_in="builder"), "signs in 'builder' by POST /sites, which is not the plan's sign-in route"),
     (lambda s: s[1].update(outcome="refused"), "signs in 'chief' by a call that is or may be refused"),
@@ -241,7 +242,7 @@ def test_a_list_is_counted_and_never_compared(want):
 
 
 # The sealed module's own comparison, as it stands in the preamble.
-_RUNNER: dict = {"at": moments.at, "moment": moments.moment, "CLOCK": {"now": datetime(2031, 5, 9, 14, tzinfo=timezone.utc)}}
+_RUNNER: dict = {"at": moments.at, "moment": moments.moment, "_now": lambda: datetime(2031, 5, 9, 14, tzinfo=timezone.utc)}
 exec(qa_gen._PREAMBLE[qa_gen._PREAMBLE.index("def _same("):qa_gen._PREAMBLE.index("class _People:")], _RUNNER)
 
 

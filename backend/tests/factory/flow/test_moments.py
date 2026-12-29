@@ -154,7 +154,7 @@ def test_a_sample_the_rule_refuses_fails_its_route(tmp_path, name, fixed):
 def test_the_plans_text_says_what_the_form_means_and_only_where_it_stands(name):
     made, right, *_ = CASES[name]
     key = "POST /sites/{site_id}/visits" if name == "sites" else "POST /readings"
-    said = 'There {"day": n} is the day n days after the day of the test'
+    said = 'There {"day": n} is the day n days after the day of the call'
     assert said in work_plan._fields(_by_key(made(right)[0], key)) and json.dumps(right) in work_plan._fields(_by_key(made(right)[0], key))
     assert said not in work_plan._fields(_by_key(made("2024-03-09")[0], key))
 
