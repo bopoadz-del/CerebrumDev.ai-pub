@@ -19,6 +19,7 @@ from typing import Any, Dict, List, Literal, Optional, Sequence, Union
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from app.factory.flow import moments
 from app.factory.flow.work_plan import PlannedRoute, WorkPlan, _path_params
 
 #: A story is a piece of one person's work, not a test plan; the bounds keep one
@@ -49,7 +50,7 @@ class Expected(_Strict):
     so many records."""
 
     field: str = Field(min_length=1)
-    equals: Optional[Scalar] = None
+    equals: Optional[Union[Scalar, Dict[str, Any]]] = None  # a day told from the day of the test (``moments``)
     same_as: Optional[FromStep] = None
     differs_from: Optional[FromStep] = None
     count: Optional[int] = Field(default=None, ge=0)
@@ -138,7 +139,10 @@ def _expected_faults(want: Expected, route: PlannedRoute, before: Dict[str, Plan
         isinstance(want.equals, bool) or not isinstance(want.equals, (int, float))
     ):
         faults.append(f"expects {want.equals!r} of {want.field!r}, which the plan types as {kind}")
-    if want.equals is not None and kind in _WRITTEN and not isinstance(want.equals, str):
+    told = moments.fits(want.equals, kind)
+    if isinstance(want.equals, dict) and not told and kind not in (*_NUMBERS, *_WRITTEN, "boolean"):
+        faults.append(f"expects {want.equals!r} of {want.field!r}, which the plan types as {kind}: compare a plain value")
+    if want.equals is not None and kind in _WRITTEN and not isinstance(want.equals, str) and not told:
         faults.append(f"expects {want.equals!r} of {want.field!r}, which the plan types as {kind}: write it as text")
     if want.equals is not None and kind == "boolean" and not isinstance(want.equals, bool):
         faults.append(f"expects {want.equals!r} of {want.field!r}, which the plan types as boolean")
@@ -171,6 +175,9 @@ def story_faults(stories: Sequence[Story], plan: WorkPlan) -> List[str]:
             carried = set(params) | set(route.id_sources)
             found += [f"sends {name!r}, which {step.call} does not take" for name in step.send
                       if name not in route.request or name in params]
+            found += [f"sends {value!r} for {name!r}, which is no {route.request_types[name]} the tests can send" for name, value in step.send.items()
+                      if isinstance(value, dict) and route.request_types.get(name) in ("date", "datetime")
+                      and not moments.fits(value, route.request_types[name])]
             found += [f"gives an id for {name!r}, which {step.call} does not carry" for name in step.ids
                       if name not in carried and name not in route.request]
             for ref in step.ids.values():

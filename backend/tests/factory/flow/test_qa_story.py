@@ -8,11 +8,12 @@ a story; the correct product passes the same story.
 from __future__ import annotations
 
 import copy
+from datetime import datetime, timezone
 
 import pytest
 from pydantic import ValidationError
 
-from app.factory.flow import qa_brief, qa_gen, qa_round, qa_story, store_gate
+from app.factory.flow import moments, qa_brief, qa_gen, qa_round, qa_story, store_gate
 from app.factory.flow.qa_brief import Cover, GradingItem, cover_key
 from app.factory.flow.qa_receipts import GraderReceipt, ItemVerdict, ProbeResult, TesterReceipt
 from app.factory.flow.qa_story import Story
@@ -213,6 +214,8 @@ def _changed(change):
     (lambda s: s[2].update(expect=[{"field": "floors", "count": 2}]), "counts 'floors', which the plan does not type as a list"),
     (lambda s: s[2].update(expect=[{"field": "floors", "equals": "three"}]), "expects 'three' of 'floors', which the plan types as whole_number"),
     (lambda s: s[2].update(expect=[{"field": "floors", "equals": True}]), "expects True of 'floors'"),
+    (lambda s: s[2].update(expect=[{"field": "name", "equals": {"day": -1}}]), "expects {'day': -1} of 'name', which the plan types as text"),
+    (lambda s: s[2].update(expect=[{"field": "site_id", "equals": {"day": -1}}]), "of 'site_id', which the plan types as id_ref"),
     (lambda s: s[2].update(expect=[{"field": "name", "equals": 7}]), "expects 7 of 'name', which the plan types as text"),
     (lambda s: s[5].update(expect=[{"field": "sealed", "equals": "yes"}]), "expects 'yes' of 'sealed', which the plan types as boolean"),
     (lambda s: s[3].update(expect=[{"field": "name", "differs_from": _from("nowhere", "name")}]), "from 'nowhere', which is not an earlier step"),
@@ -238,7 +241,7 @@ def test_a_list_is_counted_and_never_compared(want):
 
 
 # The sealed module's own comparison, as it stands in the preamble.
-_RUNNER: dict = {}
+_RUNNER: dict = {"at": moments.at, "moment": moments.moment, "CLOCK": {"now": datetime(2031, 5, 9, 14, tzinfo=timezone.utc)}}
 exec(qa_gen._PREAMBLE[qa_gen._PREAMBLE.index("def _same("):qa_gen._PREAMBLE.index("class _People:")], _RUNNER)
 
 
@@ -246,6 +249,8 @@ exec(qa_gen._PREAMBLE[qa_gen._PREAMBLE.index("def _same("):qa_gen._PREAMBLE.inde
     ("text", "007", "7", False), ("text", "1000", "1e3", False), ("text", "5", " 5 ", False), ("text", "007", "007", True),
     ("id_ref", "7", 7, False), ("id_ref", 7, 7, True), ("date", "2026-01-01", "2026-01-01", True),
     ("number", 12.5, 12.5004, True), ("number", 12.5, 12.51, False), ("whole_number", 3, 3.0, True),
+    ("datetime", "2026-01-01T08:00:00Z", "2026-01-01T10:00:00+02:00", True), ("datetime", "2026-01-01T08:00:00", "2026-01-01T08:00:01Z", False),
+    ("datetime", "soon", "soon", True), ("datetime", "2026-01-01T08:00:00Z", None, False), ("text", "2026-01-01T08:00:00Z", "2026-01-01T08:00:00+00:00", False),
     ("number", "12.50", 12.5, False), ("number", True, 1, False), ("boolean", True, True, True), ("boolean", 1, True, False),
 ])
 def test_a_value_is_compared_as_the_plan_types_it(kind, one, other, same):

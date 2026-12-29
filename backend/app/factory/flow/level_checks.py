@@ -30,6 +30,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from enum import Enum
 from functools import lru_cache
 from pathlib import Path, PurePosixPath
@@ -38,7 +39,7 @@ from typing import Annotated, Any, Callable, Dict, FrozenSet, Iterator, List, Li
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-from app.factory.flow import levels
+from app.factory.flow import levels, moments
 from app.factory.flow.store import CONVERSATION, capability_class
 from app.factory.flow.work_plan import Decision, Method, PlannedRoute, WorkPlan
 
@@ -1222,7 +1223,8 @@ def run_question_answers_with_no_model(check: LevelCheck, product: RunningProduc
     # A question may be asked in a conversation, or about a record: it is stored first.
     records = Records(product, product.base_url, headers)
     path, why_path = records.path(route)
-    asked, why_asked = records.fields(route, route.sample) if path is not None else (None, "")
+    sample = moments.resolved(route.sample, route.request_types, datetime.now(timezone.utc))
+    asked, why_asked = records.fields(route, sample) if path is not None else (None, "")
     if path is None or why_asked:
         return _result(check, "not_checked", reason=f"owed: {decl.question_route} could not be called: {why_path or why_asked}")
     answer = send(product, product.base_url, route, path, headers, asked)

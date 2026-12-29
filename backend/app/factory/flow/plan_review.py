@@ -25,13 +25,12 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Dict, Iterable, List, Literal, NamedTuple, Optional, Sequence
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from app.factory.flow import level_checks, levels, own_files, work_plan
+from app.factory.flow import level_checks, levels, moments, own_files, work_plan
 from app.factory.flow.architect_order import ORDER_RELPATH, RECORD_RULES, ArchitectOrder, load_order
 from app.factory.flow.brief_compiler import KERNEL_RULE, level_kernel_lines
 from app.factory.flow.collector import pulled_blocks
@@ -576,7 +575,7 @@ def tests_lines() -> List[str]:
     """What the Architect is given of the tests wherever he reads a plan: the Writer's own
     lines on them, and the day it is, for a date in a sample is right only on a day."""
     return [
-        f"Today is {datetime.now(timezone.utc).date().isoformat()}.",
+        moments.today_line(),
         "How the tests are made from the plan, in the words the Writer was given. What they do by themselves is not missing in the plan:",
         PLAN_TESTS,
     ]

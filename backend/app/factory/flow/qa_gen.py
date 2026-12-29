@@ -45,7 +45,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Sequence
 
-from app.factory.flow import architect_order, levels, qa_story, rules
+from app.factory.flow import architect_order, levels, moments, qa_story, rules
 from app.factory.flow.work_plan import FIELD_TYPES, PlannedRoute, WorkPlan, _path_params
 
 QA_TESTING_MODULE_NAME = "test_qa_generated.py"
@@ -171,6 +171,7 @@ def _route_spec(route: PlannedRoute, open_routes: List[str], sign_in: Optional[s
         "request": list(route.request),
         "in_path": _path_params(route.path),
         "reply": list(route.reply),
+        "request_types": dict(route.request_types),
         "reply_types": dict(route.reply_types),
         "file_fields": [f for f in route.request if route.request_types.get(f) == "file"],
         "fixed_set": {k: list(v) for k, v in route.fixed_set.items()},
@@ -282,6 +283,7 @@ import inspect
 import json
 import os
 import sys
+from datetime import datetime, time, timedelta, timezone
 
 import httpx
 import pytest
@@ -289,7 +291,11 @@ from starlette.testclient import TestClient
 
 SPEC = json.loads(__SPEC__)
 ROUTES = {route["key"]: route for route in SPEC["routes"]}
+#: When this test began (each has a process of its own): a day told in a sample or a story is told from here.
+CLOCK = {"now": datetime.now(timezone.utc).replace(microsecond=0)}
 
+
+__MOMENTS__
 
 class _NotReady(Exception):
     """Something the route needs first did not succeed; the route was not run."""
@@ -347,7 +353,7 @@ def _body(route, ids):
     for field in route["id_sources"]:
         if field in route["request"] and field not in route["in_path"]:
             out[field] = ids[field]
-    return out
+    return resolved(out, route["request_types"], CLOCK["now"])
 
 
 #: What this test called, in order. ``as_planned``: with the plan's own sample and sign-in.
@@ -491,7 +497,8 @@ def _check_read_back(client, key, route, ids, body, payload, chain):
     for field, value in body.items():
         if field in route["file_fields"] or field not in reader["reply"] or field not in stored:
             continue
-        assert stored[field] == value, f"{key}: the {field!r} that was sent was not read back"
+        same = stored[field] == value or _same(stored[field], value, route["request_types"].get(field))
+        assert same, f"{key}: the {field!r} that was sent was not read back"
 
 
 def _not_refused(reply, codes, whom):
@@ -562,10 +569,13 @@ def _exercise(client, key):
 
 def _same(one, other, type_name):
     """Whether two values are the same as the plan types the field: figures by
-    amount, anything else (a reference, a name, a date) exactly as written."""
+    amount, a datetime by the moment it means, anything else (a reference, a
+    name, a date) exactly as written."""
     if type_name in ("number", "whole_number"):
         figures = [v for v in (one, other) if isinstance(v, (int, float)) and not isinstance(v, bool)]
         return len(figures) == 2 and abs(one - other) < 0.005
+    if type_name == "datetime" and moment(one) is not None:
+        return moment(one) == moment(other)
     return type(one) is type(other) and one == other
 
 
@@ -581,7 +591,8 @@ def _unmet(want, reply, replies, types):
         held = len(got) if isinstance(got, list) else None
         return None if held == want["count"] else f"{field} holds {held} records, not {want['count']}"
     if "equals" in want:
-        return None if _same(got, want["equals"], kind) else f"{field} is {got!r}, not {want['equals']!r}"
+        right = at(want["equals"], kind, CLOCK["now"])
+        return None if _same(got, right, kind) else f"{field} is {got!r}, not {right!r}"
     ref = want.get("same_as") or want["differs_from"]
     before = replies[ref["step"]].get(ref["field"])
     if "same_as" in want:
@@ -662,7 +673,8 @@ def _tell(client, story):
             ids = _story_ids(client, route, step, chain, replies, walked)
         except _NotReady as exc:
             pytest.skip(f"not run: {exc}")
-        body = {**_body(route, ids), **{n: v for n, v in ids.items() if n not in route["in_path"]}, **step["send"]}
+        body = {**_body(route, ids), **{n: v for n, v in ids.items() if n not in route["in_path"]},
+                **resolved(step["send"], route["request_types"], CLOCK["now"])}
         reply = _send(client, route, ids, body, people.headers(who, route), as_planned=False)
         done = step["call"] + (f" as {who}" if who else "")
         after = f" (after {', '.join(walked)})" if walked else ""
@@ -699,7 +711,7 @@ def test_the_app_boots(client):
 
 
 def _module_text(spec: Dict[str, Any]) -> str:
-    preamble = _PREAMBLE.replace("__SPEC__", repr(json.dumps(spec, sort_keys=True)))
+    preamble = _PREAMBLE.replace("__MOMENTS__", moments.source()).replace("__SPEC__", repr(json.dumps(spec, sort_keys=True)))
     names = _test_names([route["key"] for route in spec["routes"]])
     tests = [
         f"\n\ndef {names[route['key']]}(client):\n    _exercise(client, {route['key']!r})\n"

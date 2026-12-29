@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from app.factory.flow import plan_audit, plan_review, red_sorting, rules, work_plan
+from app.factory.flow import moments, plan_audit, plan_review, red_sorting, rules, work_plan
 from tests.factory.flow.audited_products import product_with_a_plan
 from tests.factory.flow.test_qa_gen import PRODUCTS
 
@@ -50,7 +50,7 @@ def test_the_day_he_is_told_is_the_day_he_is_asked(tmp_path, monkeypatch, name, 
             return day.astimezone(tz)
 
     root = product_with_a_plan(tmp_path / "product", name)
-    monkeypatch.setattr(plan_review, "datetime", Clock)
+    monkeypatch.setattr(moments, "datetime", Clock)
     assert f"Today is {day.date().isoformat()}." in _asked(chair, root)
 
 
