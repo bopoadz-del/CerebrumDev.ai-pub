@@ -20,7 +20,7 @@ Factory sends in this prompt and nothing it does not send.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import List
+from typing import List, Tuple
 
 from app.factory.flow.rules import (  # noqa: F401 — the rules block's shared constants
     BLIND_SENTENCE,
@@ -47,6 +47,8 @@ class WriterPrompt(str):
     fact, a line of the auditor's feedback) replaced by a gap."""
 
     held: str
+    #: Where the facts of this pass end, in the text and in ``held``: what is put in goes after them.
+    after_facts: Tuple[int, int] = (0, 0)
 
 
 def _compose(before: List[str], checked: List[str], after: List[str]) -> WriterPrompt:

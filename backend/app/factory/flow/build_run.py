@@ -210,12 +210,14 @@ def execution_handoff(root: Path | str, *, facts: list[str]) -> str:
     alerts = [two_fails_alert(item["agent"], item["work_item_id"]) for item in open_ledger(root).takeovers()]
     if alerts:
         sections.append("\n".join(alerts))
-    body = held = "\n\n".join(sections) + "\n"
+    body = "\n\n".join(sections) + "\n"
+    first = held = ""
     if facts:
-        body = f"{FACTS_HEADER}\n" + "\n".join(f"- {fact}" for fact in facts) + f"\n\n{body}"
-        held = f"{FACTS_HEADER}\n" + "\n".join("- \0" for _ in facts) + f"\n\n{held}"
-    prompt = WriterPrompt(body)
-    prompt.held = held
+        first = f"{FACTS_HEADER}\n" + "\n".join(f"- {fact}" for fact in facts) + "\n\n"
+        held = f"{FACTS_HEADER}\n" + "\n".join("- \0" for _ in facts) + "\n\n"
+    prompt = WriterPrompt(first + body)
+    prompt.held = held + body
+    prompt.after_facts = (len(first), len(held))
     return prompt
 
 

@@ -261,7 +261,8 @@ def _refuse_links(root: Path) -> None:
 def _continued(
     prompt: WriterPrompt, root: Path, label: str = "", lead: Sequence[str] = writer_continuation.GO_ON
 ) -> WriterPrompt:
-    """The same brief behind the list of what an earlier pass already did. The
+    """The same brief with what an earlier pass already did: that it did comes first, then the
+    facts of this pass, then the list, which can be hundreds of lines long. The
     list is the Writer's own files and test record, so he holds it."""
     done = writer_continuation.render_done_section(
         writer_continuation.done_steps(root),
@@ -270,8 +271,14 @@ def _continued(
         failing=writer_continuation.failing_tests(root),
         lead=lead,
     )
-    more = WriterPrompt(done + prompt)
-    more.held = done + prompt.held
+    if not done:
+        return prompt
+    said = 3 if label else 2  # the lead's two lines, and which pass it is between them
+    head, listed = "\n".join(done.split("\n")[:said]) + "\n\n", "\n".join(done.split("\n")[said:])
+    at, held_at = prompt.after_facts
+    more = WriterPrompt(head + prompt[:at] + listed + prompt[at:])
+    more.held = head + prompt.held[:held_at] + listed + prompt.held[held_at:]
+    more.after_facts = (len(head) + at, len(head) + held_at)
     return more
 
 

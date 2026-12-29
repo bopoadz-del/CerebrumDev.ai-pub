@@ -15,7 +15,8 @@ import subprocess
 import pytest
 
 from app.factory.flow import build_round as br
-from app.factory.flow import build_run, close_declaration, collector, page_walk, rules, work_plan
+from app.factory.flow import build_run, close_declaration, collector, page_walk, rules, work_plan, writer_continuation
+from app.factory.flow.prompt import WriterPrompt
 
 from .test_build_round_chain import AFTER_RETRY, FIRST, ORDER_ONLY, _outcome, _product, _round
 from .test_one_note_to_the_writer import PRODUCTS, Writer, _told
@@ -43,6 +44,37 @@ def test_what_sent_him_back_comes_first_then_the_note_the_walk_and_the_declarati
     # The pass did not close: why stands before everything else he is told.
     order = _places(second, build_run.FACTS_HEADER, br.NOT_CLOSED_LEAD, "Step 8, round 1", NOTE, DECLARE, "# BUILD BRIEF")
     assert order == sorted(order)
+
+
+@pytest.mark.parametrize("paths, said", PRODUCTS)
+@pytest.mark.parametrize("sent_back", [True, False], ids=["sent back", "second look"])
+def test_a_product_of_many_files_does_not_push_the_reasons_down(tmp_path, paths, said, sent_back):
+    product, qa = _product(tmp_path, "prototype", AFTER_RETRY if sent_back else FIRST, paths)
+    for n in range(300):
+        (product / "svc").mkdir(exist_ok=True)
+        (product / f"svc/{paths[0].split('/')[0]}_{n:03}.py").write_text("A = 1\n", encoding="utf-8")
+    writer = Writer(paths, sheet=None if sent_back else [])
+    _round(product, qa, writer, _outcome("RETRY", 1, [ORDER_ONLY]) if sent_back else None)
+    prompt = writer.prompts[-1]
+    why = "Step 8, round 1" if sent_back else br.SHEET_LEAD
+    order = _places(prompt, writer_continuation.ON_DISK[0], "Change what the Facts below name", build_run.FACTS_HEADER, why, DECLARE,
+                    "Files on disk (", "HOW THIS BUILD PASS RUNS", "# BUILD BRIEF")
+    assert order == sorted(order) and prompt[:order[3]].count("\n") < 12
+    # What he is told to hold is the same text, line for line, but for the facts.
+    at, held_at = prompt.after_facts
+    assert prompt[at:] == prompt.held[held_at:] and prompt[at:].startswith("Files on disk (") and why not in prompt.held
+
+
+@pytest.mark.parametrize("label", ["", "pass 2 of 3"])
+def test_with_nothing_on_disk_the_brief_is_as_it_was(tmp_path, label):
+    prompt = WriterPrompt("facts\n\nthe rest\n")
+    prompt.held, prompt.after_facts = "- \0\n\nthe rest\n", (7, 5)
+    assert br._continued(prompt, tmp_path, label) is prompt
+    (tmp_path / "till.py").write_text("A = 1\n", encoding="utf-8")
+    more = br._continued(prompt, tmp_path, label)
+    head = more[: more.index("facts\n\n")]
+    assert head.startswith("ALREADY DONE") and (label in head) and more == head + "facts\n\nFiles on disk (1):\n  till.py\n\nthe rest\n"
+    assert more.held == head + "- \0\n\nFiles on disk (1):\n  till.py\n\nthe rest\n"
 
 
 @pytest.mark.parametrize("paths, said", PRODUCTS)

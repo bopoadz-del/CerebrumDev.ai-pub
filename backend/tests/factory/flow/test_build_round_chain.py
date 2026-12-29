@@ -533,7 +533,8 @@ def test_a_coder_cut_by_the_clock_while_working_goes_on_and_the_build_closes(tmp
     assert receipt.status == "BUILT" and record["steps"][-1]["step"] == 7
     assert len(prompts) == cuts + 1 and "ALREADY DONE" not in prompts[0]
     for n, prompt in enumerate(prompts[1:], 2):
-        assert prompt.startswith("ALREADY DONE") and prompt.endswith(prompts[0])
+        first, rest = prompts[0][:prompts[0].after_facts[0]], prompts[0][prompts[0].after_facts[0]:]
+        assert prompt.startswith("ALREADY DONE") and prompt.endswith("\n\n" + rest) and first and prompt.index(first) < prompt.index("Files on disk (")
         assert f"This is pass {n} of {writer_continuation.DEFAULT_MAX_PASSES}." in prompt
         assert f"  half_{n - 1}.py" in prompt.splitlines()
     lines = [e["detail"] for e in Ledger(product).read() if e["step"] == 7 and e["event"] == "STEP_STARTED"]
