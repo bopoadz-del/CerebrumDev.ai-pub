@@ -246,6 +246,14 @@ class CorrectedField(_Strict):
     nothing_because: str = ""
 
 
+class RuleDoors(_Strict):
+    """Every way in to what one rule forbids: the rule holds only when each of them keeps it."""
+
+    rule: str = Field(min_length=1)
+    routes: List[str] = Field(min_length=1)
+    page_actions: List[str] = Field(default_factory=list)
+
+
 class RecordRules(_Strict):
     """What the product does the second time: with another record like this one, with two people
     at once, with a refused one that comes back, and with a value put right afterwards."""
@@ -257,6 +265,7 @@ class RecordRules(_Strict):
     corrected: List[CorrectedField] = Field(default_factory=list)
     #: The one timestamp the record's rules about time use, where it has any.
     time_field: str = ""
+    doors: List[RuleDoors] = Field(default_factory=list)
 
 
 class PlannedRecord(_Strict):
@@ -434,7 +443,7 @@ def _check_records(plan: WorkPlan, order: ArchitectOrder) -> Iterator[str]:
     if left:
         yield f'these records of the brief have no states in "records", under the name the brief gives them: {", ".join(left)}'
     for record in plan.records:
-        yield from _check_rules(record)
+        yield from _check_rules(record, routes)
         states = [s.name for s in record.states]
         twice = _duplicates(states)
         if twice:
@@ -492,7 +501,7 @@ RULE_QUESTIONS = {
 }
 
 
-def _check_rules(record: PlannedRecord) -> Iterator[str]:
+def _check_rules(record: PlannedRecord, routes: Set[str]) -> Iterator[str]:
     """Each question about the second time has an answer. "Does not apply, because ..." is one;
     whether an answer is a real one is judged in the plan review."""
     where, rules = f"record {record.record!r}", record.rules
@@ -513,6 +522,14 @@ def _check_rules(record: PlannedRecord) -> Iterator[str]:
                 f"{where}, corrected field {entry.field!r}: say in \"changes\" what rests on it and what becomes of that, or in "
                 "\"nothing_because\" why nothing does; one of the two, not both and not neither"
             )
+
+
+    for door in rules.doors:
+        if not door.rule.strip() or not all(action.strip() for action in door.page_actions):
+            yield f"{where} has a rule or a page action in \"doors\" with no words"
+        stray = sorted(set(door.routes) - routes)
+        if stray:
+            yield f"{where}, rule {_one_line(door.rule)!r}: these doors are no route of the plan: {', '.join(stray)}"
 
 
 def _without_rules(plan: WorkPlan) -> Iterator[str]:
@@ -546,6 +563,37 @@ def record_facts(plan: WorkPlan) -> List[str]:
             f"{named}, state {state.name!r}: blocks {block.record!r} ({_one_line(block.what)}) and is never lifted, the Writer says: {_one_line(block.never_lifted)}"
             for state in record.states for block in state.blocks if block.never_lifted.strip()
         ]
+    return facts
+
+
+def record_writes(plan: WorkPlan) -> List[str]:
+    """For each record the routes that write to it, and which of them no rule of it names as a
+    door, so that whoever reviews the plan can see one that was left out. It is told from the
+    plan's own links: a route works on what the last id in its path stands for, and else on
+    what it makes. A route that no record is linked to is named too. Facts, no verdict."""
+    made: Dict[str, str] = {}
+    for route in plan.routes:
+        ids = [route.id_sources[name].from_route for name in _path_params(route.path) if name in route.id_sources]
+        if ids:
+            made[route.key()] = ids[-1]
+    makers = set(made.values())
+    works_on = {r.key(): r.key() if r.key() in makers else made.get(r.key(), r.key()) for r in plan.routes}
+    writes = [r.key() for r in plan.routes if r.method.value != "GET"]
+    facts, linked = [], set()
+    for record in plan.records:
+        doors = {key for door in record.rules.doors for key in door.routes} if record.rules else set()
+        named = doors | {move.route for state in record.states for move in state.moves if move.route}
+        on = {works_on[key] for key in named if key in works_on}
+        found = [key for key in writes if key in named or works_on[key] in on or made.get(key) in on]
+        linked |= set(found)
+        no_door = [key for key in found if key not in doors]
+        facts.append(
+            f"record {record.record!r} is written to by {', '.join(found) or 'no route the plan links to it'}"
+            + (f"; no rule of it names as a door: {', '.join(no_door)}" if no_door else "")
+        )
+    rest = [key for key in writes if key not in linked]
+    if plan.records and rest:
+        facts.append(f"these routes write and the plan links them to no record of the list: {', '.join(rest)}")
     return facts
 
 
@@ -1196,6 +1244,9 @@ def _rules_lines(record: PlannedRecord) -> List[str]:
     for entry in rules.corrected:
         rests = "; ".join(_one_line(line) for line in entry.changes) or f"nothing rests on it: {_one_line(entry.nothing_because)}"
         lines.append(f"- {named}. When `{_one_line(entry.field)}` is corrected: {rests}")
+    for door in rules.doors:
+        page = f"; on the page: {', '.join(_one_line(a) for a in door.page_actions)}" if door.page_actions else ""
+        lines.append(f"- {named}. Rule: {_one_line(door.rule)}. Kept on: {', '.join(f'`{_one_line(key)}`' for key in door.routes)}{page}")
     if rules.time_field.strip():
         lines.append(f"- {named}. Every rule about time uses `{_one_line(rules.time_field)}`")
     return lines

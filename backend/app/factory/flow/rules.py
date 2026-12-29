@@ -224,6 +224,9 @@ Return ONLY a JSON object with this shape:
                          "corrected": [{"field": "<a field that can be put right after it was used>",
                                         "changes": ["<one thing that rests on it, such as an approval, a judgment, a total, a file or a button, and what becomes of it>"],
                                         "nothing_because": "<only where nothing rests on it, and then alone: why>"}],
+                         "doors": [{"rule": "<a rule of this record>",
+                                    "routes": ["<METHOD /path, each route by which it could be broken>"],
+                                    "page_actions": ["<each button or form on the page by which it could be broken>"]}],
                          "time_field": "<the one timestamp its rules about time use, or empty>"}}],
   "size_reason": "<only where the plan is larger than it is meant to be: why>" | null
 }
@@ -266,6 +269,10 @@ rests on it: what was approved or judged on the old value does not stand for the
 by itself, so say whether it is asked again, by whom and on which route. "Does not \
 apply, because ..." is an answer where that is so; a word that only fills the place is \
 none. A rule about time uses one timestamp of the record, always the same.
+In "doors" name for each rule every way in to what it forbids, not only the one you \
+thought of first: the route that makes the record and the one that changes it, the one \
+that brings in many at once, the one that undoes. A rule that one of them forgets does \
+not hold.
 For each route, give its request fields and its reply fields by name: the \
 tests and the code are both written to the names the plan gives. In \
 "required" name the request fields the route refuses the call without; in \

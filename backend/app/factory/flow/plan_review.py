@@ -257,6 +257,9 @@ class PlanFacts(BaseModel):
     # States nobody can reach, ways round with no end and blocks that are never lifted
     # (``work_plan.record_facts``). They return no plan: a product may be meant so.
     record_facts: List[str] = Field(default_factory=list)
+    # The routes that write to each record, and which no rule of it names as a door
+    # (``work_plan.record_writes``): what the plan left out can only be judged when it is seen.
+    record_writes: List[str] = Field(default_factory=list)
 
 
 def _inside_vendor(path: str) -> bool:
@@ -526,6 +529,9 @@ that each has an answer. You judge whether it is one: whether a route and the st
 corrected is missing, whether something that rests on it is missing (an approval, a judgment, a total, a file, a button), and \
 whether "does not apply" is true. A rule about time goes by one timestamp: where the user's own words give two for one rule, \
 settle which it is in your feedback, before you approve the plan. \
+Each rule names its doors, the routes and page actions by which it could be broken. The counted facts give for each record the \
+routes that write to it and those that no rule names (``record_writes``); many of those are right. Take each rule and ask of each \
+such route whether the rule could be broken there; where it could, the door is missing, and that is a finding. \
 Never advise the Writer to drop what keeps a line (a \
 setting, a check, a record) because nothing uses it yet: say how to use it. Sometimes one of the lines given below under WHAT MAY \
 BE QUOTED rules out what a line of the level asks, and the plan is right to do otherwise. That is an agreed exception, \
@@ -942,6 +948,7 @@ def review_plan(
             facts = plan_facts(reviewed, manifest, order)
             facts.readiness_gap = _readiness_review(base, order, planned)
             facts.record_facts = work_plan.record_facts(planned)
+            facts.record_writes = work_plan.record_writes(planned)
             facts.size = measure(plan_text, reviewed, order.level, len(order.capabilities), planned.size_reason)
         except PlanMalformed as err:
             malformed = str(err)

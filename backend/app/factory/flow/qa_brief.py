@@ -280,6 +280,8 @@ class QaBrief(QaReply):
     plan_reading: PlanReading | None = None
     #: The corrections of that reading that fell away, each with the reason.
     plan_reading_fell: list[FallenCorrection] = Field(default_factory=list)
+    #: The doors the plan names for its rules that no story tries (``qa_story.untried_doors``). A report; it holds nothing.
+    doors_untried: list[str] = Field(default_factory=list)
 
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
@@ -875,6 +877,7 @@ def write_qa_brief(
         fingerprint=fingerprint(grading, reply.settings, testing_sha),
         plan_reading=reading,
         plan_reading_fell=fell,
+        doors_untried=qa_story.untried_doors(reply.stories, plan),
         grading=grading,
         settings=reply.settings,
         stories=reply.stories,
@@ -908,6 +911,7 @@ def seal_again(product_root: str | Path, qa_root: str | Path, settings: list[Sta
     testing_sha = qa_gen.generated_fingerprint(generated.module_text, generated.manifest)
     brief = old.model_copy(update={
         "seed": seed, "approved_plan_sha256": review.plan_in_force, "testing_sha256": testing_sha, "settings": list(settings),
+        "doors_untried": qa_story.untried_doors(old.stories, plan),
         "fingerprint": fingerprint(old.grading, settings, testing_sha),
     })
     return _write_sealed(qa, brief, generated)
