@@ -24,6 +24,8 @@ from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Mapping, Sequence
 
+from app.factory.flow import saved_files
+
 logger = logging.getLogger(__name__)
 
 DRIVER = Path(__file__).with_name("page_driver.cjs")
@@ -108,7 +110,8 @@ class Browser:
     def page(self, size: str, **ask: Any) -> Dict[str, Any]:
         """What a person sees at *size* once *steps* are done on the page at *address*,
         or on the page they were on. The other names are the driver's (``page_driver.cjs``)."""
-        return self._ask({"do": "page", "size": SIZES[size], **ask})["seen"]
+        seen = self._ask({"do": "page", "size": SIZES[size], **ask})["seen"]
+        return {**seen, **({"saved": [saved_files.read(one) for one in seen["saved"]]} if seen.get("saved") else {})}
 
     def forget(self) -> None:
         self._ask({"do": "forget"})

@@ -17,6 +17,7 @@ const FIELDS = 'input:not([type=hidden]):not([type=submit]):not([type=button]):n
 // How much of one answer or one saved file is kept, and how many of each.
 const KEPT_CHARS = 200000;
 const KEPT = 60;
+const KEPT_BYTES = 5000000;
 const people = new Map();
 let browser;
 
@@ -29,10 +30,15 @@ async function answered(request, heard) {
   if (text.length <= KEPT_CHARS) heard.replies.push({ method: request.method(), path: new URL(request.url()).pathname, status: reply.status(), body: JSON.parse(text) });
 }
 
-// A file the page gave to keep. Only text can be read here; of any other its name is told.
+// A file the page gave to keep. A text is told as it is; the bytes of any other go to the
+// reader beside this (saved_files.py), when they are not too many.
 async function saved(download, heard) {
   const bytes = fs.readFileSync(await download.path());
-  heard.saved.push({ name: download.suggestedFilename(), text: bytes.includes(0) || /^(%PDF|PK)/.test(bytes.toString('latin1', 0, 4)) ? null : bytes.toString('utf8').slice(0, KEPT_CHARS) });
+  const plain = !bytes.includes(0) && !/^(%PDF|PK)/.test(bytes.toString('latin1', 0, 4));
+  heard.saved.push({
+    name: download.suggestedFilename(), text: plain ? bytes.toString('utf8').slice(0, KEPT_CHARS) : null,
+    ...(plain || bytes.length > KEPT_BYTES ? {} : { bytes: bytes.toString('base64') }),
+  });
 }
 
 async function pageOf(person, size) {
