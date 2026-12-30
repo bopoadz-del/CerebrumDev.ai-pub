@@ -77,7 +77,7 @@ def _tides(lock):
     app = PRODUCTS["tides"].files["app.py"]
     start = app.index("        rid = len(R) + 1")
     old = app[start:app.index('    if method == "GET" and path.startswith')]
-    app = _put(app, (old, TIDES_ONE), ("import datetime, json\n", f"import contextlib, datetime, json, threading\nLOCK, KEEP = {lock}, threading.Lock()\n{MET}"))
+    app = _put(app, (old, TIDES_ONE), ("app = _in_turn(app)", ""), ("import datetime, json\n", f"import contextlib, datetime, json, threading\nLOCK, KEEP = {lock}, threading.Lock()\n{MET}"))
     return PRODUCTS["tides"].plan(), {"app.py": app}, "app.py"
 
 

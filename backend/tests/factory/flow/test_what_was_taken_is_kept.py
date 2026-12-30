@@ -16,7 +16,7 @@ from app.factory.flow import fault_sorting, qa_brief, qa_story
 from app.factory.flow.qa_gen import generate_testing
 from app.factory.flow.qa_story import Story
 
-from .test_qa_gen import SEED, _name, _order, _run
+from .test_qa_gen import PRODUCTS, SEED, _name, _order, _run
 from .test_stories_of_the_second_time import DESKS, PLANTED, WORDS
 
 ORDER_MADE = '''    global KEPT
@@ -45,12 +45,16 @@ def MEET():
     except threading.BrokenBarrierError:
         FOUR.reset()
 '''
+#: What makes the two products take one call at a time.
+ONE_AT_A_TIME = "threading.Lock()"
 MADE = {"orders": "test_twice_post_orders", "doses": "test_twice_post_doses"}
 
 
 def _several(name, store):
-    """The product where two alike may be, with this store."""
+    """The product where two alike may be, with this store. The calls meet in it: only the store may hold them apart."""
     ((file, text),) = DESKS[name].files.items()
+    assert text.count(ONE_AT_A_TIME) == 1
+    text = text.replace(ONE_AT_A_TIME, "__import__('contextlib').nullcontext()")
     start, end = {"orders": ("    if any(o", '@app.get("/orders")'), "doses": ("            if bed in [", '        if parts[0] != "doses"')}[name]
     old = text[text.index(start):text.index(end)]
     text = text.replace(old, {"orders": ORDER_MADE, "doses": DOSE_MADE}[name])
@@ -82,10 +86,10 @@ def test_a_record_that_was_taken_and_lost_is_caught_twice_over(tmp_path, name, s
 def test_a_product_that_takes_one_of_them_is_right_too(tmp_path, name):
     ((file, text),) = DESKS[name].files.items()
     old = {"orders": "    if any(o", "doses": "            if bed in ["}[name]
-    lock = {"orders": ("def make(b: New):\n", "def make(b: New):\n  with ONE:\n    time.sleep(0.05)\n"),
-            "doses": ("def app(environ, start):\n", "def app(environ, start):\n  with ONE:\n    time.sleep(0.05)\n")}[name]
+    lock = {"orders": ("def make(b: New):\n", "def make(b: New):\n  with HELD:\n    time.sleep(0.05)\n"),
+            "doses": ("def app(environ, start):\n", "def app(environ, start):\n  with HELD:\n    time.sleep(0.05)\n")}[name]
     assert text.count(old) == 1 and PLANTED["a duplicate"][name][0] in text
-    held = "import threading, time\nONE = threading.Lock()\n" + text.replace(*lock)
+    held = "import threading, time\nHELD = threading.Lock()\n" + text.replace(*lock)
     receipt = _run(tmp_path, DESKS[name], files={file: held}, stories=[_story(name)])
     assert receipt.status == "PASS" and receipt.notes == [], [(r.item_id, r.unmet) for r in receipt.notes]
 
@@ -150,13 +154,27 @@ def test_a_loss_that_calls_all_alike_cannot_show_is_seen_with_calls_that_differ(
             text = text.replace(old, new)
         if unique:  # the check and the write stand together in the right one
             first = {"orders": "def make(b: New):\n", "doses": "def app(environ, start):\n"}[name]
-            text = "import threading\nONE = threading.Lock()\n" + text.replace(first, first + "  with (ONE if %r else __import__('contextlib').nullcontext()):\n" % (store is SAFE))
+            text = "import threading\nHELD = threading.Lock()\n" + text.replace(first, first + "  with (HELD if %r else __import__('contextlib').nullcontext()):\n" % (store is SAFE))
         elif store is SAFE:
             continue  # a right product takes no number from a count
         (tmp_path / str(store is SAFE)).mkdir()
         receipt = _run(tmp_path / str(store is SAFE), DESKS[name], files={file: text})
         said = {_name(note): " ".join(note.unmet) for note in receipt.notes}
         assert set(said) == (set() if store is SAFE else {MADE[name]}) and receipt.not_shown == [], (said, receipt.not_shown)
+
+
+@pytest.mark.parametrize("name, count, made", [
+    ("orders", "(len(KEPT) + 1)", MADE["orders"]), ("doses", "len(KEPT) + 1", MADE["doses"]), ("tides", "len(R) + 1", "test_twice_post_readings")])
+def test_the_products_that_number_by_counting_take_one_call_at_a_time(tmp_path, name, count, made):
+    """Each stands still between its count and its write, so what luck hides on a quiet machine shows every time."""
+    product = {**PRODUCTS, **DESKS}[name]
+    ((file, text),) = product.files.items()
+    assert text.count(count) == 1 and text.count(ONE_AT_A_TIME) == 1
+    slow = text.replace(count, "(%s, __import__('time').sleep(0.05))[0]" % count)
+    for held, seen in ((slow, set()), (slow.replace(ONE_AT_A_TIME, "__import__('contextlib').nullcontext()"), {made})):
+        (tmp_path / str(len(seen))).mkdir()
+        receipt = _run(tmp_path / str(len(seen)), product, files={file: held})
+        assert {_name(note) for note in receipt.notes} == seen and receipt.not_shown == [], [(r.item_id, r.unmet) for r in receipt.notes]
 
 
 @pytest.mark.parametrize("name", list(DESKS))
