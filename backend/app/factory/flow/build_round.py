@@ -39,6 +39,7 @@ from __future__ import annotations
 import json
 import logging
 import time
+from functools import partial
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
@@ -115,6 +116,11 @@ class ToldOnce(WorkerPassNotBuilt):
 class PaperNotRight(WorkerPassNotBuilt):
     """The close declaration is there and is not of the form. The product may be sound, so the
     first time it is not taken from the Writer's passes."""
+
+
+class StartDiffers(PaperNotRight):
+    """The paper is of the form, and its start is not the Dockerfile's. That is another thing than
+    the form and is said once for itself."""
 
 
 #: In the QA root: why the last pass of a round was refused, when no receipt says it.
@@ -227,6 +233,7 @@ def not_built_facts(receipt: BuildReceipt) -> List[str]:
 
 def _close_pass(
     root: Path,
+    qa: Path,
     record: Dict[str, Any],
     receipt_w: Any,
     owned: Any,
@@ -262,7 +269,7 @@ def _close_pass(
         raise ToldOnce("\n".join(told))
     differs = "" if start_told else store_gate.start_differs(root, declaration.start.argv)
     if differs:
-        raise PaperNotRight(differs)
+        raise StartDiffers(differs)
     _refuse_links(root)
     try:
         receipt = build_run.close_build(
@@ -273,6 +280,7 @@ def _close_pass(
             environment=list(declaration.environment),
             selftest_argv=declaration.test_command,
             timeout_s=timeout_s,
+            papers_back=partial(approved_papers.put_back, root, qa, record["build_id"]),
         )
     finally:
         refused = factory_owned.refuse_changes(root, owned, kept)
@@ -380,7 +388,7 @@ def _look_again(
         prompt = build_run.execution_handoff(root, facts=facts)
         prompt = flow_run.check_blind(_continued(prompt, root, lead=writer_continuation.ON_DISK), qa, root)
         stood = closed.start is not None and bool(store_gate.start_differs(root, closed.start.argv))
-        again = _close_pass(root, record, writer_job(prompt, root), owned, kept, timeout_s, qa, start_told=stood)
+        again = _close_pass(root, qa, record, writer_job(prompt, root), owned, kept, timeout_s, qa, start_told=stood)
         if again.status == BUILT:
             return again
     except Exception as exc:  # noqa: BLE001 — a look that fails is no failure of the build
@@ -450,8 +458,8 @@ def run_step7_round(
     not_closed: List[str] = [NOT_CLOSED_LEAD, *why] if why else []
     # A pass that did all but read the note, or wrote a walk nobody can do, comes back once for
     # it, and that one is not taken from his passes. Still open, it is said on the closed build.
-    # So does one whose paper alone was not right, once in the round.
-    attempt, passes, note_in, paper_told = 0, CLOSE_PASSES, qa, False
+    # So does one whose paper alone was not right, once in the round, and once where its start is not the Dockerfile's.
+    attempt, passes, note_in, paper_told, start_told = 0, CLOSE_PASSES, qa, False, False
     while True:
         attempt += 1
         last = attempt == passes
@@ -472,14 +480,16 @@ def run_step7_round(
             factory_owned.refuse_changes(root, owned, kept)
             raise
         try:
-            receipt = _close_pass(root, record, receipt_w, owned, kept, timeout_s, note_in, walk=note_in is not None, start_told=paper_told)
+            receipt = _close_pass(root, qa, record, receipt_w, owned, kept, timeout_s, note_in, walk=note_in is not None, start_told=start_told)
         except ToldOnce as exc:
             passes, note_in = passes + 1, None
             not_closed = [NOT_CLOSED_LEAD, str(exc)]
             continue
         except WorkerPassNotBuilt as exc:
             not_closed = [NOT_CLOSED_LEAD, str(exc)]
-            if isinstance(exc, PaperNotRight) and not paper_told:
+            if isinstance(exc, StartDiffers):  # raised only while it was not told
+                passes, start_told = passes + 1, True
+            elif isinstance(exc, PaperNotRight) and not paper_told:
                 passes, paper_told = passes + 1, True
             elif last:
                 _keep_refusal(qa, record, str(exc))

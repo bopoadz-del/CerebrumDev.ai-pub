@@ -371,3 +371,20 @@ def test_the_writer_is_told_of_the_question_route_when_a_block_it_uses_is_an_ass
     listed.write_text("not a list", encoding="utf-8")
     with pytest.raises(CollectError):
         level_check_lines(tmp_path, "production")
+
+
+@pytest.mark.parametrize("paths, said", [(["a/b.py"], "no such package"), (["svc/c.py", "svc/d.py"], "two versions asked for")])
+@pytest.mark.parametrize("exit_code", [0, 1])
+def test_a_product_whose_requirements_do_not_install_is_not_tested(tmp_path, monkeypatch, paths, said, exit_code):
+    """close_build: a failed install is the red result, and the self-test is not run on it."""
+    from app.factory.flow import build_run
+    from app.factory.flow.build_selftest import SelfTestResult
+
+    make_root(tmp_path, paths)
+    _approve(tmp_path)
+    installed = SelfTestResult(argv=["install"], exit_code=exit_code, timed_out=False, seconds=0.1, output_tail=said)
+    monkeypatch.setattr(build_run, "install_requirements", lambda root, timeout_s: installed)
+    ran = [sys.executable, "-c", "open('ran', 'w').close()"]
+    receipt = close_build(tmp_path, build_id="b5", round=1, start=START, selftest_argv=ran, timeout_s=30)
+    assert (tmp_path / "ran").is_file() is (exit_code == 0)
+    assert (receipt.status == "BUILT") is (exit_code == 0) and (said in receipt.selftest.output_tail) is (exit_code == 1)

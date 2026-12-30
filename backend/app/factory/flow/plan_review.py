@@ -671,10 +671,15 @@ def _alike(one: AgreedException, other: AgreedException) -> bool:
 def _left_out(before: Sequence[AgreedException], returned: Sequence[AgreedException], now: Sequence[AgreedException]) -> List[AgreedException]:
     """Those of ``returned`` that he did not give again. The quote he puts right may be the
     level's line itself, so one that is new in ``now`` and shares a part with a returned
-    one is that one, put right; each stands for one only."""
+    one is that one, put right; each stands for one only. One that never went back and is
+    quoted shorter or longer now is that same one, and stands for no other."""
     lines = {_flat(entry.level_line) for entry in now}
     stood = {_flat(entry.level_line) for entry in before}
-    new = [entry for entry in now if _flat(entry.level_line) not in stood]
+    kept = stood - {_flat(entry.level_line) for entry in returned}
+    new = [
+        entry for line, entry in ((_flat(entry.level_line), entry) for entry in now)
+        if line not in stood and not any(line in other or other in line for other in kept)
+    ]
     out: List[AgreedException] = []
     for entry in returned:
         if _flat(entry.level_line) in lines:
