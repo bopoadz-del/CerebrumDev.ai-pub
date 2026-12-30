@@ -539,6 +539,12 @@ def second_time_answers(plan: WorkPlan) -> Dict[str, str]:
     return {key: line for key, (_corrected, line) in _answers(plan).items()}
 
 
+def rule_doors(plan: WorkPlan) -> Dict[str, Tuple[str, RuleDoors]]:
+    """Each rule for which the plan names every way in, under an id of its own, with its record."""
+    said = [(_one_line(record.record), door) for record in plan.records if record.rules for door in record.rules.doors]
+    return {f"r{n}": entry for n, entry in enumerate(said, 1)}
+
+
 def corrected_answers(plan: WorkPlan) -> Dict[str, str]:
     """Those of ``second_time_answers`` that say what rests on a corrected field, under the same ids."""
     return {key: line for key, (corrected, line) in _answers(plan).items() if corrected}

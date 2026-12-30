@@ -38,7 +38,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from app.factory.flow import architect_order, build_facts, build_receipt, build_run, grader, plan_review, qa_brief
-from app.factory.flow import brief_compiler, fault_sorting, inspection, inspection_round, own_files, pilot_label, qa_receipts, qa_round, qa_tester, red_sorting, store_gate, work_plan, writer_note
+from app.factory.flow import brief_compiler, fault_sorting, inspection, inspection_round, own_files, pilot_label, qa_receipts, quality_report, qa_round, qa_tester, red_sorting, store_gate, work_plan, writer_note
 from app.factory.flow.build_receipt import NOT_BUILT
 from app.factory.flow.prompt import WriterPrompt
 
@@ -491,6 +491,7 @@ def run_step8(
     boot_timeout_s: float,
     inspector_llms: Sequence[Any] = (),
     architect: Any = None,
+    models: Optional[Dict[str, str]] = None,
 ) -> Tuple[Dict[str, Any], qa_round.RoundOutcome]:
     """Run one step-8 round under this run's build id: the Tester and the
     Grader on the SAME lists step 6 sealed, against the product step 7 built.
@@ -556,6 +557,8 @@ def run_step8(
         tested=tested,
         judge=judge,
     )
+    if not outcome.unjudged:
+        quality_report.write(root, qa, round_, models or {}, withheld_texts(root, qa))
     receipts = (*ROUND_RECEIPTS, *qa_receipts.INSPECTION_FILES[: len(outcome.inspections)])
     keep_round(qa, _rounds(record) + 1, receipts)
     entry = {

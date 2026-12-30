@@ -105,6 +105,9 @@ class TesterReceipt(_Form):
     #: two met in the product. No fault of anybody: said to be untried, and told to nobody as wrong.
     not_shown: List[str] = Field(default_factory=list)
     reason: str = ""
+    #: How long the tests took together, and how long they have. None in a receipt from before.
+    seconds: Optional[float] = None
+    limit_s: Optional[float] = None
 
     def held_for(self) -> List[JudgedFault]:
         return [one for one in self.judged if one.holds()]

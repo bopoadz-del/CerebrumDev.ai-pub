@@ -232,6 +232,8 @@ class QaReply(_Strict):
     settings: list[StartSetting] = Field(default_factory=list)
     stories: list[qa_story.Story] = Field(default_factory=list)
     not_tried: list[NotTried] = Field(default_factory=list)
+    #: The ids of the plan's answers and rules that guard people, money or somebody else's data. None: he did not say.
+    safety: list[str] | None = None
 
     @model_validator(mode="after")
     def _each_setting_once(self) -> "QaReply":
@@ -494,6 +496,9 @@ already cover is marked. Do not write a test of one route: the stories below are
      one piece of work; put their ids in its "tries". Name every other answer in "not_tried" with the reason: it does
      not apply, no route shows it, or there was no room. An answer without a story is told as not tried, never as good.
   8. Each door the plan names for a rule ("Kept on"): the call that would break the rule, sent there.
+- "safety" lists the ids of those answers and rules where a fault could hurt somebody, lose or take money, or show one
+  person's data to another. Name each such id whether a story tries it or not: what guards people and was not tried is
+  told to the user before anything else. With none, the list is empty.
 - A story is {"id", "covers", "tries", "steps"}: "covers" as on a Grading item, "tries" the ids of the answers it tries, and the steps in the order they are done.
   A step is {"name", "call", "person", "signs_in", "send", "ids", "outcome", "expect", "days_later", "keeps_sign_in",
   "at_once"}; give "name" and "call", and
@@ -547,7 +552,7 @@ already cover is marked. Do not write a test of one route: the stories below are
   from the plan as it is written, so a setting a sign-in checks a person against is made from the values the
   plan's sign-in sample sends. The data-folder setting is set by the Tester to a fresh folder; do not list it. Leave out a setting no test stands on; when none does, the list is
   empty.
-- Reply with one JSON object {"settings": [...], "stories": [...], "not_tried": [{"answer", "why"}], "grading": [...]} and nothing else. Each item
+- Reply with one JSON object {"settings": [...], "stories": [...], "not_tried": [{"answer", "why"}], "safety": [...], "grading": [...]} and nothing else. Each item
   and each story has a unique "id"."""
 
 
@@ -562,12 +567,14 @@ def qa_messages(
     review: plan_review.PlanReview | None = None,
     forms: list[str] | tuple = (),
     answers: Mapping[str, str] | None = None,
+    doors: Mapping[str, str] | None = None,
 ) -> Messages:
     """The Architect's prompt. Code writes no grading item; it only states which
     targets the generated tests already cover, so the Architect grades the rest,
     and shows the level requirements the Writer builds to (``must_meet``) and what
     the Architect ruled when he approved the plan (``review``), and the form a start
-    setting must have (``forms``), and what the plan answers of the second time (``answers``)."""
+    setting must have (``forms``), and what the plan answers of the second time (``answers``)
+    and which of its rules have more than one way in (``doors``)."""
     system = "\n\n".join(
         [
             _TEACHING,
@@ -590,12 +597,14 @@ def qa_messages(
         + (f"{_ruled(review)}\n\n{_fell_away(review)}" if review is not None else "")
         + ("\n".join([FORMS_HEADER, *(f"- {line}" for line in forms)]) + "\n\n" if forms else "")
         + ("\n".join([ANSWERS_HEADER, *(f"- [{key}] {line}" for key, line in answers.items())]) + "\n\n" if answers else "")
+        + ("\n".join([DOORS_HEADER, *(f"- [{key}] {line}" for key, line in doors.items())]) + "\n\n" if doors else "")
         + f"WORK_PLAN.md:\n{work_plan_text}\n\nReply schema:\n{schema}"
     )
     return [{"role": "system", "content": system}, {"role": "user", "content": user}]
 
 
 ANSWERS_HEADER = "THE PLAN'S ANSWERS ON THE SECOND TIME:"
+DOORS_HEADER = "THE PLAN'S RULES THAT HAVE MORE THAN ONE WAY IN:"
 
 #: Over what the message says of the form a start setting must have.
 FORMS_HEADER = "WHAT A SETTING MAY HOLD, in the words of the Factory and of the blocks that read it. Every value you give keeps to it:"
@@ -839,6 +848,10 @@ def _with_sound_stories(raw: Any, targets: list[Target], plan: work_plan.WorkPla
     return reply
 
 
+def _doors_said(plan: work_plan.WorkPlan) -> dict[str, str]:
+    return {key: f"{record}. {' '.join(door.rule.split())} Kept on: {', '.join(door.routes)}" for key, (record, door) in work_plan.rule_doors(plan).items()}
+
+
 def _answers_told(reply: QaReply, plan: work_plan.WorkPlan) -> list[str]:
     """Each answer of the plan that no story says it tries; the reason is the Architect's own."""
     tried = {key for story in reply.stories for key in story.tries}
@@ -883,7 +896,7 @@ def write_qa_brief(
 
     must_meet = level_check_lines(Path(product_root), order.level)
     messages = qa_messages(order, plan_text, order.level, seed, targets, covered, must_meet, review, setting_forms(product_root, plan),
-                           work_plan.second_time_answers(plan))
+                           work_plan.second_time_answers(plan), _doors_said(plan))
     money = bool(factory_stamp.money_lines(Path(product_root)))
     attempts = reply_returns + 1
     reason = ""
@@ -936,6 +949,7 @@ def write_qa_brief(
         doors_untried=qa_story.untried_doors(reply.stories, plan),
         answers_untried=_answers_told(reply, plan),
         not_tried=reply.not_tried,
+        safety=reply.safety,
         grading=grading,
         settings=reply.settings,
         stories=reply.stories,

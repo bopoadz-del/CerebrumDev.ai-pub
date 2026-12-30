@@ -199,6 +199,38 @@ describe('What was written and nobody saw', () => {
   })
 })
 
+describe('FlowBuildPanel: what was tried', () => {
+  const count = (held: number, failed = 0, not_run = 0) => ({ held, failed, not_run })
+  it.each([
+    [
+      { seconds: 179.2, limit_s: 300, routes: count(54), stories: count(6, 5, 1), sent_at_once: count(3), safety_named: true, untried: [
+        { id: 'a7', line: 'a pour. When its place is corrected: the approval falls', why: 'no story tries it', safety: true },
+        { id: 'r2 POST /pours', line: 'a pour. Two on one day', why: 'the story could not be run', safety: false }] },
+      ['Functions: 54 held, 0 failed, 0 could not be tried', 'Whole pieces of work: 6 held, 5 failed, 1 could not be tried', 'Sent several times at once: 3 held, 0 failed, 0 could not be tried', 'The tests took 179.2 of the 300 seconds they have'],
+      ['Safety rule: a pour. When its place is corrected: the approval falls (no story tries it)', 'a pour. Two on one day (the story could not be run)'],
+    ],
+    [
+      { seconds: null, limit_s: null, routes: count(8, 1), stories: count(2), sent_at_once: count(0, 0, 2), safety_named: false, untried: [
+        { id: 'a1', line: 'a quote. Can there be two: no', why: 'one desk does it', safety: false }] },
+      ['Functions: 8 held, 1 failed, 0 could not be tried', 'Whole pieces of work: 2 held, 0 failed, 0 could not be tried', 'Sent several times at once: 0 held, 0 failed, 2 could not be tried'],
+      ['a quote. Can there be two: no (one desk does it)'],
+    ],
+    [
+      { seconds: 2, limit_s: 300, routes: count(1), stories: count(1), sent_at_once: count(1), safety_named: false, untried: [] },
+      ['Functions: 1 held, 0 failed, 0 could not be tried', 'Whole pieces of work: 1 held, 0 failed, 0 could not be tried', 'Sent several times at once: 1 held, 0 failed, 0 could not be tried', 'The tests took 2 of the 300 seconds they have'],
+      [],
+    ],
+  ])('the counts, the time and what nobody tried', async (quality, tried, untried) => {
+    const card = await mount({ ...storeGreen(null), quality })
+    const detail = within(card).getByTestId('floor-tech-detail')
+    const items = (id: string) => Array.from(within(detail).queryByTestId(id)?.querySelectorAll('li') ?? []).map((li) => li.textContent)
+    expect(items('flow-tried')).toEqual(tried)
+    expect(items('flow-untried')).toEqual(untried)
+    const unnamed = within(detail).queryByText(W.detail.quality_safety_unnamed)
+    expect(Boolean(unnamed)).toBe(!quality.safety_named && untried.length > 0)
+  })
+})
+
 describe('FlowBuildPanel: the action bar', () => {
   it.each([
     [null, W.action_results.download_platform],

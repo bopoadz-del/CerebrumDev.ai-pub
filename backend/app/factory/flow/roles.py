@@ -75,6 +75,13 @@ def role_config(role: str, env: Optional[Mapping[str, str]] = None) -> Dict[str,
     }
 
 
+def models(env: Optional[Mapping[str, str]] = None) -> Dict[str, str]:
+    """The name of the model in each seat, and nothing else of its settings."""
+    source = os.environ if env is None else env
+    named = {role: str(source.get(setting_key(role, "MODEL"), "")).strip() for role in (*ROLES, SECOND_INSPECTOR)}
+    return {role: name for role, name in named.items() if name}
+
+
 class RoleCall(JsonCall):
     """``JsonCall`` on the role's own settings (one rung, no shared fallback
     leg: that is ``JsonCall`` itself); a refusal names the role."""

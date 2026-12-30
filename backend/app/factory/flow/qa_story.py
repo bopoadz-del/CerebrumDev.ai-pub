@@ -246,8 +246,8 @@ def story_faults(stories: Sequence[Story], plan: WorkPlan) -> List[str]:
     return faults
 
 
-def untried_doors(stories: Sequence[Story], plan: WorkPlan) -> List[str]:
-    """Each door the plan names for a rule (``work_plan.RuleDoors``) that no story tries. A story
+def doors_tried(stories: Sequence[Story]) -> set:
+    """The routes on which these stories try a rule. A story
     tries a door where its call is or may be refused, or where something is checked of what the
     call did; one that only passes through it on the way tries nothing. A route's own test sends
     one good call and tries no rule."""
@@ -255,6 +255,12 @@ def untried_doors(stories: Sequence[Story], plan: WorkPlan) -> List[str]:
     for story in stories:
         looked_at = {ref.step for step in story.steps for want in step.expect for ref in (want.same_as, want.differs_from) if ref}
         tried |= {step.call for step in story.steps if step.outcome != "works" or step.expect or step.name in looked_at}
+    return tried
+
+
+def untried_doors(stories: Sequence[Story], plan: WorkPlan) -> List[str]:
+    """Each door the plan names for a rule (``work_plan.RuleDoors``) that no story tries."""
+    tried = doors_tried(stories)
     return [
         f"record {record.record!r}, rule {' '.join(door.rule.split())!r}: no story tries it on {key}"
         for record in plan.records if record.rules for door in record.rules.doors for key in dict.fromkeys(door.routes) if key not in tried

@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from app.factory.flow import architect_order, build_receipt, build_round, flow_run, plan_review, qa_receipts, qa_round
-from app.factory.flow import inspection, pilot_label, runner
+from app.factory.flow import inspection, pilot_label, quality_report, runner
 from app.factory.flow import brief_compiler, store_gate, work_plan
 from app.factory.flow.ledger import Ledger, LedgerError, StepEvent
 
@@ -484,6 +484,8 @@ def status_facts(
             qa_findings(*pair, sheet_open=receipt.sheet_open if receipt is not None else (), inspections=looked) if pair is not None else None
         ),
         # What a finished platform may be called, with all that was not proven of it.
+        # What was tried of it and what was not, with the time the tests took.
+        "quality": quality_report.load(qa_root, record["build_id"]) if started and qa_root is not None else None,
         "label": pilot_label.label(record, order.level if order is not None else level),
         "qa_budget": flow_run.rounds_allowed(record["steps"]),
         "plan_review": review,

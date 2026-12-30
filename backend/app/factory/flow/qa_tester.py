@@ -172,7 +172,8 @@ def run_generated_round(
     in-process), with the Dockerfile and start command the build declared, so
     the Store gate's environment check reads the same receipt as before."""
     start = require_build_ended(build, round_)
-    deadline = time.monotonic() + tests_timeout_s
+    began = time.monotonic()
+    deadline = began + tests_timeout_s
     report: dict = {"results": [], "collect_errors": []}
     with round_ground(product_root, settings) as (ground, carried):
         run_dir = ground.parent / RUN_DIR_NAME
@@ -209,6 +210,7 @@ def run_generated_round(
         with ThreadPoolExecutor(max_workers=RUN_AT_ONCE) as pool:
             reports = list(pool.map(run_one, ids))
 
+    took = time.monotonic() - began
     late = [test_id for test_id, one in zip(ids, reports) if one is None]
     for test_id, one in zip(ids, reports):
         if one is None:  # what the others saw stands beside it
@@ -249,6 +251,8 @@ def run_generated_round(
         fingerprint=fingerprint,
         status="PASS" if clean else "FAIL",
         results=results,
+        seconds=round(took, 1),
+        limit_s=tests_timeout_s,
         notes=[r for r in told if qa_story.is_story_test(r.item_id) and r.unmet and (r.ran or not qa_story.is_twice(r.item_id))],
         not_shown=[r.item_id.rsplit("::", 1)[-1] for r in told if qa_story.is_twice(r.item_id) and not r.ran],
         reason="" if clean else "; ".join(
