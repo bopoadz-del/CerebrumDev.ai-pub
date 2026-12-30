@@ -21,14 +21,14 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
-from app.factory.flow import inspection, inspection_round
+from app.factory.flow import inspection, inspection_round, page_findings
 from app.factory.flow.build_facts import PLAN_JSON_RELPATH
 from app.factory.flow.build_receipt import BuildReceipt
 from app.factory.flow.close_declaration import CLOSE_DECLARATION_RELPATH, WALK
 from app.factory.flow.inspection_steps import COMPARES, Hand, StepRefused, brief, check_step, names_in, step_of, take_out
 from app.factory.flow.live_page import BrowserFailed
 from app.factory.flow.outside import PLACES
-from app.factory.flow.work_plan import parse_plan
+from app.factory.flow.work_plan import corrected_answers, parse_plan
 
 logger = logging.getLogger(__name__)
 
@@ -41,6 +41,9 @@ SHOWN_CHARS = 1500
 #: The steps a walk is written in, and how a later step takes a value of an earlier one.
 STEPS_HEADER = "THE STEPS OF A WALK"
 START: Dict[str, Any] = {"do": "start", "name": "begin"}
+#: What a page step of a walk may say beside what the browser is asked: which answers of the
+#: plan it tries, and the step whose list it asks the product about.
+OF_THE_WALK = ("tries", "same_records_as")
 LEFT_OUT = "The steps after it were not done."
 
 
@@ -62,6 +65,7 @@ def instructions(root: Path | str) -> List[str]:
         return []
     told = inspection.teaching()
     steps = "\n".join(f"- {json.dumps(s['step'], ensure_ascii=False)}\n  {s['what']}" for s in told["steps"])
+    more = "\n".join(_second_time(corrected_answers(parse_plan((Path(root) / PLAN_JSON_RELPATH).read_bytes()))))
     return [
         f'In the same file write the walk: "{WALK}": [<step>, ...]. It is the main work of this product done once, right, '
         f"on its pages ({route} is the page the plan names), by the people who do it, each signed in as themselves: they "
@@ -71,9 +75,34 @@ def instructions(root: Path | str) -> List[str]:
         "what a person met. You never start the product yourself; this is how you see its pages. Begin with a start step "
         "that gives the settings your product needs, by the names your product reads them under and with values of your "
         "own. The walk closes no build and stops none: what a person could not do comes back to you once. A page step without "
-        '"size" is at the size that person had in their step before; their first one names it.',
+        '"size" is at the size that person had in their step before; their first one names it.\n' + more,
         f"{STEPS_HEADER}\n{steps}\n{told['values']}",
     ]
+
+
+def _second_time(answers: Mapping[str, str]) -> List[str]:
+    """What the Writer is told of the walk's own words, for what only the pages can show."""
+    told = [
+        'In a page step of the walk, and only there, two more words may stand. "same_records_as": "<a page step before it>" says that '
+        "this step asks the product, in its question box, for the records which that step's page lists. And where a page has a "
+        'filter or a search, set it, and do a step with "reload": true after it.'
+    ]
+    if answers:
+        told.append(
+            'The plan says below what becomes of a thing when a value is corrected. Choose those where somebody must then decide or '
+            "judge again, the ones that do most harm when they are missed first, up to six. Do them on the pages: correct the value, "
+            'then take the decision again with its own control, and write its id in that step\'s "tries": ["<id>"]. What no step tries '
+            "is told as not tried; that is no fault of yours. The walk goes on after such a step when it could not be done; after any other it ends.\n"
+            + "\n".join(f"- [{key}] {line}" for key, line in answers.items())
+        )
+    return told
+
+
+def _plain(step: Any) -> Any:
+    """The step as the browser is asked, without the walk's own words."""
+    if isinstance(step, dict) and step.get("do") == "page":
+        return {k: v for k, v in step.items() if k not in OF_THE_WALK}
+    return step
 
 
 def read_walk(root: Path | str) -> Optional[List[Any]]:
@@ -124,9 +153,16 @@ def _not_done(step: Mapping[str, Any], done: Set[str]) -> str:
 
 def _wrong(step: Any, done: Set[str]) -> str:
     """Why *step* cannot be done as it is written, ``done`` being the names before it since the last start."""
+    own = {k: step[k] for k in OF_THE_WALK if k in step} if isinstance(step, dict) and step.get("do") == "page" else {}
+    step = _plain(step)
     why = check_step(step)
     if why:
         return why
+    tries, other = own.get("tries", []), own.get("same_records_as", "")
+    if not isinstance(tries, list) or not all(isinstance(one, str) for one in tries):
+        return '"tries" is a list of ids'
+    if "same_records_as" in own and other not in done:
+        return f"same_records_as names the step {other!r}, which was not done since the last start"
     times = step.get("times", 1)
     if times > MOST_TIMES:
         return f"a walk does one step at most {MOST_TIMES} times"
@@ -208,9 +244,11 @@ def _measured(gave: Mapping[str, Any], step: Mapping[str, Any]) -> str:
     return f"{said} The page showed: {shown(gave['text'])}." if "text" in gave and step["field"] != "text" else said
 
 
-def met(hand: Hand, steps: Sequence[Any], clock: Callable[[], float] = time.monotonic) -> List[str]:
+def met(hand: Hand, steps: Sequence[Any], clock: Callable[[], float] = time.monotonic, watch: Optional[page_findings.Watch] = None) -> List[str]:
     """Do the walk and say what a person met that the walk did not expect, as facts. A
-    step that could not be done ends it: the steps after it rest on it."""
+    step that could not be done ends it: the steps after it rest on it. Only one that tries a
+    decision again does not, so that the first that is missing hides no other. ``watch`` is shown
+    each page as it stood; what it makes of it is no part of these facts."""
     facts: List[str] = []
     several: List[str] = []
 
@@ -226,7 +264,7 @@ def met(hand: Hand, steps: Sequence[Any], clock: Callable[[], float] = time.mono
         if clock() > end:
             return told(f"{where} was not begun: the walk had taken {TIME_S:.0f} seconds. {LEFT_OUT}")
         try:
-            gave = hand.do(step)
+            gave = hand.do(_plain(step))
         except StepRefused as exc:
             if isinstance(exc.__cause__, BrowserFailed):
                 raise NoLook(str(exc)) from exc
@@ -235,17 +273,24 @@ def met(hand: Hand, steps: Sequence[Any], clock: Callable[[], float] = time.mono
             return told(f"{where}: the product did not start: {brief(gave.get('why'), SHOWN_CHARS)}. {LEFT_OUT}")
         if step["do"] == "page":
             several += _several(gave, where)
-            if gave.get("stopped"):
+            if watch is not None:
+                watch.page(where, step, gave, getattr(hand.live, "heard", {}))
+            if gave.get("stopped") and step.get("tries"):
+                told(f"{where}, {_on_the_page(step, gave)}")
+            elif gave.get("stopped"):
                 return told(f"{where}, {_on_the_page(step, gave)} {LEFT_OUT}")
         if step["do"] == "shows" and not gave["so"]:
             told(f"{where}: what the walk says is not so on the running product: {_measured(hand.gave[step['step']], step)}")
     return facts
 
 
-def seen(root: Path | str, receipt: BuildReceipt, opener: Optional[Callable[[], Any]] = None) -> List[str]:
+def seen(root: Path | str, receipt: BuildReceipt, opener: Optional[Callable[[], Any]] = None, report: Optional[Path] = None) -> List[str]:
     """What the Writer's walk met on the built product, as facts for him; nothing when the
-    plan names no page and he wrote no walk. ``opener`` gives the running product."""
+    plan names no page and he wrote no walk. ``opener`` gives the running product. ``report``
+    is where the page findings are written (``page_findings``); they are not told to him."""
     root = Path(root)
+    if report is not None:
+        report.unlink(missing_ok=True)  # a walk that is not done leaves no findings of an earlier one
     route, steps = page_route(root), read_walk(root)
     if steps is None:
         return [f'The plan names a page ({route}) and the close declaration has no "{WALK}": nobody has opened a page of this product.'] if route else []
@@ -254,12 +299,16 @@ def seen(root: Path | str, receipt: BuildReceipt, opener: Optional[Callable[[], 
     wrong = faults(steps)
     if wrong:
         return [*wrong, "The walk was not begun."]
+    plan = parse_plan((root / PLAN_JSON_RELPATH).read_bytes())
     if opener is None:
-        plan = parse_plan((root / PLAN_JSON_RELPATH).read_bytes())
         opener = lambda: inspection_round.open_product(root, receipt, plan, {})  # noqa: E731 - the one way in
     try:
         with opener() as live:
-            return met(Hand(live, {}, root), steps)
+            watch = page_findings.Watch(plan, steps)
+            facts = met(Hand(live, {}, root), steps, watch=watch)
+            if report is not None:
+                page_findings.write(report, watch)
+            return facts
     except Exception as exc:  # noqa: BLE001 - a walk the Factory could not do is no fact about the build
         logger.warning("the walk was not done: %s: %s", type(exc).__name__, exc)
         return []

@@ -49,6 +49,7 @@ from app.factory.flow import (
     factory_owned,
     flow_run,
     own_files,
+    page_findings,
     page_walk,
     plan_audit,
     plan_review,
@@ -490,7 +491,7 @@ def run_step7_round(
             break
         not_closed = [NOT_CLOSED_LEAD, *not_built_facts(receipt)]
     gaps = close_declaration.sheet_gaps(root, build_run.sheet_rows(root), build_run.uncalled_rows(root)) if receipt.status == BUILT else []
-    walked = page_walk.seen(root, receipt) if receipt.status == BUILT else []
+    walked = page_walk.seen(root, receipt, report=qa / page_findings.NAME) if receipt.status == BUILT else []
     if gaps or walked:
         told = [*([SHEET_LEAD, *gaps] if gaps else []), *([WALK_LEAD, *walked] if walked else []), *instructions()]
         why = " and ".join([*(["rows of the sheet have no test"] if gaps else []), *(["the walk met something"] if walked else [])])
@@ -506,7 +507,7 @@ def _recorded(
     files, where it was just done; after a second look it is done again."""
     if receipt.status == BUILT:
         left = close_declaration.sheet_notes(root, build_run.sheet_rows(root), build_run.uncalled_rows(root))
-        walked = page_walk.seen(root, receipt) if walked is None else walked
+        walked = page_walk.seen(root, receipt, report=qa / page_findings.NAME) if walked is None else walked
         note = writer_note.unread(root, qa, receipt.build_id)
         left += [NOTE_NOT_READ] if note is not None else []
         left += plan_review.fault_lines(plan_review.load_review(root)) + plan_audit.open_lines(qa, receipt.build_id)

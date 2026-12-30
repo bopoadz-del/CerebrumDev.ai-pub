@@ -93,7 +93,7 @@
     ],
     "picture": false
    },
-   "what": "A page as a person sees it, in a real browser, \"phone\" or \"computer\". Without \"path\" they go on from the page they are on. Its steps press what says those words, or fill the field with that label (pick from a list, tick with true or false); \"where\": words of the row or card it stands in. It gives text, fields (label, type), buttons, links, screens (how many screens long), sideways, errors, refused_calls, and \"stopped\" when a step could not be done. \"picture\": true shows you the picture; ask for it when the looks matter."
+   "what": "A page as a person sees it, in a real browser, \"phone\" or \"computer\". Without \"path\" they go on from the page they are on. Its steps press what says those words, or fill the field with that label (pick from a list, tick with true or false); \"where\": words of the row or card it stands in. It gives text, fields (label, type), buttons, links, screens (how many screens long), sideways, errors, refused_calls, and \"stopped\" when a step could not be done. \"reload\": true loads the page they are on again first, as a person who comes back to it, and gives its fields as they stood under \"before\". \"picture\": true shows you the picture; ask for it when the looks matter."
   },
   {
    "step": {

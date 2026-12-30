@@ -86,6 +86,7 @@ class LiveProduct:
         self._mark: Optional[int] = None
         self._watch: Optional[DiskWatch] = None
         self._browser: Optional[Browser] = None
+        self.heard: Dict[str, Any] = {}
         self._people: Dict[str, httpx.Client] = {}
         self._asked: Dict[str, str] = {}
         self.outside: Optional[Outside] = None
@@ -296,8 +297,10 @@ class LiveProduct:
         if token:
             client.headers[self.credential.header] = f"{self.credential.scheme} {token}".strip()
 
-    def page(self, person: str, size: str, path: Any = None, *, steps: Sequence[Mapping[str, Any]] = (), picture: bool = False) -> Dict[str, Any]:
-        """What *person* sees; they are signed in on the page as they are for ``send``."""
+    def page(self, person: str, size: str, path: Any = None, *, steps: Sequence[Mapping[str, Any]] = (), picture: bool = False,
+             reload: bool = False) -> Dict[str, Any]:
+        """What *person* sees; they are signed in on the page as they are for ``send``. What the
+        page was answered and gave to keep is no part of what they see: it stands in ``heard``."""
         if self._browser is None:
             self._browser = Browser()
         client = self._person(person)
@@ -305,7 +308,10 @@ class LiveProduct:
         ask["cookies"] = [{"name": c.name, "value": c.value or "", "url": self.address} for c in client.cookies.jar]
         if path is not None:
             ask["address"] = self.address + self._path_of(path)
+        if reload:
+            ask["reload"] = True
         seen = self._browser.page(size, **ask)
+        self.heard = {name: seen.pop(name, []) for name in ("replies", "saved")}
         for cookie in seen.pop("cookies"):
             client.cookies.set(cookie["name"], cookie["value"], domain=cookie["domain"], path=cookie["path"])
         return seen
