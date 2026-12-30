@@ -93,6 +93,17 @@ def test_a_file_that_is_far_larger_once_unpacked_is_not_read(monkeypatch, limit,
     assert (saved_files.words(_workbook("a line")) is not None) is read
 
 
+@pytest.mark.parametrize("cell", ["XFD1048576", "D9000"])
+def test_one_cell_far_away_does_not_make_the_sheet_too_large_to_read(monkeypatch, cell):
+    """The rows above it are as wide as it is: they are looked at up to a limit, and what was read by then is kept."""
+    monkeypatch.setattr(saved_files, "LOOKED_AT_CELLS", 100_000)
+    book, kept = openpyxl.Workbook(), io.BytesIO()
+    book.active["A1"], book.active[cell] = "PO-71", "far"
+    book.save(kept)
+    said = saved_files.words(kept.getvalue())
+    assert "PO-71" in said and ("far" in said) is (cell == "D9000") and len(said) < 20_000
+
+
 @pytest.mark.parametrize("kept", [5, 12])
 def test_no_more_than_the_limit_is_kept(monkeypatch, kept):
     monkeypatch.setattr(saved_files, "KEPT_CHARS", kept)
@@ -146,3 +157,18 @@ def test_an_internal_id_in_a_file_the_browser_saved_is_told(name):
     found = _of(watch, IDS)
     assert found and sum(one["times"] for one in found) == len(read)
     assert "Step 3: the file 'scan.pdf' holds no words that could be read" in watch.report()["not_tried"]
+
+
+@pytest.mark.parametrize("lines, kept", [(["one", "two", "three", "four"], "one\ntwo\nth"), (["a long first line", "next"], "a long fir")])
+def test_no_line_is_asked_for_once_enough_is_kept(monkeypatch, lines, kept):
+    """words: what is past the limit is neither kept nor read."""
+    asked = []
+
+    def given(_data):
+        for line in lines:
+            asked.append(line)
+            yield line
+
+    monkeypatch.setattr(saved_files, "KEPT_CHARS", 10)
+    monkeypatch.setattr(saved_files, "_lines", given)
+    assert saved_files.words(b"any") == kept and asked != lines

@@ -124,8 +124,11 @@ def _file(qa_root: Path | str, round_: int) -> Path:
 
 
 def _judged_before(qa_root: Path | str, build_id: str, round_: int) -> set:
+    """What was found to be the product's in the rounds before. What was ours and fails all the same
+    was not put right, so it is not settled either."""
     earlier = (load(qa_root, build_id, before) for before in range(1, round_))
-    return {(red.call, red.status) for result in earlier if result is not None for red in result.reds}
+    return {(red.call, red.status, red.said) for result in earlier if result is not None
+            for number, red in enumerate(result.reds, 1) if any(one.number == number and one.whose == "product" for one in result.judged)}
 
 
 def reds(receipt: TesterReceipt) -> List[Red]:
@@ -268,7 +271,7 @@ def sort_out(root: Path | str, qa_root: Path | str, receipt: TesterReceipt, *, l
     root, qa = Path(root), Path(qa_root)
     brief = qa_brief.load_qa_brief(qa)
     before = _judged_before(qa, brief.build_id, round_)
-    found = [red for red in reds(receipt) if (red.call, red.status) not in before]
+    found = [red for red in reds(receipt) if (red.call, red.status, red.said) not in before]
     if not found:
         return False
     review = plan_review.require_approved(root)

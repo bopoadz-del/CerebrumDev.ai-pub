@@ -17,6 +17,8 @@ logger = logging.getLogger("cerebrumdev.factory.flow")
 #: How much of one file's words is kept, as of a text file (``page_driver.cjs``), and how large it may be once unpacked.
 KEPT_CHARS = 200_000
 UNPACKED_BYTES = 50_000_000
+#: How many cells of a workbook are looked at: one cell far down makes every row above it as wide as itself.
+LOOKED_AT_CELLS = 2_000_000
 
 
 def _pdf(data: bytes) -> Iterator[str]:
@@ -30,11 +32,15 @@ def _workbook(data: bytes) -> Iterator[str]:
     import openpyxl
 
     book = openpyxl.load_workbook(io.BytesIO(data), read_only=True, data_only=True)
+    left = LOOKED_AT_CELLS
     try:
         for sheet in book.worksheets:
             yield sheet.title
             for row in sheet.iter_rows(values_only=True):
-                yield "\t".join("" if cell is None else str(cell) for cell in row)
+                left -= len(row)
+                if left < 0:
+                    return
+                yield "\t".join("" if cell is None else str(cell) for cell in row).rstrip("\t")
     finally:
         book.close()
 
@@ -67,7 +73,13 @@ def _lines(data: bytes) -> Iterable[str]:
 def words(data: bytes) -> Optional[str]:
     """The words of the file, or None where it holds none that can be read."""
     try:
-        said = "\n".join(_lines(data))[:KEPT_CHARS]
+        kept, room = [], KEPT_CHARS
+        for line in _lines(data):
+            kept.append(line[:room])
+            room -= len(line) + 1
+            if room <= 0:
+                break
+        said = "\n".join(kept)
     except Exception as exc:  # noqa: BLE001 — what the product gave may be broken in any way
         logger.info("flow page walk: a saved file was not read: %s", type(exc).__name__)
         return None
