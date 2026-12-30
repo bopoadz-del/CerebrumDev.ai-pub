@@ -553,7 +553,13 @@ export interface FlowStatus {
   /** What was tried of the product in its last round, what was not (safety rules first), and the time. */
   quality?: FlowQuality | null
   /** What a finished platform may be called, with all that was not proven of it. */
-  label?: { text: string; not_proven: string[]; inspected: string } | null
+  label?: {
+    text: string
+    not_proven: string[]
+    inspected: string
+    /** Safety rules nobody tried: each stands until its owner accepts it. */
+    blocked?: { id: string; line: string; why: string }[]
+  } | null
   /** Where the finished product was saved on GitHub, or why it was not. */
   saved?: { saved: boolean; url?: string; why?: string } | null
   qa_budget?: number
@@ -705,6 +711,9 @@ export const product = {
       'POST',
       `/v1/sessions/${sid}/product/flow/try-again`,
     ),
+  /** The owner takes one safety rule that nobody tried as it is. */
+  flowAcceptUntried: (sid: string, id: string) =>
+    req<{ ok: boolean; left: number }>('POST', `/v1/sessions/${sid}/product/flow/accept-untried`, { id }),
   coderControl: (sid: string, action: 'pause' | 'stop' | 'resume') =>
     req<{ ok: boolean; control: { action: string } }>(
       'POST',

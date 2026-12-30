@@ -26,6 +26,7 @@ asks for it signed in, which a bare link cannot do). ``artifact_link`` stays
 from __future__ import annotations
 
 import json
+import logging
 import uuid
 from pathlib import Path
 from typing import Any, Dict, Optional
@@ -57,6 +58,7 @@ from app.factory.flow_adapter import (
 from app.factory.flow_status_facts import FACT_KEYS
 from app.factory.paths import session_output_dir
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
@@ -67,6 +69,12 @@ def _require_session(session_id: str, principal: Principal):
 
 class FlowStartBody(BaseModel):
     chat_brief: Dict[str, Any]
+
+
+class AcceptUntriedBody(BaseModel):
+    """One safety rule that nobody tried, by its id: each is accepted by itself."""
+
+    id: str
 
 
 def _flow_workspace(session_id: str) -> Path:
@@ -317,6 +325,31 @@ def try_again_core(session_id: str, state: Any, *, by: str) -> Dict[str, Any]:
         pd.last_error = None
         update_session(session_id, state)
     return {"chat_brief": chat_brief, "workspace": workspace, **picked}
+
+
+@router.post("/{session_id}/product/flow/accept-untried")
+def accept_untried_rule(
+    session_id: str,
+    body: AcceptUntriedBody,
+    principal: Principal = Depends(require_entitled),
+) -> Dict[str, Any]:
+    """The owner accepts one safety rule of a finished product that nobody tried, under the
+    same guards as ``/flow/start``. 409 ``NOTHING_TO_ACCEPT`` when no such rule stands."""
+    state = _require_session(session_id, principal)
+    from .session_product import _require_build_tenant
+
+    _require_build_tenant(state, principal)
+    gen = getattr(getattr(state, "product_design", None), "generation", None) or {}
+    if gen.get("engine") != "flow" or not gen.get("output_dir"):
+        raise HTTPException(status_code=404, detail="this session has no flow build")
+    try:
+        record = flow_run_mod.accept_untried(Path(str(gen["output_dir"])), body.id)
+    except flow_run_mod.FlowRunNotFound as exc:
+        raise HTTPException(status_code=404, detail="this session has no flow build") from exc
+    except flow_run_mod.NothingToAccept as exc:
+        raise HTTPException(status_code=409, detail={"code": "NOTHING_TO_ACCEPT", "message": str(exc)}) from exc
+    logger.info("flow build %s: %s accepted the untried rule %s", record["build_id"], principal.account_id or principal.kind, body.id)
+    return {"ok": True, "left": sum(not one.get("accepted_at") for one in record["safety_untried"])}
 
 
 @router.post("/{session_id}/product/flow/try-again", status_code=202)

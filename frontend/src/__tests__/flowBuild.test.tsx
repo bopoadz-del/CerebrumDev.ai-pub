@@ -22,6 +22,7 @@ const chatStreamMock = vi.fn()
 const coderControlMock = vi.fn()
 const flowTryAgainMock = vi.fn()
 const downloadMock = vi.fn()
+const acceptMock = vi.fn()
 
 vi.mock('../api/factory', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../api/factory')>()
@@ -35,6 +36,7 @@ vi.mock('../api/factory', async (importOriginal) => {
       flowStart: (...args: unknown[]) => flowStartMock(...args),
       coderControl: (...args: unknown[]) => coderControlMock(...args),
       flowTryAgain: (...args: unknown[]) => flowTryAgainMock(...args),
+      flowAcceptUntried: (...args: unknown[]) => acceptMock(...args),
     },
   }
 })
@@ -48,6 +50,7 @@ beforeEach(() => {
   coderControlMock.mockReset()
   flowTryAgainMock.mockReset()
   downloadMock.mockReset()
+  acceptMock.mockReset()
   flowStartMock.mockResolvedValue({ ok: true, status: 'queued', build_id: 'b2' })
 })
 
@@ -228,6 +231,38 @@ describe('FlowBuildPanel: what was tried', () => {
     expect(items('flow-untried')).toEqual(untried)
     const unnamed = within(detail).queryByText(W.detail.quality_safety_unnamed)
     expect(Boolean(unnamed)).toBe(!quality.safety_named && untried.length > 0)
+  })
+})
+
+describe('FlowBuildPanel: a safety rule nobody tried', () => {
+  const text = 'not pilot ready: nobody tried these rules, which guard people, money or data:'
+  const pour = { id: 'a7', line: 'a pour. When its place is corrected: the approval falls', why: 'no story tries it' }
+  const dose = { id: 'r1 POST /doses', line: 'a dose. Only a nurse gives it', why: '' }
+  it.each([
+    [pour, dose, ['PostgreSQL: it was not run on it']],
+    [dose, pour, []],
+  ])('is named with a button of its own, and the press accepts that one only', async (first, second, not_proven) => {
+    const label = { text, not_proven, inspected: 'inspected once', blocked: [first, second] }
+    const card = await mount({ ...storeGreen(null), level: 'pilot', label })
+    const rows = within(within(card).getByTestId('flow-blocked')).getAllByRole('listitem')
+    expect(rows.map((row) => row.textContent?.includes(first.line))).toEqual([true, false])
+    if (first.why) expect(rows[0]).toHaveTextContent(`(${first.why})`)
+    expect(Boolean(within(card).queryByText(W.detail.also_not_proven))).toBe(not_proven.length > 0)
+    acceptMock.mockResolvedValue({ ok: true, left: 1 })
+    flowStatusMock.mockResolvedValue({ ...storeGreen(null), level: 'pilot', label: { ...label, blocked: [second] } })
+    fireEvent.click(within(rows[0]).getByRole('button', { name: W.detail.accept_untried }))
+    await waitFor(() => expect(within(card).getByTestId('flow-label')).not.toHaveTextContent(first.line))
+    expect(acceptMock.mock.calls).toEqual([['sess_flow', first.id]])
+    expect(within(card).getByTestId('flow-blocked')).toHaveTextContent(second.line)
+  })
+
+  it.each([pour, dose])('a press that is refused says so and the rule stays', async (rule) => {
+    const card = await mount({ ...storeGreen(null), level: 'pilot', label: { text, not_proven: [], inspected: 'inspected once', blocked: [rule] } })
+    acceptMock.mockRejectedValue(new Error('x'))
+    fireEvent.click(within(card).getByRole('button', { name: W.detail.accept_untried }))
+    expect(await within(card).findByRole('alert')).toBeInTheDocument()
+    expect(within(card).getByTestId('flow-blocked')).toHaveTextContent(rule.line)
+    expect(within(card).getByRole('button', { name: W.detail.accept_untried })).toBeEnabled()
   })
 })
 

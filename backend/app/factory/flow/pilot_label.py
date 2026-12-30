@@ -1,6 +1,7 @@
 """What a finished product may be called. "Pilot ready" is said without more only when
 nothing is left that was not proven; otherwise the list goes with it, to the saved build,
-into the download and on the screen. The conditions and the words are data
+into the download and on the screen. It is not said at all while a rule that guards people,
+money or somebody else's data was not tried, unless the owner accepted that rule as it is. The conditions and the words are data
 (``standards/pilot_ready.json``); this module reads the receipts.
 """
 
@@ -65,22 +66,42 @@ def not_proven(root: Path, level_id: str, receipt: BuildReceipt, inspections: Se
     return list(dict.fromkeys(lines))
 
 
+def safety_untried(report: Optional[Mapping[str, Any]]) -> List[Dict[str, Any]]:
+    """The safety rules that nobody tried, from the build's quality report. Where nobody can
+    say which they are, that itself stands in their place."""
+    said = kernel()["safety"]
+    if report is None:
+        return [{"id": "no_report", "line": said["no_report"], "why": ""}]
+    if report["untried"] and not report["safety_named"]:
+        return [{"id": "not_named", "line": said["not_named"].format(count=len(report["untried"])), "why": ""}]
+    return [{key: one[key] for key in ("id", "line", "why")} for one in report["untried"] if one["safety"]]
+
+
 def label(record: Mapping[str, Any], level_id: Optional[str]) -> Optional[Dict[str, Any]]:
     """What a store-green run of a level that is for real users is called: ``text``, the
-    list that goes with it, and how often it was inspected. None for every other run."""
+    list that goes with it, the safety rules that keep it from being called pilot ready
+    (``blocked``), and how often it was inspected. None for every other run."""
     said = kernel()
     if record.get("outcome") != "store_green" or level_id not in said["levels"]:
         return None
     left = record.get(_LIST)
     left = [said["earlier"]] if left is None else list(left)
+    rules = record.get("safety_untried")
+    if rules is None:
+        left, rules = [*left, said["safety"]["before"]], []
+    blocked = [one for one in rules if not one.get("accepted_at")]
+    left += [said["safety"]["accepted"].format(line=one["line"], day=one["accepted_at"]) for one in rules if one.get("accepted_at")]
     rounds = [entry for entry in record["steps"] if entry["step"] == 8]
     looked = {named["file"] for named in rounds[-1]["files"]} & set(INSPECTION_FILES) if rounds else set()
-    return {"text": said["words"]["except" if left else "ready"], _LIST: left, "inspected": said["inspected"][len(looked)]}
+    text = said["words"]["blocked" if blocked else "except" if left else "ready"]
+    return {"text": text, "blocked": blocked, _LIST: left, "inspected": said["inspected"][len(looked)]}
 
 
 def as_text(said: Mapping[str, Any]) -> str:
     """The label and its list as plain lines, for a commit's message and for the paper."""
-    return "\n".join([f"{said['text']}", *(f"- {line}" for line in said[_LIST]), f"({said['inspected']})"])
+    blocked = [one["line"] + (f" ({one['why']})" if one["why"] else "") for one in said["blocked"]]
+    also = [kernel()["safety"]["also"]] if blocked and said[_LIST] else []
+    return "\n".join([f"{said['text']}", *(f"- {line}" for line in blocked), *also, *(f"- {line}" for line in said[_LIST]), f"({said['inspected']})"])
 
 
 def paper(product: str, said: Mapping[str, Any]) -> bytes:

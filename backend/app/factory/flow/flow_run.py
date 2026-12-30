@@ -33,6 +33,7 @@ import json
 import shutil
 import uuid
 from dataclasses import replace
+from datetime import datetime, timezone
 from functools import partial
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -196,10 +197,12 @@ def require_current(record: Dict[str, Any], step: int) -> None:
 
 
 def flow_run_record(
-    build_id: str, outcome: str, steps: List[Dict[str, Any]], not_proven: Optional[List[str]] = None
+    build_id: str, outcome: str, steps: List[Dict[str, Any]], not_proven: Optional[List[str]] = None,
+    safety_untried: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """Build a checked flow_run.v1 record. ``not_proven`` is what a finished product goes
-    out with that nobody has shown (``pilot_label``); only a finished one has it."""
+    out with that nobody has shown (``pilot_label``); only a finished one has it. So with
+    ``safety_untried``, the safety rules nobody tried: each stands until its owner accepts it."""
     if outcome not in OUTCOMES:
         raise FlowRunInvalid(f"outcome {outcome!r} is not one of {OUTCOMES}")
     if not isinstance(build_id, str) or not build_id:
@@ -210,12 +213,18 @@ def flow_run_record(
         return record
     if outcome != "store_green" or not isinstance(not_proven, list) or not all(isinstance(line, str) and line for line in not_proven):
         raise FlowRunInvalid("not_proven is a list of lines, and only a finished product has one")
-    return {**record, "not_proven": list(not_proven)}
+    record["not_proven"] = list(not_proven)
+    if safety_untried is None:
+        return record
+    if not all(isinstance(one, dict) and one.get("id") and one.get("line") for one in safety_untried):
+        raise FlowRunInvalid("safety_untried is a list of rules, each with its id and its line")
+    return {**record, "safety_untried": [dict(one) for one in safety_untried]}
 
 
 def write_flow_run(product_root: Path, record: Dict[str, Any]) -> Path:
     """Check the record again and write it to docs/FLOW_RUN.json."""
-    checked = flow_run_record(record.get("build_id", ""), record.get("outcome", ""), record.get("steps", []), record.get("not_proven"))
+    checked = flow_run_record(record.get("build_id", ""), record.get("outcome", ""), record.get("steps", []), record.get("not_proven"),
+                              record.get("safety_untried"))
     path = Path(product_root) / FLOW_RUN_RELPATH
     path.parent.mkdir(parents=True, exist_ok=True)
     own_files.replace_text(path, json.dumps(checked, indent=2, sort_keys=True))
@@ -230,7 +239,8 @@ def load_flow_run(product_root: Path) -> Dict[str, Any]:
     data = json.loads(path.read_text(encoding="utf-8"))
     if data.get("schema") != SCHEMA:
         raise FlowRunInvalid(f"schema {data.get('schema')!r} is not {SCHEMA}")
-    return flow_run_record(data.get("build_id", ""), data.get("outcome", ""), data.get("steps", []), data.get("not_proven"))
+    return flow_run_record(data.get("build_id", ""), data.get("outcome", ""), data.get("steps", []), data.get("not_proven"),
+                           data.get("safety_untried"))
 
 
 def start_run(product_root: Path) -> Dict[str, Any]:
@@ -702,9 +712,28 @@ def run_step9(product_root: Path, qa_root: Path, store_root: Path) -> Tuple[Dict
     shutil.copyfile(root / store_gate.GATE_RELPATH, Path(qa_root) / store_gate.GATE_RELPATH.name)
     outcome = "store_green" if result.status == "STORE_GREEN" else "not_ready"
     left = _not_proven(root, Path(qa_root), record) if outcome == "store_green" else None
-    updated = flow_run_record(record["build_id"], outcome, record["steps"] + [entry], left)
+    safety = pilot_label.safety_untried(quality_report.load(Path(qa_root), record["build_id"])) if outcome == "store_green" else None
+    updated = flow_run_record(record["build_id"], outcome, record["steps"] + [entry], left, safety)
     write_flow_run(root, updated)
     return updated, result
+
+
+class NothingToAccept(ValueError):
+    """The run holds no untried safety rule of that id that still stands."""
+
+
+def accept_untried(product_root: Path, rule_id: str, *, now: Optional[datetime] = None) -> Dict[str, Any]:
+    """The owner takes one safety rule as it is, untried. It is named with the day from then
+    on and no longer keeps the product from being called pilot ready."""
+    record = load_flow_run(product_root)
+    rules = [dict(one) for one in record.get("safety_untried") or []]
+    mine = [one for one in rules if one["id"] == rule_id and not one.get("accepted_at")]
+    if not mine:
+        raise NothingToAccept("this build has no untried safety rule of that name that is still to be accepted")
+    mine[0]["accepted_at"] = (now or datetime.now(timezone.utc)).date().isoformat()
+    updated = {**record, "safety_untried": rules}
+    write_flow_run(product_root, updated)
+    return updated
 
 
 def _not_proven(root: Path, qa: Path, record: Dict[str, Any]) -> List[str]:
