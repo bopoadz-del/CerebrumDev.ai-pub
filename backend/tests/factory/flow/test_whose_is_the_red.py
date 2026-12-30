@@ -79,7 +79,7 @@ def _grader(row):
     """Finds every item met."""
     def judge(messages):
         items = [line[2:].split(":")[0] for line in messages[1]["content"].split("Grading List:\n")[1].splitlines() if line.startswith("- ")]
-        return {"verdicts": [{"item_id": i, "verdict": "met", "evidence": "app = FastAPI()", "why": "w"} for i in items]}
+        return {"verdicts": [{"item_id": i, "verdict": "met", "evidence": "app = FastAPI()", "why": "w"} for i in dict.fromkeys(items)]}  # a later round shows the last verdicts too
     return judge
 
 
@@ -195,11 +195,11 @@ def test_with_no_red_on_a_sample_of_ours_nobody_is_asked(tmp_path, monkeypatch, 
 
 
 @pytest.mark.parametrize("row", [SITES, SHELF], ids=["sites", "shelf"])
-def test_a_story_that_does_not_hold_stays_a_note_and_nobody_is_asked(tmp_path, monkeypatch, row):
+def test_a_story_that_does_not_hold_is_no_red_of_a_route(tmp_path, monkeypatch, row):
     root, qa = _world(tmp_path, monkeypatch, row, rule=False, fault=False, told={"field": row["field"], "equals": row["never"]})
     nobody = Architect({})
     _record, outcome = _step8(root, qa, row, nobody)
-    assert outcome.status == "PASS" and nobody.asked == [] and red_sorting.load(qa, BUILD) is None
+    assert outcome.status == "PASS" and red_sorting.load(qa, BUILD) is None
     (note,) = outcome.tester.notes
     assert "test_story_tried_twice" in note.item_id and note.calls[-1]["as_planned"] is False and note.calls[-1]["call"] == row["fault_call"]
 
@@ -263,19 +263,6 @@ def test_a_run_cut_off_after_he_answered_does_the_same_again_and_asks_nobody(tmp
     nobody = Architect({}, before=[AssertionError("he was asked again")])
     _record, outcome = _step8(root, qa, row, nobody)
     assert outcome.status == "PASS" and nobody.asked == [] and writer_note.given(qa, BUILD).count(row["route"]) == 1
-
-
-@pytest.mark.parametrize("row", [SITES, SHELF], ids=["sites", "shelf"])
-def test_he_is_asked_in_the_first_round_only(tmp_path, monkeypatch, row):
-    root, qa = _world(tmp_path, monkeypatch, row)
-    record = flow_run.load_flow_run(root)
-    entries = [*record["steps"], *({"step": s, "status": t, "files": [{"file": "f", "sha256": "0" * 64}]} for s, t in ((8, "RETRY"), (7, "BUILT")))]
-    flow_run.write_flow_run(root, {**record, "steps": entries})
-    receipt = json.loads((root / RECEIPT_RELPATH).read_text(encoding="utf-8"))
-    (root / RECEIPT_RELPATH).write_text(json.dumps({**receipt, "round": 2}), encoding="utf-8")
-    architect = Architect(_sample(row))
-    _record, outcome = _step8(root, qa, row, architect)
-    assert architect.asked == [] and outcome.round == 2
 
 
 @pytest.mark.parametrize("row", [SITES, SHELF], ids=["sites", "shelf"])

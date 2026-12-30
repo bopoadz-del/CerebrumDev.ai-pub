@@ -9,8 +9,8 @@ counted, from the running product and the plan; the product's code is never read
 - a field that a page forgets when its reader comes back to it;
 - an answer of the question box that names other records than the list it was asked about.
 
-Each is a fact. It closes no build, stops none and is not told to the Writer: whether one
-of them should is the owner's to say. What no step tried is told as not tried.
+Each is a fact. Whether one is the product's fault, and by which rule, the Architect says in
+step 8 (``fault_sorting``); only then does it hold a build and reach the Writer. What no step tried is told as not tried.
 """
 
 from __future__ import annotations
@@ -138,7 +138,7 @@ class Watch:
             self.tried[AGAIN] += 1
             self.taken_again.add(key)
             if gave.get("stopped"):
-                self._tell(AGAIN, where, f"{self.answers[key]} On the page this could not be done: {gave['stopped']}"
+                self._tell(AGAIN, where, about=key, says=f"{self.answers[key]} On the page this could not be done: {gave['stopped']}"
                            + (f" But the last change before it was refused ({refused}), so the decision may not have been due." if refused else ""))
 
     def _reloaded(self, where: str, step: Mapping[str, Any], gave: Mapping[str, Any]) -> None:
@@ -154,7 +154,7 @@ class Watch:
             self.tried[RELOAD] += 1
             if said not in now.get(field.get("label"), []):
                 held = ", ".join(repr(v) for v in now.get(field.get("label"), [])) or "no such field"
-                self._tell(RELOAD, where, f"the field {field.get('label')!r} held {said!r}; after the page was loaded again it holds {held}")
+                self._tell(RELOAD, where, about=str(field.get('label')), says=f"the field {field.get('label')!r} held {said!r}; after the page was loaded again it holds {held}")
 
     def _question(self, where: str, listed: str, replies: List[Mapping[str, Any]]) -> None:
         """The records an answer names against those the list showed. The answer is what the calls
@@ -178,7 +178,7 @@ class Watch:
             on_page, in_answer = named(page), named(said)
             only_answer, only_page = [n for n in in_answer if n not in on_page], [n for n in on_page if n not in in_answer]
             if only_answer or only_page:
-                self._tell(QUESTION, where, "; ".join([
+                self._tell(QUESTION, where, about=listed, says="; ".join([
                     *([f"the answer names {', '.join(only_answer)}, which the list of {listed!r} does not show"] if only_answer else []),
                     *([f"the list of {listed!r} shows {', '.join(only_page)}, which the answer does not name"] if only_page else [])]))
         if tried:
@@ -192,7 +192,7 @@ class Watch:
         for value, field in self.ids.items():
             places = [where for where, text in self.read if stands_in(value, text)]
             if places:
-                found.append({"check": IDS, "where": places[0], "says": f"a person reads {value!r}, the {field}", "times": len(places),
+                found.append({"check": IDS, "where": places[0], "says": f"a person reads {value!r}, the {field}", "about": field, "times": len(places),
                               "may_be_chance": len(value) < SHORT})
         left = [
             f"{line} {'The walk ended before the step that takes it' if key in self.asked else 'No step of the walk takes it on a page'}"

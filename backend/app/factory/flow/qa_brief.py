@@ -462,7 +462,7 @@ already cover is marked. Do not write a test of one route: the stories below are
   Writer builds, and no item asks for what it rightly does not do. Where an agreed exception stands, the level's line
   does not hold for what the exception names: write the item with the exception in it. Everything the exception does not
   name stays as the line says.
-- Stories. They hold no build: what one finds is told to the user as something to fix later, so be exact, and
+- Stories. When one does not hold you are asked whose fault it is, and the product's holds the build, so be exact, and
   never expect what the user's words, the level or the plan do not say. Each generated test tries one route, once, as one person. A fault that shows only when work is undone
   and done again, when a total is changed from two sides, or when somebody else tries the step passes them all.
   A story is one user's piece of work from start to finish, and what must be true along the way. Code runs it on the
@@ -811,7 +811,7 @@ def _reasons(given: Any) -> list[dict]:
 
 def _with_sound_stories(raw: Any, targets: list[Target], plan: work_plan.WorkPlan, *rest: Any) -> QaReply | None:
     """The last reply without the stories code cannot run, when all else in it is in order. A
-    story holds no build, so a wrong one may not end the build either: it alone falls away."""
+    story is no test of a route, so a wrong one may not end the build either: it alone falls away."""
     try:
         body = raw if isinstance(raw, dict) else extract_json(raw)
     except NoJsonObject:

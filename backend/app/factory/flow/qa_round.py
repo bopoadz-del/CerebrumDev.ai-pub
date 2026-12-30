@@ -33,7 +33,7 @@ second inspector looks only at a round that has passed.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable, Dict, List, Literal, Mapping, Optional, Sequence
 
@@ -52,10 +52,12 @@ from app.factory.flow.qa_receipts import (
 )
 from app.factory.flow.qa_ground import BuiltProduct
 
-#: A story that did not hold goes with a build that is sent back for something
-#: else; it never sends one back.
+#: A story that did not hold, where the Architect did not find a rule that the product breaks,
+#: goes with a build that is sent back for something else; it never sends one back.
 NOTE_LEAD = "Also seen, and no reason the build came back (change it only where it goes against the plan): "
 BOOT_FAILURE_BEHAVIOUR = "the product does not start with its declared start command"
+#: What stands before a fault that a person met who used the product.
+MET_LEAD = "Wrong when the product is used: "
 #: What stands before a finding of the Grader in the Writer's feedback.
 FOUND_LEAD = "Found in the product: "
 #: One inspection of the running product, given the Tester's receipt and whether it booted.
@@ -142,7 +144,13 @@ def _failed_behaviour(
                 # nothing at all.
                 # A setting's sealed value that the answer repeats is covered.
                 lines += [inspection_mod.hidden(said, withheld) for said in result.unmet]
-        lines += [NOTE_LEAD + inspection_mod.hidden(said, withheld) for note in tester.notes for said in note.unmet]
+        lines += [MET_LEAD + inspection_mod.hidden(one.told(), sealed) for one in tester.held_for()]
+        # What is not the product's fault is not told: the Writer could only break something right.
+        settled = {one.name for one in tester.judged if one.holds() or one.whose != "product"}
+        lines += [
+            NOTE_LEAD + inspection_mod.hidden(said, withheld)
+            for note in tester.notes if _test_func(note.item_id) not in settled for said in note.unmet
+        ]
     for verdict in grader.verdicts:
         if verdict.verdict != "met":
             lines += _texts_for_covers(by_grade[verdict.item_id].covers, targets, f"grading item {verdict.item_id!r}")
@@ -167,13 +175,15 @@ def free_notes(grader: GraderReceipt, sealed: Sequence[str]) -> List[str]:
 
 def hold_reasons(tester: TesterReceipt, grader: GraderReceipt, inspections: Sequence[InspectionReceipt] = ()) -> List[str]:
     """The specific failures a HOLD gives the user, from the round's
-    receipts: each seat's reason, every unmet probe expectation, every item
+    receipts: each seat's reason, every unmet probe expectation, every fault a story or
+    the pages showed that breaks a rule, every item
     the Grader judged not met (with its why), every level breach, every fault
     proven on the running product and what could not be tried there; in that
     order, each once, empty ones dropped. ``run_qa_round`` and the status
     page both read a HOLD's reasons through this one rule."""
     reasons = [tester.reason, grader.reason]
     reasons += [u for r in tester.results for u in r.unmet]
+    reasons += [one.told() for one in tester.held_for()]
     reasons += [f"{v.item_id}: {v.why}" for v in grader.verdicts if v.verdict != "met"]
     reasons += grader.level_breaches
     for receipt in inspections:
@@ -212,6 +222,7 @@ def run_qa_round(
     inspectors: Sequence[Inspector] = (),
     last: Optional[GraderReceipt] = None,
     tested: Optional[qa_tester.GeneratedOutcome] = None,
+    judge: Optional[Callable[[TesterReceipt], TesterReceipt]] = None,
 ) -> RoundOutcome:
     """Run the Grader, then the code-generated Tester in-process, on the built
     product and decide the round. ``testing_module`` is the sealed pytest module
@@ -221,7 +232,8 @@ def run_qa_round(
     uses the product of every round that was judged, so that one return to the Writer
     carries all there is; each further one only a product that has passed so far. ``last``
     is what the Grader said in the round before, and ``tested`` the Tester's run when it was
-    made already, on these very files and lists."""
+    made already, on these very files and lists. ``judge`` says whose each story and page
+    finding is (``fault_sorting``), of the Tester's last run."""
     if not (isinstance(max_rounds, int) and not isinstance(max_rounds, bool) and max_rounds >= 1):
         raise MaxRoundsInvalid(f"max_rounds must be a whole number of 1 or more, not {max_rounds!r}")
     targets: Dict[str, str] = {t.key: t.text for t in coverage_targets(order, level_id)}
@@ -252,6 +264,8 @@ def run_qa_round(
     if tested.could_not_run:
         return RoundOutcome("HOLD", round_, tested.receipt, grader, [], hold_reasons(tested.receipt, grader), unjudged=True)
     booted = load_boot_receipt(qa_root).booted
+    if judge is not None and booted:
+        tested = replace(tested, receipt=judge(tested.receipt))
     inspected: List[InspectionReceipt] = []
 
     def _decided() -> RoundOutcome:
@@ -288,7 +302,8 @@ def decide_round(
     inspections: Sequence[InspectionReceipt] = (),
 ) -> RoundOutcome:
     """The round's outcome from its receipts, decided by the code alone. A
-    story that did not hold is a note in the Tester's receipt and decides nothing:
+    story that did not hold and a page finding decide only where the Tester's receipt says
+    that the product breaks a rule (``JudgedFault.holds``); every other one is a note:
     PASS when both passed and the product held in every inspection, HOLD when nothing
     failed but something that must be tried was not, HOLD once ``max_rounds`` rounds ran, RETRY with the
     failed behaviour otherwise. The same receipts always give the same outcome,
