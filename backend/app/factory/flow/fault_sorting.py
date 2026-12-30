@@ -128,7 +128,7 @@ def _shown(number: int, one: Seen, stories: Mapping[str, qa_story.Story]) -> Lis
         return [f"{number}. Seen on the pages, at {one.name}: {one.said}"]
     story = stories.get(one.name)
     return [
-        f"{number}. A story: {one.name}",
+        f"{number}. {'A story' if story else 'One call, sent several times at the same moment'}: {one.name}",
         *([f"   Its steps: {json.dumps(story.model_dump(mode='json', exclude_defaults=True), ensure_ascii=False)}"] if story else []),
         "   What was called, in this order, with each answer:",
         *(f"   - {json.dumps(call, ensure_ascii=False, sort_keys=True)}" for call in one.calls),

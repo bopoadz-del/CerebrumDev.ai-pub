@@ -217,20 +217,28 @@ def _spec(
         "seed": seed,
         "clock_start": clock_start,
         "stories": qa_story.story_specs(stories),
+        "twice": _twice(plan),
     }
 
 
 # ---- the coverage manifest -------------------------------------------------
 
 
-def _test_names(route_keys: Sequence[str]) -> Dict[str, str]:
+def _twice(plan: WorkPlan) -> List[str]:
+    """The routes that make a record which can be read back by its id: each is also called
+    several times at the same moment, on a product of its own."""
+    read = _read_of(plan)
+    return [r.key() for r in plan.routes if r.key() in read and _id_field(r) and not r.refuses_sample_person and not r.sent_to_person]
+
+
+def _test_names(route_keys: Sequence[str], lead: str = "test_route_") -> Dict[str, str]:
     """A valid pytest function name for each route (``POST /a/{b}`` ->
     ``test_route_post_a_b``), so one route's failure names one test. Two routes that would
     share a name (``/a-b`` and ``/a/b``) are told apart by a number: with one name for both,
     the second test would stand in the place of the first and that route would go untried."""
     names: Dict[str, str] = {}
     for key in route_keys:
-        plain = "test_route_" + re.sub(r"[^a-z0-9]+", "_", key.lower()).strip("_")
+        plain = lead + re.sub(r"[^a-z0-9]+", "_", key.lower()).strip("_")
         name, n = plain, 1
         while name in names.values():
             n += 1
@@ -265,6 +273,8 @@ def _manifest(
     entries.append({"id": "test_capability_count_within_the_level_limit", "covers": []})
     entries.append({"id": "test_the_app_boots", "covers": []})
     entries += [{"id": qa_story.test_name(story.id), "covers": list(story.covers)} for story in stories]
+    # Last, so that where time runs short every route and story had its turn.
+    entries += [{"id": name, "covers": []} for name in _test_names(_twice(plan), qa_story.TWICE_LEAD).values()]
     return entries
 
 
@@ -501,6 +511,13 @@ def _send_at_once(client, route, ids, body, headers, times):
     return replies, INSIDE.most
 
 
+def _taken(route, answers):
+    """How many of the calls the product took. Those it answered with one and the same record are one."""
+    took = [_payload(a) for a in answers if a.status_code < 400]
+    ids = [said.get(route["id_field"]) if isinstance(said, dict) and route["id_field"] else None for said in took]
+    return len({str(one) for one in ids if one is not None}) + sum(one is None for one in ids)
+
+
 def _words(reply):
     """The answer's words on one line. A cut is marked: what covers a sealed value looks for it there."""
     words = " ".join(reply.text.split())
@@ -701,6 +718,37 @@ def _exercise(client, key):
         assert not fault, f"{key} {fault}"
 
 
+#: How often a call that makes a record is sent at the same moment.
+AT_ONCE = 4
+
+
+def _twice(client, key):
+    """What the product says it took, it has. The call that makes a record is sent several times
+    at the same moment; how many the product takes is its own affair, and each record it
+    answered with must be there afterwards, as it was sent."""
+    route, chain = ROUTES[key], {"made": {}}
+    try:
+        headers, ids = _headers_for(client, route, chain), _ids_for(client, key, chain)
+    except _NotReady as exc:
+        pytest.skip(f"not run: {exc}")
+    body = {**_body(route, ids), **{n: v for n, v in ids.items() if n not in route["in_path"]}}
+    answers, together = _send_at_once(client, route, ids, body, headers, AT_ONCE)
+    codes = ", ".join(str(code) for code in sorted(a.status_code for a in answers))
+    done = f"{key}, sent {AT_ONCE} times at once and answered {codes}"
+    for answer in answers:
+        assert answer.status_code < 500, f"{done}: {_words(answer)}"
+    took = [payload for payload in (_payload(a) for a in answers if a.status_code < 400) if isinstance(payload, dict)]
+    for payload in took:
+        try:
+            _check_read_back(client, key, route, ids, body, payload, chain)
+        except _NotReady as exc:
+            pytest.skip(f"not run: {exc}")
+        except AssertionError as exc:
+            raise AssertionError(f"{done}. A record it said it took is not there: {exc}") from None
+    if together < 2 or not took:
+        pytest.skip(f"not run: {done}; " + ("none was taken" if not took else "no two were inside the product together"))
+
+
 def _same(one, other, type_name):
     """Whether two values are the same as the plan types the field: figures by
     amount, a datetime by the moment it means, anything else (a reference, a
@@ -711,6 +759,10 @@ def _same(one, other, type_name):
     if type_name == "datetime" and moment(one) is not None:
         return moment(one) == moment(other)
     return type(one) is type(other) and one == other
+
+
+#: Where the number of calls that a product took of those sent at once is kept, beside the replies.
+TAKEN = " taken"
 
 
 def _unmet(want, reply, replies, types):
@@ -727,6 +779,11 @@ def _unmet(want, reply, replies, types):
     if "equals" in want:
         right = at(want["equals"], kind, _now())
         return None if _same(got, right, kind) else f"{field} is {got!r}, not {right!r}"
+    if "per_taken" in want:
+        ref = want["per_taken"]
+        taken, held = replies[ref["step"]][TAKEN], len(got) if isinstance(got, list) else got
+        right = ref["start"] + ref["each"] * taken
+        return None if _same(held, right, "number") else f"{field} shows {held!r}, not {right!r}: the product took {taken} of the calls sent at once"
     ref = want.get("same_as") or want["differs_from"]
     before = replies[ref["step"]].get(ref["field"])
     if "same_as" in want:
@@ -813,6 +870,14 @@ def _story_ids(client, route, step, chain, replies, walked):
     return ids
 
 
+def _is_made(chain, call, answers):
+    """A record the product took of a call that it might have refused is made: what must come
+    first of a later step is not made once more. One that was made before stays the one meant."""
+    for answer in answers:
+        if answer.status_code < 400:
+            chain["made"].setdefault(call, _payload(answer))
+
+
 def _tell(client, story):
     """Run a story's steps in order on one product and check what each expects.
     A step that is not in the story but that the plan says must come first is
@@ -845,6 +910,8 @@ def _tell(client, story):
             codes = ", ".join(str(code) for code in sorted(answer.status_code for answer in answers))
             for answer in answers:
                 assert answer.status_code < 500, f"{done}, {times} times at once, answered {answer.status_code}: {_words(answer)}{after}"
+            replies[step["name"]] = {TAKEN: _taken(route, answers)}
+            _is_made(chain, step["call"], answers)
             walked.append(f"{done}, {times} times at once, {together} of them inside the product together, answered {codes}")
             if together < 2:
                 apart.append(f"{done}: of {times} calls sent at once no two were inside the product together")
@@ -857,6 +924,7 @@ def _tell(client, story):
         if step["outcome"] == "either":
             assert reply.status_code < 500, f"{done} answered {reply.status_code}: {_words(reply)}{after}"
             walked.append(f"{done}, answered {reply.status_code}")
+            _is_made(chain, step["call"], [reply])
             continue
         assert reply.status_code < 400, f"{done} answered {reply.status_code}: {_words(reply)}{after}"
         payload = _payload(reply)
@@ -895,6 +963,10 @@ def _module_text(spec: Dict[str, Any]) -> str:
     tests += [
         f"\n\ndef {qa_story.test_name(story['id'])}(client):\n    _tell(client, SPEC['stories'][{index}])\n"
         for index, story in enumerate(spec["stories"])
+    ]
+    tests += [
+        f"\n\ndef {name}(client):\n    _twice(client, {key!r})\n"
+        for key, name in _test_names(spec["twice"], qa_story.TWICE_LEAD).items()
     ]
     return preamble + "".join(tests)
 

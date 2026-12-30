@@ -44,22 +44,32 @@ class FromStep(_Strict):
     field: str = Field(min_length=1)
 
 
+class PerTaken(_Strict):
+    """A figure that must have grown by ``each`` for every call the product took of those that an
+    earlier step sent at once, from ``start``. How many it took is counted while the story runs."""
+
+    step: str = Field(pattern=STORY_ID)
+    each: float = 1
+    start: float = 0
+
+
 class Expected(_Strict):
     """One thing that must be true of a step's reply: the field equals a value,
-    is the same as or differs from a field of an earlier reply, or is a list of
-    so many records."""
+    is the same as or differs from a field of an earlier reply, is a list of
+    so many records, or has grown with each call that was taken."""
 
     field: str = Field(min_length=1)
     equals: Optional[Union[Scalar, Dict[str, Any]]] = None  # a day told from the day of the test (``moments``)
     same_as: Optional[FromStep] = None
     differs_from: Optional[FromStep] = None
     count: Optional[int] = Field(default=None, ge=0)
+    per_taken: Optional[PerTaken] = None
 
     @model_validator(mode="after")
     def _one_form(self) -> "Expected":
-        given = [f for f in ("equals", "same_as", "differs_from", "count") if getattr(self, f) is not None]
+        given = [f for f in ("equals", "same_as", "differs_from", "count", "per_taken") if getattr(self, f) is not None]
         if len(given) != 1:
-            raise ValueError("an expectation is exactly one of equals, same_as, differs_from or count")
+            raise ValueError("an expectation is exactly one of equals, same_as, differs_from, count or per_taken")
         return self
 
 
@@ -108,6 +118,8 @@ class Story(_Strict):
 
 
 _TEST_LEAD = "test_story_"
+#: The tests that code writes of one call sent several times at once. What they show is judged as a story's is.
+TWICE_LEAD = "test_twice_"
 
 
 def test_name(story_id: str) -> str:
@@ -115,8 +127,13 @@ def test_name(story_id: str) -> str:
 
 
 def is_story_test(node_id: str) -> bool:
-    """Whether a result of the generated module (``file::test``) is a story's."""
-    return node_id.rsplit("::", 1)[-1].startswith(_TEST_LEAD)
+    """Whether a result of the generated module (``file::test``) is a story's, or is judged like one."""
+    return node_id.rsplit("::", 1)[-1].startswith((_TEST_LEAD, TWICE_LEAD))
+
+
+def is_twice(node_id: str) -> bool:
+    """Whether a result is of a test that sends one call several times at once."""
+    return node_id.rsplit("::", 1)[-1].startswith(TWICE_LEAD)
 
 
 # ---- facts about a story against the approved plan --------------------------
@@ -142,7 +159,9 @@ def _expected_faults(want: Expected, route: PlannedRoute, before: Dict[str, Plan
     faults: List[str] = []
     if want.count is not None and kind != "list":
         faults.append(f"counts {want.field!r}, which the plan does not type as a list")
-    if want.count is None and kind in ("list", "object", "file"):
+    if want.per_taken is not None and kind not in (*_NUMBERS, "list"):
+        faults.append(f"expects {want.field!r} to grow with each call taken, which the plan types as {kind}: take a number or a list")
+    if want.count is None and want.per_taken is None and kind in ("list", "object", "file"):
         faults.append(f"compares {want.field!r}, which the plan types as {kind}: compare a plain value, or count a list")
     if want.equals is not None and kind in _NUMBERS and (
         isinstance(want.equals, bool) or not isinstance(want.equals, (int, float))
@@ -174,6 +193,7 @@ def story_faults(stories: Sequence[Story], plan: WorkPlan) -> List[str]:
         before: Dict[str, PlannedRoute] = {}
         refused: set = set()
         people: set = set()
+        at_once: set = set()
         day = 0
         for step in story.steps:
             found: List[str] = []
@@ -209,8 +229,12 @@ def story_faults(stories: Sequence[Story], plan: WorkPlan) -> List[str]:
                 found.append(f"has outcome {step.outcome!r} and still expects fields of the reply")
             for want in step.expect:
                 found += _expected_faults(want, route, before, refused)
+                if want.per_taken is not None and want.per_taken.step not in at_once:
+                    found.append(f"counts the calls taken of {want.per_taken.step!r}, which is not an earlier step sent at once")
             faults += [f"story {story.id}, step {step.name}: {fault}" for fault in found]
             before[step.name] = route
+            if step.at_once > 1:
+                at_once.add(step.name)
             if step.outcome != "works":
                 refused.add(step.name)
         open_ended = [n for n, step in enumerate(story.steps) if step.outcome == "either"]

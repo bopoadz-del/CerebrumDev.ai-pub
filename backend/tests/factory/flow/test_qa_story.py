@@ -307,7 +307,9 @@ def test_the_sealed_list_holds_each_story_with_what_it_covers_and_changes_with_i
     order, plan = _order(product.name, product.caps), product.plan()
     told = qa_gen.generate_testing(plan, order, product.level, SEED, [_story(raw)])
     bare = qa_gen.generate_testing(plan, order, product.level, SEED)
-    assert told.manifest == bare.manifest + [{"id": f"test_story_{raw['id']}", "covers": raw["covers"]}]
+    mine = {"id": f"test_story_{raw['id']}", "covers": raw["covers"]}
+    first = next(n for n, entry in enumerate(bare.manifest) if entry["id"].startswith(qa_story.TWICE_LEAD))
+    assert told.manifest == [*bare.manifest[:first], mine, *bare.manifest[first:]]  # what is sent at once comes last
     assert f"def test_story_{raw['id']}(client):" in told.module_text and "def test_story_" not in bare.module_text
     prints = [qa_gen.generated_fingerprint(g.module_text, g.manifest) for g in (told, bare)]
     assert prints[0] != prints[1]

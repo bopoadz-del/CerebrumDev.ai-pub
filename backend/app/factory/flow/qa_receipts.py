@@ -101,6 +101,9 @@ class TesterReceipt(_Form):
     results: List[ProbeResult]
     notes: List[ProbeResult] = Field(default_factory=list)
     judged: List[JudgedFault] = Field(default_factory=list)
+    #: The tests of a call sent several times at once that showed nothing, for none was taken or no
+    #: two met in the product. No fault of anybody: said to be untried, and told to nobody as wrong.
+    not_shown: List[str] = Field(default_factory=list)
     reason: str = ""
 
     def held_for(self) -> List[JudgedFault]:
