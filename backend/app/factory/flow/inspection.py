@@ -478,7 +478,7 @@ REDACTED = "(a value of the Factory's own start)"
 def hidden(text: str, withheld: Sequence[str]) -> str:
     """``text`` with every sealed value in it covered, also where only its beginning stands before a cut."""
     values = sorted((w for w in withheld if w), key=len, reverse=True)
-    forms = [form for w in values for form in dict.fromkeys((w, json.dumps(w, ensure_ascii=False)[1:-1], " ".join(w.split()))) if form]
+    forms = [form for w in values for form in dict.fromkeys((w, json.dumps(w, ensure_ascii=False)[1:-1], json.dumps(w)[1:-1], " ".join(w.split()))) if form]
     for form in forms:
         text = text.replace(form, REDACTED)
     for form in forms:

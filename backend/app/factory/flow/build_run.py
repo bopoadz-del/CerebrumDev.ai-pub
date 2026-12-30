@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import ast
 from pathlib import Path
+from typing import Callable
 
 from app.factory.flow.architect_order import load_order
 from app.factory.flow.brief_compiler import rule_texts, two_fails_alert
@@ -230,7 +231,10 @@ def close_build(
     environment: list[EnvironmentEntry | dict] | None = None,
     selftest_argv: list[str],
     timeout_s: float,
+    papers_back: Callable[[], object] = lambda: None,
 ) -> BuildReceipt:
+    """``papers_back`` writes the approved papers again as they were approved: the self-test is the
+    product's own command and runs in its folder, where a formatter changes them as well."""
     root = Path(root)
     require_approved(root)
     ledger = open_ledger(root)
@@ -241,7 +245,10 @@ def close_build(
     if installed is not None and installed.exit_code != 0:
         result = installed
     else:
-        result = run_selftest(root, selftest_argv, timeout_s)
+        try:
+            result = run_selftest(root, selftest_argv, timeout_s)
+        finally:
+            papers_back()
     receipt = make_receipt(
         root,
         build_id=build_id,

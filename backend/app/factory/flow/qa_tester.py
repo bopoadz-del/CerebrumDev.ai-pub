@@ -207,8 +207,11 @@ def run_generated_round(
                 return None
             return _read_report(own_report)
 
+        # Whether it starts is asked first: calls that never answer can take all the time there is.
+        first = sorted(ids, key=lambda one: one != BOOT_TEST_ID)
         with ThreadPoolExecutor(max_workers=RUN_AT_ONCE) as pool:
-            reports = list(pool.map(run_one, ids))
+            came = dict(zip(first, pool.map(run_one, first)))
+        reports = [came[one] for one in ids]
 
     took = time.monotonic() - began
     late = [test_id for test_id, one in zip(ids, reports) if one is None]

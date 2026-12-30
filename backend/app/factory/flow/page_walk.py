@@ -161,6 +161,8 @@ def _wrong(step: Any, done: Set[str]) -> str:
     tries, other = own.get("tries", []), own.get("same_records_as", "")
     if not isinstance(tries, list) or not all(isinstance(one, str) for one in tries):
         return '"tries" is a list of ids'
+    if not isinstance(other, str):
+        return '"same_records_as" is the name of a step before it'
     if "same_records_as" in own and other not in done:
         return f"same_records_as names the step {other!r}, which was not done since the last start"
     times = step.get("times", 1)
