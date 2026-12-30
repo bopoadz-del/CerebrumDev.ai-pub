@@ -82,6 +82,20 @@ def _next_round(root, qa, record, number):
     (root / RECEIPT_RELPATH).write_text(json.dumps({**receipt, "round": number}), encoding="utf-8")
 
 
+@pytest.mark.parametrize("name", ["test_story_paid_twice", "test_story_bed_taken"])
+def test_a_receipt_with_such_a_fault_or_a_failed_test_cannot_say_pass(name):
+    """``TesterReceipt._status_follows_results``: the status is what the results and the faults make it."""
+    held = JudgedFault(kind="story", key="k", name=name, said="s", whose="product", rule_from="plan", rule="r", why="w")
+    receipt = TesterReceipt(build_id=BUILD, fingerprint="f", status="PASS", results=[ProbeResult(item_id="t", ran=True, observation="")])
+    failed = receipt.judged_with([held])
+    assert failed.status == "FAIL" and name in failed.reason
+    with pytest.raises(ValueError):
+        TesterReceipt.model_validate({**failed.model_dump(by_alias=True), "status": "PASS"})
+    unmet = ProbeResult(item_id=name, ran=True, observation="", unmet=["not so"])
+    with pytest.raises(ValueError):
+        TesterReceipt.model_validate({**receipt.model_dump(by_alias=True), "results": [unmet.model_dump()]})
+
+
 @pytest.mark.parametrize("row", [SITES, SHELF], ids=["sites", "shelf"])
 @pytest.mark.parametrize("source", ["plan", "level"])
 def test_a_story_that_breaks_a_written_rule_sends_the_build_back_and_then_holds_it(tmp_path, monkeypatch, row, source):
@@ -218,16 +232,6 @@ def test_a_story_that_shows_nothing_of_the_product_is_not_asked_about(route, fie
 def test_a_judgment_is_a_rule_with_its_words_or_neither(rule_from, rule):
     with pytest.raises(ValueError):
         JudgedFault(kind="story", key="k", name="n", said="s", whose="product", rule_from=rule_from, rule=rule, why="w")
-
-
-@pytest.mark.parametrize("name", ["test_story_paid_twice", "test_story_bed_taken"])
-def test_a_receipt_with_such_a_fault_cannot_say_pass(name):
-    held = JudgedFault(kind="story", key="k", name=name, said="s", whose="product", rule_from="plan", rule="r", why="w")
-    receipt = TesterReceipt(build_id=BUILD, fingerprint="f", status="PASS", results=[ProbeResult(item_id="t", ran=True, observation="")])
-    failed = receipt.judged_with([held])
-    assert failed.status == "FAIL" and name in failed.reason
-    with pytest.raises(ValueError):
-        TesterReceipt.model_validate({**failed.model_dump(by_alias=True), "status": "PASS"})
 
 
 @pytest.mark.parametrize("row", [SITES, SHELF], ids=["sites", "shelf"])
