@@ -61,7 +61,7 @@ def _report(named, *untried):
 
 
 @pytest.mark.parametrize("report, ids", [
-    (None, ["no_report"]), (_report(False, (POUR, False), (DOSE, False)), ["not_named"]), (_report(False), []),
+    (None, ["no_report"]), (_report(False, (POUR, False), (DOSE, False)), ["not_named"]), (_report(False), []), ({**_report(False), "rules": 0}, ["no_rules"]), ({**_report(True), "rules": 4}, []),
     (_report(True, (POUR, True), (DOSE, False)), ["a7"]), (_report(True, (DOSE, True), (POUR, True)), ["r1 POST /doses", "a7"]),
     (_report(True, (POUR, False)), []),
 ])

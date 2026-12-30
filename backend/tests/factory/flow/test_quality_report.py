@@ -8,10 +8,11 @@ building sites and a shelf of papers. Tried here: ``_count``, ``_why_not``, ``_c
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 
 import pytest
 
-from app.factory.flow import qa_brief, qa_receipts, qa_story, quality_report, roles, work_plan
+from app.factory.flow import page_findings, pilot_label, qa_brief, qa_receipts, qa_story, quality_report, roles, work_plan
 from app.factory.flow.qa_receipts import JudgedFault, ProbeResult, TesterReceipt
 from tests.factory.flow.audited_products import BUILD
 from tests.factory.flow.build_root import second_time
@@ -89,8 +90,31 @@ def test_a_way_in_counts_only_for_a_story_that_held(name):
     thing, value, *_rest = WORDS[name]
     approve, key = WORDS[name][-1], f"POST /{thing}s/{{{thing}_id}}/{WORDS[name][-1]}"
     held = {one["id"] for one in _left(name, _receipt())}
-    not_run = {one["id"]: one["why"] for one in _left(name, _receipt(("approved_then_corrected", False)))}
-    assert approve and f"r1 {key}" not in held and not_run[f"r1 {key}"] == quality_report.NOT_RUN
+    assert approve and f"r1 {key}" in held  # a story that uses this door for something else has not tried its rule
+    stories = [story.model_copy(update={"tries": [*story.tries, "r1"]}) for story in _stories(name)]
+    held = {one["id"] for one in _left(name, _receipt(), stories=stories)}
+    not_run = {one["id"]: one["why"] for one in _left(name, _receipt(("approved_then_corrected", False)), stories=stories)}
+    assert f"r1 {key}" not in held and not_run[f"r1 {key}"] == quality_report.NOT_RUN
+
+
+@pytest.mark.parametrize("name", list(DESKS))
+@pytest.mark.parametrize("came", ["held", "not_run", "failed"])
+def test_what_was_sent_at_once_and_not_shown_to_be_kept_stands_among_the_safety_rules(name, came):
+    receipt, twice = _receipt(), f"{qa_story.TWICE_LEAD}post_{WORDS[name][0]}s"
+    left = quality_report.untried(_plan(name), _Brief(_stories(name)), {**quality_report._tests(receipt, [qa_story.test_name(s.id) for s in _stories(name)]),
+                                  twice: came}, receipt)
+    said = [one for one in left if one["id"] == quality_report.SENT_AT_ONCE]
+    assert len(said) == (0 if came == "held" else 1) and all(one["safety"] and f"post_{WORDS[name][0]}s" in one["line"] for one in said)
+
+
+@pytest.mark.parametrize("says", ["the field 'Bed' was lost", "a person reads the id 'o7f3a9c2'"])
+def test_a_finding_nobody_judged_is_told_with_its_words(says):
+    page = {"check": page_findings.IDS, "where": "Step 3", "says": says, "about": "x"}
+    for name in DESKS:
+        receipt = _receipt()
+        came = quality_report._tests(receipt, [qa_story.test_name(s.id) for s in _stories(name)])
+        left = quality_report.untried(_plan(name), _Brief(_stories(name)), came, receipt, {"found": [page, {**page, "says": "3", "may_be_chance": True}]})
+        assert [one["line"] for one in left if one["why"] == quality_report.NOBODY_JUDGED] == [says]
 
 
 @pytest.mark.parametrize("row", [SITES, SHELF], ids=["sites", "shelf"])
@@ -150,6 +174,25 @@ def test_the_architect_names_the_rules_that_guard_people(tmp_path, monkeypatch, 
     assert qa_brief.load_qa_brief(qa).safety == safety
     qa_brief.seal_again(root, qa, [])
     assert qa_brief.load_qa_brief(qa).safety == safety
+
+
+@pytest.mark.parametrize("name", ["sites", "shelf"])
+@pytest.mark.parametrize("safety, named", [(["a1", "r1"], True), ([], True), (["A1"], False), (["a1", "[r1]"], False), (["two at once"], False)])
+def test_a_safety_rule_named_by_an_id_that_is_none_is_not_lost(tmp_path, monkeypatch, name, safety, named):
+    row = {"sites": SITES, "shelf": SHELF}[name]
+    root, qa = _story_fails(tmp_path, monkeypatch, row)
+    plan = work_plan.parse_plan((root / work_plan.PLAN_JSON_RELPATH).read_bytes())
+    record = work_plan.PlannedRecord.model_validate({"record": "it", "states": [{"name": "kept", "end": True}], "rules": second_time(
+        doors=[{"rule": "one only", "routes": [plan.routes[1].key()]}])})
+    monkeypatch.setattr(work_plan, "parse_plan", lambda _raw: plan.model_copy(update={"records": [record]}))
+    brief = qa_brief.load_qa_brief(qa).model_copy(update={"safety": safety})
+    monkeypatch.setattr(qa_brief, "load_qa_brief", lambda _qa: brief)
+    monkeypatch.setattr(qa_receipts, "load_receipts", lambda _qa: (_receipt(), SimpleNamespace(verdicts=[])))
+    said = quality_report.made(root, qa, 1, {})
+    assert said["safety_named"] is named and said["rules"] == 5
+    blocked = pilot_label.safety_untried(said)
+    assert blocked if safety else not [one for one in blocked if one["id"] != quality_report.SENT_AT_ONCE]
+    assert named or (blocked[0]["id"] == "not_named" and "Must never happen" in blocked[0]["why"])
 
 
 @pytest.mark.parametrize("env, named", [

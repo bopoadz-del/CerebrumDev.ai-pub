@@ -535,7 +535,7 @@ def _check_rules(record: PlannedRecord, routes: Set[str]) -> Iterator[str]:
 def second_time_answers(plan: WorkPlan) -> Dict[str, str]:
     """What the plan answers of the second time, one entry for each thing a story can try, under
     an id of its own: the three questions, each thing that rests on a field that can be
-    corrected, and the timestamp of the rules about time. The doors are ``qa_story``'s."""
+    corrected, the timestamp of the rules about time, and what must never happen. The doors are ``qa_story``'s."""
     return {key: line for key, (_corrected, line) in _answers(plan).items()}
 
 
@@ -561,6 +561,9 @@ def _answers(plan: WorkPlan) -> Dict[str, Tuple[bool, str]]:
         said += [(True, f"{named}. When {_one_line(entry.field)} is corrected: {_one_line(change)}") for entry in rules.corrected for change in entry.changes]
         if rules.time_field.strip():
             said.append((False, f"{named}. A rule about time goes by {_one_line(rules.time_field)}: just before the time, at it and after it"))
+    # After the others, so that these keep the ids they have in a build from before.
+    said += [(False, f"{_one_line(record.record)}. Must never happen: {_one_line(line)}")
+             for record in plan.records if record.rules is not None for line in record.rules.must_never_happen]
     return {f"a{n}": entry for n, entry in enumerate(said, 1)}
 
 
@@ -608,6 +611,7 @@ def record_writes(plan: WorkPlan) -> List[str]:
         ids = [route.id_sources[name].from_route for name in _path_params(route.path) if name in route.id_sources]
         if ids:
             made[route.key()] = ids[-1]
+    names = {r.key(): {source.from_route for name, source in r.id_sources.items() if name not in _path_params(r.path)} for r in plan.routes}
     makers = set(made.values())
     works_on = {r.key(): r.key() if r.key() in makers else made.get(r.key(), r.key()) for r in plan.routes}
     writes = [r.key() for r in plan.routes if r.method.value != "GET"]
@@ -618,9 +622,12 @@ def record_writes(plan: WorkPlan) -> List[str]:
         on = {works_on[key] for key in named if key in works_on}
         found = [key for key in writes if key in named or works_on[key] in on or made.get(key) in on]
         linked |= set(found)
-        no_door = [key for key in found if key not in doors]
+        sent = [key for key in writes if key not in found and names[key] & on]
+        linked |= set(sent)
+        no_door = [key for key in [*found, *sent] if key not in doors]
         facts.append(
             f"record {record.record!r} is written to by {', '.join(found) or 'no route the plan links to it'}"
+            + (f", and named in what is sent to {', '.join(sent)}" if sent else "")
             + (f"; no rule of it names as a door: {', '.join(no_door)}" if no_door else "")
         )
     rest = [key for key in writes if key not in linked]

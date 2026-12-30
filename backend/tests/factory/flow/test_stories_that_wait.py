@@ -199,6 +199,13 @@ def test_a_closed_person_is_still_out_days_later(tmp_path, n, keeps):
         {"name": "l", "call": f"GET {w['me']}", "person": "bo", "days_later": 8, "outcome": "refused", "keeps_sign_in": keeps}])
 
 
+@pytest.mark.parametrize("n", N)
+def test_a_day_form_sent_in_a_text_field_is_refused_by_the_check(n):
+    w = W[n]
+    s = Story.model_validate({"id": "s", "covers": [{"capability_id": "c", "requirement": 0}], "steps": [
+        {"name": "m", "call": f"POST /{w['thing']}s", "send": {w["text"]: {"day": -8}}}, {"name": "r", "call": f"GET /{w['thing']}s/{{{w['thing']}_id}}", "expect": [{"field": w["left"], "equals": w["start"]}]}]})
+    assert qa_story.story_faults([s], _plan(n)) != []
+
 FAULT = {"kiln": ('raise HTTPException(409, "too hot")\n    return show(firing_id)', 'raise HTTPException(409, "too hot")\n    F[firing_id]["left"] = 3\n    return show(firing_id)'),
          "casks": ('{"d": "wait"})\n            return', '{"d": "wait"})\n            F[i]["litres"] = 3\n            return')}
 
