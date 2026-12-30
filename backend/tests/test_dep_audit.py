@@ -749,7 +749,6 @@ def _run_npm_repo(tmp_path: Path, repo: Path, npm_payload: dict):
     )
 
 
-_TODAY = date.today()
 _ADVISORIES = [("GHSA-aaaa-bbbb-cccc", "glob-one"), ("GHSA-dddd-eeee-ffff", "glob-two")]
 
 
@@ -760,7 +759,7 @@ def test_npm_finding_is_green_only_while_its_row_stands(
     audit, tmp_path, vid, pkg, shape, with_row, code
 ):
     """Removing a row never hides its advisory: the same scan turns red."""
-    expires = (_TODAY + timedelta(days=7)).isoformat() if with_row else None
+    expires = (date.today() + timedelta(days=7)).isoformat() if with_row else None
     repo = _npm_repo(tmp_path, vid, pkg, expires)
     proc = _run_npm_repo(tmp_path, repo, _npm_json(vid, pkg, shape))
     assert proc.returncode == code, (proc.stdout, proc.stderr)
@@ -778,7 +777,7 @@ def test_npm_finding_is_green_only_while_its_row_stands(
     ],
 )
 def test_dated_row_goes_red_the_day_after_it_expires(audit, tmp_path, vid, pkg, days, code):
-    expires = (_TODAY + timedelta(days=days)).isoformat()
+    expires = (date.today() + timedelta(days=days)).isoformat()
     repo = _npm_repo(tmp_path, vid, pkg, expires)
     proc = _run_npm_repo(tmp_path, repo, _npm_json(vid, pkg, "direct"))
     assert proc.returncode == code, (proc.stdout, proc.stderr)
@@ -788,7 +787,7 @@ def test_dated_row_goes_red_the_day_after_it_expires(audit, tmp_path, vid, pkg, 
 @pytest.mark.parametrize("vid, pkg", _ADVISORIES)
 def test_expired_row_is_red_even_when_the_scan_finds_nothing(audit, tmp_path, vid, pkg):
     """A lapsed row reds the audit whatever the scanner reports."""
-    expires = (_TODAY - timedelta(days=1)).isoformat()
+    expires = (date.today() - timedelta(days=1)).isoformat()
     repo = _npm_repo(tmp_path, vid, pkg, expires)
     proc = _run_npm_repo(tmp_path, repo, {"vulnerabilities": {}})
     assert proc.returncode == 1, (proc.stdout, proc.stderr)
