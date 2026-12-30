@@ -14,6 +14,7 @@ import pytest
 from app.factory.flow import levels, plan_review, plan_size, rules, work_plan
 from app.factory.flow.architect_order import validate_order
 from app.factory.flow.collector import Collection
+from tests.factory.flow.build_root import second_time
 from tests.factory.flow.plan_review_fixtures import Scripted, plan_text, verdict, write_inputs
 
 NOTHING = Collection(uses=[], pulled={}, from_scratch=[])
@@ -31,7 +32,7 @@ def _plan(records, paths):
     routes = [{"method": "POST", "path": path, "file": "app.py", "purpose": "does it"} for path in paths]
     return {"files": [{"path": "app.py", "purpose": "the app"}], "routes": routes, "data_dir_setting": "HOME_DIR", "app_entry": "app:app",
             "capabilities": [{"capability_id": "one", "files": ["app.py"], "routes": [f"POST {p}" for p in paths], "approach": "x"}],
-            "records": records}
+            "records": [{**record, "rules": second_time(record["record"])} for record in records]}
 
 
 def _state(name, end=False, moves=(), blocks=()):
@@ -81,7 +82,7 @@ def test_a_sound_table_passes_and_is_shown_to_whoever_reads_the_plan(name):
     plan = work_plan.parse_plan(raw)
     text = work_plan.render_plan(plan, _order(record))
     shown = text.split(f"## {work_plan.STATES_SECTION}\n")[1].split("\n\n")[0].splitlines()
-    assert len(shown) == sum(len(r["states"]) for r in raw["records"])
+    assert len([x for x in shown if ", `" in x.split(".")[0]]) == sum(len(r["states"]) for r in raw["records"])
     (rec, state), what = WHERE[name][1], WHERE[name][2]
     line = next(x for x in shown if x.startswith(f"- {rec}, `{state}` (an end)."))
     assert f"Blocks {what}: " in line and "; lifted by " in line and "(`POST /" in line
