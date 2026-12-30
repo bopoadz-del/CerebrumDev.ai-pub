@@ -70,6 +70,9 @@ onnxruntime==1.29.0
 # production build failed its TESTER gate with "suite is red" and zero
 # findings -- a missing test runner masquerading as bad generated code.
 pytest==9.1.1
+# The sealed tests run on the Factory's own Python with a clock they can move (qa_gen),
+# so a rule that waits a week is tried in a second. Never a requirement of a product.
+time-machine==3.6.0
 
 anyio==4.15.1
 click==8.5.0

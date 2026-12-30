@@ -79,6 +79,11 @@ class StoryStep(_Strict):
     send: Dict[str, Any] = Field(default_factory=dict)
     ids: Dict[str, FromStep] = Field(default_factory=dict)
     outcome: Literal["works", "refused", "either"] = "works"
+    #: Days from the start of the story at which the step is done; the clock never goes back,
+    #: so a step that says nothing is done on the day the story has reached.
+    days_later: int = Field(default=0, ge=0, le=3660)
+    #: After days have passed each person signs in again, but for a step that says this.
+    keeps_sign_in: bool = False
     expect: List[Expected] = Field(default_factory=list)
 
 
@@ -165,8 +170,12 @@ def story_faults(stories: Sequence[Story], plan: WorkPlan) -> List[str]:
         before: Dict[str, PlannedRoute] = {}
         refused: set = set()
         people: set = set()
+        day = 0
         for step in story.steps:
             found: List[str] = []
+            if 0 < step.days_later < day:
+                found.append(f"is done {step.days_later} days after the start, and a step before it {day}: the clock does not go back")
+            day = max(day, step.days_later)
             route = routes.get(step.call)
             if route is None:
                 faults.append(f"story {story.id}, step {step.name}: calls {step.call!r}, which is not a route of the plan")

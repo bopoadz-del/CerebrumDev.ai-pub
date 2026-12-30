@@ -93,13 +93,17 @@ check your code will make on it (a format, a length, a range, two fields that \
 must agree). Leave out a field whose id comes from "id_sources": the test \
 fills it. A file field's sample is {"filename": "<name>", "content": "<text>"}. \
 Your code must accept the sample exactly as written; the tests send it. A date \
-or datetime is told from the day of the test, for the tests run on a later day than \
+or datetime is told from the day the call is made, for the tests run on a later day than \
 this one: {"day": -8} is eight days before it, {"day": 0} the day itself and {"day": 3} \
-three days after it. A datetime told so has the hour of the test, or, with {"day": -8, \
+three days after it. The tests have a clock of their own, which starts at 10:00 UTC and \
+which they move on by days to try what waits for time to pass; the product's code sees \
+that clock, and a database or another program does not, so "now" and "today" come from \
+the product's code and are handed to the store. A datetime told so has the hour of the call, or, with {"day": -8, \
 "time": "10:30"}, that hour in UTC; it is sent as 2030-01-31T10:30:00+00:00, a date as \
 2030-01-31. Give a fixed date only where the day of the test changes nothing. A rule \
 that keeps people safe, or that waits for a time to pass, is never dropped or made \
-softer so that a sample goes through: change the sample. Where \
+softer so that a sample goes through: change the sample. Each route is tried on one \
+day, with nothing waited for, so its sample is one that is true on that day. Where \
 two routes must agree (the route that makes a user and the route that signs \
 that user in), give them samples that agree.
 - How the fields are sent. Leave "sent_as" out when a route that writes takes \

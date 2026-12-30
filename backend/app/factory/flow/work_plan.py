@@ -1082,7 +1082,7 @@ def _fields(route: PlannedRoute) -> str:
     if route.sample:
         out += f" Sample request: {json.dumps(route.sample, sort_keys=True)}."
         if any(moments.fits(value, route.request_types.get(name)) for name, value in route.sample.items()):
-            out += ' There {"day": n} is the day n days after the day of the test, before it when n is below nothing.'
+            out += ' There {"day": n} is the day n days after the day of the call, before it when n is below nothing.'
     if route.sent_as:
         out += f" Sent as: {route.sent_as}."
     for name, ref in route.id_sources.items():
