@@ -475,7 +475,8 @@ already cover is marked. Do not write a test of one route: the stories below are
      deal, also the side that proposed new terms: refused when it accepts them itself, then accepted by the other.
   6. One customer asking for another's record.
 - A story is {"id", "covers", "steps"}: "covers" as on a Grading item, and the steps in the order they are done.
-  A step is {"name", "call", "person", "signs_in", "send", "ids", "outcome", "expect"}; give "name" and "call", and
+  A step is {"name", "call", "person", "signs_in", "send", "ids", "outcome", "expect", "days_later", "keeps_sign_in",
+  "at_once"}; give "name" and "call", and
   the others only where they are needed.
   - "call" is a route of the plan as "METHOD /path". Code sends the plan's sample request for it, with your "send"
     laid over it: name only the fields that differ. A second record of a kind needs its own values where two may not
@@ -486,6 +487,10 @@ already cover is marked. Do not write a test of one route: the stories below are
     time, and the same step done after it. Each person then signs in again by themselves. Where the plan says how long a
     sign-in lasts, "keeps_sign_in": true does a step with the sign-in from before the wait: it works before that time and
     is refused after it. To check a record later, read it; what is sent again is told from the new day.
+  - "at_once" sends the same call that many times, 2 to 8, at the same moment, by the same person with one sign-in: a
+    button pressed twice, or two people on one record. Its "outcome" is "either", for which of the calls is taken and what
+    the others are answered is the product's own. In the next step read the list or the total once, and expect it as after
+    a single call. Use it where the plan says what happens when two act at the same moment.
   - The story starts on an empty product with the plan's sample person made and signed in: do not make or sign in
     that person again. Another person is made by the route that makes users and signed in by a step on the sign-in
     route with "signs_in": a name you give them; later steps say "person": that name. Each step is done by the
