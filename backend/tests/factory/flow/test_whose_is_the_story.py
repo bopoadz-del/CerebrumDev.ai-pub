@@ -67,7 +67,8 @@ def _reported(monkeypatch, row):
 def _line(root, source):
     order = load_order(root)
     plan = work_plan.parse_plan((root / plan_review.PLAN_JSON_RELPATH).read_bytes())
-    return max(fault_sorting.rules(plan, order)[source], key=len).removeprefix("- ")
+    lines = fault_sorting.rules(plan, order)[source]
+    return max((line for line in lines if fault_sorting.is_rule(line, lines)), key=len).removeprefix("- ")
 
 
 def _product(words, source="plan"):
@@ -225,7 +226,10 @@ def test_a_story_that_shows_nothing_of_the_product_is_not_asked_about(route, fie
     call = _call(route, 200, as_planned=False)
     notes = [story("late", ran=False), story("clock", {**call, "nearer_to_real": [field]}, call), story("moved", {**call, "nearer_to_real": []}), story("plain", call)]
     receipt = TesterReceipt(build_id=BUILD, fingerprint="f", status="PASS", results=[ProbeResult(item_id="t", ran=True, observation="")], notes=notes)
-    assert [one.name for one in fault_sorting.seen(receipt, None)] == ["test_story_moved", "test_story_plain"]
+    # One whose product took a time from another clock is his to judge: he is given the fields it was seen in.
+    asked = fault_sorting.seen(receipt, None)
+    assert [one.name for one in asked] == ["test_story_clock", "test_story_moved", "test_story_plain"]
+    assert f'"nearer_to_real": ["{field}"]' in "\n".join(fault_sorting._shown(1, asked[0], {}))
 
 
 @pytest.mark.parametrize("rule_from, rule", [("plan", ""), ("none", "a line"), ("level", "")])
@@ -261,3 +265,77 @@ def test_a_route_that_fails_first_in_the_second_round_is_judged_then_and_an_old_
 ])
 def test_only_the_words_of_the_plan_can_be_quoted_never_its_figures(held, said):
     assert list(fault_sorting._strings(held)) == said
+
+
+def _notes(*told):
+    """A receipt whose results held, with a story for each name and what it saw at its last call."""
+    call = _call("POST /things", 200, as_planned=False)
+    return TesterReceipt(
+        build_id=BUILD, fingerprint="f", status="PASS", results=[ProbeResult(item_id="t", ran=True, observation="")],
+        notes=[ProbeResult(item_id=f"t.py::test_story_{name}", ran=True, observation="", unmet=[said], calls=[call]) for name, said in told])
+
+
+@pytest.fixture(params=[SITES, SHELF], ids=["sites", "shelf"])
+def judged_alone(request, tmp_path, monkeypatch):
+    """``fault_sorting.judge`` on a built product, with the receipt and the seat that a test gives it."""
+    root, qa = _story_fails(tmp_path, monkeypatch, request.param)
+
+    def judge(receipt, seat, before=()):
+        return fault_sorting.judge(root, qa, receipt, llm=seat, before=before).judged
+    return judge, _line(root, "plan"), qa
+
+
+@pytest.mark.parametrize("first, then", [("story", "product"), ("product", "story")])
+def test_the_same_story_that_fails_for_something_else_is_asked_about_again(judged_alone, first, then):
+    judge, rule, _qa = judged_alone
+    says = {"product": _product(rule), "story": {"whose": "story"}}
+    before = judge(_notes(("one", "the label is not as expected")), Seat(lambda line: says[first]))
+    seat = Seat(lambda line: says[then])
+    assert [one.whose for one in judge(_notes(("one", "the label is not as expected")), seat, before)] == [first] and seat.asked == []
+    (now,) = judge(_notes(("one", "what was paid is gone")), seat, before)
+    assert (now.whose, now.said, len(seat.asked)) == (then, "what was paid is gone", 1)
+    # When he cannot be asked, what stood there stands: a fault that was proven is not let go.
+    (kept,) = judge(_notes(("one", "what was paid is gone")), Seat(None, first=[RuntimeError("gone")]), before)
+    assert (kept.whose, kept.holds()) == (first, first == "product")
+
+
+@pytest.mark.parametrize("second", [RuntimeError("gone"), "no JSON", {"judged": []}, "only the other"])
+def test_what_was_sound_in_the_first_reply_is_not_lost_with_the_second(judged_alone, second):
+    judge, rule, _qa = judged_alone
+    bad = {"number": 2, "why": "w", **_product("a rule that nobody wrote")}
+    if second == "only the other":
+        second = {"judged": [{**bad, "whose": "plan", "rule": {"from": "none"}}]}
+    seat = Seat(None, first=[{"judged": [{"number": 1, "why": "w", **_product(rule)}, bad]}, second])
+    one, two = judge(_notes(("one", "gone"), ("two", "odd")), seat)
+    assert one.holds() and one.rule == rule and not two.holds() and len(seat.asked) == 2
+
+
+@pytest.mark.parametrize("scrap", ["e", "id", "text", "the  day"])
+def test_a_word_out_of_a_line_is_no_rule(judged_alone, scrap):
+    judge, rule, _qa = judged_alone
+    assert not fault_sorting.is_rule(scrap, [rule, "text", "the day of it is the day"]) and fault_sorting.is_rule(rule, [rule])
+    seat = Seat(lambda line: _product(scrap))
+    (one,) = judge(_notes(("one", "gone")), seat)
+    assert not one.holds() and len(seat.asked) == 2
+
+
+@pytest.mark.parametrize("field, one, other", [("Status", "open", "held back"), ("Bed", "4", "none yet")])
+def test_two_pages_that_lose_a_field_of_one_name_are_two_and_the_same_thing_twice_is_one(judged_alone, field, one, other):
+    judge, _rule, qa = judged_alone
+    lost = [{"check": page_findings.RELOAD, "about": field, "where": where, "says": f"the field {field!r} held {held!r}; now it holds ''"}
+            for where, held in (("Step 2", one), ("Step 5", other), ("Step 9", one))]
+    (qa / page_findings.NAME).write_text(json.dumps({"found": lost}), encoding="utf-8")
+    told = judge(_notes(), Seat(lambda line: {"whose": "plan"}))
+    assert [(one.name, one.said) for one in told] == [("Step 2, Step 9", lost[0]["says"]), ("Step 5", lost[1]["says"])]
+
+
+@pytest.mark.parametrize("row", [SITES, SHELF], ids=["sites", "shelf"])
+def test_a_sample_of_ours_that_was_corrected_and_is_wrong_again_is_asked_about_in_the_next_round(tmp_path, monkeypatch, row):
+    root, qa = _world(tmp_path, monkeypatch, row, fault=False)
+    bad = {"sites": {"kind": "safety", "note": "again"}, "shelf": {"title": "Dee", "scan": {"filename": "deed.csv", "content": "a,b\n1,2\n"}}}[row["name"]]
+    record, first = _step8(root, qa, row, Architect(_sample(row, {"sample": bad})))
+    assert first.status == "RETRY"
+    _next_round(root, qa, record, 2)
+    right = Architect(_sample(row))
+    _record, last = _step8(root, qa, row, right)
+    assert len(right.asked) == 1 and last.status == "PASS"

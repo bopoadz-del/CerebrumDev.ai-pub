@@ -5,14 +5,15 @@ expectation can be wrong as well as the product. In a trial on two real products
 stories that failed did so for another reason than the product: the plan said nothing or two
 things of the case, the story guessed, or our own way of trying did something by itself.
 
-So each failure that was not seen before goes to the Architect, once in the round, after the
+So each failure that was not seen before, or that says something else now, goes to the Architect, once in the round, after the
 tests' last run. He names whose it is, and of the product's he quotes the rule it breaks: a
 line of the plan, or of what the level asks. Code looks whether the words stand there. Only
 such a fault fails the round (``JudgedFault.holds``). A product's fault that breaks no written
 rule is kept as the plan's silence and holds nothing.
 
-A story that could not run, or whose product took its time from another clock, shows nothing
-of the product and is not asked about. Nor is an id so short that it may stand there by chance.
+A story that could not run shows nothing of the product and is not asked about. Nor is an id
+so short that it may stand there by chance. Whether a failure came from a clock the test could not
+move is his to say: he is given the times that were nearer to the real one.
 """
 
 from __future__ import annotations
@@ -28,12 +29,14 @@ from app.factory.flow import page_findings, plan_review, qa_brief, qa_receipts, 
 from app.factory.flow.architect_order import ArchitectOrder, load_order
 from app.factory.flow.brief_compiler import KERNEL_HEADER, KERNEL_RULE, level_kernel_lines
 from app.factory.flow.llm import CallStopped, Messages, NoJsonObject, extract_json
-from app.factory.flow.qa_receipts import JudgedFault, ProbeResult, TesterReceipt
+from app.factory.flow.qa_receipts import JudgedFault, TesterReceipt
 
 logger = logging.getLogger("cerebrumdev.factory.flow")
 
 #: Times a reply that fails its checks goes back.
 RETURNS = 1
+#: Fewer words than these are a word out of a rule, and stand in any plan.
+RULE_WORDS = 3
 NOT_THERE = "The rule he quoted was not found in the plan or in the level."
 
 _TEACHING = """You are the Architect of a software Factory. The product is built from the plan you approved, and it was used as a \
@@ -47,7 +50,9 @@ first, and be sure that this very rule covers this very case. Where the product 
 "from": "none": it is then kept as a thing the plan is silent on.
 - "plan": the plan says two things that cannot both be so, or its own words make the product do this.
 - "story": what was expected is written nowhere, or the steps before it do not lead there.
-- "factory": the way it was tried did something by itself, or could not do what the step asks.
+- "factory": the way it was tried did something by itself, or could not do what the step asks. So it is where the failure comes \
+from a clock: the test moves the product's clock and cannot move its database's. "nearer_to_real" names the values of an answer \
+that were nearer to the real time than to the test's. It is so only when the failure rests on such a value.
 A build is held for "product" with a rule, and the Writer then changes the product. So a wrong "product" makes them break what is \
 right, and a wrong "story" lets a fault reach the users. An exception you agreed stands over the level's line it names.
 In "why" speak of the product and the rule, never of tests or stories: the Writer reads it.
@@ -88,25 +93,29 @@ class Seen(BaseModel):
     calls: List[Dict[str, Any]] = Field(default_factory=list)
 
 
-def another_clock(result: ProbeResult) -> bool:
-    """Whether the product took a time from a clock that the test did not move."""
-    return any(call.get("nearer_to_real") for call in result.calls)
-
-
 def seen(receipt: TesterReceipt, pages: Optional[Mapping[str, Any]]) -> List[Seen]:
     """What there is to judge: the stories that ran and did not hold, and the page findings
-    that are no matter of chance."""
-    found = []
+    that are no matter of chance. The same thing said of two pages is one, named with both."""
+    found: List[Seen] = []
     for note in receipt.notes:
-        if not note.ran or another_clock(note):
+        if not note.ran:
             continue
         name, last = note.item_id.rsplit("::", 1)[-1], note.calls[-1] if note.calls else {}
         key = f"{name} | {len(note.calls)} | {last.get('call')} | {last.get('status')}"
         found.append(Seen(kind="story", key=key, name=name, said=" ".join(note.unmet), calls=note.calls))
+    shown: Dict[str, List[str]] = {}
+    said: Dict[str, str] = {}
     for one in (pages or {}).get("found", []):
         if not one.get("may_be_chance"):
-            found.append(Seen(kind="page", key=f"{one['check']} | {one.get('about') or one['says']}", name=one["where"], said=one["says"]))
-    return list({one.key: one for one in found}.values())
+            key = f"{one['check']} | {one.get('about') or ''} | {one['says']}"
+            shown.setdefault(key, []).append(one["where"])
+            said[key] = one["says"]
+    return found + [Seen(kind="page", key=key, name=", ".join(dict.fromkeys(where)), said=said[key]) for key, where in shown.items()]
+
+
+def is_rule(words: str, lines: Iterable[str]) -> bool:
+    """The words stand in one of the lines, and are more than a word or two out of it."""
+    return len(plan_review._flat(words).split()) >= RULE_WORDS and plan_review.is_quoted(words, lines)
 
 
 def _strings(value: Any) -> Iterable[str]:
@@ -166,8 +175,8 @@ def _taken(reply: _Reply, found: Sequence[Seen], lines: Mapping[str, List[str]])
             continue
         whose, rule, why = said[0].whose, said[0].rule, said[0].why
         source, words = (rule.from_, rule.words.strip()) if whose == "product" else ("none", "")
-        if source != "none" and not (words and plan_review.is_quoted(words, lines[source])):
-            wrong.append(f"number {number}: the rule is not the exact words of a line of the {source}. Quote one, or say \"none\"")
+        if source != "none" and not is_rule(words, lines[source]):
+            wrong.append(f"number {number}: the rule is not the exact words of a line of the {source}. Quote the whole line, or say \"none\"")
             source, words, why = "none", "", f"{why} {NOT_THERE}"
         judged.append(JudgedFault(
             kind=one.kind, key=one.key, name=one.name, said=one.said, whose=whose, rule_from=source, rule=words if source != "none" else "", why=why,
@@ -177,10 +186,19 @@ def _taken(reply: _Reply, found: Sequence[Seen], lines: Mapping[str, List[str]])
 
 
 def _ask(llm: Any, asked: Messages, found: Sequence[Seen], lines: Mapping[str, List[str]]) -> List[JudgedFault]:
-    """His reply, returned once with all that is wrong in it."""
-    judged: List[JudgedFault] = []
+    """His reply, returned once with all that is wrong in it. What was sound in the first stands
+    when the second leaves it out or never comes."""
+    kept: Dict[str, JudgedFault] = {}
     for again in range(RETURNS + 1):
-        raw = llm(list(asked))
+        try:
+            raw = llm(list(asked))
+        except CallStopped:
+            raise
+        except Exception as exc:  # noqa: BLE001 — what he said the first time stands
+            if not kept:
+                raise
+            logger.warning("flow fault sorting: no second answer: %s", type(exc).__name__)
+            break
         try:
             reply = _Reply.model_validate(extract_json(raw) if isinstance(raw, str) else raw)
         except NoJsonObject as exc:
@@ -189,22 +207,26 @@ def _ask(llm: Any, asked: Messages, found: Sequence[Seen], lines: Mapping[str, L
             wrong = ["the reply is not in the form: " + "; ".join(f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in exc.errors())]
         else:
             judged, wrong = _taken(reply, found, lines)
+            # A rule that was found is not given up for one that was not.
+            kept.update({one.key: one for one in judged if one.key not in kept or NOT_THERE not in one.why})
         if not wrong or again == RETURNS:
             break
         asked = [
             *asked, {"role": "assistant", "content": raw if isinstance(raw, str) else json.dumps(raw)},
             {"role": "user", "content": "Your reply was returned: " + "; ".join(wrong) + ". Send the whole reply again."},
         ]
-    return judged
+    return list(kept.values())
 
 
 def judge(root: Path | str, qa_root: Path | str, receipt: TesterReceipt, *, llm: Any, before: Sequence[JudgedFault] = ()) -> TesterReceipt:
     """The Tester's receipt with whose each failure is. What was judged in a round ``before``
-    keeps its judgment and is not asked again. When he cannot be asked, nothing is judged and
-    nothing is held for it."""
+    keeps its judgment and is not asked again, as long as it says the same: a story stops at the
+    first thing that is not so, and with that mended it can fail at the same call for another. When he
+    cannot be asked, what stood at that place before stands, and nothing new is judged or held."""
     root, qa = Path(root), Path(qa_root)
     found, known = seen(receipt, page_findings.load(qa)), {one.key: one for one in before}
-    new = [one for one in found if one.key not in known]
+    same = {(one.key, one.said) for one in before}
+    new = [one for one in found if (one.key, one.said) not in same]
     judged: List[JudgedFault] = []
     if new:
         plan = work_plan.parse_plan((root / plan_review.PLAN_JSON_RELPATH).read_bytes())
@@ -217,7 +239,7 @@ def judge(root: Path | str, qa_root: Path | str, receipt: TesterReceipt, *, llm:
             logger.warning("flow fault sorting: no answer: %s", type(exc).__name__)
     now = {one.key: one for one in judged}
     judged = [
-        known[one.key].model_copy(update={"said": one.said, "name": one.name}) if one.key in known else now[one.key]
+        now[one.key] if one.key in now else known[one.key].model_copy(update={"said": one.said, "name": one.name})
         for one in found if one.key in known or one.key in now
     ]
     told = receipt.judged_with(judged)

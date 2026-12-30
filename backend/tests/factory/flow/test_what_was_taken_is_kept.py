@@ -129,8 +129,51 @@ def test_calls_answered_with_one_and_the_same_record_count_once(name, field):
     space = _module(name)
     route = space["ROUTES"][f"POST /{WORDS[name][0]}s"]
     answers = [_Answer(201, {field: 1}), _Answer(200, {field: 1}), _Answer(201, {field: 2}), _Answer(409, {"detail": "no"})]
-    assert space["_taken"](route, answers) == 2
-    assert space["_taken"]({**route, "id_field": None}, answers) == 3
+    assert space["_taken"](route, answers, {}) == 2
+    assert space["_taken"]({**route, "id_field": None}, answers, {}) == 3
+    # Sent to that one record by its id, each call that was taken did its work on it.
+    assert space["_taken"](route, answers, {"it": 1}) == 3 and space["_taken"](route, answers, {"it": "2"}) == 2
+
+
+@pytest.mark.parametrize("name, unique, number", [
+    ("orders", ("    order = {", "    if any(o['ref'] == b.ref for o in KEPT.values()):\n        raise HTTPException(status_code=409, detail='there is one')\n    order = {"), None),
+    ("doses", ("            dose = {", "            if any(d['bed'] == bed for d in KEPT.values()):\n                return _say(start, '409 Conflict', {'detail': 'there is one'})\n            dose = {"), None),
+    ("orders", None, ('oid = "o" + uuid.uuid4().hex', 'oid = "o%d" % (len(KEPT) + 1)')),
+    ("doses", None, ("n = next(NUMBERS)", "n = len(KEPT) + 1")),
+], ids=["orders, one of a kind", "doses, one of a kind", "orders, one number", "doses, one number"])
+def test_a_loss_that_calls_all_alike_cannot_show_is_seen_with_calls_that_differ(tmp_path, name, unique, number):
+    """Two alike are refused, or two get one number: only records that differ show that one is gone."""
+    for store in (SAFE, LOSING):
+        ((file, text),) = _several(name, store).items()
+        for old, new in filter(None, (unique, number)):
+            assert text.count(old) == 1
+            text = text.replace(old, new)
+        if unique:  # the check and the write stand together in the right one
+            first = {"orders": "def make(b: New):\n", "doses": "def app(environ, start):\n"}[name]
+            text = "import threading\nONE = threading.Lock()\n" + text.replace(first, first + "  with (ONE if %r else __import__('contextlib').nullcontext()):\n" % (store is SAFE))
+        elif store is SAFE:
+            continue  # a right product takes no number from a count
+        (tmp_path / str(store is SAFE)).mkdir()
+        receipt = _run(tmp_path / str(store is SAFE), DESKS[name], files={file: text})
+        said = {_name(note): " ".join(note.unmet) for note in receipt.notes}
+        assert set(said) == (set() if store is SAFE else {MADE[name]}) and receipt.not_shown == [], (said, receipt.not_shown)
+
+
+@pytest.mark.parametrize("name", list(DESKS))
+def test_calls_that_never_met_have_shown_nothing(monkeypatch, name):
+    space = _module(name)
+    monkeypatch.setitem(space, "_headers_for", lambda *_: {})
+    monkeypatch.setitem(space, "_ids_for", lambda *_: {})
+    monkeypatch.setitem(space, "_check_read_back", lambda *_: None)
+    key = f"POST /{WORDS[name][0]}s"
+    field = space["ROUTES"][key]["id_field"]
+    for together in (1, 2):
+        monkeypatch.setitem(space, "_send_at_once", lambda *_: ([_Answer(201, {field: n}) for n in range(4)], together))
+        if together == 2:
+            assert space["_twice"](None, key) is None
+            continue
+        with pytest.raises(pytest.skip.Exception, match="no two were inside the product together"):
+            space["_twice"](None, key)
 
 
 @pytest.mark.parametrize("each, start, taken, shown, right", [
