@@ -366,6 +366,17 @@ class _Inside:
 INSIDE = _Inside()
 
 
+class _Away:
+    """The client's part of a call: while it hands the request over or takes the answer the
+    product is not at work, and a client that gives way there would look like two calls inside."""
+
+    def __enter__(self):
+        INSIDE.__exit__()
+
+    def __exit__(self, *_exc):
+        INSIDE.__enter__()
+
+
 def _load_app(data_dir):
     os.environ[SPEC["data_dir_setting"]] = str(data_dir)
     module_name, _, attr = SPEC["app_entry"].partition(":")
@@ -384,8 +395,17 @@ def _client_for(app):
         async def counted(scope, receive, send):
             if scope["type"] != "http":
                 return await app(scope, receive, send)
+
+            async def hear():
+                with _Away():
+                    return await receive()
+
+            async def say(message):
+                with _Away():
+                    await send(message)
+
             with INSIDE:
-                await app(scope, receive, send)
+                await app(scope, hear, say)
 
         return TestClient(counted, raise_server_exceptions=False)
 

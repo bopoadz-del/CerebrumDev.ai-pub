@@ -81,8 +81,7 @@ def _tides(lock):
     return PRODUCTS["tides"].plan(), {"app.py": app}, "app.py"
 
 
-#: Holds the server's one loop until a call has its answer. A route that never waits is not enough:
-#: the web framework itself may give way inside a call, and from one version to the next it does.
+#: Holds the server's one loop until a call has its answer, whatever the web framework does inside it.
 ONE_AFTER_THE_OTHER = '''
 import asyncio
 routes = app
