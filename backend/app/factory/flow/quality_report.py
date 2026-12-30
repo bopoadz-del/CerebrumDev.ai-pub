@@ -16,7 +16,7 @@ import logging
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence
 
-from app.factory.flow import own_files, page_findings, plan_review, qa_brief, qa_receipts, qa_story, work_plan
+from app.factory.flow import fault_sorting, own_files, page_findings, plan_review, qa_brief, qa_receipts, qa_story, red_sorting, work_plan
 from app.factory.flow.architect_order import load_order
 
 logger = logging.getLogger("cerebrumdev.factory.flow")
@@ -31,6 +31,10 @@ NOT_SHOWN = {
 NOT_JUDGED = "the story that tries it did not hold, and nobody judged why"
 NOT_RUN = "the story that tries it could not be run"
 NO_STORY = "no story tries it"
+ON_A_PAGE = "a story calls routes and presses nothing on a page"
+SENT_AT_ONCE = "sent_at_once"
+NOT_TOGETHER = "the calls were not taken, never met in the product or did not end in time, or one that was taken was not found"
+NOBODY_JUDGED = "nobody judged whose fault it is"
 
 
 def _tests(receipt: qa_receipts.TesterReceipt, ids: Sequence[str]) -> Dict[str, str]:
@@ -51,8 +55,10 @@ def _why_not(story: qa_story.Story, came: Mapping[str, str], judged: Mapping[str
     return NOT_SHOWN[judged[name].whose] if name in judged else NOT_JUDGED
 
 
-def untried(plan: work_plan.WorkPlan, brief: qa_brief.QaBrief, came: Mapping[str, str], receipt: qa_receipts.TesterReceipt) -> List[Dict[str, Any]]:
-    """Each answer and each door of a rule that nothing has shown, the safety rules first."""
+def untried(plan: work_plan.WorkPlan, brief: qa_brief.QaBrief, came: Mapping[str, str], receipt: qa_receipts.TesterReceipt,
+            pages: Optional[Mapping[str, Any]] = None) -> List[Dict[str, Any]]:
+    """Each answer and each door of a rule that nothing has shown, the safety rules first. What was
+    taken at the same moment must be kept (owner, 30 Dec): where that was not shown it stands among them."""
     judged = {one.name: one for one in receipt.judged if one.kind == "story"}
     failed = {name for name, one in judged.items() if one.holds()}  # it was tried, and the product is wrong
     shown = [s for s in brief.stories if came[qa_story.test_name(s.id)] == "held" or qa_story.test_name(s.id) in failed]
@@ -64,16 +70,23 @@ def untried(plan: work_plan.WorkPlan, brief: qa_brief.QaBrief, came: Mapping[str
         if key not in tried:
             whys = [_why_not(story, came, judged) for story in others if key in story.tries]
             left.append({"id": key, "line": line, "why": whys[0] if whys else said.get(key, NO_STORY), "safety": key in safety})
-    called = qa_story.doors_tried(shown)
     for key, (record, door) in work_plan.rule_doors(plan).items():
         for route in dict.fromkeys(door.routes):
-            if route not in called:
-                whys = [_why_not(story, came, judged) for story in others if route in qa_story.doors_tried([story])]
+            if not any(qa_story.tries_rule(story, key, route) for story in shown):
+                whys = [_why_not(story, came, judged) for story in others if qa_story.tries_rule(story, key, route)]
                 left.append({"id": f"{key} {route}", "line": f"{record}. {' '.join(door.rule.split())} Tried on {route}",
                              "why": whys[0] if whys else NO_STORY, "safety": key in safety})
+        left += [{"id": f"{key} {action}", "line": f"{record}. {' '.join(door.rule.split())} Tried on the page by {action}", "why": ON_A_PAGE, "safety": False}
+                 for action in dict.fromkeys(door.page_actions)]
     for one in receipt.judged:
         if one.whose == "product" and not one.holds():
             left.append({"id": one.key, "line": one.said, "why": NOT_SHOWN["product"], "safety": False})
+    known = {one.key for one in receipt.judged}
+    left += [{"id": one.key, "line": one.said, "why": NOBODY_JUDGED, "safety": False} for one in fault_sorting.seen(receipt, pages) if one.key not in known]
+    apart = [name.removeprefix(qa_story.TWICE_LEAD) for name, one in came.items() if name.startswith(qa_story.TWICE_LEAD) and one != "held"]
+    if apart:
+        left.append({"id": SENT_AT_ONCE, "line": f"Sent several times at the same moment, all that was taken is kept: {', '.join(apart)}",
+                     "why": NOT_TOGETHER, "safety": True})
     return sorted(left, key=lambda one: not one["safety"])
 
 
@@ -109,10 +122,16 @@ def made(root: Path | str, qa_root: Path | str, round_: int, models: Mapping[str
         "stories": _count([came[name] for name in stories]),
         "sent_at_once": _count([came[name] for name in twice]),
         "capabilities": _capabilities(plan, order, manifest, came, brief.grading, grader),
+        "routes_judged": [
+            {"call": red.call, "status": red.status, "whose": one.whose, "why": one.why}
+            for n in range(1, round_ + 1) for sorted_ in [red_sorting.load(qa, brief.build_id, n)] if sorted_ is not None
+            for number, red in enumerate(sorted_.reds, 1) for one in sorted_.judged if one.number == number
+        ],
         "faults": [one.model_dump(exclude={"key"}) for one in receipt.judged],
         "pages": None if pages is None else {"found": pages["counts"], "tried": pages["tried"], "not_tried": len(pages["not_tried"])},
-        "untried": untried(plan, brief, came, receipt),
-        "safety_named": brief.safety is not None,
+        "untried": untried(plan, brief, came, receipt, pages),
+        "rules": len(work_plan.second_time_answers(plan)) + len(work_plan.rule_doors(plan)),
+        "safety_named": brief.safety is not None and set(brief.safety) <= {*work_plan.second_time_answers(plan), *work_plan.rule_doors(plan)},
         "models": dict(models),
     }
 

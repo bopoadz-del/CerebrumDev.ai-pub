@@ -201,6 +201,7 @@ def test_each_thing_a_story_can_try_has_an_id(name):
              f"{thing}. Refused, then raised again: {rules['refused_then_raised_again']}", *(f"{thing}. When {value} is corrected: {c}" for c in changes)]
     if rules.get("time_field"):
         lines.append(f"{thing}. A rule about time goes by made_at: just before the time, at it and after it")
+    lines += [f"{thing}. Must never happen: {' '.join(line.split())}" for line in rules["must_never_happen"]]
     plan = DESKS[name].plan()
     assert work_plan.second_time_answers(plan) == {f"a{n}": line for n, line in enumerate(lines, 1)}
     plan.records[0].rules = None  # a plan from before
@@ -226,9 +227,9 @@ def test_an_answer_no_story_tries_is_told_with_the_architects_reason(tmp_path, m
     seat = Scripted([reply])
     qa_brief.write_qa_brief(root, qa, seat, build_id=running.BUILD, reply_returns=0)
     system, user = (m["content"] for m in seat.prompts[0])
-    assert all(user.count(f"- [{key}] {line}\n") == 1 for key, line in answers.items()) and len(answers) == 4
+    assert all(user.count(f"- [{key}] {line}\n") == 1 for key, line in answers.items()) and len(answers) > 4
     assert "at most twelve" in " ".join(system.split()) and qa_story.MAX_STORIES == 12
-    left = [f"{answers['a2']} Not tried: one desk does it", *(f"{answers[k]} Not tried: no reason was given" for k in ("a3", "a4"))]
+    left = [f"{answers['a2']} Not tried: one desk does it", *(f"{answers[k]} Not tried: no reason was given" for k in answers if k not in ("a1", "a2"))]
     brief = qa_brief.load_qa_brief(qa)
     assert brief.answers_untried == left and "a99" not in " ".join(left)
     assert '"tries"' not in (qa / qa_brief.qa_gen.QA_TESTING_MODULE_NAME).read_text(encoding="utf-8")
@@ -247,4 +248,5 @@ def test_a_story_that_falls_away_leaves_its_answers_untried(tmp_path, monkeypatc
     qa_brief.write_qa_brief(root, qa, Scripted([reply]), build_id=running.BUILD, reply_returns=0)
     brief = qa_brief.load_qa_brief(qa)
     assert [s.id for s in brief.stories] == ["tried_twice"]
-    assert brief.answers_untried == [f"{answers['a2']} Not tried: no room", f"{answers['a3']} Not tried: no reason was given"]
+    assert brief.answers_untried == [
+        f"{answers['a2']} Not tried: no room", *(f"{answers[k]} Not tried: no reason was given" for k in answers if k not in ("a1", "a2"))]

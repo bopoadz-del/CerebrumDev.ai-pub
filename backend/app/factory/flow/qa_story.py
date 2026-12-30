@@ -20,7 +20,7 @@ from typing import Any, Dict, List, Literal, Optional, Sequence, Union
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.factory.flow import moments
-from app.factory.flow.work_plan import PlannedRoute, WorkPlan, _path_params
+from app.factory.flow.work_plan import PlannedRoute, WorkPlan, _path_params, rule_doors
 
 #: A story is a piece of one person's work, not a test plan; the bounds keep one
 #: reply readable and one story runnable in a single process.
@@ -104,7 +104,8 @@ class Story(_Strict):
 
     id: str = Field(pattern=STORY_ID)
     covers: List[Dict[str, Any]] = Field(min_length=1)
-    #: The plan's answers on the second time that this story tries (``work_plan.second_time_answers``).
+    #: The plan's answers on the second time (``work_plan.second_time_answers``) and the rules of its
+    #: doors (``work_plan.rule_doors``) that this story tries.
     tries: List[str] = Field(default_factory=list)
     steps: List[StoryStep] = Field(min_length=2, max_length=MAX_STEPS)
 
@@ -211,6 +212,9 @@ def story_faults(stories: Sequence[Story], plan: WorkPlan) -> List[str]:
             found += [f"sends {value!r} for {name!r}, which is no {route.request_types[name]} the tests can send" for name, value in step.send.items()
                       if isinstance(value, dict) and route.request_types.get(name) in ("date", "datetime")
                       and not moments.fits(value, route.request_types[name])]
+            found += [f"sends {value!r} for {name!r}, which the plan types as {route.request_types[name]}: a day is told so only in a date or a datetime"
+                      for name, value in step.send.items()
+                      if moments.fits(value, "datetime") and route.request_types.get(name) in ("text", "boolean", *_NUMBERS)]
             found += [f"gives an id for {name!r}, which {step.call} does not carry" for name in step.ids
                       if name not in carried and name not in route.request]
             for ref in step.ids.values():
@@ -258,12 +262,20 @@ def doors_tried(stories: Sequence[Story]) -> set:
     return tried
 
 
+def tries_rule(story: Story, rule: str, route: str) -> bool:
+    """Whether this story says it tries the rule (``work_plan.rule_doors``), and tries something on that route."""
+    return rule in story.tries and route in doors_tried([story])
+
+
 def untried_doors(stories: Sequence[Story], plan: WorkPlan) -> List[str]:
     """Each door the plan names for a rule (``work_plan.RuleDoors``) that no story tries."""
-    tried = doors_tried(stories)
+    doors = rule_doors(plan).items()
     return [
-        f"record {record.record!r}, rule {' '.join(door.rule.split())!r}: no story tries it on {key}"
-        for record in plan.records if record.rules for door in record.rules.doors for key in dict.fromkeys(door.routes) if key not in tried
+        f"record {record!r}, rule {' '.join(door.rule.split())!r}: no story tries it on {key}"
+        for rule, (record, door) in doors for key in dict.fromkeys(door.routes) if not any(tries_rule(story, rule, key) for story in stories)
+    ] + [
+        f"record {record!r}, rule {' '.join(door.rule.split())!r}: no story presses {action!r}, which is on a page"
+        for _rule, (record, door) in doors for action in dict.fromkeys(door.page_actions)
     ]
 
 

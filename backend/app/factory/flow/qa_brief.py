@@ -490,16 +490,17 @@ already cover is marked. Do not write a test of one route: the stories below are
      of them and check what they can still do in the other.
   7. THE PLAN'S ANSWERS ON THE SECOND TIME, listed below under that name, each with its id. The plan says there what the
      product does when there are two alike, when two act at the same moment, when what was refused is raised again, what
-     becomes of each thing that rests on a corrected value, and which moment a rule about time goes by. Try what the
+     becomes of each thing that rests on a corrected value, which moment a rule about time goes by, and what must never happen. Try what the
      answer says, not only that the call is taken: after a correction read again what rested on the old value, such as
      the approval, the judgment or the total, and expect what the plan says of it. One story may try several answers of
      one piece of work; put their ids in its "tries". Name every other answer in "not_tried" with the reason: it does
      not apply, no route shows it, or there was no room. An answer without a story is told as not tried, never as good.
-  8. Each door the plan names for a rule ("Kept on"): the call that would break the rule, sent there.
+  8. Each door the plan names for a rule ("Kept on"): the call that would break the rule, sent there. Put the id of the
+     rule in the story's "tries": a story that only uses that door for something else has not tried the rule.
 - "safety" lists the ids of those answers and rules where a fault could hurt somebody, lose or take money, or show one
   person's data to another. Name each such id whether a story tries it or not: what guards people and was not tried is
   told to the user before anything else. With none, the list is empty.
-- A story is {"id", "covers", "tries", "steps"}: "covers" as on a Grading item, "tries" the ids of the answers it tries, and the steps in the order they are done.
+- A story is {"id", "covers", "tries", "steps"}: "covers" as on a Grading item, "tries" the ids of the answers and rules it tries, and the steps in the order they are done.
   A step is {"name", "call", "person", "signs_in", "send", "ids", "outcome", "expect", "days_later", "keeps_sign_in",
   "at_once"}; give "name" and "call", and
   the others only where they are needed.
@@ -534,7 +535,7 @@ already cover is marked. Do not write a test of one route: the stories below are
     "same_as" or "differs_from": {"step", "field"} of an earlier step; "count": the number of records in a list;
     "per_taken": {"step", "each", "start"}: a number, or how many are in a list, that is "start" and "each" more for every
     call taken of the earlier step sent "at_once". Code counts how many were taken; calls answered with one and the same
-    record count once. With a part payment of 40 sent four times on a bill of 100, "each" is -40 and "start" 100 for what is left.
+    new record count once, and of calls sent to one record by its id each counts. With a part payment of 40 sent four times on a bill of 100, "each" is -40 and "start" 100 for what is left.
     Compare only a field the plan gives that route's reply. Expect a figure only when it follows from the user's
     words, the level and the values the story sends; never the product's own wording, numbering or dates.
 - The tests have no AI model and no key for one, and no setting may hold one. Never expect an answer that only a

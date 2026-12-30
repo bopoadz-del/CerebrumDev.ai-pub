@@ -128,6 +128,17 @@ def test_a_record_is_linked_by_its_moves_too_and_one_with_no_link_says_so(name):
 
 
 @pytest.mark.parametrize("name", list(PRODUCTS))
+def test_a_route_that_is_sent_the_records_id_is_shown_under_it(name):
+    product, raw = PRODUCTS[name], _raw(name)
+    apart = next(r for r in raw["routes"] if f"{r['method']} {r['path']}" == product["apart"])
+    source = next(s for r in raw["routes"] for s in r.get("id_sources", {}).values() if s["from_route"] == product["maker"])
+    apart["id_sources"] = {**apart.get("id_sources", {}), source["field"]: source}
+    facts = work_plan.record_writes(work_plan.parse_plan(raw))
+    assert len(facts) == 1 and f", and named in what is sent to {product['apart']}" in facts[0]
+    assert product["apart"] in facts[0].split("names as a door: ")[1]
+
+
+@pytest.mark.parametrize("name", list(PRODUCTS))
 def test_the_architect_sees_it_beside_the_plan(tmp_path, name):
     ids = ("cap_a", "cap_b")
     lines = "\n".join(f"- `{key}` -> `app/cap_a.py`: does it. Capability: cap_a" for key in _keys(PRODUCTS[name]))
@@ -149,8 +160,8 @@ def test_the_architect_sees_it_beside_the_plan(tmp_path, name):
 # ---- a named door no story tries is told --------------------------------------
 
 
-def _story(*steps):
-    return qa_story.Story.model_validate({"id": "one", "covers": [{"level_item": 0}], "steps": list(steps)})
+def _story(*steps, tries=("r1",)):
+    return qa_story.Story.model_validate({"id": "one", "covers": [{"level_item": 0}], "tries": list(tries), "steps": list(steps)})
 
 
 @pytest.mark.parametrize("name", list(PRODUCTS))
@@ -167,11 +178,16 @@ def test_a_named_door_that_no_story_tries_is_told(name):
         assert qa_story.untried_doors([_story(first, {**passing, "outcome": outcome})], plan) == [told[maker]]
     looked = {**passing, "expect": [{"field": "state", "equals": "kept"}]}
     assert qa_story.untried_doors([_story(first, looked)], plan) == [told[maker]]
+    # One that looks there at something else, and does not say it tries this rule, has not tried it.
+    assert qa_story.untried_doors([_story(first, looked, tries=())], plan) == [told[maker], told[door]]
     # What a later step checks of an earlier one looks at the earlier one too.
     for form in ("same_as", "differs_from"):
         later = {**passing, "expect": [{"field": "state", form: {"step": "first", "field": "state"}}]}
         assert qa_story.untried_doors([_story(first, later)], plan) == []
     assert qa_story.untried_doors([], work_plan.parse_plan(_raw(name, []))) == []
+    raw = _raw(name, [door])
+    raw["records"][0]["rules"]["doors"][0]["page_actions"] = ["the form for many"]
+    assert ["'the form for many'" in line for line in qa_story.untried_doors([], work_plan.parse_plan(raw))] == [False, True]
 
 
 @pytest.mark.parametrize("name", NAMES)
@@ -189,6 +205,7 @@ def test_the_sealed_brief_holds_the_untried_doors_also_when_it_is_sealed_again(t
     root, qa = running.product_with_a_plan(tmp_path / "product", name), tmp_path / "qa"
     reply = _reply(root)
     reply["stories"][0]["steps"] = [{"name": "one", "call": made}, {"name": "two", "call": made, "outcome": "refused"}]
+    reply["stories"][0]["tries"] = ["r1"]
     qa_brief.write_qa_brief(root, qa, Scripted([reply]), build_id=running.BUILD, reply_returns=0)
     left = [f"record 'it', rule 'never two alike': no story tries it on {other}"]
     assert qa_brief.load_qa_brief(qa).doors_untried == left

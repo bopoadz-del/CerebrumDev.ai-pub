@@ -73,7 +73,9 @@ def safety_untried(report: Optional[Mapping[str, Any]]) -> List[Dict[str, Any]]:
     if report is None:
         return [{"id": "no_report", "line": said["no_report"], "why": ""}]
     if report["untried"] and not report["safety_named"]:
-        return [{"id": "not_named", "line": said["not_named"].format(count=len(report["untried"])), "why": ""}]
+        return [{"id": "not_named", "line": said["not_named"].format(count=len(report["untried"])), "why": "; ".join(one["line"] for one in report["untried"])}]
+    if report.get("rules") == 0:  # a plan from before its records had rules: nothing says what guards people
+        return [{"id": "no_rules", "line": said["no_rules"], "why": ""}]
     return [{key: one[key] for key in ("id", "line", "why")} for one in report["untried"] if one["safety"]]
 
 
