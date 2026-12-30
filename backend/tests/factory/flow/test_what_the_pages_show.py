@@ -83,7 +83,7 @@ def test_an_internal_id_a_person_reads(name):
     (found,) = _of(watch, IDS)
     assert found["where"] == "Step 2, in the file 'all.csv'" and found["times"] == 1 and found["may_be_chance"] is False
     assert f"{rid!r}, the {thing}_id of POST /{thing}s" in found["says"]
-    assert "Step 2: the file 'all.pdf' is no text and was not read" in watch.report()["not_tried"]
+    assert "Step 2: the file 'all.pdf' holds no words that could be read" in watch.report()["not_tried"]
 
 
 @pytest.mark.parametrize("name", list(DESKS))

@@ -103,7 +103,7 @@ class Watch:
         self.read.append((where, text))
         for saved in heard.get("saved") or []:
             if saved.get("text") is None:
-                self.unread.append(f"{where}: the file {saved.get('name')!r} is no text and was not read")
+                self.unread.append(f"{where}: the file {saved.get('name')!r} holds no words that could be read")
             else:
                 self.read.append((f"{where}, in the file {saved.get('name')!r}", saved["text"]))
         before = self.refused
