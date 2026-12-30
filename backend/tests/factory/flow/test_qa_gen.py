@@ -277,8 +277,10 @@ def _tides_plan() -> WorkPlan:
 _TIDES = {
     "app.py": '''
 import datetime, json
+import threading
 from urllib.parse import parse_qs
 R = {}
+ONE = threading.Lock()
 def _answer(start_response, status, body, kind="application/json"):
     data = body.encode("utf-8") if isinstance(body, str) else json.dumps(body).encode("utf-8")
     start_response(status, [("Content-Type", kind), ("Content-Length", str(len(data)))])
@@ -310,6 +312,12 @@ def app(environ, start_response):
             return _answer(start_response, "422 Unprocessable Entity", {"detail": "station"})
         return _answer(start_response, "200 OK", {"matches": [r for r in R.values() if r["station"] == station[0]]})
     return _answer(start_response, "404 Not Found", {"detail": "no route"})
+def _in_turn(whole):
+    def one_at_a_time(environ, start_response):
+        with ONE:  # a number taken from a count is right only when nobody counts meanwhile
+            return whole(environ, start_response)
+    return one_at_a_time
+app = _in_turn(app)
 ''',
 }
 

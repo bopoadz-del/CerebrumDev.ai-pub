@@ -2,7 +2,8 @@
 
 Two unlike products that really run: a desk for purchase orders (ASGI) and a ward's doses (WSGI).
 On each a duplicate, an approval that outlives the value it was given for, and a judgment that
-does the same are planted; every route's own test still passes.
+does the same are planted; every route's own test still passes. Both take one call at a time (``ONE``):
+each numbers its records by counting them, and the Tester sends several calls at the same moment.
 """
 
 from __future__ import annotations
@@ -24,9 +25,14 @@ from tests.factory.flow.test_flow_run_step6 import _reply
 from .test_qa_gen import _Product, _name, _route, _run
 
 ORDERS = '''
-from fastapi import FastAPI, HTTPException
+import threading
+from fastapi import Depends, FastAPI, HTTPException
 from pydantic import BaseModel
 app, KEPT = FastAPI(), {}
+ONE = threading.Lock()
+def alone():
+    with ONE:  # a number taken from a count is right only when nobody counts meanwhile
+        yield
 class New(BaseModel):
     ref: str
     amount: float
@@ -39,7 +45,7 @@ def _one(order_id):
 @app.get("/health")
 def health():
     return {"ok": True}
-@app.post("/orders", status_code=201)
+@app.post("/orders", status_code=201, dependencies=[Depends(alone)])
 def make(b: New):
     if any(o["ref"] == b.ref for o in KEPT.values()):
         raise HTTPException(status_code=409, detail="there is one")
@@ -66,8 +72,9 @@ def correct(order_id: str, b: Amount):
 '''
 
 DOSES = '''
-import json
+import json, threading
 KEPT = {}
+ONE = threading.Lock()
 def _say(start, status, body):
     data = json.dumps(body).encode("utf-8")
     start(status, [("Content-Type", "application/json"), ("Content-Length", str(len(data)))])
@@ -101,6 +108,12 @@ def app(environ, start):
         return _say(start, "200 OK", dose)
     except (KeyError, ValueError, TypeError):
         return _say(start, "422 Unprocessable Entity", {"detail": "bad values"})
+def _in_turn(whole):
+    def one_at_a_time(environ, start):
+        with ONE:  # a number taken from a count is right only when nobody counts meanwhile
+            return whole(environ, start)
+    return one_at_a_time
+app = _in_turn(app)
 '''
 
 
