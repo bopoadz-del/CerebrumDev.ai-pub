@@ -163,16 +163,17 @@ def repo_texts(repo: Path, files: Iterable[str]) -> dict[str, str]:
 
 def fingerprint(files: Mapping[str, str], texts: Mapping[str, str], src_roots: Sequence[str]) -> dict:
     """Blob id of every tracked file, a source fingerprint of each ``.py``
-    file under the source roots, and for each test module the other ``.py``
-    files that name it (``uses``): a test can import helpers from another.
-    A source file that names a test module is not a user: it says where it is
-    tested, it cannot run it."""
+    file under the source roots, and for each test module and each other ``.py``
+    file outside those roots the ``.py`` files that name it (``uses``): a test
+    can import helpers from another, or from a file they share. A source file
+    that names one is not a user: it says where it is tested, it cannot run it."""
     prefixes = _prefixes(src_roots)
     sources = {p: source_fingerprint(t) for p, t in texts.items() if p.startswith(prefixes)}
     stems: dict[str, list[str]] = {}
     for p in texts:
-        if is_test_module(p):
-            stems.setdefault(Path(p).stem, []).append(p)
+        if is_test_module(p) or p not in sources:
+            path = Path(p)
+            stems.setdefault(path.parent.name if path.name == "__init__.py" else path.stem, []).append(p)
     uses: dict[str, list[str]] = {}
     for p, text in texts.items():
         if p in sources and not is_test_module(p):
@@ -197,15 +198,13 @@ def _is_fingerprint(fp: object) -> bool:
     return isinstance(fp, dict) and isinstance(fp.get("files"), dict) and isinstance(fp.get("sources"), dict)
 
 
-def full_run_reason(path: str, test_roots: Sequence[str]) -> str | None:
+def full_run_reason(path: str) -> str | None:
     """Why a change to ``path`` needs the whole suite; ``None`` when it does not."""
     name = Path(path).name
     if path.startswith(WORKFLOWS) or path in SELECTION_SCRIPTS:
         return f"{path} changed and it decides what the checks run"
     if name in RUNS_EVERYTHING or name.startswith("requirements"):
         return f"{path} changed and every test can depend on it"
-    if name.endswith(".py") and path.startswith(_prefixes(test_roots)) and not is_test_module(path):
-        return f"{path} changed and it is a helper the tests share"
     return None
 
 
@@ -297,7 +296,8 @@ def select_tests(
     that cannot be told and everything must run.
 
     ``texts`` holds the text of every ``.py`` file at head. A changed file
-    picks: a test module, itself and the test modules that name it; a source
+    picks: a test module or a helper the tests share, itself and the test
+    modules that name it, straight or through another helper; a source
     function, the tests that ran it and those that import its module and name
     it; import-time code (a constant, an import, a new function), the tests
     that ran any function of that file, those that import or name it, and those
@@ -315,7 +315,7 @@ def select_tests(
     old_src, new_src = baseline_fp["sources"], head_fp["sources"]
     changed = [p for p in sorted(set(old_files) | set(new_files)) if old_files.get(p) != new_files.get(p)]
     for path in changed:
-        reason = full_run_reason(path, test_roots)
+        reason = full_run_reason(path)
         if reason:
             return None, reason
     uses: dict[str, set[str]] = {}
@@ -360,7 +360,7 @@ def select_tests(
     picked: set[str] = {*(baseline_fp.get("red") or []), *also}
     changed_tests: list[str] = []
     for path in changed:
-        if is_test_module(path):
+        if is_test_module(path) or (path.endswith(".py") and path.startswith(_prefixes(test_roots))):
             changed_tests.append(path)
         elif path in old_src or path in new_src:
             before, after = old_src.get(path) or {}, new_src.get(path) or {}
@@ -390,10 +390,10 @@ def select_tests(
         seen.add(path)
         picked.add(path)
         for user in sorted(uses.get(path, ())):
-            if is_test_module(user):
+            if Path(user).name in RUNS_EVERYTHING:
+                return None, f"{user} names {path}, which changed, and every test can depend on it"
+            if is_test_module(user) or not test_roots or user.startswith(_prefixes(test_roots)):
                 changed_tests.append(user)
-            elif not test_roots or user.startswith(_prefixes(test_roots)):
-                return None, f"{user} names the changed test module {path}"
     if changed:
         for path, text in texts.items():
             if path in known:

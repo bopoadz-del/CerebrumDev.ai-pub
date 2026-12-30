@@ -210,12 +210,34 @@ def test_who_names_a_test_module_is_read_from_both_fingerprints(on, user):
     assert cm.select_tests(MAP, base, head, [], TESTS)[0] == sorted([user, "t/test_e.py"])
 
 
-@pytest.mark.parametrize("user", ["t/helpers.py", "t/conftest.py"])
-def test_a_test_module_named_by_a_non_test_runs_full(user):
-    head = _head({"t/test_e.py": "new"}) | {"uses": {"t/test_e.py": ["t/test_a.py", user]}}
-    picked, why = cm.select_tests(MAP, BASE_FP, head, [], TESTS)
+@pytest.mark.parametrize("changed", ["t/test_e.py", "t/helpers.py"])
+@pytest.mark.parametrize("user", ["t/conftest.py", "t/deep/conftest.py"])
+def test_what_a_conftest_names_runs_full(user, changed):
+    head = _head({changed: "new"}) | {"uses": {changed: ["t/test_a.py", user]}}
+    picked, why = cm.select_tests(MAP, BASE_FP, head, [], TESTS, {}, ("t",))
     assert picked is None
-    assert why == f"{user} names the changed test module t/test_e.py"
+    assert why == f"{user} names {changed}, which changed, and every test can depend on it"
+
+
+@pytest.mark.parametrize("changed,uses,want", [
+    # a test module that a helper names: the tests that name the helper, through a second one too
+    ("t/test_e.py", {"t/test_e.py": ["t/helpers.py"], "t/helpers.py": ["t/test_a.py", "t/more.py"], "t/more.py": ["t/test_c.py"]},
+     ["t/test_a.py", "t/test_c.py", "t/test_e.py"]),
+    # the helper itself
+    ("t/helpers.py", {"t/helpers.py": ["t/test_b.py", "t/test_d.py"]}, ["t/test_b.py", "t/test_d.py"]),
+    # two that name each other come to an end
+    ("t/helpers.py", {"t/helpers.py": ["t/more.py"], "t/more.py": ["t/helpers.py", "t/test_c.py"]}, ["t/test_c.py"]),
+])
+@pytest.mark.parametrize("roots", [(), ("t",)])
+def test_a_shared_helper_picks_the_tests_that_reach_it_and_no_other(changed, uses, want, roots):
+    head = _head({changed: "new"}) | {"uses": uses}
+    assert cm.select_tests(MAP, BASE_FP, head, [], TESTS, {}, ("t",) if not cm.is_test_module(changed) else roots)[0] == want
+
+
+@pytest.mark.parametrize("helper,importer", [("t/shared/build.py", "from t.shared.build import x\n"), ("t/shared/__init__.py", "from t.shared import x\n")])
+def test_who_names_a_helper_is_recorded_and_code_outside_the_tests_is_not_a_user(helper, importer):
+    texts = {helper: "x = 1\n", "t/test_a.py": importer, "src/m.py": "# see t.shared.build and shared\n"}
+    assert cm.fingerprint({}, texts, ["src"])["uses"][helper] == ["t/test_a.py"]
 
 
 @pytest.mark.parametrize(
@@ -224,7 +246,6 @@ def test_a_test_module_named_by_a_non_test_runs_full(user):
         "store.pin",
         "t/conftest.py",
         "t/deep/conftest.py",
-        "t/helpers.py",  # shared by the tests, not a test module
         "backend/requirements.txt",
         "backend/requirements.lock",
         "backend/pytest.ini",
