@@ -81,6 +81,25 @@ def _tides(lock):
     return PRODUCTS["tides"].plan(), {"app.py": app}, "app.py"
 
 
+#: Holds the server's one loop until a call has its answer. A route that never waits is not enough:
+#: the web framework itself may give way inside a call, and from one version to the next it does.
+ONE_AFTER_THE_OTHER = '''
+import asyncio
+routes = app
+async def app(scope, receive, send):
+    if scope["type"] != "http":
+        return await routes(scope, receive, send)
+    asked, said = await receive(), []
+    async def hear():
+        return asked
+    async def say(message):
+        said.append(message)
+    call = threading.Thread(target=lambda: asyncio.run(routes(scope, hear, say)))
+    call.start(), call.join()
+    for message in said:
+        await send(message)
+'''
+
 MADE = {"sites": _sites, "tides": _tides}
 SAFE, OPEN = "threading.Lock()", "contextlib.nullcontext()"
 
@@ -130,7 +149,7 @@ def test_a_call_that_breaks_when_another_is_inside_is_told(tmp_path, name):
 def test_calls_that_never_met_inside_are_told_as_not_run(tmp_path, times):
     """A product that takes one call after the other to its end: the story passed, and shows nothing."""
     plan, files, file = _sites(SAFE)
-    files[file] = _put(files[file], ("def make_visit(", "async def make_visit("))
+    files[file] += ONE_AFTER_THE_OTHER
     (tmp_path / "right").mkdir(), (tmp_path / "wrong").mkdir()
     (note,) = _told(tmp_path / "right", "sites", files, plan, _story("sites", times))
     assert note.ran is False and f"of {times} calls sent at once no two were inside the product together" in note.unmet[0]
