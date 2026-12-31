@@ -273,7 +273,7 @@ def test_stories_are_counted_named_once_and_each_shows_something(name, raw, call
     same = _story(raw)
     assert qa_story.story_faults([same, same], plan) == [f"story {raw['id']}: the id is used twice"]
     many = [_story(raw, id=f"s{n}") for n in range(qa_story.MAX_STORIES + 1)]
-    assert qa_story.story_faults(many, plan) == [f"{qa_story.MAX_STORIES + 1} stories; at most {qa_story.MAX_STORIES}"]
+    assert qa_story.story_faults(many, plan) == []
     assert qa_story.story_faults(many[1:], plan) == []
 
 

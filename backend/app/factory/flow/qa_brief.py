@@ -700,6 +700,8 @@ def check_qa_reply(
             continue
         wrong += [f"story {story.id}: covers {key}, which is not a target" for key in keys if key not in real]
     if plan is not None:
+        if len(reply.stories) > qa_story.MAX_STORIES:
+            wrong.append(f"{len(reply.stories)} stories in one reply; at most {qa_story.MAX_STORIES}")
         wrong += qa_story.story_faults(reply.stories, plan)
         if story_needed and not reply.stories:
             wrong.append("no story is given: the generated tests try one route at a time, so nothing tries the work whole")
@@ -839,7 +841,7 @@ def _with_sound_stories(raw: Any, targets: list[Target], plan: work_plan.WorkPla
             covers = {cover_key(Cover(**cover)) for cover in one.covers}
         except (TypeError, ValueError):
             continue
-        if covers <= real and not qa_story.story_faults([*sound, one], plan):
+        if len(sound) < qa_story.MAX_STORIES and covers <= real and not qa_story.story_faults([*sound, one], plan):
             sound.append(one)
     try:
         reply = check_qa_reply({**body, "stories": [s.model_dump() for s in sound], "not_tried": _reasons(body.get("not_tried"))}, targets, *rest, story_needed=False)
