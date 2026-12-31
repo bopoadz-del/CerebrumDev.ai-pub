@@ -358,6 +358,7 @@ def _shelf_plan() -> WorkPlan:
 
 _SHELF = {
     "shelf.py": '''
+from urllib.parse import quote
 from fastapi import Cookie, FastAPI, File, Form, HTTPException, Response, UploadFile
 app = FastAPI()
 PAPERS = {}
@@ -366,7 +367,7 @@ def _reader(seat):
         raise HTTPException(status_code=403, detail="no session")
 @app.post("/session")
 def session(response: Response, name: str = Form(...)):
-    response.set_cookie("seat", "seat-of-" + name)
+    response.set_cookie("seat", "seat-of-" + quote(name))
     return {"name": name}
 @app.post("/papers", status_code=201)
 async def add(title: str = Form(...), scan: UploadFile = File(...), seat: str | None = Cookie(default=None)):
@@ -468,7 +469,7 @@ def test_a_correct_product_passes_every_generated_test(tmp_path, name):
     receipt = _run(tmp_path, product)
     said = [(r.item_id, r.unmet) for r in receipt.results if r.unmet]
     assert receipt.status == "PASS", f"the correct {name} product did not pass: {said}"
-    assert len(receipt.results) == len(product.plan().routes) + 2
+    assert len(receipt.results) == len(product.plan().routes) + 3
     assert not _not_run(receipt)
 
 
@@ -541,7 +542,9 @@ def test_one_planted_fault_fails_the_test_of_its_route(tmp_path, fault):
     assert expected in failed, f"{fault}: {expected} did not fail; failed: {failed}"
     # A read route's own fault is also seen by the read-back of the route that
     # makes the record; no other route's test fails.
-    makers = {"test_route_get_readings_reading_id": {"test_route_post_readings"}}
+    # Two of the faults make a route answer 500, which the one test of odd values sees as well.
+    makers = {"test_route_get_readings_reading_id": {"test_route_post_readings"}, "test_route_get_search": {qa_gen.ODD_TEST_ID},
+              "test_route_post_reset_link": {qa_gen.ODD_TEST_ID}}
     assert failed - {expected} <= makers.get(expected, set()), f"{fault}: also failed {failed - {expected}}"
 
 
@@ -550,7 +553,7 @@ def test_one_planted_fault_fails_the_test_of_its_route(tmp_path, fault):
     [
         ("sites", "main.py", 'return {"token": user["token"]}', 'raise HTTPException(status_code=500, detail="x")',
          "test_route_post_login"),
-        ("shelf", "shelf.py", '    response.set_cookie("seat", "seat-of-" + name)\n    return {"name": name}',
+        ("shelf", "shelf.py", '    response.set_cookie("seat", "seat-of-" + quote(name))\n    return {"name": name}',
          '    raise HTTPException(status_code=500, detail="x")', "test_route_post_session"),
     ],
 )
@@ -559,7 +562,7 @@ def test_a_broken_sign_in_fails_once_and_the_routes_behind_it_are_not_run(tmp_pa
     assert old in product.files[file]
     receipt = _run(tmp_path, product, files={**product.files, file: product.files[file].replace(old, new)})
     assert receipt.status == "FAIL"
-    assert _failed(receipt) == {broken}
+    assert _failed(receipt) - {qa_gen.ODD_TEST_ID} == {broken}
     not_run = [r for r in receipt.results if not r.ran]
     assert not_run, "no route behind the sign-in was recorded as not run"
     assert all(u.startswith("not run:") for r in not_run for u in r.unmet)

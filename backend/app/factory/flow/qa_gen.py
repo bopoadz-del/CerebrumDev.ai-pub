@@ -218,6 +218,7 @@ def _spec(
         "clock_start": clock_start,
         "stories": qa_story.story_specs(stories),
         "twice": _twice(plan),
+        "odd": _takes_a_value(plan),
     }
 
 
@@ -247,6 +248,14 @@ def _test_names(route_keys: Sequence[str], lead: str = "test_route_") -> Dict[st
     return names
 
 
+#: The one test of what arrives in place of a value: code writes it for every product whose routes take one.
+ODD_TEST_ID = "test_nothing_sent_breaks_it"
+
+
+def _takes_a_value(plan: WorkPlan) -> bool:
+    return any(route.request or _path_params(route.path) for route in plan.routes)
+
+
 def _manifest(
     plan: WorkPlan, order: architect_order.ArchitectOrder, level_id: str, stories: Sequence[qa_story.Story]
 ) -> List[Dict[str, Any]]:
@@ -272,6 +281,8 @@ def _manifest(
         entries.append({"id": names[route.key()], "covers": covers})
     entries.append({"id": "test_capability_count_within_the_level_limit", "covers": []})
     entries.append({"id": "test_the_app_boots", "covers": []})
+    # Before the stories: it holds a build as a route's test does, so it may not be the one that time cuts off.
+    entries += [{"id": ODD_TEST_ID, "covers": []}] if _takes_a_value(plan) else []
     entries += [{"id": qa_story.test_name(story.id), "covers": list(story.covers)} for story in stories]
     # Last, so that where time runs short every route and story had its turn.
     entries += [{"id": name, "covers": []} for name in _test_names(_twice(plan), qa_story.TWICE_LEAD).values()]
@@ -972,6 +983,105 @@ def _tell(client, story):
         pytest.skip("not run: " + "; ".join(apart))
 
 
+#: What may arrive in place of a value of each type. None of it is right or wrong for a product:
+#: it may take a value or refuse it. It may not break.
+LONG = "x" * 5000
+ODD = {
+    "text": ["", " ", LONG, chr(0x0634) * 100, 7, None, ["x"]],
+    "whole_number": [0, -1, 10 ** 30, 1.5, "seven", None],
+    "number": [0, -1, 1e308, 10 ** 30, "seven", None],
+    "boolean": ["seven", None],
+    "date": ["0001-01-01", "9999-12-31", "seven", None],
+    "datetime": ["0001-01-01T00:00:00+00:00", "9999-12-31T23:59:59+00:00", "seven", None],
+    "list": [[], [None], "seven", None],
+    "object": [{}, "seven", None],
+    "id_ref": ["qa-made-up", 0, -1, LONG, None],
+    "file": [{"filename": "empty.txt", "content": ""}, {"filename": "x" * 300 + ".txt", "content": "x"}],
+}
+
+
+def _odd_values(route, field, in_path):
+    """The values tried in ``field``, by its declared type; an id where the plan types none. In a
+    path, and where the fields travel as text, only what can be written as text."""
+    values = ODD[route["request_types"].get(field, "id_ref")]
+    if in_path:
+        return [str(value) for value in values if isinstance(value, (str, int, float)) and str(value).strip()]
+    if route["sent_as"] != "json" and field not in route["file_fields"]:
+        return [value for value in values if isinstance(value, (str, int, float))]
+    return values
+
+
+def _told(value):
+    said = json.dumps(value, default=str)
+    return said if len(said) <= 40 else f"{said[:40]}... ({len(said)} letters)"
+
+
+class _Raised:
+    """What stands for the answer of a product that raised where a server answers 500."""
+
+    def __init__(self, exc):
+        self.status_code, self.text = 500, f"{type(exc).__name__}: {exc}"
+
+    def json(self):
+        raise ValueError(self.text)
+
+
+def _odd_call(client, route, at, sent, headers):
+    """The answer to one call; ``_Raised`` where the product raised; None where the call never
+    reached the product, because the client could not send it."""
+    INSIDE.most = INSIDE.now
+    try:
+        return _sent(client, route, at, sent, headers)
+    except Exception as exc:
+        return _Raised(exc) if INSIDE.most > INSIDE.now else None
+
+
+def _own(route, body, field, n):
+    """``body`` as a record of its own: each text the user writes, but ``field``, begins with ``n``."""
+    free = [name for name, value in body.items() if isinstance(value, str) and route["request_types"].get(name) == "text"
+            and name != field and name not in route["id_sources"] and name not in route["fixed_set"]]
+    return {**body, **{name: f"{n}{body[name]}" for name in free}}
+
+
+def _odd(client):
+    """Whatever arrives in place of a value, the product answers: it takes it or it refuses it, and
+    it never breaks (an answer of 500 or more, or a call that raises). One product for all the
+    routes. First all that the routes need is made as the plan says, by the person the tests sign
+    in, so that nothing sent afterwards takes that person's place. Then each field of each route
+    gets each value of ``ODD`` in turn, the other fields as the plan's sample has them; where that
+    is answered 409 the sample's own values are taken, and it is sent once more as a record of
+    its own. The sign-in comes last: what it refuses may make the next try wait."""
+    chain, ready, waited, broke, tried = {"made": {}}, {}, [], [], 0
+    for key, route in ROUTES.items():
+        if route["request"] or route["in_path"]:
+            try:
+                ready[key] = (_headers_for(client, route, chain), _ids_for(client, key, chain))
+            except _NotReady as exc:
+                waited.append(f"{key}: {exc}")
+    for key in sorted(ready, key=lambda one: ROUTES[one]["is_sign_in"]):
+        route, (headers, ids) = ROUTES[key], ready[key]
+        body = _body(route, ids)
+        fields = [(f, False) for f in route["request"] if f not in route["in_path"]] + [(f, True) for f in route["in_path"]]
+        for field, in_path in fields:
+            for value in _odd_values(route, field, in_path):
+                at = {**ids, field: value} if in_path else ids
+                for sent in [body] if in_path else [{**body, field: value}, {**_own(route, body, field, tried), field: value}]:
+                    answer = _odd_call(client, route, at, sent, headers)
+                    if answer is None:
+                        break
+                    tried += 1
+                    if answer.status_code >= 500:
+                        how = f"raised {answer.text} on" if isinstance(answer, _Raised) else f"answered {answer.status_code} to"
+                        broke.append((route, at, {field: _told(value)}, answer, f"{key} {how} {field}={_told(value)}"))
+                    if answer.status_code != 409:
+                        break
+    for route, at, sent, answer, _said in broke:  # last: the test ends on a call the plan did not ask for
+        _note(route, at, sent, answer, False)
+    assert not broke, f"{len(broke)} of {tried} calls broke the product: " + "; ".join(said for *_call, said in broke)
+    if not tried:
+        pytest.skip("not run: " + "; ".join(waited))
+
+
 def test_capability_count_within_the_level_limit():
     assert SPEC["capability_count"] <= SPEC["max_capabilities"], (
         f"the plan maps {SPEC['capability_count']} capabilities, over the level limit of {SPEC['max_capabilities']}"
@@ -998,6 +1108,7 @@ def _module_text(spec: Dict[str, Any]) -> str:
         f"\n\ndef {name}(client):\n    _twice(client, {key!r})\n"
         for key, name in _test_names(spec["twice"], qa_story.TWICE_LEAD).items()
     ]
+    tests += [f"\n\ndef {ODD_TEST_ID}(client):\n    _odd(client)\n"] if spec["odd"] else []
     return preamble + "".join(tests)
 
 

@@ -9,6 +9,7 @@ from __future__ import annotations
 import pytest
 
 from app.factory.flow import qa_gen, rules
+from app.factory.flow.qa_gen import ODD_TEST_ID
 
 from .test_qa_gen import PRODUCTS, SEED, _failed, _order, _run
 
@@ -33,7 +34,7 @@ def test_a_person_kept_out_with_another_code_is_told_so(tmp_path, row, code, tol
     product = PRODUCTS[name]
     assert product.files[file].count(old) == 1
     receipt = _run(tmp_path, product, files={**product.files, file: product.files[file].replace(old, old.replace("403", str(code)))})
-    assert _failed(receipt) == ({test} if told else set())
+    assert _failed(receipt) - {ODD_TEST_ID} == ({test} if told else set())
     assert told in _said(receipt, test)
 
 

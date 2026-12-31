@@ -35,7 +35,7 @@ SHELF = {
     "name": "shelf", "file": "shelf.py", "route": "POST /papers", "status": 422, "words": "a title has six letters or more",
     "rule": [('    pid = "paper-%d"', '    if len(title) < 6:\n        raise HTTPException(status_code=422, detail="a title has six letters or more")\n    pid = "paper-%d"')],
     "right": {"title": "Old deed", "scan": {"filename": "deed.csv", "content": "a,b\n1,2\n"}}, "waits": 3,
-    "fault": ('    response.set_cookie("seat", "seat-of-" + name)\n    return {"name": name}', '    response.set_cookie("seat", "seat-of-" + name)\n    return {"name": 7}'),
+    "fault": ('    response.set_cookie("seat", "seat-of-" + quote(name))\n    return {"name": name}', '    response.set_cookie("seat", "seat-of-" + quote(name))\n    return {"name": 7}'),
     "fault_call": "POST /session", "field": "name", "never": "nobody at all", "fault_says": "POST /session reply field 'name' is not text",
 }
 #: The setting the product signs with, where it reads it, and whether it starts without a good one.

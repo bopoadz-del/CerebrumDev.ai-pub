@@ -15,6 +15,7 @@ import os
 import pytest
 
 from app.factory.flow import collector, factory_stamp, inspection, money_settings, qa_brief, qa_round, rules
+from app.factory.flow.qa_gen import ODD_TEST_ID
 from app.factory.flow.qa_receipts import GraderReceipt, ProbeResult, TesterReceipt
 
 from . import plan_review_fixtures as fixtures
@@ -141,28 +142,28 @@ def test_a_card_speaks_of_settings_only_where_it_states_that_it_reads_one(card, 
 
 @pytest.mark.parametrize("name, file, old, new, broken", [
     ("sites", "main.py", 'return {"token": user["token"]}', 'raise HTTPException(status_code=500, detail="the secret is too short")', "test_route_post_login"),
-    ("shelf", "shelf.py", '    response.set_cookie("seat", "seat-of-" + name)\n    return {"name": name}',
+    ("shelf", "shelf.py", '    response.set_cookie("seat", "seat-of-" + quote(name))\n    return {"name": name}',
      '    raise HTTPException(status_code=500, detail="the seat has no word")', "test_route_post_session"),
 ])
 def test_the_words_of_the_answer_stand_with_every_test_they_stopped(tmp_path, name, file, old, new, broken):
     product = PRODUCTS[name]
     words = new.split('detail="')[1].split('"')[0]
     receipt = _run(tmp_path, product, files={**product.files, file: product.files[file].replace(old, new)})
-    assert _failed(receipt) == {broken} and _not_run(receipt)
-    assert all(words in said for r in receipt.results for said in r.unmet if r.unmet)
+    assert _failed(receipt) - {ODD_TEST_ID} == {broken} and _not_run(receipt)
+    assert all(words in said for r in receipt.results for said in r.unmet if r.unmet and not r.item_id.endswith(ODD_TEST_ID))
 
 
 @pytest.mark.parametrize("name, file, old, new, seen", [
     ("sites", "main.py", 'return {"token": user["token"]}',
      'from fastapi.responses import HTMLResponse\n    return HTMLResponse("<!doctype html>\\n<html>\\n  <h1>the secret is too short</h1>\\n</html>\\n", 500)', "<h1>the secret is too short</h1>"),
-    ("shelf", "shelf.py", '    response.set_cookie("seat", "seat-of-" + name)\n    return {"name": name}',
+    ("shelf", "shelf.py", '    response.set_cookie("seat", "seat-of-" + quote(name))\n    return {"name": name}',
      '    from fastapi.responses import PlainTextResponse\n    return PlainTextResponse("{\\n  \\"why\\": \\"the seat has no word\\"\\n}" + "\\n." * 300, 500)', '"why": "the seat has no word"'),
 ])
 def test_an_answer_of_several_lines_is_told_whole_and_a_cut_is_marked(tmp_path, name, file, old, new, seen):
     product = PRODUCTS[name]
     assert old in product.files[file]
     receipt = _run(tmp_path, product, files={**product.files, file: product.files[file].replace(old, new)})
-    said = [one for r in receipt.results for one in r.unmet if r.unmet]
+    said = [one for r in receipt.results for one in r.unmet if r.unmet and not r.item_id.endswith(ODD_TEST_ID)]
     assert said and all(seen in one and "\n" not in one for one in said)
     assert all((inspection.CUT in one) is (name == "shelf") and len(one) < 400 for one in said)
 
