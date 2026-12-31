@@ -850,7 +850,8 @@ def _reasons(given: Any) -> list[dict]:
 
 def _sound_fixed(given: Any, plan: work_plan.WorkPlan, settings: Any) -> list[dict]:
     """Those of his answers on the fixed tests that code can run or print: a wrong one alone falls away."""
-    held = {one.get("value") if one.get("value") is not None else one.get("from_value") for one in settings or [] if isinstance(one, dict)}
+    rows = [one for one in settings if isinstance(one, dict)] if isinstance(settings, list) else []
+    held = {value for one in rows for value in [one.get("value"), one.get("from_value")] if isinstance(value, str)}
     kept: list[qa_gen.FixedUse] = []
     for one in given if isinstance(given, list) else []:
         try:
