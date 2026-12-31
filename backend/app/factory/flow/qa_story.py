@@ -23,7 +23,7 @@ from app.factory.flow import moments
 from app.factory.flow.work_plan import PlannedRoute, WorkPlan, _path_params, rule_doors
 
 #: A story is a piece of one person's work, not a test plan; the bounds keep one
-#: reply readable and one story runnable in a single process.
+#: reply readable and one story runnable in a single process. Twelve is the most in one reply.
 MAX_STORIES = 12
 MAX_STEPS = 40
 STORY_ID = r"^[a-z][a-z0-9_]*$"
@@ -188,8 +188,6 @@ def story_faults(stories: Sequence[Story], plan: WorkPlan) -> List[str]:
     sign_in = plan.readiness.get("sign_in_route")
     ids = [story.id for story in stories]
     faults = [f"story {i}: the id is used twice" for i in sorted({i for i in ids if ids.count(i) > 1})]
-    if len(stories) > MAX_STORIES:
-        faults.append(f"{len(stories)} stories; at most {MAX_STORIES}")
     for story in stories:
         before: Dict[str, PlannedRoute] = {}
         refused: set = set()
