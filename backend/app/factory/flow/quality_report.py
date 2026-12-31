@@ -75,7 +75,7 @@ def untried(plan: work_plan.WorkPlan, brief: qa_brief.QaBrief, came: Mapping[str
             if not any(qa_story.tries_rule(story, key, route) for story in shown):
                 whys = [_why_not(story, came, judged) for story in others if qa_story.tries_rule(story, key, route)]
                 left.append({"id": f"{key} {route}", "line": f"{record}. {' '.join(door.rule.split())} Tried on {route}",
-                             "why": whys[0] if whys else NO_STORY, "safety": key in safety})
+                             "why": whys[0] if whys else said.get(f"{key} {route}", said.get(key, NO_STORY)), "safety": key in safety})
         left += [{"id": f"{key} {action}", "line": f"{record}. {' '.join(door.rule.split())} Tried on the page by {action}", "why": ON_A_PAGE, "safety": False}
                  for action in dict.fromkeys(door.page_actions)]
     for one in receipt.judged:

@@ -33,6 +33,7 @@ from pydantic import (
     ConfigDict,
     Field,
     ValidationError,
+    field_validator,
     model_validator,
 )
 
@@ -220,6 +221,12 @@ class NotTried(_Strict):
 
     answer: str = Field(min_length=1)
     why: str = Field(min_length=1)
+
+    @field_validator("answer")
+    @classmethod
+    def _as_it_is_named(cls, value: str) -> str:
+        """The id itself, however he wrote it: bare, or as it was shown to him, in brackets."""
+        return " ".join(value.strip("[] ").split()) or value
 
 
 class QaReply(_Strict):
@@ -1034,7 +1041,7 @@ def write_qa_brief(
     stories, why = list(reply.stories), {entry.answer: entry for entry in reply.not_tried}
     first, settled = _left_untried(stories, plan, reply.safety), set()
     for _ in range(-(-len(first) // qa_story.MAX_STORIES) + 1 if first else 0):
-        left = {key: line for key, line in _left_untried(stories, plan, reply.safety).items() if key.split(" ")[0] not in settled}
+        left = {key: line for key, line in _left_untried(stories, plan, reply.safety).items() if key not in settled and key.split(" ")[0] not in settled}
         if not left:
             break
         more, cannot = _more_stories(llm, [*messages, said], left, stories, plan, {t.key for t in targets}, reply_returns)
