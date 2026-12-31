@@ -104,7 +104,7 @@ def test_days_counted_inside_one_year_are_caught_over_the_new_year(tmp_path, nam
     assert (note is None) is holds
 
 
-SQLITE = 'sqlite3.connect(":memory:").execute("select current_timestamp").fetchone()[0]'
+SQLITE = 'sqlite3.connect(":memory:").execute("select current_timestamp").fetchone()[0] + "+00:00"'
 
 
 @pytest.mark.parametrize("name", list(MADE))
@@ -133,7 +133,7 @@ LASTS = {
         ('    user = store.load("users").get(b.email)\n', '    users = store.load("users"); user = users.get(b.email)\n'),
         ('    return {"token": user["token"]}', '    user["token"] = "%s-%f" % (b.email[:3].replace("-", ""), time.time()); store.save("users", users)\n    return {"token": user["token"]}'),
     ]),
-    "shelf": ("shelf.py", [('response.set_cookie("seat", "seat-of-" + name)', 'response.set_cookie("seat", "seat-of-" + name, max_age=2 * 86400)')]),
+    "shelf": ("shelf.py", [('response.set_cookie("seat", "seat-of-" + quote(name))', 'response.set_cookie("seat", "seat-of-" + quote(name), max_age=2 * 86400)')]),
 }
 CHIEF = {"email": "chief@example.org", "password": "chief-long-pass"}
 PEOPLE = {

@@ -339,7 +339,10 @@ A request with no sign-in is refused with {one_of(NO_SIGN_IN_REFUSALS)}. A perso
 may not do the thing is refused with {one_of(PERSON_REFUSALS)}. A value that is missing or not allowed, and a step \
 the record does not allow now, are refused with a code from 400 to 499. A refusal is \
 never an answer below 400 that says in words that something is wrong, and never one of \
-500 or more."""
+500 or more. Whatever is sent in place of a value (nothing, a text of thousands of letters, letters \
+of any script, a figure too large to hold, a date at the end of the calendar, an id nobody made) is \
+taken or refused in that way: one test of the Factory sends these to every field of every route, and no \
+call may end in an answer of 500 or more."""
 
 #: How the Writer tries his own work. An example shows it; it is no list of cases.
 OWN_TESTS_RULES = """HOW TO TEST YOUR OWN WORK. Write each test from the words of the requirement, \
