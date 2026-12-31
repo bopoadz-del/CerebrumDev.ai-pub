@@ -30,7 +30,7 @@ BREAKS = {
     "a secret longer than what hashes it takes": (
         "sites", "main.py", '    users = store.load("users")\n    if b.email in users:',
         '    if len(b.password.encode()) > 72:\n        raise ValueError("the hash takes 72 bytes")\n    users = store.load("users")\n    if b.email in users:',
-        "POST /users answered 500 to password="),
+        'POST /users answered 500 to password="' + "x" * 39 + "... (5000 letters)"),
     "a figure too large to round": (
         "tides", "app.py", 'float(sent["metres"])', 'round(float(sent["metres"]) * 1000) / 1000',
         "POST /readings raised OverflowError: cannot convert float infinity to integer on metres=1e+308"),
@@ -38,7 +38,13 @@ BREAKS = {
         "sites", "main.py", '    if site_id not in sites:\n        raise HTTPException(status_code=404, detail="no site")\n    return sites[site_id]',
         "    return sites[site_id]", "GET /sites/{site_id} answered 500 to site_id="),
     "a name in letters a cookie cannot hold": (
-        "shelf", "shelf.py", '"seat-of-" + quote(name))', '"seat-of-" + name)', "POST /session answered 500 to name="),
+        "shelf", "shelf.py", '"seat-of-" + quote(name))', '"seat-of-" + name)', 'POST /session answered 500 to name="' + chr(0x0634) * 39 + "... (100 letters)"),
+    "an empty file of the kind it takes": (
+        "shelf", "shelf.py", '"size": len(await scan.read())}', '"size": len((await scan.read()).splitlines()[0])}',
+        'POST /papers answered 500 to scan={"filename": "deed.csv", "content": ""}'),
+    "a long name of the kind it takes": (
+        "shelf", "shelf.py", "    pid = \"paper-%d\" % (len(PAPERS) + 1)", "    if len(scan.filename) > 255:\n        raise OSError(\"File name too long\")\n    pid = \"paper-%d\" % (len(PAPERS) + 1)",
+        'POST /papers answered 500 to scan={"filename": "xxxxxxxx'),
 }
 
 
