@@ -1120,8 +1120,14 @@ ODD = {
 
 def _odd_values(route, field, in_path):
     """The values tried in ``field``, by its declared type; an id where the plan types none. In a
-    path, and where the fields travel as text, only what can be written as text."""
+    path, and where the fields travel as text, only what can be written as text. A file is tried
+    under the name of the plan's own sample too: a product that takes files by their name or kind
+    refuses any other name before it reads the file."""
     values = ODD[route["request_types"].get(field, "id_ref")]
+    name = (route["sample"].get(field) or {}).get("filename", "") if field in route["file_fields"] else ""
+    if name:
+        kind = name[name.rfind("."):] if "." in name else ""
+        values = [*values, {"filename": name, "content": ""}, {"filename": "x" * 300 + kind, "content": route["sample"][field]["content"]}]
     if in_path:
         return [str(value) for value in values if isinstance(value, (str, int, float)) and str(value).strip()]
     if route["sent_as"] != "json" and field not in route["file_fields"]:
@@ -1130,8 +1136,8 @@ def _odd_values(route, field, in_path):
 
 
 def _told(value):
-    said = json.dumps(value, default=str)
-    return said if len(said) <= 40 else f"{said[:40]}... ({len(said)} letters)"
+    said = json.dumps(value, default=str, ensure_ascii=False)
+    return said if len(said) <= 40 else f"{said[:40]}... ({len(value) if isinstance(value, str) else len(said)} letters)"
 
 
 class _Raised:
