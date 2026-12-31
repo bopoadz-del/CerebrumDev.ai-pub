@@ -61,6 +61,19 @@ def test_what_no_story_has_shown_is_told_with_the_reason_and_safety_first(name):
 
 
 @pytest.mark.parametrize("name", list(DESKS))
+@pytest.mark.parametrize("whole", [True, False])
+def test_a_door_he_said_no_call_can_try_is_told_with_his_reason(name, whole):
+    first, second = _plan(name).records[0].rules.doors[0].routes
+    untold = _left(name, _receipt())
+    doors = {one["id"]: one["why"] for one in untold if one["id"].startswith("r1 ")}
+    assert set(doors) == {f"r1 {first}", f"r1 {second}"} and set(doors.values()) == {quality_report.NO_STORY}
+    left = _left(name, _receipt(), not_tried=[{"answer": f"[r1 {first}]" if whole else "r1", "why": "it does not\n apply here"}])
+    told = {one["id"]: one["why"] for one in left}
+    assert told[f"r1 {first}"] == "it does not apply here"
+    assert told[f"r1 {second}"] == (quality_report.NO_STORY if whole else "it does not apply here")
+
+
+@pytest.mark.parametrize("name", list(DESKS))
 @pytest.mark.parametrize("ran, said, why", [
     (False, None, quality_report.NOT_RUN), (True, None, quality_report.NOT_JUDGED),
     (True, {"whose": "plan"}, quality_report.NOT_SHOWN["plan"]), (True, {"whose": "story"}, quality_report.NOT_SHOWN["story"]),
