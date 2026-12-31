@@ -43,7 +43,9 @@ import hashlib
 import json
 import re
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Callable, Collection, Dict, List, NamedTuple, Optional, Sequence
+
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.factory.flow import architect_order, levels, moments, qa_story, rules
 from app.factory.flow.work_plan import FIELD_TYPES, PlannedRoute, WorkPlan, _path_params
@@ -191,7 +193,7 @@ def _route_spec(route: PlannedRoute, open_routes: List[str], sign_in: Optional[s
 
 def _spec(
     plan: WorkPlan, order: architect_order.ArchitectOrder, level_id: str, seed: str, stories: Sequence[qa_story.Story],
-    clock_start: Optional[str] = None,
+    clock_start: Optional[str] = None, fixed: Sequence[FixedUse] = (),
 ) -> Dict[str, Any]:
     """``clock_start``: the day the tests begin on, as 2030-12-28; None is the day they run."""
     open_routes = _routes_item(plan, "open_routes")
@@ -218,6 +220,7 @@ def _spec(
         "clock_start": clock_start,
         "stories": qa_story.story_specs(stories),
         "twice": _twice(plan),
+        "fixed": _fixed_spec(fixed, plan),
         "odd": _takes_a_value(plan),
     }
 
@@ -248,6 +251,119 @@ def _test_names(route_keys: Sequence[str], lead: str = "test_route_") -> Dict[st
     return names
 
 
+# ---- the fixed tests --------------------------------------------------------
+#
+# A fixed test has one body for every product. It is run on a product only where its Architect,
+# with the approved plan before him, names the route and the field it is about (step 6); code
+# checks that against the plan. Where he names none, the label carries his reason.
+
+#: The lead of a fixed test's name.
+FIXED_LEAD = "test_fixed_"
+
+
+class FixedTest(NamedTuple):
+    """``what``: what the test shows, as the Architect and the label are told it. ``runs``: the
+    function of the generated module that is its body. ``asked``: whether a product with this
+    plan is asked for it at all, by a fact of the plan that code reads. ``of_a_setting``: the
+    field it is run on holds what a deploy setting holds, so its sample is the value the tests
+    start the product with: code takes no other field for it."""
+
+    what: str
+    runs: str
+    asked: Callable[[WorkPlan], bool]
+    of_a_setting: bool
+
+
+FIXED: Dict[str, FixedTest] = {
+    "made_up_proof": FixedTest(
+        what=(
+            "A route that takes a proof only whoever deploys the product holds (a setup code in a deploy setting, as "
+            "the first administrator gives) refuses every other value in that field, an empty one too."
+        ),
+        runs="_made_up_proof",
+        asked=lambda plan: bool(_route_item(plan, "sign_in_route")),
+        of_a_setting=True,
+    ),
+}
+
+
+class FixedUse(BaseModel):
+    """One answer of the Architect on a fixed test: the route and its request field the test is
+    run on, or why this product has nothing for it."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: str = Field(min_length=1)
+    route: str = ""
+    field: str = ""
+    not_here: str = ""
+
+
+def fixed_faults(uses: Sequence[FixedUse], plan: WorkPlan, held: Optional[Collection[str]] = None) -> List[str]:
+    """Why code cannot run a use on the plan, each named once. ``held``: the plain values of the
+    start settings, where they are known: a test for what a deploy setting holds is run only on a
+    field whose sample is one of them, so it cannot be bent to a field of another kind."""
+    routes = {route.key(): route for route in plan.routes}
+    faults: List[str] = []
+    seen: set = set()
+    for use in uses:
+        name = f"fixed test {use.id}"
+        if use.id not in FIXED:
+            faults.append(f"{name}: there is no such test; they are: {', '.join(FIXED)}")
+        elif use.not_here:
+            if use.route or use.field:
+                faults.append(f"{name}: names a route and says the product has nothing for it; give one of the two")
+        elif use.route not in routes:
+            faults.append(f"{name}: {use.route!r} is not a route of the plan")
+        elif (use.id, use.route, use.field) in seen:
+            faults.append(f"{name}: given twice for {use.field!r} of {use.route}")
+        else:
+            route, sample = routes[use.route], routes[use.route].sample.get(use.field)
+            if route.refuses_sample_person or route.sent_to_person:
+                faults.append(f"{name}: {use.route} refuses the person the tests sign in, so nothing can be shown on it")
+            elif use.field in _path_params(route.path) or route.request_types.get(use.field) != "text" or not (isinstance(sample, str) and sample):
+                faults.append(f"{name}: {use.field!r} is not a text field that {use.route} takes beside its path, with a value in its sample")
+            elif held is not None and FIXED[use.id].of_a_setting and sample not in held:
+                faults.append(f"{name}: no start setting holds the value the sample of {use.route} gives {use.field!r}; the test is for what a deploy setting holds")
+        seen.add((use.id, use.route, use.field))
+    both = sorted({use.id for use in uses if use.not_here} & {use.id for use in uses if not use.not_here})
+    return faults + [f"fixed test {one}: run on a route and said to have nothing here; give one of the two" for one in both]
+
+
+def fixed_run(uses: Sequence[FixedUse], plan: WorkPlan) -> List[FixedUse]:
+    """The uses code runs: those on a route, each sound on the plan as it is now, each once."""
+    run: List[FixedUse] = []
+    for use in uses:
+        if use.id in FIXED and not use.not_here and use not in run and not fixed_faults([use], plan):
+            run.append(use)
+    return run
+
+
+def fixed_untried(uses: Sequence[FixedUse], plan: WorkPlan) -> List[Dict[str, str]]:
+    """Each fixed test this plan is asked for that runs on no route: what it shows, and why not.
+    The reason is the Architect's own; a use the plan no longer bears says so."""
+    run = {use.id for use in fixed_run(uses, plan)}
+    why = {use.id: " ".join(use.not_here.split()) for use in uses if use.not_here}
+    gone = {use.id: fault for use in uses if not use.not_here for fault in fixed_faults([use], plan)[:1]}
+    return [
+        {"id": name, "what": test.what, "why": why.get(name) or gone.get(name) or "no reason was given"}
+        for name, test in FIXED.items() if test.asked(plan) and name not in run
+    ]
+
+
+def fixed_asked(plan: WorkPlan) -> Dict[str, str]:
+    """The fixed tests a product with this plan is asked for, each with what it shows."""
+    return {name: test.what for name, test in FIXED.items() if test.asked(plan)}
+
+
+def _fixed_names(uses: Sequence[Dict[str, str]]) -> Dict[str, str]:
+    return _test_names([f"{use['id']} {use['route']} {use['field']}" for use in uses], FIXED_LEAD)
+
+
+def _fixed_spec(fixed: Sequence[FixedUse], plan: WorkPlan) -> List[Dict[str, str]]:
+    return [{"id": use.id, "route": use.route, "field": use.field, "runs": FIXED[use.id].runs} for use in fixed_run(fixed, plan)]
+
+
 #: The one test of what arrives in place of a value: code writes it for every product whose routes take one.
 ODD_TEST_ID = "test_nothing_sent_breaks_it"
 
@@ -257,7 +373,8 @@ def _takes_a_value(plan: WorkPlan) -> bool:
 
 
 def _manifest(
-    plan: WorkPlan, order: architect_order.ArchitectOrder, level_id: str, stories: Sequence[qa_story.Story]
+    plan: WorkPlan, order: architect_order.ArchitectOrder, level_id: str, stories: Sequence[qa_story.Story],
+    fixed: Sequence[FixedUse] = (),
 ) -> List[Dict[str, Any]]:
     """One manifest entry per generated test, each naming the targets it covers.
     A route test covers every requirement the order gives the capabilities the
@@ -281,6 +398,7 @@ def _manifest(
         entries.append({"id": names[route.key()], "covers": covers})
     entries.append({"id": "test_capability_count_within_the_level_limit", "covers": []})
     entries.append({"id": "test_the_app_boots", "covers": []})
+    entries += [{"id": name, "covers": []} for name in _fixed_names(_fixed_spec(fixed, plan)).values()]
     # Before the stories: it holds a build as a route's test does, so it may not be the one that time cuts off.
     entries += [{"id": ODD_TEST_ID, "covers": []}] if _takes_a_value(plan) else []
     entries += [{"id": qa_story.test_name(story.id), "covers": list(story.covers)} for story in stories]
@@ -1082,6 +1200,23 @@ def _odd(client):
         pytest.skip("not run: " + "; ".join(waited))
 
 
+def _made_up_proof(client, key, field):
+    """A proof only whoever deploys the product holds: the route refuses every other value, an
+    empty one too. That it takes the right one is shown by the route's own test."""
+    route, chain = ROUTES[key], {"made": {}}
+    try:
+        headers, ids = _headers_for(client, route, chain), _ids_for(client, key, chain)
+    except _NotReady as exc:
+        pytest.skip(f"not run: {exc}")
+    body = _body(route, ids)
+    for other in (str(body[field]) + "-x", ""):
+        answer = _send(client, route, ids, {**body, field: other}, headers, as_planned=False)
+        assert 400 <= answer.status_code < 500, (
+            f"{key} was sent {other!r} as {field!r}, which is not what the deploy setting holds, and answered "
+            f"{answer.status_code}; it must refuse"
+        )
+
+
 def test_capability_count_within_the_level_limit():
     assert SPEC["capability_count"] <= SPEC["max_capabilities"], (
         f"the plan maps {SPEC['capability_count']} capabilities, over the level limit of {SPEC['max_capabilities']}"
@@ -1108,6 +1243,10 @@ def _module_text(spec: Dict[str, Any]) -> str:
         f"\n\ndef {name}(client):\n    _twice(client, {key!r})\n"
         for key, name in _test_names(spec["twice"], qa_story.TWICE_LEAD).items()
     ]
+    tests += [
+        f"\n\ndef {name}(client):\n    {use['runs']}(client, {use['route']!r}, {use['field']!r})\n"
+        for use, name in zip(spec["fixed"], _fixed_names(spec["fixed"]).values())
+    ]
     tests += [f"\n\ndef {ODD_TEST_ID}(client):\n    _odd(client)\n"] if spec["odd"] else []
     return preamble + "".join(tests)
 
@@ -1122,18 +1261,19 @@ def generate_testing(
     seed: str,
     stories: Sequence[qa_story.Story] = (),
     clock_start: Optional[str] = None,
+    fixed: Sequence[FixedUse] = (),
 ) -> GeneratedTests:
     """The code-written Testing List for ``plan`` at ``level_id``, with the
-    Architect's ``stories`` (already checked against the plan); ``clock_start``
-    as in ``_spec``. Refuses and
+    Architect's ``stories`` (already checked against the plan) and his answers on
+    the fixed tests (``fixed``); ``clock_start`` as in ``_spec``. Refuses and
     holds (``QaGenRefused``) when the plan lacks what the generator needs."""
     if level_id not in levels.level_ids():
         raise QaGenError(f"unknown build level {level_id!r}")
     reasons = _missing(plan)
     if reasons:
         raise QaGenRefused("the approved plan cannot drive the QA generator: " + "; ".join(reasons))
-    spec = _spec(plan, order, level_id, seed, stories, clock_start)
-    return GeneratedTests(module_text=_module_text(spec), manifest=_manifest(plan, order, level_id, stories))
+    spec = _spec(plan, order, level_id, seed, stories, clock_start, fixed)
+    return GeneratedTests(module_text=_module_text(spec), manifest=_manifest(plan, order, level_id, stories, fixed))
 
 
 def generated_fingerprint(module_text: str, manifest: List[Dict[str, Any]]) -> str:

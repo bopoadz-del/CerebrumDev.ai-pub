@@ -32,7 +32,8 @@ def _plan(name):
 
 
 class _Brief:
-    def __init__(self, stories, safety=("a1", "r1"), not_tried=()):
+    def __init__(self, stories, safety=("a1", "r1"), not_tried=(), fixed=()):
+        self.fixed = list(fixed)
         self.stories, self.safety, self.not_tried = stories, safety, [qa_brief.NotTried(**one) for one in not_tried]
 
 
@@ -191,7 +192,7 @@ def test_a_safety_rule_named_by_an_id_that_is_none_is_not_lost(tmp_path, monkeyp
     said = quality_report.made(root, qa, 1, {})
     assert said["safety_named"] is named and said["rules"] == 5
     blocked = pilot_label.safety_untried(said)
-    assert blocked if safety else not [one for one in blocked if one["id"] != quality_report.SENT_AT_ONCE]
+    assert blocked if safety else not [one for one in blocked if one["id"] != quality_report.SENT_AT_ONCE and not one["id"].startswith("fixed ")]
     assert named or (blocked[0]["id"] == "not_named" and "Must never happen" in blocked[0]["why"])
 
 
