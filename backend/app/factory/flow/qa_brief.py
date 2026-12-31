@@ -234,6 +234,8 @@ class QaReply(_Strict):
     not_tried: list[NotTried] = Field(default_factory=list)
     #: The ids of the plan's answers and rules that guard people, money or somebody else's data. None: he did not say.
     safety: list[str] | None = None
+    #: His answer on each fixed test (``qa_gen.FIXED``): the route and field it is run on, or why the product has nothing for it.
+    fixed: list[qa_gen.FixedUse] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def _each_setting_once(self) -> "QaReply":
@@ -464,6 +466,13 @@ already cover is marked. Do not write a test of one route: the stories below are
   Writer builds, and no item asks for what it rightly does not do. Where an agreed exception stands, the level's line
   does not hold for what the exception names: write the item with the exception in it. Everything the exception does not
   name stays as the line says.
+- Fixed tests. Code holds tests whose body is the same for every product; those this product is asked for stand under
+  FIXED TESTS, each with its id. One is run only where you name what it is about, so answer each in "fixed": one entry
+  {"id", "route", "field"} for every route of the plan it is about, "route" as "METHOD /path" and "field" the request
+  field of that route, whose sample is the value you give the start setting that holds it; or, where the product has
+  nothing it is about, one entry {"id", "not_here"} that says why, in the user's words or the line of the plan it
+  follows from. That reason is printed on the build's label for the owner to read, and so is a test you leave out.
+  Never bend a test to a route it is not about.
 - Stories. When one does not hold you are asked whose fault it is, and the product's holds the build, so be exact, and
   never expect what the user's words, the level or the plan do not say. Each generated test tries one route, once, as one person. A fault that shows only when work is undone
   and done again, when a total is changed from two sides, or when somebody else tries the step passes them all.
@@ -570,13 +579,15 @@ def qa_messages(
     forms: list[str] | tuple = (),
     answers: Mapping[str, str] | None = None,
     doors: Mapping[str, str] | None = None,
+    fixed: Mapping[str, str] | None = None,
 ) -> Messages:
     """The Architect's prompt. Code writes no grading item; it only states which
     targets the generated tests already cover, so the Architect grades the rest,
     and shows the level requirements the Writer builds to (``must_meet``) and what
     the Architect ruled when he approved the plan (``review``), and the form a start
     setting must have (``forms``), and what the plan answers of the second time (``answers``)
-    and which of its rules have more than one way in (``doors``)."""
+    and which of its rules have more than one way in (``doors``), and the tests that are the
+    same for every product and that this one is asked for (``fixed``)."""
     system = "\n\n".join(
         [
             _TEACHING,
@@ -600,6 +611,7 @@ def qa_messages(
         + ("\n".join([FORMS_HEADER, *(f"- {line}" for line in forms)]) + "\n\n" if forms else "")
         + ("\n".join([ANSWERS_HEADER, *(f"- [{key}] {line}" for key, line in answers.items())]) + "\n\n" if answers else "")
         + ("\n".join([DOORS_HEADER, *(f"- [{key}] {line}" for key, line in doors.items())]) + "\n\n" if doors else "")
+        + ("\n".join([FIXED_HEADER, *(f"- [{key}] {line}" for key, line in fixed.items())]) + "\n\n" if fixed else "")
         + f"WORK_PLAN.md:\n{work_plan_text}\n\nReply schema:\n{schema}"
     )
     return [{"role": "system", "content": system}, {"role": "user", "content": user}]
@@ -607,6 +619,7 @@ def qa_messages(
 
 ANSWERS_HEADER = "THE PLAN'S ANSWERS ON THE SECOND TIME:"
 DOORS_HEADER = "THE PLAN'S RULES THAT HAVE MORE THAN ONE WAY IN:"
+FIXED_HEADER = "FIXED TESTS (answer each one in \"fixed\"):"
 
 #: Over what the message says of the form a start setting must have.
 FORMS_HEADER = "WHAT A SETTING MAY HOLD, in the words of the Factory and of the blocks that read it. Every value you give keeps to it:"
@@ -704,6 +717,7 @@ def check_qa_reply(
         if len(reply.stories) > qa_story.MAX_STORIES:
             wrong.append(f"{len(reply.stories)} stories in one reply; at most {qa_story.MAX_STORIES}")
         wrong += qa_story.story_faults(reply.stories, plan)
+        wrong += qa_gen.fixed_faults(reply.fixed, plan, {s.value if s.value is not None else s.from_value for s in reply.settings})
         if story_needed and not reply.stories:
             wrong.append("no story is given: the generated tests try one route at a time, so nothing tries the work whole")
     faults = list(wrong)
@@ -827,6 +841,20 @@ def _reasons(given: Any) -> list[dict]:
     return kept
 
 
+def _sound_fixed(given: Any, plan: work_plan.WorkPlan, settings: Any) -> list[dict]:
+    """Those of his answers on the fixed tests that code can run or print: a wrong one alone falls away."""
+    held = {one.get("value") if one.get("value") is not None else one.get("from_value") for one in settings or [] if isinstance(one, dict)}
+    kept: list[qa_gen.FixedUse] = []
+    for one in given if isinstance(given, list) else []:
+        try:
+            use = qa_gen.FixedUse.model_validate(one)
+        except ValidationError:
+            continue
+        if not qa_gen.fixed_faults([*kept, use], plan, held):
+            kept.append(use)
+    return [use.model_dump() for use in kept]
+
+
 def _with_sound_stories(raw: Any, targets: list[Target], plan: work_plan.WorkPlan, *rest: Any) -> QaReply | None:
     """The last reply without the stories code cannot run, when all else in it is in order. A
     story is no test of a route, so a wrong one may not end the build either: it alone falls away."""
@@ -845,7 +873,8 @@ def _with_sound_stories(raw: Any, targets: list[Target], plan: work_plan.WorkPla
         if len(sound) < qa_story.MAX_STORIES and covers <= real and not qa_story.story_faults([*sound, one], plan):
             sound.append(one)
     try:
-        reply = check_qa_reply({**body, "stories": [s.model_dump() for s in sound], "not_tried": _reasons(body.get("not_tried"))}, targets, *rest, story_needed=False)
+        reply = check_qa_reply({**body, "stories": [s.model_dump() for s in sound], "not_tried": _reasons(body.get("not_tried")),
+                                 "fixed": _sound_fixed(body.get("fixed"), plan, body.get("settings"))}, targets, *rest, story_needed=False)
     except QaError:
         return None
     log.warning("%d of the stories fell away: they cannot be run on this plan", len(given or []) - len(sound))
@@ -964,7 +993,7 @@ def write_qa_brief(
 
     must_meet = level_check_lines(Path(product_root), order.level)
     messages = qa_messages(order, plan_text, order.level, seed, targets, covered, must_meet, review, setting_forms(product_root, plan),
-                           work_plan.second_time_answers(plan), _doors_said(plan))
+                           work_plan.second_time_answers(plan), _doors_said(plan), qa_gen.fixed_asked(plan))
     money = bool(factory_stamp.money_lines(Path(product_root)))
     attempts = reply_returns + 1
     reason = ""
@@ -1015,7 +1044,7 @@ def write_qa_brief(
         why.update({entry.answer: entry for entry in cannot})
         settled |= {entry.answer for entry in cannot}
     reply = reply.model_copy(update={"stories": stories, "not_tried": list(why.values())})
-    generated = qa_gen.generate_testing(plan, order, order.level, seed, reply.stories)
+    generated = qa_gen.generate_testing(plan, order, order.level, seed, reply.stories, fixed=reply.fixed)
     testing_sha = qa_gen.generated_fingerprint(generated.module_text, generated.manifest)
     brief = QaBrief(
         schema=QA_BRIEF_SCHEMA,
@@ -1031,6 +1060,7 @@ def write_qa_brief(
         answers_untried=_answers_told(reply, plan),
         not_tried=reply.not_tried,
         safety=reply.safety,
+        fixed=reply.fixed,
         grading=grading,
         settings=reply.settings,
         stories=reply.stories,
@@ -1060,7 +1090,7 @@ def seal_again(product_root: str | Path, qa_root: str | Path, settings: list[Sta
     plan = work_plan.parse_plan((Path(product_root) / work_plan.PLAN_JSON_RELPATH).read_bytes())
     old = load_qa_brief(qa)
     seed = qa_seed(old.build_id, review.plan_in_force)
-    generated = qa_gen.generate_testing(plan, order, order.level, seed, old.stories)
+    generated = qa_gen.generate_testing(plan, order, order.level, seed, old.stories, fixed=old.fixed)
     testing_sha = qa_gen.generated_fingerprint(generated.module_text, generated.manifest)
     brief = old.model_copy(update={
         "seed": seed, "approved_plan_sha256": review.plan_in_force, "testing_sha256": testing_sha, "settings": list(settings),

@@ -16,7 +16,7 @@ import logging
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence
 
-from app.factory.flow import fault_sorting, own_files, page_findings, plan_review, qa_brief, qa_receipts, qa_story, red_sorting, work_plan
+from app.factory.flow import fault_sorting, own_files, page_findings, plan_review, qa_brief, qa_gen, qa_receipts, qa_story, red_sorting, work_plan
 from app.factory.flow.architect_order import load_order
 
 logger = logging.getLogger("cerebrumdev.factory.flow")
@@ -83,6 +83,7 @@ def untried(plan: work_plan.WorkPlan, brief: qa_brief.QaBrief, came: Mapping[str
             left.append({"id": one.key, "line": one.said, "why": NOT_SHOWN["product"], "safety": False})
     known = {one.key for one in receipt.judged}
     left += [{"id": one.key, "line": one.said, "why": NOBODY_JUDGED, "safety": False} for one in fault_sorting.seen(receipt, pages) if one.key not in known]
+    left += [{"id": f"fixed {one['id']}", "line": one["what"], "why": one["why"], "safety": True} for one in qa_gen.fixed_untried(brief.fixed, plan)]
     apart = [name.removeprefix(qa_story.TWICE_LEAD) for name, one in came.items() if name.startswith(qa_story.TWICE_LEAD) and one != "held"]
     if apart:
         left.append({"id": SENT_AT_ONCE, "line": f"Sent several times at the same moment, all that was taken is kept: {', '.join(apart)}",

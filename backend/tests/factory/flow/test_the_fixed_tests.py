@@ -3,14 +3,27 @@
 The first: whatever is sent in place of a value, the product answers. It takes it or it
 refuses it, and it never breaks. Three right products pass it (``test_qa_gen``); here each is
 broken in one place and only that test says so.
+
+The others the Architect answers in the QA list he seals: each runs on the route and field he
+names, or its reason stands on the report. The first of them: a made-up proof is refused.
 """
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
-from app.factory.flow.qa_gen import ODD_TEST_ID, generate_testing
-from tests.factory.flow.test_qa_gen import PRODUCTS, SEED, _failed, _not_run, _order, _run
+from app.factory.flow import qa_brief, qa_gen, quality_report
+from app.factory.flow.qa_gen import FIXED_LEAD, ODD_TEST_ID, FixedUse, generate_testing
+from app.factory.flow.qa_receipts import ProbeResult, TesterReceipt
+from app.factory.flow.qa_tester import run_generated_round
+from tests.factory.flow import audited_products as running
+from tests.factory.flow.build_root import second_time
+from tests.factory.flow.plan_review_fixtures import Scripted
+from tests.factory.flow.test_qa_gen import PRODUCTS, SEED, _Build, _by_key, _failed, _not_run, _order, _run, _Start
+from tests.factory.flow.test_stories_of_the_second_time import _root
+from tests.factory.flow.test_the_first_administrator_proves_it import CODE, PROOFS
 
 #: A fault planted in a right product: the file, what stands there, what is put in its place, and what the test says.
 BREAKS = {
@@ -50,3 +63,146 @@ def test_it_is_written_only_where_a_route_takes_a_value(routes, written):
     made = generate_testing(plan, _order("tides", product.caps), product.level, SEED)
     assert (ODD_TEST_ID in [entry["id"] for entry in made.manifest]) is written
     assert (f"def {ODD_TEST_ID}(" in made.module_text) is written
+
+
+def _proof_round(tmp_path, name, any_will_do):
+    """The product of ``PROOFS`` with its proof, run with the fixed test on the route and field that take it."""
+    product = PRODUCTS[name]
+    key, setting, field, file, edits = PROOFS[name]
+    plan = product.plan()
+    route = _by_key(plan, key)
+    route.request.append(field)
+    route.required.append(field)
+    route.request_types[field] = "text"
+    route.sample[field] = CODE
+    root = tmp_path / "product"
+    root.mkdir()
+    for path, text in product.files.items():
+        for old, new in edits if path == file else []:
+            assert text.count(old) == 1
+            text = text.replace(old, new)
+        if any_will_do and path == file:
+            compared = "not secrets.compare_digest("
+            assert text.count(compared) == 1
+            text = text.replace(compared, "False and (")
+        (root / path).write_text(text, encoding="utf-8")
+    qa = tmp_path / "qa"
+    qa.mkdir()
+    gen = generate_testing(plan, _order(name, product.caps), product.level, SEED, fixed=[FixedUse(id="made_up_proof", route=key, field=field)])
+    build = _Build(build_id="b" * 32, round=1, status="BUILT", start=_Start(argv=["x"], port=8000, health="/health"))
+    done = run_generated_round(build, 1, root, qa, gen.module_text, [e["id"] for e in gen.manifest],
+                               fingerprint="f" * 64, settings={setting: CODE}, tests_timeout_s=300)
+    assert done.could_not_run is False, done.receipt.reason
+    return done.receipt, [e["id"] for e in gen.manifest if e["id"].startswith(FIXED_LEAD)]
+
+
+@pytest.mark.parametrize("name", list(PROOFS))
+@pytest.mark.parametrize("any_will_do", [False, True], ids=["refuses", "takes any"])
+def test_a_route_that_takes_any_proof_fails_its_fixed_test_and_no_other(tmp_path, name, any_will_do):
+    receipt, fixed = _proof_round(tmp_path, name, any_will_do)
+    assert len(fixed) == 1 and not _not_run(receipt)
+    assert _failed(receipt) == (set(fixed) if any_will_do else set())
+    assert receipt.status == ("FAIL" if any_will_do else "PASS")
+
+
+#: An answer of the Architect that code cannot run on the plan of ``sites``, and what he is told.
+WRONG = [
+    ([{"id": "no_such"}], "there is no such test"),
+    ([{"id": "made_up_proof", "route": "POST /nowhere", "field": "email"}], "is not a route of the plan"),
+    ([{"id": "made_up_proof", "route": "POST /sites", "field": "floors"}], "is not a text field"),
+    ([{"id": "made_up_proof", "route": "POST /users", "field": "no_field"}], "is not a text field"),
+    ([{"id": "made_up_proof", "route": "POST /sites/{site_id}/seal", "field": "site_id"}], "refuses the person the tests sign in"),
+    ([{"id": "made_up_proof", "route": "POST /users", "field": "email", "not_here": "none"}], "give one of the two"),
+    ([{"id": "made_up_proof", "route": "POST /users", "field": "email"}, {"id": "made_up_proof", "not_here": "none"}], "give one of the two"),
+    ([{"id": "made_up_proof", "route": "POST /users", "field": "email"}] * 2, "given twice"),
+]
+
+
+@pytest.mark.parametrize("given, said", WRONG)
+def test_an_answer_code_cannot_run_is_named(given, said):
+    plan, uses = PRODUCTS["sites"].plan(), [FixedUse(**one) for one in given]
+    faults = qa_gen.fixed_faults(uses, plan)
+    assert len(faults) == 1 and said in faults[0]
+
+
+@pytest.mark.parametrize("name, asked", [("sites", ["made_up_proof"]), ("shelf", ["made_up_proof"]), ("tides", [])])
+def test_a_product_is_asked_only_for_what_its_plan_can_have(name, asked):
+    plan = PRODUCTS[name].plan()
+    assert list(qa_gen.fixed_asked(plan)) == asked
+    # with no sign-in there is nobody to prove anything: no test, and no line on the report either
+    assert [one["id"] for one in qa_gen.fixed_untried([], plan)] == asked
+
+
+def _with_a_proof(monkeypatch, name):
+    """The audited product with the proof of ``PROOFS`` in its plan: the use that runs on it, and the start setting that holds it."""
+    key, setting, field, _file, _edits = PROOFS[name]
+    product = running.PRODUCTS[name]
+
+    def plan():
+        made = product.plan()
+        route = _by_key(made, key)
+        route.request.append(field)
+        route.required.append(field)
+        route.request_types[field] = "text"
+        route.sample[field] = CODE
+        route.purpose += f" The first administrator proves it with the setup code that the deploy setting {setting} holds."
+        return made
+
+    monkeypatch.setitem(running.PRODUCTS, name, SimpleNamespace(caps=product.caps, level=product.level, files=product.files, plan=plan))
+    return {"id": "made_up_proof", "route": key, "field": field}, {"name": setting, "value": CODE}
+
+
+def _held():
+    return TesterReceipt(build_id=running.BUILD, fingerprint="f", status="PASS", results=[ProbeResult(item_id="t", ran=True, observation="")])
+
+
+@pytest.mark.parametrize("name", list(PROOFS))
+@pytest.mark.parametrize("answer, why", [("run", None), ("not_here", "one keeper, named by the owner"), ("left out", "no reason was given")])
+def test_the_architects_answer_becomes_a_test_or_a_line_of_the_report(tmp_path, monkeypatch, name, answer, why):
+    use, setting = _with_a_proof(monkeypatch, name)
+    root, qa, reply, _ = _root(tmp_path, monkeypatch, name, second_time())
+    reply["settings"] = [setting]
+    if answer == "run":
+        reply["fixed"] = [use]
+    elif answer == "not_here":
+        reply["fixed"] = [{"id": "made_up_proof", "not_here": "one keeper,\n named by the owner"}]
+    seat = Scripted([reply])
+    qa_brief.write_qa_brief(root, qa, seat, build_id=running.BUILD, reply_returns=0)
+    system, user = (m["content"] for m in seat.prompts[0])
+    assert user.count(f"{qa_brief.FIXED_HEADER}\n- [made_up_proof] {qa_gen.FIXED['made_up_proof'].what}\n") == 1 and '"fixed"' in system
+    brief, plan = qa_brief.load_qa_brief(qa), running.PRODUCTS[name].plan()
+    written = [entry["id"] for entry in qa_brief.load_testing_manifest(qa) if entry["id"].startswith(FIXED_LEAD)]
+    assert len(written) == (1 if answer == "run" else 0)
+    came = {qa_gen.qa_story.test_name(story.id): "held" for story in brief.stories}
+    left = [one for one in quality_report.untried(plan, brief, came, _held()) if one["id"] == "fixed made_up_proof"]
+    assert [(one["why"], one["safety"], one["line"]) for one in left] == ([] if why is None else [(why, True, qa_gen.FIXED["made_up_proof"].what)])
+    # sealed again on the same plan, the answer stands as it was
+    qa_brief.seal_again(root, qa, brief.settings)
+    assert qa_brief.load_qa_brief(qa).fixed == brief.fixed
+    assert [entry["id"] for entry in qa_brief.load_testing_manifest(qa) if entry["id"].startswith(FIXED_LEAD)] == written
+
+
+#: For each product, a text field of a route that no deploy setting holds: the test may not be bent to it.
+OTHER = {"sites": {"route": "POST /users", "field": "email"}, "shelf": {"route": "POST /session", "field": "name"}}
+
+
+@pytest.mark.parametrize("name", list(PROOFS))
+@pytest.mark.parametrize("settings, kept", [(True, True), (False, False)], ids=["the setting holds it", "no setting holds it"])
+def test_an_answer_that_is_wrong_falls_away_alone(tmp_path, monkeypatch, name, settings, kept):
+    use, setting = _with_a_proof(monkeypatch, name)
+    root, qa, reply, _ = _root(tmp_path, monkeypatch, name, second_time())
+    reply["settings"] = [setting] if settings else []
+    reply["fixed"] = [{"id": "made_up_proof", "route": "POST /nowhere", "field": "x"}, {"id": "made_up_proof", **OTHER[name]}, use]
+    qa_brief.write_qa_brief(root, qa, Scripted([reply]), build_id=running.BUILD, reply_returns=0)
+    brief = qa_brief.load_qa_brief(qa)
+    assert [one.model_dump(exclude_defaults=True) for one in brief.fixed] == ([use] if kept else [])
+    assert [story.id for story in brief.stories] == ["tried_twice"]
+
+
+@pytest.mark.parametrize("held, said", [("another value", ["no start setting holds the value"]), ("the sample", []), (None, [])])
+def test_a_test_for_what_a_setting_holds_takes_no_other_field(held, said):
+    plan = PRODUCTS["sites"].plan()
+    sample = _by_key(plan, "POST /users").sample["email"]
+    values = None if held is None else {sample if held == "the sample" else held}
+    faults = qa_gen.fixed_faults([FixedUse(id="made_up_proof", route="POST /users", field="email")], plan, values)
+    assert len(faults) == len(said) and all(words in fault for words, fault in zip(said, faults))
