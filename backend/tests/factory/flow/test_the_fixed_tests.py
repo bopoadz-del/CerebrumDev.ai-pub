@@ -212,3 +212,8 @@ def test_a_test_for_what_a_setting_holds_takes_no_other_field(held, said):
     values = None if held is None else {sample if held == "the sample" else held}
     faults = qa_gen.fixed_faults([FixedUse(id="made_up_proof", route="POST /users", field="email")], plan, values)
     assert len(faults) == len(said) and all(words in fault for words, fault in zip(said, faults))
+
+
+@pytest.mark.parametrize("settings", [7, True, "x", [7], [{"name": "K", "value": ["a"]}], [{"name": "K", "value": {"a": 1}}], [{"name": "K", "from_value": ["a"]}]])
+def test_settings_in_no_shape_end_no_build(settings):
+    assert qa_brief._sound_fixed([], PRODUCTS["sites"].plan(), settings) == []
