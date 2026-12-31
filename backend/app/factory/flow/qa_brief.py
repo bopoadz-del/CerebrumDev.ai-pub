@@ -469,7 +469,8 @@ already cover is marked. Do not write a test of one route: the stories below are
   and done again, when a total is changed from two sides, or when somebody else tries the step passes them all.
   A story is one user's piece of work from start to finish, and what must be true along the way. Code runs it on the
   built product. Write as many as the user's rules and the lines under WHAT THE PRODUCT MUST MEET need, one for each
-  thing that must hold, and at most twelve. Leave out what the level or the product does not have, and draw the rest
+  thing that must hold, and at most twelve in one reply: you are asked again for those that guard people, money or
+  data and still have no story. Leave out what the level or the product does not have, and draw the rest
   from this product's own rules and from what the plan answers of the second time, below. Give them in the order of the
   harm a fault would do to the people who use the product, the most dangerous first. What stories are for:
   1. The main piece of work, with its figures worked out by you.
@@ -851,6 +852,70 @@ def _with_sound_stories(raw: Any, targets: list[Target], plan: work_plan.WorkPla
     return reply
 
 
+_MORE = """No story tries these yet, and each guards people, money or somebody else's data:
+{lines}
+Write the stories that try them, in the same form as before, at most {most} in this reply, the most \
+dangerous first. Put the ids each one tries in its "tries"; give no story again that you already gave. One \
+story may try several of them where they are one piece of work. Where no call can try one, name it in \
+"not_tried" and say which it is: it does not apply to this product; no route of the plan can do it; or the \
+plan speaks against itself there, and then name the two lines. That there was no room is no reason: you \
+are asked again for what is left.
+Reply with one JSON object {{"stories": [...], "not_tried": [{{"answer", "why"}}]}} and nothing else."""
+
+
+def _left_untried(stories: list[qa_story.Story], plan: work_plan.WorkPlan, safety: list[str] | None) -> dict[str, str]:
+    """The plan's answers and doors that he said guard people, money or data and that no story tries, by id."""
+    guards = set(safety or ())
+    tried = {key for story in stories for key in story.tries}
+    left = {key: line for key, line in work_plan.second_time_answers(plan).items() if key in guards and key not in tried}
+    for rule, (record, door) in work_plan.rule_doors(plan).items():
+        if rule in guards:
+            left.update({f"{rule} {route}": f"{record}. {' '.join(door.rule.split())} Kept on: {route}"
+                         for route in dict.fromkeys(door.routes)
+                         if not any(qa_story.tries_rule(story, rule, route) for story in stories)})
+    return left
+
+
+def _more_stories(
+    llm: Llm, talk: Messages, left: dict[str, str], have: list[qa_story.Story], plan: work_plan.WorkPlan, real: set[str], reply_returns: int
+) -> tuple[list[qa_story.Story], list[NotTried]]:
+    """One more reply for what is left: its stories that can be run, and what he says no call can try."""
+    lines = "\n".join(f"- [{key}] {line}" for key, line in left.items())
+    messages = [*talk, {"role": "user", "content": _MORE.format(lines=lines, most=qa_story.MAX_STORIES)}]
+    sound: list[qa_story.Story] = []
+    cannot: list[NotTried] = []
+    for _ in range(reply_returns + 1):
+        try:
+            raw = llm(list(messages))
+            body = raw if isinstance(raw, dict) else extract_json(raw)
+        except NoJsonObject as exc:
+            messages = [*messages, {"role": "user", "content": f"Your reply could not be read: {exc}\nReply again with the whole JSON object."}]
+            continue
+        sound, wrong = [], []
+        given = body.get("stories")
+        for story in (given if isinstance(given, list) else [])[: qa_story.MAX_STORIES]:
+            try:
+                one = qa_story.Story.model_validate(story)
+                covers = {cover_key(Cover(**cover)) for cover in one.covers}
+            except (TypeError, ValueError) as exc:
+                wrong.append(" ".join(str(exc).split()))
+                continue
+            faults = [] if covers <= real else [f"story {one.id}: covers what is not a target"]
+            faults += qa_story.story_faults([*have, *sound, one], plan)
+            wrong += faults
+            if not faults:
+                sound.append(one)
+        cannot = [NotTried(**entry) for entry in _reasons(body.get("not_tried"))]
+        if not wrong:
+            break
+        messages = [
+            *messages,
+            {"role": "assistant", "content": raw if isinstance(raw, str) else json.dumps(raw)},
+            {"role": "user", "content": f"Your reply was returned: {numbered(wrong)}\nReply again with the whole corrected JSON object."},
+        ]
+    return sound, cannot
+
+
 def _doors_said(plan: work_plan.WorkPlan) -> dict[str, str]:
     return {key: f"{record}. {' '.join(door.rule.split())} Kept on: {', '.join(door.routes)}" for key, (record, door) in work_plan.rule_doors(plan).items()}
 
@@ -937,6 +1002,19 @@ def write_qa_brief(
         llm, [*messages, said, {"role": "user", "content": _READING}], reply.grading, f"{plan_text}\n{_ruled(review)}", reply_returns
     )
     grading = _put_right(reply.grading, reading)
+    stories, why = list(reply.stories), {entry.answer: entry for entry in reply.not_tried}
+    first, settled = _left_untried(stories, plan, reply.safety), set()
+    for _ in range(-(-len(first) // qa_story.MAX_STORIES) + 1 if first else 0):
+        left = {key: line for key, line in _left_untried(stories, plan, reply.safety).items() if key.split(" ")[0] not in settled}
+        if not left:
+            break
+        more, cannot = _more_stories(llm, [*messages, said], left, stories, plan, {t.key for t in targets}, reply_returns)
+        if not more and not cannot:
+            break
+        stories += more
+        why.update({entry.answer: entry for entry in cannot})
+        settled |= {entry.answer for entry in cannot}
+    reply = reply.model_copy(update={"stories": stories, "not_tried": list(why.values())})
     generated = qa_gen.generate_testing(plan, order, order.level, seed, reply.stories)
     testing_sha = qa_gen.generated_fingerprint(generated.module_text, generated.manifest)
     brief = QaBrief(

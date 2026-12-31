@@ -167,7 +167,7 @@ def test_the_architect_names_the_rules_that_guard_people(tmp_path, monkeypatch, 
     rules = second_time() | {"doors": [{"rule": "nobody else\n sees it", "routes": [made], "page_actions": []}]}
     root, qa, reply, _answers = _root(tmp_path, monkeypatch, name, rules)
     reply.update({} if safety is None else {"safety": safety})
-    seat = Scripted([reply])
+    seat = Scripted([reply, {"stories": [], "not_tried": []}])
     qa_brief.write_qa_brief(root, qa, seat, build_id=BUILD, reply_returns=0)
     system, user = (m["content"] for m in seat.prompts[0])
     assert f"- [r1] it. nobody else sees it Kept on: {made}\n" in user and '"safety" lists the ids' in system
