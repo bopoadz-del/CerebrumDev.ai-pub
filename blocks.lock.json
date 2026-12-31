@@ -271,7 +271,7 @@
       "version": "1.0.0"
     },
     "error_tracking": {
-      "content_hash": "sha256:898f78c96c4267c3525dbadfcce64c6d7816355c135dbb37421a04f4b80c04e7",
+      "content_hash": "sha256:576461ed273d57919a40ee41e318bec97828f25dad9fd06e0f8930ef090cb698",
       "id": "error_tracking",
       "source": "cerebrum-blocks",
       "version": "2.0.0"
@@ -433,7 +433,7 @@
       "version": "1.0.0"
     },
     "kernel_harness": {
-      "content_hash": "sha256:9ee714e1fb7513ea0de60468772a43c72e2234d0d1426fb6a2ba17713acf519e",
+      "content_hash": "sha256:ff573d6966c7f3de0d251451e3171fea86faa6c3c2b0c9eeaf5db2ee9cba67a8",
       "id": "kernel_harness",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
@@ -463,7 +463,7 @@
       "version": "1.0"
     },
     "limit_watch": {
-      "content_hash": "sha256:f15ceec804ba2c28d749bcb2768239f72d3026a6645ee8a9aeaedd0457d37d0f",
+      "content_hash": "sha256:807185a99cc5c400a7d5ac8f292d849f1da07fff9450c0d7bdcf2b2511c1226b",
       "id": "limit_watch",
       "source": "cerebrum-blocks",
       "version": "1.0.0"
@@ -583,10 +583,10 @@
       "version": "2.0.0"
     },
     "notification": {
-      "content_hash": "sha256:c4b3574e03835c5cb677296e9bebdb8d26a42945a319c8752c188723cf4a3e02",
+      "content_hash": "sha256:53a2f227d920c24437b9dae09596ca35614bbafa24bba6b2f0333250c924366c",
       "id": "notification",
       "source": "cerebrum-blocks",
-      "version": "2.0.0"
+      "version": "2.1.0"
     },
     "ocr": {
       "content_hash": "sha256:66319b2dbf027384c9d485623d6cd0c454961643af56eebdde9a08ead7542dc9",
@@ -1030,6 +1030,6 @@
   "schema": "factory.blocks.lock.v1",
   "store": {
     "repo": "https://github.com/bopoadz-del/Cerebrum-Blocks-pub",
-    "sha": "14e99701bb785118ed04d1d43406b94329f2b079"
+    "sha": "60a54b0f55d8712d3932dd802bf3cfef399c431d"
   }
 }
