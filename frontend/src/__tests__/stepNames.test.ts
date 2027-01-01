@@ -15,6 +15,7 @@ import {
   checksSkipped,
   levelWord,
   orList,
+  readyLevel,
   stepLabel,
   stepRunning,
   verdictWord,
@@ -78,6 +79,15 @@ describe('build level and checks', () => {
     expect(levelWord('PILOT')).toBe('Pilot')
     expect(levelWord('')).toBeNull()
     expect(levelWord(undefined)).toBeNull()
+  })
+
+  it.each([
+    ['pilot', [{ id: 'a1' }], null],
+    ['prototype', [{ id: 'a1' }, { id: 'r2' }], null],
+    ['pilot', [], 'Pilot'],
+    ['prototype', null, 'Prototype'],
+  ])('names the level %s beside Ready only while nothing blocks it (%j)', (level, blocked, shown) => {
+    expect(readyLevel(level, blocked)).toBe(shown)
   })
 
   it('a level includes every check up to its stop gate, and only those', () => {

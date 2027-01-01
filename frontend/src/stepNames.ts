@@ -127,6 +127,17 @@ export function levelWord(level: string | null | undefined): string | null {
 }
 
 /**
+ * The level named beside Ready: none while a safety rule nobody tried still
+ * keeps the product from being called by it (the label's ``blocked``).
+ */
+export function readyLevel(
+  level: string | null | undefined,
+  blocked: readonly unknown[] | null | undefined,
+): string | null {
+  return (blocked ?? []).length > 0 ? null : levelWord(level)
+}
+
+/**
  * The checks a build level includes, in run order: every check up to and
  * including the gate the level stops at. A level that names no stop gate, or
  * one the table does not know, includes all three.
