@@ -229,7 +229,10 @@ def test_when_the_audits_time_runs_out_nobody_waits_longer(run, name):
 def test_a_fault_in_the_plan_itself_stands_on_the_finished_build(run, name, fault):
     record = run(name, Seats(faults=[fault]), Writer(name))
     assert record["steps"][-1]["status"] == "BUILT"
-    assert any(fault in line for line in build_receipt.load_receipt(run.root).sheet_open)
+    receipt = build_receipt.load_receipt(run.root)
+    assert any(fault in line for line in receipt.sheet_open)
+    # It is kept apart too, so the label names it (pilot_label.not_proven).
+    assert [line for line in receipt.plan_open if fault in line] and set(receipt.plan_open) <= set(receipt.sheet_open)
 
 
 @pytest.mark.parametrize("name", NAMES)
