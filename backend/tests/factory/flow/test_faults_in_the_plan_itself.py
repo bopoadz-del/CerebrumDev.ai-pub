@@ -23,7 +23,6 @@ from .plan_review_fixtures import Reviser, Scripted, plan_text, verdict, write_i
 
 NO_ROUTE = "the order promises a code from an app at sign-in and no route sets one up: add the route that does, and the field to the sign-in"
 NO_MOVE = "POST /things/{thing_id}/revise is listed and the states of a thing give no move out of waiting: add the move"
-FAULTS = pytest.mark.parametrize("fault", [NO_ROUTE, NO_MOVE], ids=["no route", "no move"])
 
 
 def _named(*faults):
@@ -47,7 +46,7 @@ def test_a_plan_with_no_fault_is_approved_as_it_was_passed(tmp_path, level):
     assert len(reviser.feedback) == 1 and plan_review.fault_lines(review) == []
 
 
-@FAULTS
+@pytest.mark.parametrize("fault", [NO_ROUTE, NO_MOVE], ids=["no route", "no move"])
 def test_the_first_time_he_names_a_fault_the_plan_goes_back_and_is_reviewed_again(tmp_path, fault):
     write_inputs(tmp_path, "pilot")
     replies = [verdict("feedback"), verdict("pass"), _named(fault, " "), verdict("pass"), _named()]
@@ -63,7 +62,7 @@ def test_the_first_time_he_names_a_fault_the_plan_goes_back_and_is_reviewed_agai
     assert plan_review.require_approved(tmp_path).decision == "approved" and plan_review.fault_lines(review) == []
 
 
-@FAULTS
+@pytest.mark.parametrize("fault", [NO_ROUTE, NO_MOVE], ids=["no route", "no move"])
 def test_a_plan_passed_in_the_last_round_goes_back_too_and_what_is_still_named_is_told(tmp_path, fault):
     write_inputs(tmp_path, "pilot")
     replies = [verdict("feedback"), verdict("feedback"), verdict("pass"), _named(fault), verdict("pass"), _named(fault)]
@@ -77,7 +76,7 @@ def test_a_plan_passed_in_the_last_round_goes_back_too_and_what_is_still_named_i
         f"A fault in the plan itself, seen when it was approved and still there after it went back once: {fault}"]
 
 
-@FAULTS
+@pytest.mark.parametrize("fault", [NO_ROUTE, NO_MOVE], ids=["no route", "no move"])
 @pytest.mark.parametrize("last, decision, reason", [("fail", "plan_blocked", "round2_fail"), ("off_track", "plan_blocked", "off_track")])
 def test_the_round_after_it_went_back_can_still_block_the_plan(tmp_path, fault, last, decision, reason):
     write_inputs(tmp_path, "pilot")
@@ -119,7 +118,7 @@ def test_the_owners_stop_is_heard_while_he_looks(tmp_path, level):
     assert not (tmp_path / plan_review.REVIEW_RELPATH).exists()
 
 
-@FAULTS
+@pytest.mark.parametrize("fault", [NO_ROUTE, NO_MOVE], ids=["no route", "no move"])
 def test_a_review_broken_off_before_the_writer_had_the_faults_gives_them_to_him_and_goes_on(tmp_path, fault):
     write_inputs(tmp_path, "pilot")
 

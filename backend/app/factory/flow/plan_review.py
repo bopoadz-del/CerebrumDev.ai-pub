@@ -689,12 +689,10 @@ class _Faults(BaseModel):
     faults: List[str] = Field(default_factory=list)
 
 
-def ask_faults(messages: Messages, reviewer: Optional[Reviewer]) -> List[str]:
+def ask_faults(messages: Messages, reviewer: Reviewer) -> List[str]:
     """The faults in the plan itself that he names of a plan he has just passed: asked once
-    with all that the round was given. None when he cannot be asked or gives no such list: the
-    plan then stands as he passed it."""
-    if reviewer is None:
-        return []
+    with all that the round was given. None when he gives no such list: the plan then stands
+    as he passed it. (A plan is passed only by a reviewer, so there is one to ask.)"""
     try:
         raw = reviewer([{"role": "system", "content": _FAULTS_TEACHING}, *messages[1:]])
         reply = _Faults.model_validate(extract_json(raw) if isinstance(raw, str) else raw)
@@ -1053,7 +1051,7 @@ def review_plan(
             writer_revise(_told_the_writer(rounds[-1]))
             continue
         if verdict.decision == "pass" and plan_faults:
-            rounds[-1].plan_faults = ask_faults(messages, reviewer)
+            rounds[-1].plan_faults = ask_faults(messages, reviewer)  # a verdict was taken, so a reviewer is there
             if rounds[-1].plan_faults and not went_back:
                 went_back = True
                 _keep_rounds(base, build_id, rounds)
