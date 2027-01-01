@@ -271,6 +271,41 @@ def test_a_product_named_app_runs_them_and_the_next_process_finds_the_records(tm
     assert said["no_class"] == ["nobody", "plain"]
 
 
+ON_THE_LOOP = """
+import asyncio, json
+from factory_stamped.store_blocks import arun, run
+BLOCK, SAID = {block!r}, {said!r}
+async def main():
+    try:
+        run(BLOCK, **SAID)
+        held = None
+    except RuntimeError as exc:
+        held = str(exc)
+    served = []
+    async def another_request():
+        served.append(True)
+    answer, _ = await asyncio.gather(arun(BLOCK, **SAID), another_request())
+    return held, answer, served
+held, answer, served = asyncio.run(main())
+print(json.dumps({{"held": held, "answer": answer, "served": served, "off_the_loop": run(BLOCK, **SAID)}}))
+"""
+
+
+@pytest.mark.parametrize("block, said, answer", [
+    ("ledger", {"input": {"amount": 10}}, {"cent": "0.01"}),
+    ("teller", {"input": {"amount": 30}, "block_id": "mine"}, {"block_id": "mine"}),
+], ids=["ledger", "teller"])
+def test_a_block_call_on_the_servers_own_thread_is_refused_and_arun_holds_nobody_else(tmp_path, block, said, answer):
+    root, _ = _product(tmp_path)
+    (root / "bcrypt.py").write_text("")
+    got = _run(root, ON_THE_LOOP.format(block=block, said=said), tmp_path / "data")
+    assert got["held"] == ("run() was called on the server's own thread and would hold every other request: "
+                           "from an async route write `await arun(...)`")
+    # arun runs it on a thread of its own, where run is no refusal; off the loop run answers as before.
+    assert got["served"] == [True] and {k: got["answer"][k] for k in answer} == answer
+    assert {k: got["off_the_loop"][k] for k in answer} == answer
+
+
 # ---- after a pass: put back, the gate, the Grader, the plan ------------------
 
 
@@ -336,7 +371,10 @@ def test_the_writer_reads_how_to_call_them_and_a_count_of_the_files_not_their_na
     assert json.loads(text)["store_files"] == load_collection(root).store_files == got.store_files
     brief = compile_brief(_order(ids), got)
     system, user = (m["content"] for m in plan_messages(brief, text, _order(ids), got, "prototype", factory_files=writer_lines(root)))
-    assert "from factory_stamped.store_blocks import run, load" in system and "DATA_DIR" in system
+    assert "from factory_stamped.store_blocks import arun, run, load" in system and "DATA_DIR" in system
+    # What holds every other request is said, and how an async route calls a block instead.
+    assert "on the server's own thread it would hold every other request: `run` called there raises" in system
+    assert 'from an `async def` route you write `await arun("<block id>", input={...}, ...)`' in system
     assert "read the block's code in the file it imports, under vendor/store/" in system
     assert "- Copy factory_stamped/ and the whole of vendor/store/ into the product image.\n- No .dockerignore" in system
     assert f'"store_files": "{len(got.store_files)} files in vendor/store/, the Store\'s own"' in user
