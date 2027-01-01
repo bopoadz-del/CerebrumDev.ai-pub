@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 
 import pytest
 
+from app.core.model_ladder import NOT_CONFIGURED, PAYMENT_REFUSED, RATE_LIMITED, UNAVAILABLE, ModelUnavailable
 from app.factory.flow import inspection, level_checks, qa_brief
 from app.factory.flow.architect_order import validate_order
 from app.factory.flow.inspection_steps import COMPARES, STEPS, Hand, StepRefused, check_step, replay, take_out
@@ -319,12 +320,36 @@ def test_a_rule_of_the_plan_is_held_only_with_a_step_that_changes_something(tmp_
 
 @pytest.mark.parametrize("small, broken", [(BAKERY, RuntimeError("the provider is away")), (LIBRARY, ValueError("no JSON"))])
 def test_an_inspection_that_breaks_off_is_never_a_pass_and_is_taken_up_again(tmp_path, small, broken):
-    first = _run(tmp_path, small, Model({"steps": _work(small)}, {"items": [HELD]}, broken, broken, broken))
-    assert first.receipt.status == "NOT_RUN" and str(broken) in first.receipt.not_tried[0]
+    waited = []
+    first = _run(tmp_path, small, Model({"steps": _work(small)}, {"items": [HELD]}, broken, broken, broken), wait=waited.append)
+    assert first.receipt.status == "NOT_RUN" and str(broken) in first.receipt.not_tried[0] and waited == list(inspection.CALL_WAITS_S)
+    # What it never came to is the Factory's own: it is named, and it is owed by nobody.
+    assert first.receipt.not_come_to == [KEY[small.things]] and str(broken) in first.receipt.ended_early and must_be_tried(first.receipt) == []
+    assert f"The inspection ended early: {first.receipt.ended_early}" in first.receipt.notes
     held = {"key": KEY[small.things], "status": "held", "steps": ["twice"], "seen": "refused"}
     model = Model({"steps": _work(small)}, {"items": [held]})
     again = _run(tmp_path, small, model, held_before=first.receipt.items)
     assert again.receipt.status == "PASS" and KEY[small.things] in model.seen[0][-1]["content"].split("OPEN ITEMS")[1]
+
+
+@pytest.mark.parametrize("small", BOTH, ids=lambda s: s.things)
+def test_a_fault_proven_before_the_inspection_broke_off_still_fails(tmp_path, small):
+    away = RuntimeError("the provider is away")
+    waited = []
+    done = _run(tmp_path, small, Model({"steps": _work(small)}, {"items": [_twice(small)]}, away, away, away), "twice", wait=waited.append)
+    assert waited == list(inspection.CALL_WAITS_S)
+    assert done.receipt.status == "FAIL" and [i.key for i in done.receipt.items if i.replayed] == [KEY[small.things]]
+    assert done.receipt.not_come_to == ["requirement:book:0"] and "the provider is away" in done.receipt.ended_early
+
+
+@pytest.mark.parametrize("small", BOTH, ids=lambda s: s.things)
+def test_what_was_seen_once_and_not_again_is_come_to_though_the_inspection_broke_off(tmp_path, small):
+    away = RuntimeError("the provider is away")
+    waited = []
+    done = _run(tmp_path, small, Model({"steps": _work(small)}, {"items": [_twice(small)]}, away, away, away), wait=waited.append)
+    assert waited == list(inspection.CALL_WAITS_S)
+    assert done.receipt.status == "NOT_RUN" and done.receipt.not_come_to == ["requirement:book:0"]
+    assert [(i.key, i.seen.startswith("seen once and not again")) for i in must_be_tried(done.receipt)] == [(KEY[small.things], True)]
 
 
 @pytest.mark.parametrize("small, broken", [(BAKERY, "print('shut'); raise SystemExit(1)\n"), (LIBRARY, "import nothing_like_it\n")])
@@ -391,6 +416,58 @@ def test_two_at_once_and_a_restart_can_be_done_again(tmp_path, small):
         hand = Hand(live, {}, root)
         assert replay(hand, steps) == (True, "", ["both: statuses.201 is 2", "list: body.items is []"])
         assert replay(hand, steps[:-1] + [{"do": "shows", "step": "list", "field": "body.items", "count": 2}])[0] is False
+
+
+@pytest.mark.parametrize("small", BOTH, ids=lambda s: s.things)
+def test_a_step_the_product_cannot_be_asked_is_refused_with_its_reason_and_the_next_is_done(tmp_path, small):
+    root = write_product(tmp_path / "product", small)
+    things = f"/{small.things}"
+    send = {"do": "send", "as": "Ana", "method": "POST", "path": things}
+    wrong = [
+        ({**send, "files": {"scan": "text"}}, "AttributeError"),
+        ({"do": "mail", "at_least": "many"}, "ValueError"),
+        ({"do": "start", "settings": [["MAIL_PORT", "1"]]}, "AttributeError"),
+        ({**send, "headers": [["X-Note", "one"]]}, "AttributeError"),
+        ({**send, "headers": {"X-Note": "caf\u00e9"}}, "UnicodeEncodeError"),
+        ({**send, "path": things + "\nmore"}, "InvalidURL"),
+        ({**send, "files": {"scan": {"filename": "a\x00b", "content": "x"}}}, "no request can carry"),
+    ]
+    with _opener(root, small)() as live:
+        hand = Hand(live, {}, root)
+        assert hand.do({"do": "start", "name": "begin", "settings": MAIL})["started"] is True
+        for at, (step, why) in enumerate(wrong):
+            with pytest.raises(StepRefused, match=why):
+                hand.do({**step, "name": f"wrong{at}"})
+            # What he wrote wrong ends nothing: the product still answers the next step.
+            assert hand.do({"do": "send", "name": f"next{at}", "as": "Ana", "method": "GET", "path": things})["status"] is not None
+        assert not any(name.startswith("wrong") for name in hand.gave)
+
+
+class _Stopped:
+    """A running product whose owner pressed stop while a step was being done."""
+
+    def __init__(self, stopped):
+        self.stopped = stopped
+
+    def places(self):
+        return {}
+
+    def send(self, *_asked, **_more):
+        raise self.stopped
+
+    def clean_start(self, settings):
+        raise self.stopped
+
+
+@pytest.mark.parametrize("step", [
+    {"do": "send", "name": "one", "as": "Ana", "method": "GET", "path": "/"},
+    {"do": "start", "name": "begin"},
+], ids=["send", "start"])
+def test_the_owners_stop_goes_through_a_step(tmp_path, step):
+    with pytest.raises(CallStopped):
+        Hand(_Stopped(CallStopped("stopped")), {}, tmp_path).do(step)
+    with pytest.raises(StepRefused, match="RuntimeError: it broke"):
+        Hand(_Stopped(RuntimeError("it broke")), {}, tmp_path).do(step)
 
 
 # ---- what needs no running product
@@ -580,18 +657,30 @@ def test_a_product_that_cannot_be_opened_is_said_in_the_receipt_and_in_the_log(t
     done = inspection.inspect(_subject(small), gone, tmp_path, tmp_path / "qa", Model())
     log = json.loads((tmp_path / "qa" / "INSPECTION_LOG.json").read_text(encoding="utf-8"))
     assert done.receipt.status == "NOT_RUN" and "no room is left" in done.receipt.not_tried[0] and done.receipt.items == []
+    assert done.receipt.ended_early == done.receipt.not_tried[0]
     assert (log["status"], log["turns"], log["work"]) == ("NOT_RUN", 0, [])
 
 
-@pytest.mark.parametrize("breaks, answered", [(1, True), (2, True), (3, False)])
-def test_a_model_that_does_not_answer_is_asked_three_times(breaks, answered):
-    model = Model(*[RuntimeError(f"away {n}") for n in range(breaks)], {"thinking": "here"})
+@pytest.mark.parametrize("breaks, answered, waits", [(1, True, [15.0]), (2, True, [15.0, 60.0]), (3, False, [15.0, 60.0])])
+def test_a_model_that_does_not_answer_is_asked_three_times_and_waited_for_between(breaks, answered, waits):
+    model, waited = Model(*[RuntimeError(f"away {n}") for n in range(breaks)], {"thinking": "here"}), []
     if answered:
-        assert inspection._ask(model, []) == {"thinking": "here"}
+        assert inspection._ask(model, [], waited.append) == {"thinking": "here"}
     else:
         with pytest.raises(RuntimeError, match="away 2"):
-            inspection._ask(model, [])
-    assert len(model.seen) == min(breaks + 1, 3)
+            inspection._ask(model, [], waited.append)
+    assert len(model.seen) == min(breaks + 1, 3) and waited == waits
+
+
+@pytest.mark.parametrize("kind, at_once", [(PAYMENT_REFUSED, True), (NOT_CONFIGURED, True), (RATE_LIMITED, False), (UNAVAILABLE, False)])
+def test_a_model_that_waiting_cannot_bring_back_goes_up_at_once(kind, at_once):
+    model, waited = Model(ModelUnavailable(kind, f"{kind} now"), {"thinking": "here"}), []
+    if at_once:
+        with pytest.raises(ModelUnavailable, match=f"{kind} now"):
+            inspection._ask(model, [], waited.append)
+    else:
+        assert inspection._ask(model, [], waited.append) == {"thinking": "here"}
+    assert (len(model.seen), waited) == ((1, []) if at_once else (2, [15.0]))
 
 
 HELD_ITEM = {"key": "requirement:book:0", "status": "held", "steps": [{"do": "restart"}], "seen": "fine"}

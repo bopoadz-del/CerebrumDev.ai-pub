@@ -191,12 +191,16 @@ def test_an_action_on_one_record_sent_at_once_with_per_taken(tmp_path, n):
 
 
 @pytest.mark.parametrize("n", N)
-@pytest.mark.parametrize("keeps", [False, True])
-def test_a_closed_person_is_still_out_days_later(tmp_path, n, keeps):
+@pytest.mark.parametrize("keeps, held", [(False, False), (True, True)])
+def test_a_closed_person_is_still_out_days_later(tmp_path, n, keeps, held):
+    """Who kept their sign-in is refused the step. Who must sign in again and cannot never calls it:
+    the story is not run and says why, never held on a step nobody called."""
     w = W[n]; p = w["people"]
-    assert not _told(tmp_path, n, [{"name": "m", "call": f"POST /{p}s", "send": {w["who"]: "Bo"}}, {"name": "i", "call": f"POST {w['enter']}", "send": {w["who"]: "Bo"}, "signs_in": "bo"},
+    notes = _told(tmp_path, n, [{"name": "m", "call": f"POST /{p}s", "send": {w["who"]: "Bo"}}, {"name": "i", "call": f"POST {w['enter']}", "send": {w["who"]: "Bo"}, "signs_in": "bo"},
         {"name": "c", "call": f"POST /{p}s/{{{p}_id}}/close", "ids": {p + "_id": {"step": "m", "field": p + "_id"}}},
         {"name": "l", "call": f"GET {w['me']}", "person": "bo", "days_later": 8, "outcome": "refused", "keeps_sign_in": keeps}])
+    assert (not notes) is held
+    assert held or (not notes[0].ran and f"GET {w['me']} was not called: bo came back and could not sign in again" in notes[0].unmet[0])
 
 
 @pytest.mark.parametrize("n", N)

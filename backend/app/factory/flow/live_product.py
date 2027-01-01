@@ -14,6 +14,7 @@ Nothing here judges. What the product answered is given back as it was.
 from __future__ import annotations
 
 import base64
+import contextlib
 import os
 import re
 import shutil
@@ -27,7 +28,7 @@ from typing import Any, Dict, List, Mapping, Optional, Protocol, Sequence
 import httpx
 
 from app.factory.flow.build_selftest import clean_path, on_bare_python, packages_dir
-from app.factory.flow.live_page import Browser
+from app.factory.flow.live_page import Browser, BrowserFailed
 from app.factory.flow.outside import HOST, Outside
 from app.factory.flow.product_process import DiskWatch, end_product, start_product
 from app.factory.flow.qa_brief import STARTS_OWN_VARIABLES
@@ -152,11 +153,21 @@ class LiveProduct:
             person.close()
         self._people.clear()
         if self._browser is not None:
-            self._browser.forget()
+            try:
+                self._browser.forget()
+            except BrowserFailed:  # a browser that died holds no start: the next page starts a new one
+                self._drop_browser()
         assert self.outside is not None
         self.outside.empty()
         self._asked = asked
         return self._run()
+
+    def _drop_browser(self) -> None:
+        """Close the browser that failed; the next page starts a new one."""
+        browser, self._browser = self._browser, None
+        assert browser is not None  # only a browser that was there can have failed
+        with contextlib.suppress(Exception):  # a dead browser may not close cleanly either
+            browser.close()
 
     def restart(self) -> Dict[str, Any]:
         """Stop the product and start it again with all it holds."""
@@ -310,7 +321,11 @@ class LiveProduct:
             ask["address"] = self.address + self._path_of(path)
         if reload:
             ask["reload"] = True
-        seen = self._browser.page(size, **ask)
+        try:
+            seen = self._browser.page(size, **ask)
+        except BrowserFailed:
+            self._drop_browser()
+            raise
         self.heard = {name: seen.pop(name, []) for name in ("replies", "saved")}
         for cookie in seen.pop("cookies"):
             client.cookies.set(cookie["name"], cookie["value"], domain=cookie["domain"], path=cookie["path"])

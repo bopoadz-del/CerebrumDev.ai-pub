@@ -28,6 +28,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable, Dict, FrozenSet, List, Mapping, Optional, Sequence, Tuple
 
+from app.core.model_ladder import NOT_CONFIGURED, PAYMENT_REFUSED, ModelUnavailable
 from app.factory.flow import level_checks, levels, qa_brief
 from app.factory.flow.architect_order import RECORD_RULES, ArchitectOrder
 from app.factory.flow.inspection_steps import Hand, StepRefused, brief, check_step, replay
@@ -50,7 +51,12 @@ AIM_MINUTES = 10
 #: The end of a model that never comes to one. What is open then was not tried.
 MOST_TURNS = 120
 MOST_IDLE = 3
-MOST_FAILED_CALLS = 3
+#: How long the inspector waits after a call that failed before he asks again: a limit on how often
+#: the model may be asked is not spent in a moment. After the last wait a failure goes up.
+CALL_WAITS_S = (15.0, 60.0)
+MOST_FAILED_CALLS = len(CALL_WAITS_S) + 1
+#: A model that is refused for its payment, or named nowhere, does not come back by waiting.
+FINAL_KINDS = (PAYMENT_REFUSED, NOT_CONFIGURED)
 HELD_ON_DONE = "a held item names steps that were done: do the step, then name it"
 #: An item that must be tried is asked for once more before "could not" is taken.
 ASKED_AGAIN = 1
@@ -183,6 +189,7 @@ class _Work:
     second: Hand
     settled: Dict[str, InspectedItem] = field(default_factory=dict)
     faults: List[InspectedItem] = field(default_factory=list)
+    #: What was come to and not settled as held or proven, with what was seen of it.
     unproven: Dict[str, str] = field(default_factory=dict)
     notes: List[str] = field(default_factory=list)
     done: Dict[str, Tuple[Dict[str, Any], Dict[str, Any]]] = field(default_factory=dict)
@@ -279,6 +286,7 @@ class _Work:
     def _leave(self, key: str, seen: str) -> Dict[str, Any]:
         if not key.startswith(NOT_OWED) and self.asked_again.get(key, 0) < ASKED_AGAIN:
             self.asked_again[key] = self.asked_again.get(key, 0) + 1
+            self.unproven[key] = seen  # he came to it: if the work ends before he says it again, his words stand
             return {"key": key, "returned": "the product does not pass while this is not tried. Look for another way to try it; if there is none, say so again"}
         self.settled[key] = InspectedItem(key=key, status="could_not_try", seen=seen)
         return {"key": key, "taken": "could_not_try"}
@@ -344,21 +352,25 @@ class _Work:
 
     def receipt(self, why_ended: str) -> InspectionReceipt:
         texts = self.texts
+        #: What the work never came to: it ended first. An item seen once and not again was come to.
+        never = [k for k in self.open() if k in texts and k not in self.unproven]
         for key in [*self.open(), *(k for k in self.unproven if k not in texts)]:
             seen = self.unproven.get(key) or why_ended or "it was not come to"
             if key in texts:
-                self.settled[key] = InspectedItem(key=key, status="could_not_try", seen=seen)
+                self.settled[key] = InspectedItem(key=key, status="could_not_try", seen=seen, come_to=key not in never)
             else:
                 self.notes.append(f"{key}: {seen}")
         faulty = {f.key for f in self.faults}
         items = [*self.faults, *(self.settled[t.key] for t in self.subject.targets if t.key in self.settled and t.key not in faulty)]
         left = [i for i in items if i.status == "could_not_try"]
-        must = [i for i in left if not i.key.startswith(NOT_OWED)]
-        status = "FAIL" if self.faults else "NOT_RUN" if must or not items else "PASS"
+        must = [i for i in left if not i.key.startswith(NOT_OWED) and i.key not in never]
+        status = "FAIL" if self.faults else "NOT_RUN" if must or never or not items else "PASS"
         not_tried = [f"{texts[i.key]} (not tried: {i.seen})" for i in left] or ([why_ended or "nothing was tried"] if status == "NOT_RUN" else [])
+        if never:
+            self.notes.append(f"The inspection ended early: {why_ended}")
         return InspectionReceipt(
             build_id=self.subject.build_id, fingerprint=self.subject.fingerprint, status=status, items=items, not_tried=not_tried,
-            notes=list(dict.fromkeys(self.notes)),
+            notes=list(dict.fromkeys(self.notes)), ended_early=why_ended if never else "", not_come_to=[i.key for i in items if not i.come_to],
         )
 
 
@@ -383,9 +395,10 @@ def log_name(receipt_name: str, attempt: int = 1) -> str:
     return receipt_name.replace("RECEIPT", "LOG" if attempt == 1 else f"LOG_{attempt}")
 
 
-def _ask(llm: LlmCall, messages: List[Dict[str, Any]]) -> Dict[str, Any]:
-    """One answer of the model. A call that fails is made again; the last error goes up."""
-    failed = 0
+def _ask(llm: LlmCall, messages: List[Dict[str, Any]], wait: Callable[[float], None] = time.sleep) -> Dict[str, Any]:
+    """One answer of the model. A call that fails is made again after each of ``CALL_WAITS_S``;
+    the last error goes up, and at once where waiting cannot help."""
+    pauses = list(CALL_WAITS_S)
     while True:
         try:
             raw = llm(messages)
@@ -393,10 +406,12 @@ def _ask(llm: LlmCall, messages: List[Dict[str, Any]]) -> Dict[str, Any]:
         except CallStopped:
             raise
         except Exception as exc:
-            failed += 1
-            if failed == MOST_FAILED_CALLS:
+            final = isinstance(exc, ModelUnavailable) and exc.kind in FINAL_KINDS
+            if not pauses or final:
                 raise
-            log.warning("the inspector's model did not answer (%s); asked again", type(exc).__name__)
+            pause = pauses.pop(0)
+            log.warning("the inspector's model did not answer (%s); asked again in %ss", type(exc).__name__, pause)
+            wait(pause)
 
 
 def inspect(
@@ -411,11 +426,13 @@ def inspect(
     attempt: int = 1,
     most_turns: int = MOST_TURNS,
     clock: Callable[[], float] = time.monotonic,
+    wait: Callable[[float], None] = time.sleep,
 ) -> Inspected:
     """Inspect the product and write the receipt. Two copies of it run: the one the model
     uses, and one on which each fault is done again. ``held_before`` are items that the
     first part of the same inspection settled, when it is taken up again. An error of the
-    Factory's own ends the work with what was settled so far; it is in the receipt."""
+    Factory's own ends the work with what was settled so far; it is in the receipt. ``wait`` is
+    how the inspector waits between calls to his model that failed (``CALL_WAITS_S``)."""
     began, turns, why = clock(), 0, ""
     work: Optional[_Work] = None
     steps_log: List[Dict[str, Any]] = []
@@ -438,12 +455,14 @@ def inspect(
                     work.faults.append(item)
                 elif item.status == "held":
                     work.settled[item.key] = item
+                elif item.status == "could_not_try" and item.come_to:
+                    work.unproven[item.key] = item.seen  # asked again, but what he could not try before was come to
             messages = opening(subject, datetime.datetime.now(datetime.timezone.utc))
             if held_before:
                 messages[-1]["content"] += "\n\nOPEN ITEMS (the others are settled already)\n" + "\n".join(work.open())
             idle = 0
             while work.open() and turns < most_turns and idle < MOST_IDLE:
-                answer = _ask(llm, messages)
+                answer = _ask(llm, messages, wait)
                 turns += 1
                 items = [i for i in answer.get("items") or [] if isinstance(i, dict)] if isinstance(answer.get("items"), list) else []
                 asked = answer.get("steps") if isinstance(answer.get("steps"), list) else []
@@ -476,7 +495,9 @@ def inspect(
         log.warning("the inspection broke off: %s: %s", type(exc).__name__, exc)
         why = f"the inspection broke off: {type(exc).__name__}: {brief(exc, 300)}"
     if work is None:
-        receipt = InspectionReceipt(build_id=subject.build_id, fingerprint=subject.fingerprint, status="NOT_RUN", items=[], not_tried=[why])
+        receipt = InspectionReceipt(
+            build_id=subject.build_id, fingerprint=subject.fingerprint, status="NOT_RUN", items=[], not_tried=[why], ended_early=why,
+        )
     else:
         receipt = work.receipt(why)
     write_inspection_receipt(qa_root, receipt, receipt_name)

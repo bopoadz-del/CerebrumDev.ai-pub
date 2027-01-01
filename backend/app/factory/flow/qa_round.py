@@ -193,9 +193,10 @@ def hold_reasons(tester: TesterReceipt, grader: GraderReceipt, inspections: Sequ
 
 
 def _untried(receipt: InspectionReceipt) -> List[str]:
-    """What keeps the product from passing because nobody could try it."""
+    """What keeps the product from passing because nobody could try it. An inspection that
+    ended early for the Factory's own reason keeps it from nothing it never came to."""
     left = [f"{inspection_mod.NOT_TRIED_LEAD}{item.key}: {item.seen}" for item in must_be_tried(receipt)]
-    if not left and receipt.status == "NOT_RUN":
+    if not left and receipt.status == "NOT_RUN" and not receipt.ended_early:
         left = [inspection_mod.NOT_TRIED_LEAD + said for said in receipt.not_tried]
     return left
 
@@ -304,14 +305,15 @@ def decide_round(
     """The round's outcome from its receipts, decided by the code alone. A
     story that did not hold and a page finding decide only where the Tester's receipt says
     that the product breaks a rule (``JudgedFault.holds``); every other one is a note:
-    PASS when both passed and the product held in every inspection, HOLD when nothing
+    PASS when both passed and the product held in every inspection (or the inspection ended
+    early, for the Factory's own reason, before it came to what is left), HOLD when nothing
     failed but something that must be tried was not, HOLD once ``max_rounds`` rounds ran, RETRY with the
     failed behaviour otherwise. The same receipts always give the same outcome,
     so a round kept on disk can be decided again after a restart."""
     proven = [item for receipt in inspections for item in proven_faults(receipt)]
     untried = [said for receipt in inspections for said in _untried(receipt)]
     judged = tester.status == "PASS" and grader.status == "PASS"
-    if judged and not proven and not untried and all(receipt.status == "PASS" for receipt in inspections):
+    if judged and not proven and not untried and all(receipt.status == "PASS" or receipt.ended_early for receipt in inspections):
         return RoundOutcome("PASS", round_, tester, grader, inspections=inspections)
     feedback = _failed_behaviour(
         tester, grader, testing_manifest, grading_items, booted, targets, withheld

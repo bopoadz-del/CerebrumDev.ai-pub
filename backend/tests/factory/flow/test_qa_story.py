@@ -131,6 +131,27 @@ def test_what_must_come_first_is_done_for_a_step_that_works_and_never_for_one_th
     assert (_note(_run(tmp_path, PRODUCTS["sites"], files=files, stories=[story]), "none_and_one") is None) is answer
 
 
+@pytest.mark.parametrize("name, cap, file, old, refusal", [
+    ("sites", "sites", "main.py", '    return list(store.load("sites").values())\n', '    if not store.load("sites"):\n'
+     '        raise HTTPException(status_code={code}, detail="none")\n    return list(store.load("sites").values())\n'),
+    ("tides", "log", "app.py", '        return _answer(start_response, "200 OK", {"matches"', '        if not R:\n'
+     '            return _answer(start_response, "{code} No", {{"detail": "none"}})\n        return _answer(start_response, "200 OK", {{"matches"'),
+])
+@pytest.mark.parametrize("code, taken", [(403, True), (409, True), (404, False), (422, False)])
+def test_a_step_that_must_be_refused_is_refused_for_a_reason_of_its_own(tmp_path, name, cap, file, old, refusal, code, taken):
+    """A list asked for while there is none, by a step that sends only the plan's sample. 403 and 409
+    refuse it; 404 found nothing to refuse, and 422 did not take the plan's own sample: neither is the
+    refusal, and the note says what came."""
+    call, maker, field = {"sites": ("GET /sites", "POST /sites", "floors"), "tides": ("GET /search", "POST /readings", "station")}[name]
+    sample = next(r for r in PRODUCTS[name].plan().routes if r.key() == maker).sample
+    story = _story(SEALED_BY_THE_CHIEF, id="none_yet", covers=[{"capability_id": cap, "requirement": 0}],
+                   steps=[_step("empty", call, outcome="refused"), _step("one", maker, expect=[{"field": field, "equals": sample[field]}])])
+    assert qa_story.story_faults([story], PRODUCTS[name].plan()) == []
+    note = _note(_run(tmp_path, PRODUCTS[name], files=_files(name, (file, old, refusal.format(code=code))), stories=[story]), "none_yet")
+    assert (note is None) is taken
+    assert taken or (note.ran and f"answered {code}, which is no refusal of the step" in note.unmet[0] and "none" in note.unmet[0])
+
+
 @pytest.mark.parametrize("call,made_by", [("GET /sites/{site_id}", "sites"), ("GET /sites/{site_id}/visits/{visit_id}", "visits")])
 def test_a_story_whose_records_cannot_be_made_is_not_run_and_never_passed(tmp_path, call, made_by):
     line = {"sites": '    sid = "s%d" % (len(sites) + 1)\n', "visits": '    vid = "v%d" % (len(visits) + 1)\n'}[made_by]

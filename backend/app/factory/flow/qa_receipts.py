@@ -194,6 +194,8 @@ class InspectedItem(_Form):
     whose_words: str = ""
     replayed: bool = False
     reason: Literal["", "user_words", "level_rule", "loss", "cannot_do_main_work"] = ""
+    #: False: the inspection ended, for the Factory's own reason, before it came to this item.
+    come_to: bool = True
 
     @model_validator(mode="after")
     def _says_what_it_stands_on(self) -> "InspectedItem":
@@ -205,6 +207,8 @@ class InspectedItem(_Form):
             raise ValueError(f"fault {self.key} gives no reason or not what should have been")
         if self.replayed and self.status != "fault":
             raise ValueError(f"item {self.key} is {self.status}; only a fault is replayed")
+        if not self.come_to and self.status != "could_not_try":
+            raise ValueError(f"item {self.key} is {self.status}, so it was come to")
         return self
 
 
@@ -222,6 +226,10 @@ class InspectionReceipt(_Form):
     not_tried: List[str] = Field(default_factory=list)
     #: What is only untidy: for the user, to put right later. It holds nothing.
     notes: List[str] = Field(default_factory=list)
+    #: Why the inspection itself could not go on: the Factory's own, no word about the product.
+    ended_early: str = ""
+    #: The keys it never came to because of that.
+    not_come_to: List[str] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def _status_follows_items(self) -> "InspectionReceipt":
@@ -232,6 +240,8 @@ class InspectionReceipt(_Form):
             raise ValueError("FAIL is a fault that was proven, and a fault that was proven is FAIL")
         if self.status == "NOT_RUN" and not self.not_tried:
             raise ValueError("NOT_RUN does not say what was not tried")
+        if self.not_come_to != [i.key for i in self.items if not i.come_to] or (self.not_come_to and not self.ended_early):
+            raise ValueError("not_come_to names the items that were not come to, and ended_early says why")
         return self
 
 
@@ -240,8 +250,9 @@ def proven_faults(receipt: InspectionReceipt) -> List[InspectedItem]:
 
 
 def must_be_tried(receipt: InspectionReceipt) -> List[InspectedItem]:
-    """What was not tried and may not be left so."""
-    return [i for i in receipt.items if i.status == "could_not_try" and not i.key.startswith(NOT_OWED)]
+    """What was not tried and may not be left so. What the inspection never came to because it
+    ended early is the Factory's own, and holds nothing of the product."""
+    return [i for i in receipt.items if i.status == "could_not_try" and not i.key.startswith(NOT_OWED) and i.key not in receipt.not_come_to]
 
 
 PLAIN_PROCESS = "plain process"
