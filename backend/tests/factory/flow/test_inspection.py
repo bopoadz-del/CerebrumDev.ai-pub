@@ -363,6 +363,58 @@ def test_two_at_once_and_a_restart_can_be_done_again(tmp_path, small):
         assert replay(hand, steps[:-1] + [{"do": "shows", "step": "list", "field": "body.items", "count": 2}])[0] is False
 
 
+@pytest.mark.parametrize("small", BOTH, ids=lambda s: s.things)
+def test_a_step_the_product_cannot_be_asked_is_refused_with_its_reason_and_the_next_is_done(tmp_path, small):
+    root = write_product(tmp_path / "product", small)
+    things = f"/{small.things}"
+    send = {"do": "send", "as": "Ana", "method": "POST", "path": things}
+    wrong = [
+        ({**send, "files": {"scan": "text"}}, "AttributeError"),
+        ({"do": "mail", "at_least": "many"}, "ValueError"),
+        ({"do": "start", "settings": [["MAIL_PORT", "1"]]}, "AttributeError"),
+        ({**send, "headers": [["X-Note", "one"]]}, "AttributeError"),
+        ({**send, "headers": {"X-Note": "caf\u00e9"}}, "UnicodeEncodeError"),
+        ({**send, "path": things + "\nmore"}, "InvalidURL"),
+        ({**send, "files": {"scan": {"filename": "a\x00b", "content": "x"}}}, "no request can carry"),
+    ]
+    with _opener(root, small)() as live:
+        hand = Hand(live, {}, root)
+        assert hand.do({"do": "start", "name": "begin", "settings": MAIL})["started"] is True
+        for at, (step, why) in enumerate(wrong):
+            with pytest.raises(StepRefused, match=why):
+                hand.do({**step, "name": f"wrong{at}"})
+            # What he wrote wrong ends nothing: the product still answers the next step.
+            assert hand.do({"do": "send", "name": f"next{at}", "as": "Ana", "method": "GET", "path": things})["status"] is not None
+        assert not any(name.startswith("wrong") for name in hand.gave)
+
+
+class _Stopped:
+    """A running product whose owner pressed stop while a step was being done."""
+
+    def __init__(self, stopped):
+        self.stopped = stopped
+
+    def places(self):
+        return {}
+
+    def send(self, *_asked, **_more):
+        raise self.stopped
+
+    def clean_start(self, settings):
+        raise self.stopped
+
+
+@pytest.mark.parametrize("step", [
+    {"do": "send", "name": "one", "as": "Ana", "method": "GET", "path": "/"},
+    {"do": "start", "name": "begin"},
+], ids=["send", "start"])
+def test_the_owners_stop_goes_through_a_step(tmp_path, step):
+    with pytest.raises(CallStopped):
+        Hand(_Stopped(CallStopped("stopped")), {}, tmp_path).do(step)
+    with pytest.raises(StepRefused, match="RuntimeError: it broke"):
+        Hand(_Stopped(RuntimeError("it broke")), {}, tmp_path).do(step)
+
+
 # ---- what needs no running product
 
 

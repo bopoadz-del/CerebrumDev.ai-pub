@@ -569,6 +569,48 @@ def test_a_broken_sign_in_fails_once_and_the_routes_behind_it_are_not_run(tmp_pa
     assert all(broken.replace("test_route_", "").split("_", 1)[0].upper() in u for r in not_run for u in r.unmet)
 
 
+@pytest.mark.parametrize(
+    "name, file, old, new, broken",
+    [
+        ("sites", "main.py", '    return list(store.load("sites").values())', "    return None", "test_route_get_sites"),
+        ("tides", "app.py", '{"matches": [r for r in R.values() if r["station"] == station[0]]})', "None)",
+         "test_route_get_search"),
+        ("sites", "main.py", 'return {"ok": True}', 'return "ok"', "test_route_get_health"),
+        ("shelf", "shelf.py", '    return {"removed": True}', '    return "removed"', "test_route_delete_papers_paper_id"),
+    ],
+)
+def test_a_reply_that_is_nothing_or_a_bare_word_fails_the_test_of_its_route(tmp_path, name, file, old, new, broken):
+    """Where the plan declares what a reply carries, a reply of null or of a bare word carries
+    none of it: the route's test fails, and says what came."""
+    product = PRODUCTS[name]
+    assert old in product.files[file]
+    receipt = _run(tmp_path, product, files={**product.files, file: product.files[file].replace(old, new)})
+    assert receipt.status == "FAIL"
+    assert _failed(receipt) == {broken}
+    said = next(r for r in receipt.results if _name(r) == broken).unmet
+    assert any("come in an object or a list of objects" in u for u in said), said
+
+
+@pytest.mark.parametrize(
+    "name, file, old, new, unseen",
+    [
+        ("sites", "main.py", 'return {"ok": True}', 'return {"ok": None}', "test_route_get_health"),
+        ("shelf", "shelf.py", '    return {"removed": True}', '    return {"removed": None}', "test_route_delete_papers_paper_id"),
+        ("sites", "main.py", '    return list(store.load("sites").values())', "    return []", "test_route_get_sites"),
+    ],
+)
+def test_a_declared_field_that_is_null_or_an_empty_list_shows_nothing_and_is_not_run(tmp_path, name, file, old, new, unseen):
+    """A reply that carries a declared field as null, or a list with no record in it, is no fault of
+    the product's, and it shows none of what the route should show: the test is not run, not held."""
+    product = PRODUCTS[name]
+    assert old in product.files[file]
+    receipt = _run(tmp_path, product, files={**product.files, file: product.files[file].replace(old, new)})
+    assert not _failed(receipt)
+    assert _not_run(receipt) == {unseen}
+    said = next(r for r in receipt.results if _name(r) == unseen).unmet
+    assert all(u.startswith("not run:") and "shows" in u for u in said), said
+
+
 # ---- generality: any product at any level ------------------------------------
 
 
