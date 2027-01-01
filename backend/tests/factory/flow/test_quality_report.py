@@ -61,6 +61,23 @@ def test_what_no_story_has_shown_is_told_with_the_reason_and_safety_first(name):
 
 
 @pytest.mark.parametrize("name", list(DESKS))
+@pytest.mark.parametrize("in_turn", [True, False])
+def test_a_story_whose_calls_were_taken_in_turn_keeps_all_it_showed_but_the_same_moment(name, in_turn):
+    stories = _stories(name)
+    stories[0] = stories[0].model_copy(update={"tries": ["a1", "a2", "a3"]})
+    said = (qa_story.IN_TURN + "POST /x: of 2 calls sent at once no two were inside the product together" if in_turn
+            else "not run: POST /x, which must come first, answered 500")
+    note = ProbeResult(item_id=f"t.py::{qa_story.test_name(stories[0].id)}", ran=False, observation="", unmet=[said])
+    receipt = TesterReceipt(build_id=BUILD, fingerprint="f", status="PASS", results=[ProbeResult(item_id="t", ran=True, observation="")], notes=[note])
+    told = {one["id"]: one["why"] for one in _left(name, receipt, stories)}
+    assert list(work_plan.same_moment_answers(_plan(name))) == ["a2"]
+    if in_turn:  # what the story tried one after the other is shown; only the same moment is not
+        assert "a1" not in told and "a3" not in told and told["a2"] == quality_report.IN_TURN
+    else:
+        assert told["a1"] == told["a2"] == told["a3"] == quality_report.NOT_RUN
+
+
+@pytest.mark.parametrize("name", list(DESKS))
 @pytest.mark.parametrize("whole", [True, False])
 def test_a_door_he_said_no_call_can_try_is_told_with_his_reason(name, whole):
     first, second = _plan(name).records[0].rules.doors[0].routes

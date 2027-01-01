@@ -119,6 +119,9 @@ class Story(_Strict):
 
 
 _TEST_LEAD = "test_story_"
+#: How a story ends that held in all it expected while the calls it sent at once were taken one after
+#: another: what two inside the product together would do was not shown, and nothing else is lost.
+IN_TURN = "all it expected held; of the calls sent at once no two were inside the product together: "
 #: The tests that code writes of one call sent several times at once. What they show is judged as a story's is.
 TWICE_LEAD = "test_twice_"
 

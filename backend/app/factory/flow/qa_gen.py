@@ -217,6 +217,7 @@ def _spec(
         "twice": _twice(plan),
         "fixed": _fixed_spec(fixed, plan),
         "odd": _takes_a_value(plan),
+        "in_turn": qa_story.IN_TURN,
     }
 
 
@@ -1092,8 +1093,8 @@ def _tell(client, story):
             unmet = _unmet(want, payload, replies, route["reply_types"])
             assert unmet is None, f"{done}: {unmet}{after}"
         walked.append(done)
-    if apart:  # nothing went wrong, and nothing was shown either
-        pytest.skip("not run: " + "; ".join(apart))
+    if apart:  # nothing went wrong; what two inside the product together would do was not shown
+        pytest.skip(SPEC["in_turn"] + "; ".join(apart))
 
 
 #: What may arrive in place of a value of each type. None of it is right or wrong for a product:
