@@ -9,7 +9,7 @@ import json
 import pytest
 
 from app.factory import flow_adapter
-from app.factory.flow import build_round, flow_run, inspection, inspection_round, llm, qa_brief, qa_receipts, qa_round, qa_story, qa_tester, quality_report, roles, run_flow
+from app.factory.flow import build_round, flow_run, inspection, inspection_round, llm, pilot_label, qa_brief, qa_receipts, qa_round, qa_story, qa_tester, quality_report, roles, run_flow
 from app.factory.flow.architect_order import write_order
 from app.factory.flow.brief_compiler import BLIND_SENTENCE
 from app.factory.flow.build_facts import PLAN_JSON_RELPATH
@@ -176,20 +176,50 @@ def test_a_proven_fault_goes_back_to_the_writer_and_the_next_round_tries_the_who
 
 
 @pytest.mark.parametrize("small", BOTH, **BY_THING)
-def test_what_could_not_be_tried_is_taken_up_once_more_and_then_holds(tmp_path, small):
+def test_an_inspection_that_broke_off_is_taken_up_once_more_and_then_holds_no_round(tmp_path, small):
     product, qa = _world(tmp_path, small)
     once = Inspector(small, broken=inspection.MOST_FAILED_CALLS)
     assert _step8(product, qa, once)[1].status == "PASS"
     assert (qa / inspection.log_name(qa_receipts.INSPECTION_FILE, 2)).is_file()
 
+    # Both times the Factory's own call broke off: what it never came to says nothing of the product.
     product, qa = _world(tmp_path / "second", small)
     record, out = _step8(product, qa, Inspector(small, broken=99))
-    assert (out.status, record["outcome"]) == ("HOLD", "held_qa") and out.tester.status == out.grader.status == "PASS"
-    assert out.reasons and all(reason.startswith(inspection.NOT_TRIED_LEAD) and "the provider is away" in reason for reason in out.reasons)
-    record = flow_run.reopen(product, failed=False)
-    retry = flow_run.retry_outcome(product, qa)
-    assert retry.status == "RETRY" and all("leave the product as it is" in line for line in retry.feedback)
-    assert build_round.retry_facts(record, retry)[1:] == retry.feedback
+    assert (out.status, record["outcome"], out.feedback) == ("PASS", "running", []) and out.tester.status == out.grader.status == "PASS"
+    (said,) = out.inspections
+    assert said.status == "NOT_RUN" and "the provider is away" in said.ended_early and qa_receipts.must_be_tried(said) == []
+    assert KEY[small.things] in said.not_come_to and "requirement:book:0" in said.not_come_to
+    assert (qa / inspection.log_name(qa_receipts.INSPECTION_FILE, 2)).is_file()
+    # ...and the label says what was not tried on the running product.
+    lines = pilot_label.not_proven(product, "pilot", _receipt_of(small, 1), out.inspections)
+    assert [c["unproven"] for c in pilot_label.kernel()["conditions"] if c["id"] in ("main_work", "record_rules", "no_loss")] == [
+        line for line in lines if line in {c["unproven"] for c in pilot_label.kernel()["conditions"]} and "computer" not in line
+    ]
+
+
+class GivesUp(Inspector):
+    """Says that the rule of the record cannot be tried (once, or again when asked), then his model is away for good."""
+
+    def __init__(self, small, *, says_again):
+        super().__init__(small)
+        self.answers = [{"steps": _work(small)}, *[{"items": [{"key": KEY[small.things], "status": "could_not_try", "seen": "no second try is to be had"}]}] * (1 + says_again)]
+
+    def __call__(self, messages):
+        self.seen.append(messages)
+        if self.answers:
+            return self.answers.pop(0)
+        raise RuntimeError("the provider is away")
+
+
+@pytest.mark.parametrize("says_again", [True, False], ids=["taken", "asked_again"])
+@pytest.mark.parametrize("small", BOTH, **BY_THING)
+def test_what_he_himself_could_not_try_holds_the_round_though_the_inspection_broke_off(tmp_path, small, says_again):
+    product, qa = _world(tmp_path, small)
+    record, out = _step8(product, qa, GivesUp(small, says_again=says_again))
+    (said,) = out.inspections
+    assert (out.status, record["outcome"]) == ("HOLD", "held_qa") and said.ended_early and KEY[small.things] not in said.not_come_to
+    assert [item.key for item in qa_receipts.must_be_tried(said)] == [KEY[small.things]]
+    assert any(r.startswith(inspection.NOT_TRIED_LEAD) and "no second try is to be had" in r for r in out.reasons)
 
 
 @pytest.mark.parametrize("small", BOTH, **BY_THING)
@@ -325,6 +355,13 @@ FAULT = {"key": "other:x", "status": "fault", "steps": [{"do": "start"}], "seen"
     (2, [_said("FAIL", FAULT)], "HOLD"),
     (1, [_said("NOT_RUN", not_tried=["the browser is gone"])], "HOLD"),
     (1, [_said("PASS", HELD), _said("NOT_RUN", {**LEFT, "key": "requirement:book:0"}, not_tried=["x"])], "HOLD"),
+    # What an inspection that ended early never came to holds nothing; what he said he could not try still holds.
+    (1, [_said("NOT_RUN", not_tried=["the browser is gone"], ended_early="the browser is gone")], "PASS"),
+    (1, [_said("PASS", HELD), _said("NOT_RUN", {**LEFT, "key": "record:a:ends:0", "come_to": False}, not_tried=["x"],
+                                    ended_early="it broke off", not_come_to=["record:a:ends:0"])], "PASS"),
+    (1, [_said("NOT_RUN", HELD, {**LEFT, "key": "record:a:ends:0"}, {**LEFT, "key": "record:b:ends:0", "come_to": False}, not_tried=["x"],
+               ended_early="it broke off", not_come_to=["record:b:ends:0"])], "HOLD"),
+    (2, [_said("FAIL", FAULT, {**LEFT, "key": "record:a:ends:0", "come_to": False}, ended_early="it broke off", not_come_to=["record:a:ends:0"])], "HOLD"),
 ])
 def test_what_passes_a_round(round_, receipts, status):
     tester = qa_receipts.TesterReceipt(build_id="b", fingerprint="f", status="PASS", results=[
@@ -341,6 +378,9 @@ def test_what_passes_a_round(round_, receipts, status):
     ("FAIL", [HELD], {}, "proven"), ("NOT_RUN", [FAULT], {"not_tried": ["x"]}, "proven"), ("NOT_RUN", [HELD], {}, "not tried"),
     ("PASS", [{**HELD, "seen": " "}], {}, "what was seen"), ("PASS", [{**HELD, "steps": []}], {}, "names no step"),
     ("FAIL", [{**FAULT, "expected": ""}], {}, "should have been"), ("PASS", [{**HELD, "replayed": True}], {}, "only a fault"),
+    ("NOT_RUN", [{**HELD, "come_to": False}], {"not_tried": ["x"]}, "so it was come to"),
+    ("NOT_RUN", [{**LEFT, "key": "record:a:ends:0", "come_to": False}], {"not_tried": ["x"], "ended_early": "it broke off"}, "not come to"),
+    ("NOT_RUN", [{**LEFT, "key": "record:a:ends:0", "come_to": False}], {"not_tried": ["x"], "not_come_to": ["record:a:ends:0"]}, "not come to"),
 ])
 def test_a_receipt_cannot_say_what_its_items_do_not(status, items, more, why):
     with pytest.raises(ValueError, match=why):

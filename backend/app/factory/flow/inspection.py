@@ -182,6 +182,7 @@ class _Work:
     second: Hand
     settled: Dict[str, InspectedItem] = field(default_factory=dict)
     faults: List[InspectedItem] = field(default_factory=list)
+    #: What was come to and not settled as held or proven, with what was seen of it.
     unproven: Dict[str, str] = field(default_factory=dict)
     notes: List[str] = field(default_factory=list)
     done: Dict[str, Tuple[Dict[str, Any], Dict[str, Any]]] = field(default_factory=dict)
@@ -259,6 +260,7 @@ class _Work:
     def _leave(self, key: str, seen: str) -> Dict[str, Any]:
         if not key.startswith(NOT_OWED) and self.asked_again.get(key, 0) < ASKED_AGAIN:
             self.asked_again[key] = self.asked_again.get(key, 0) + 1
+            self.unproven[key] = seen  # he came to it: if the work ends before he says it again, his words stand
             return {"key": key, "returned": "the product does not pass while this is not tried. Look for another way to try it; if there is none, say so again"}
         self.settled[key] = InspectedItem(key=key, status="could_not_try", seen=seen)
         return {"key": key, "taken": "could_not_try"}
@@ -324,21 +326,25 @@ class _Work:
 
     def receipt(self, why_ended: str) -> InspectionReceipt:
         texts = self.texts
+        #: What the work never came to: it ended first. An item seen once and not again was come to.
+        never = [k for k in self.open() if k in texts and k not in self.unproven]
         for key in [*self.open(), *(k for k in self.unproven if k not in texts)]:
             seen = self.unproven.get(key) or why_ended or "it was not come to"
             if key in texts:
-                self.settled[key] = InspectedItem(key=key, status="could_not_try", seen=seen)
+                self.settled[key] = InspectedItem(key=key, status="could_not_try", seen=seen, come_to=key not in never)
             else:
                 self.notes.append(f"{key}: {seen}")
         faulty = {f.key for f in self.faults}
         items = [*self.faults, *(self.settled[t.key] for t in self.subject.targets if t.key in self.settled and t.key not in faulty)]
         left = [i for i in items if i.status == "could_not_try"]
-        must = [i for i in left if not i.key.startswith(NOT_OWED)]
-        status = "FAIL" if self.faults else "NOT_RUN" if must or not items else "PASS"
+        must = [i for i in left if not i.key.startswith(NOT_OWED) and i.key not in never]
+        status = "FAIL" if self.faults else "NOT_RUN" if must or never or not items else "PASS"
         not_tried = [f"{texts[i.key]} (not tried: {i.seen})" for i in left] or ([why_ended or "nothing was tried"] if status == "NOT_RUN" else [])
+        if never:
+            self.notes.append(f"The inspection ended early: {why_ended}")
         return InspectionReceipt(
             build_id=self.subject.build_id, fingerprint=self.subject.fingerprint, status=status, items=items, not_tried=not_tried,
-            notes=list(dict.fromkeys(self.notes)),
+            notes=list(dict.fromkeys(self.notes)), ended_early=why_ended if never else "", not_come_to=[i.key for i in items if not i.come_to],
         )
 
 
@@ -418,6 +424,8 @@ def inspect(
                     work.faults.append(item)
                 elif item.status == "held":
                     work.settled[item.key] = item
+                elif item.status == "could_not_try" and item.come_to:
+                    work.unproven[item.key] = item.seen  # asked again, but what he could not try before was come to
             messages = opening(subject, datetime.datetime.now(datetime.timezone.utc))
             if held_before:
                 messages[-1]["content"] += "\n\nOPEN ITEMS (the others are settled already)\n" + "\n".join(work.open())
@@ -456,7 +464,9 @@ def inspect(
         log.warning("the inspection broke off: %s: %s", type(exc).__name__, exc)
         why = f"the inspection broke off: {type(exc).__name__}: {brief(exc, 300)}"
     if work is None:
-        receipt = InspectionReceipt(build_id=subject.build_id, fingerprint=subject.fingerprint, status="NOT_RUN", items=[], not_tried=[why])
+        receipt = InspectionReceipt(
+            build_id=subject.build_id, fingerprint=subject.fingerprint, status="NOT_RUN", items=[], not_tried=[why], ended_early=why,
+        )
     else:
         receipt = work.receipt(why)
     write_inspection_receipt(qa_root, receipt, receipt_name)
