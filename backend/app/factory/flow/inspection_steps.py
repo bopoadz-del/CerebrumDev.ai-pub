@@ -17,6 +17,7 @@ from typing import Any, Callable, Container, Dict, Iterable, List, Mapping, Sequ
 
 from app.factory.flow.live_page import SIZES, BrowserFailed
 from app.factory.flow.live_product import DidNotStart, LiveProduct, NotAsked
+from app.factory.flow.llm import CallStopped
 from app.factory.flow.outside import BEHAVIOURS
 
 MOST_TIMES = 500
@@ -36,6 +37,8 @@ STEPS: Dict[str, frozenset] = {
     "shows": frozenset({"step", "field", "equals", "not_equals", "contains", "lacks", "more_than", "less_than", "count", "there"}),
 }
 _WHOLE = re.compile(r"\{\{\s*([^{}]+?)\s*\}\}")
+#: What no request carries in a file's name.
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 _PART = re.compile(r"\[[^\]]*\]|[^.\[\]]+")
 
 
@@ -216,8 +219,14 @@ class Hand:
             raise StepRefused(why)
         try:
             gave = getattr(self, f"_{step['do']}")(step)
+        except CallStopped:
+            raise
         except (NotAsked, BrowserFailed) as exc:
             raise StepRefused(str(exc)) from exc
+        except StepRefused:
+            raise
+        except Exception as exc:  # his to write again; it ends no inspection
+            raise StepRefused(f"{type(exc).__name__}: {brief(exc, 300)}") from exc
         if step.get("name"):
             self.gave[step["name"]] = gave
         return gave
@@ -242,7 +251,7 @@ class Hand:
         asked = self._fill({k: v for k, v in step.items() if k not in ("do", "name", "times")}, more)
         return self.live.send(
             str(asked.get("as") or ""), asked["method"], asked["path"], query=asked.get("query"), body=asked.get("json"),
-            form=asked.get("form"), files=asked.get("files"), headers=asked.get("headers"),
+            form=asked.get("form"), files=_carried(asked.get("files")), headers=asked.get("headers"),
         )
 
     def _send(self, step: Mapping[str, Any]) -> Dict[str, Any]:
@@ -310,6 +319,15 @@ class Hand:
             "so": COMPARES[compare](value, self._fill(step[compare], {})),
             "measured": f"{step['step']}: {step['field']} is {brief(value)}",
         }
+
+
+def _carried(files: Any) -> Any:
+    """The files of a request as they are sent. A file name that holds what no request can carry
+    is refused: sent, it would read as the product giving no answer."""
+    for field, one in (files or {}).items():
+        if isinstance(one, Mapping) and _CONTROL.search(str(one.get("filename", field))):
+            raise StepRefused(f"the file name of {field!r} holds a character no request can carry")
+    return files
 
 
 def brief(value: Any, limit: int = 160) -> str:
