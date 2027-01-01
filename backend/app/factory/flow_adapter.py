@@ -388,8 +388,8 @@ def flow_config_defaults() -> Dict[str, Any]:
         "audit_s": _num("FACTORY_FLOW_AUDIT_S", 600.0),
         # A plan the Architect passes is gone through once more for faults in the plan itself, before anything is built.
         "plan_faults": True,
-        # Whether step 8 also uses the running product before it may pass.
-        "inspection": os.getenv("FACTORY_FLOW_INSPECTION", "").strip().lower() in ("1", "true", "on", "yes"),
+        # Step 8 uses the running product unless it is switched off.
+        "inspection": os.getenv("FACTORY_FLOW_INSPECTION", "").strip().lower() not in ("0", "false", "off", "no"),
     }
 
 
