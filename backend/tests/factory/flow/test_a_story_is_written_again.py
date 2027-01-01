@@ -9,8 +9,9 @@ from __future__ import annotations
 
 import pytest
 
-from app.factory.flow import qa_brief, quality_report, story_again
+from app.factory.flow import own_files, qa_brief, qa_story, quality_report, story_again
 from app.factory.flow.llm import CallStopped
+from app.factory.flow.qa_receipts import ProbeResult, TesterReceipt
 from tests.factory.flow.audited_products import BUILD
 from tests.factory.flow.test_quality_report import DESKS, _stories
 from tests.factory.flow.test_whose_is_the_red import SHELF, SITES, _step8
@@ -31,7 +32,7 @@ def _sealed(qa):
     return story
 
 
-@ROWS
+@pytest.mark.parametrize("row", [SITES, SHELF], ids=["sites", "shelf"])
 def test_a_story_of_its_own_fault_is_written_again_and_then_holds(tmp_path, monkeypatch, row):
     root, qa = _story_fails(tmp_path, monkeypatch, row)
     first = _sealed(qa)
@@ -86,7 +87,7 @@ def test_a_new_story_that_cannot_stand_goes_back_once_and_the_old_one_stays(tmp_
     assert seat.order == ["stories", "again", "again"]
 
 
-@ROWS
+@pytest.mark.parametrize("row", [SITES, SHELF], ids=["sites", "shelf"])
 def test_the_first_reply_stands_when_the_second_is_worse(tmp_path, monkeypatch, row):
     root, qa = _story_fails(tmp_path, monkeypatch, row)
     first = _sealed(qa)
@@ -96,7 +97,7 @@ def test_the_first_reply_stands_when_the_second_is_worse(tmp_path, monkeypatch, 
     assert seat.order == ["stories", "again", "again"] and _sealed(qa).steps[1].expect[0].same_as is not None and not outcome.tester.notes
 
 
-@ROWS
+@pytest.mark.parametrize("row", [SITES, SHELF], ids=["sites", "shelf"])
 def test_a_story_written_again_that_still_does_not_hold_is_judged_and_left(tmp_path, monkeypatch, row):
     root, qa = _story_fails(tmp_path, monkeypatch, row)
     first = _sealed(qa)
@@ -120,13 +121,33 @@ def test_when_nothing_comes_of_it_the_lists_stay_as_they_were(tmp_path, monkeypa
     assert outcome.status == "PASS" and len(outcome.tester.judged) == 1 and seat.order.count("stories") == 1
 
 
-@ROWS
+@pytest.mark.parametrize("row", [SITES, SHELF], ids=["sites", "shelf"])
 def test_the_owners_stop_is_heard_while_he_writes(tmp_path, monkeypatch, row):
     root, qa = _story_fails(tmp_path, monkeypatch, row)
     first = _sealed(qa)
     with pytest.raises(CallStopped):
         _step8(root, qa, row, Seat(lambda line: ITS_OWN, again=[CallStopped("stopped")]))
     assert _sealed(qa) == first
+
+
+def _run(story, failed):
+    """A run of the tests in which nothing failed, or in which ``story`` failed as it did before."""
+    notes = [ProbeResult(item_id=f"t.py::{qa_story.test_name(story.id)}", ran=True, observation="", unmet=["step 'two' is not so"])]
+    return TesterReceipt(build_id=BUILD, fingerprint="f", status="PASS",  # a story that did not hold is a note
+                         results=[ProbeResult(item_id="t", ran=True, observation="")], notes=notes if failed else [])
+
+
+@pytest.mark.parametrize("row", [SITES, SHELF], ids=["sites", "shelf"])
+@pytest.mark.parametrize("asked_before", [False, True], ids=["nothing failed", "given to him before"])
+def test_where_no_story_is_left_to_write_again_he_is_not_asked_and_nothing_is_kept(tmp_path, monkeypatch, row, asked_before):
+    root, qa = _story_fails(tmp_path, monkeypatch, row)
+    first = _sealed(qa)
+    if asked_before:  # in a build a story is given to him once
+        own_files.replace_text(qa / story_again.RECORD, story_again.Again(build_id=BUILD, asked=[first.id]).model_dump_json())
+    kept = story_again.load(qa, BUILD)
+    seat = Seat(lambda line: ITS_OWN, again=[{"stories": [_right(row, tries=list(first.tries))]}])
+    assert story_again.write_again(root, qa, _run(first, asked_before), llm=seat) is False
+    assert seat.order == [] and story_again.load(qa, BUILD) == kept and _sealed(qa) == first
 
 
 @pytest.mark.parametrize("name", list(DESKS))
