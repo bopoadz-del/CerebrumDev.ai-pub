@@ -550,6 +550,13 @@ def corrected_answers(plan: WorkPlan) -> Dict[str, str]:
     return {key: line for key, (corrected, line) in _answers(plan).items() if corrected}
 
 
+def same_moment_answers(plan: WorkPlan) -> Dict[str, str]:
+    """Those of ``second_time_answers`` that say what happens when two act at the same moment, under the same ids."""
+    asked = f". {RULE_QUESTIONS['two_at_once']}: "
+    named = {f"{_one_line(record.record)}{asked}{_one_line(record.rules.two_at_once)}" for record in plan.records if record.rules is not None}
+    return {key: line for key, line in second_time_answers(plan).items() if line in named}
+
+
 def _answers(plan: WorkPlan) -> Dict[str, Tuple[bool, str]]:
     said: List[Tuple[bool, str]] = []
     for record in plan.records:
