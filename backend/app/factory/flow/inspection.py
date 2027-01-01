@@ -272,12 +272,12 @@ class _Work:
         what it looks at is measured as a replay measures it and must be so. A fault may write
         its steps whole: they are done again from a clean start."""
         inline = [one for one in named if not isinstance(one, str)]
-        if len(inline) == len(named) or any(one["do"] != "shows" or one["step"] not in self.done for one in inline):
+        if len(inline) == len(named) or any(one["do"] != "shows" for one in inline):
             return HELD_ON_DONE
         for one in inline:
             try:
                 gave = self.hand.do(one)
-            except StepRefused as exc:
+            except StepRefused as exc:  # among them, a step that was not done since the last start
                 return f"{HELD_ON_DONE} ({exc})"
             if not gave["so"]:
                 return f"what the item shows is not so: {gave['measured']}"

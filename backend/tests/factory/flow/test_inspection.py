@@ -203,7 +203,8 @@ def _things(small, name, method="GET", **more):
     (lambda s: ["list", {"do": "shows", "step": "never", "field": "body.items", "count": 1}], False, inspection.HELD_ON_DONE),
     (lambda s: ["make", "list", {"do": "shows", "step": "list", "field": "body.items", "count": 1}], True, ""),
     (lambda s: ["make", "list"], True, ""),
-], ids=["only_written", "a_request_written", "shows_what_is_not", "shows_a_step_not_done", "shows_what_is", "names_only"])
+    (lambda s: [{"do": "shows", "step": "list", "field": "body.items", "count": 1}], False, inspection.HELD_ON_DONE),
+], ids=["only_written", "a_request_written", "shows_what_is_not", "shows_a_step_not_done", "shows_what_is", "names_only", "shows_alone"])
 def test_held_rests_on_steps_that_were_done(tmp_path, small, steps, taken, why):
     held = {"key": "requirement:book:0", "status": "held", "steps": steps(small), "seen": "it is there"}
     model = Model({"steps": _work(small)}, {"items": [held]})
