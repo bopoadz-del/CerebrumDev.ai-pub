@@ -445,7 +445,8 @@ export function FlowBuildPanel({
     />
   )
   const succeeded = build.state === 'succeeded'
-  const level = levelWord(status.level)
+  // A level is named beside Ready only when no safety rule still keeps the product from being called by it.
+  const level = (status.label?.blocked ?? []).length > 0 ? null : levelWord(status.level)
   const title = status.product_name || productTitle
   return (
     <div data-testid="flow-build-panel">
