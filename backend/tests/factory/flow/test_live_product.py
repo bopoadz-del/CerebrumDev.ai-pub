@@ -174,6 +174,46 @@ def test_two_products_open_at_once_never_answer_for_each_other(tmp_path, small):
 
 
 @pytest.mark.parametrize("small", BOTH, ids=lambda s: s.things)
+@pytest.mark.parametrize("dies_in", ["page", "forget"])
+def test_a_browser_that_died_stops_no_start_and_the_next_page_has_a_new_one(tmp_path, small, monkeypatch, dies_in):
+    made, closed = [], []
+
+    class Dying:
+        """The first browser dies where it is asked ``dies_in``; it cannot even be closed cleanly."""
+
+        def __init__(self):
+            self.n = len(made)
+            made.append(self)
+
+        def page(self, size, **_):
+            if self.n == 0 and dies_in == "page":
+                raise live_product.BrowserFailed("the browser ended")
+            return {"text": f"{size} {self.n}", "cookies": []}
+
+        def forget(self):
+            if self.n == 0 and dies_in == "forget":
+                raise live_product.BrowserFailed("the browser has ended")
+
+        def close(self):
+            closed.append(self.n)
+            if self.n == 0:
+                raise OSError("it is gone already")
+
+    monkeypatch.setattr(live_product, "Browser", Dying)
+    with _live(write_product(tmp_path / "product", small), small) as live:
+        assert live.clean_start(_mail(live))["started"] is True
+        if dies_in == "page":
+            with pytest.raises(live_product.BrowserFailed):
+                live.page("Ana", "phone")
+        else:
+            assert live.page("Ana", "phone")["text"] == "phone 0"
+        # The product starts again and answers, whatever became of the browser.
+        assert live.clean_start(_mail(live))["started"] is True and live.send("Ana", "GET", small.start.health)["status"] < 500
+        assert live.page("Ana", "laptop")["text"] == "laptop 1" and closed == [0] and len(made) == 2
+    assert closed == [0, 1]  # the new one is closed with the product
+
+
+@pytest.mark.parametrize("small", BOTH, ids=lambda s: s.things)
 def test_the_browser_of_a_product_is_closed_with_it(tmp_path, small, monkeypatch):
     closed = []
 
