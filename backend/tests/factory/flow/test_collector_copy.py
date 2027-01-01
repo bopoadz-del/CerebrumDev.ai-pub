@@ -10,7 +10,8 @@ import pytest
 
 import app.factory.flow.collector as collector
 from app.factory.flow.architect_order import validate_order
-from app.factory.flow.store import MANIFEST, REGISTRY
+from app.factory.flow.store import CERTIFICATE, MANIFEST, REGISTRY
+from tests.factory.flow.store_certificates import certify
 
 BLOCK_ID = "alpha"
 DECLARED = ("block.json", "block.py", "Dockerfile")
@@ -49,6 +50,7 @@ def _store_block(
     (folder / "block.py").write_bytes(code)
     (folder / "Dockerfile").write_bytes(dockerfile)
     (folder / MANIFEST).write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    certify(folder)
     for name in extras or ():
         target = folder / name
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -102,7 +104,7 @@ def test_undeclared_store_files_are_not_copied(tmp_path, extras):
     got = collector.collect(_order(), store, ws)
     dest = ws / collector.VENDOR_RELPATH / BLOCK_ID
 
-    assert _files(source) == sorted([*DECLARED, *extras])
+    assert _files(source) == sorted([*DECLARED, CERTIFICATE, *extras])
     assert _files(dest) == sorted(DECLARED)
     for name in extras:
         assert not (dest / name).exists()

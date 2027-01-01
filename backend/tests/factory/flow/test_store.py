@@ -48,12 +48,13 @@ def test_field_names_reads_lists_and_objects(fields, expected):
     ],
 )
 def test_index_line_never_guesses_a_blank_field(manifest, expected):
-    assert store.index_line("b1", manifest) == expected
+    # A block the Store gave no certificate says so on its line.
+    assert store.index_line("b1", manifest, None) == expected + f" | certificate: none (no {store.CERTIFICATE})"
 
 
 @pytest.mark.parametrize("count, tail", [(13, ", f11 (+1 more)"), (12, ", f11")])
 def test_index_line_keeps_long_field_lists_to_one_line(count, tail):
-    line = store.index_line("b", {"inputs": [{"name": f"f{i}"} for i in range(count)]})
+    line = store.index_line("b", {"inputs": [{"name": f"f{i}"} for i in range(count)]}, None)
     assert line.split(" | inputs: ")[1].split(" | ")[0].endswith(tail)
 
 
@@ -122,7 +123,7 @@ def test_the_architect_reads_which_blocks_a_block_cannot_work_without(tmp_path, 
     requires another that was never pulled; its line did not say so."""
     manifest = {"id": "b", "description": "d", "requires": requires}
     lines = store.block_lines(_store(tmp_path, {"b": manifest}))
-    assert lines == [store.index_line("b", manifest) + said]
+    assert lines == [store.index_line("b", manifest, None) + said]
     system = architect_draft.draft_messages({"user_turns": [], "text": ""}, "pilot", lines)[0]["content"]
     assert lines[0] in system.splitlines() and '"requires" on a block\'s line names the blocks it cannot work without.' in system
 

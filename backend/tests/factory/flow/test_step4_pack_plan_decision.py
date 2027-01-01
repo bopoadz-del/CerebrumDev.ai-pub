@@ -37,6 +37,7 @@ from app.factory.flow.work_plan import (
     plan_messages,
     render_plan,
 )
+from tests.factory.flow.store_certificates import certify
 
 APP = "app.py"
 
@@ -48,6 +49,7 @@ def _store(root, blocks):
         digests = {MANIFEST: "0" * 64, "block.py": hashlib.sha256(body.encode("utf-8")).hexdigest()}
         (folder / MANIFEST).write_text(json.dumps({"id": bid, "description": f"does {bid}", "digests": digests}),
                                        encoding="utf-8")
+        certify(folder)
         (folder / "block.py").write_text(body, encoding="utf-8")
     return root
 

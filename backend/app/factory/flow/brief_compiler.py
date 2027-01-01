@@ -84,10 +84,11 @@ def _choices(manifest: Dict[str, Any]) -> str:
 
 
 def pulled_line(block_id: str, entry: Dict[str, Any]) -> str:
-    """A pulled block as the brief shows it: its Store index line, the input
-    values its block.json declares, what it needs that was not copied with it
-    (the Collector's facts) and where its files are."""
-    parts = [index_line(block_id, entry["block"])]
+    """A pulled block as the brief shows it: its Store index line with what its
+    certificate says (verdict, level, limits), the input values its block.json
+    declares, what it needs that was not copied with it (the Collector's facts)
+    and where its files are."""
+    parts = [index_line(block_id, entry["block"], entry.get("certificate"))]
     choices = _choices(entry["block"])
     if choices:
         parts.append(f"declared input values: {choices}")
@@ -132,7 +133,8 @@ def _capability(cap: OrderCapability) -> List[str]:
 def scratch_lines(order: ArchitectOrder, collection: Collection) -> List[str]:
     """One ``Scratch: <name>. Capability: <id>. Reason: <why>`` line for every
     piece the Store cannot supply: each suggested block the Store does not
-    hold (named by the block id, once per capability that asked for it), and
+    hold, or holds and did not take (``Collection.not_taken``, with why), each
+    named by the block id, once per capability that asked for it, and
     each capability with no block it uses whole or in part (named by the
     capability id)."""
     missing = set(collection.from_scratch)
@@ -141,10 +143,9 @@ def scratch_lines(order: ArchitectOrder, collection: Collection) -> List[str]:
         used = [b for b in cap.blocks if b.usage is not Usage.none]
         for block in used:
             if block.block_id in missing:
-                line = (
-                    f"Scratch: {block.block_id}. Capability: {cap.id}. "
-                    f"Reason: the Store holds no block {block.block_id}."
-                )
+                why = collection.not_taken.get(block.block_id)
+                reason = f"the Store holds {block.block_id}, and it was not taken: {why}." if why else f"the Store holds no block {block.block_id}."
+                line = f"Scratch: {block.block_id}. Capability: {cap.id}. Reason: {reason}"
                 if line not in lines:
                     lines.append(line)
         if not used:

@@ -48,6 +48,7 @@ from app.factory.flow.work_plan import (
     plan_messages,
     write_plan,
 )
+from tests.factory.flow.store_certificates import certify, passed
 
 #: The Store. ``ledger`` is a class in the package ``app``; ``teller`` is a package in its own folder that calls it.
 STORE = {
@@ -112,7 +113,8 @@ TELLER = {f"block_registry/teller/{name}" for name in ("block.json", "block.py",
 def _store(root, more=None, lists=LISTS):
     files = {**STORE, **(more or {})}
     for block_id, said in lists.items():
-        files[f"block_registry/{block_id}/certificate.json"] = said if isinstance(said, str) else json.dumps(said)
+        # The Store passed the block (``store.not_taken``); what it lists is the test's own.
+        files[f"block_registry/{block_id}/certificate.json"] = said if isinstance(said, str) else json.dumps(passed(**said))
     for rel, body in files.items():
         (root / rel).parent.mkdir(parents=True, exist_ok=True)
         (root / rel).write_bytes(body if isinstance(body, bytes) else body.encode("utf-8"))
@@ -120,6 +122,8 @@ def _store(root, more=None, lists=LISTS):
         own = root / "block_registry" / folder
         names = sorted(p.relative_to(own).as_posix() for p in own.rglob("*") if p.is_file())
         (own / "block.json").write_text(json.dumps({"id": folder, "description": f"the {folder}", "digests": {n: "0" for n in [*names, "block.json"]}}))
+        if not (own / "certificate.json").exists():
+            certify(own)  # passed, and lists no Store files: it is not among the block's declared files
     return root
 
 
@@ -179,8 +183,10 @@ def test_step_3_copies_what_a_block_runs_on_and_its_line_says_the_rest(tmp_path,
      ["app/core/places.py (SyntaxError)", "old.py (SyntaxError)"], []),
     ({}, {"ledger": {"files": ["app/blocks/ledger.py", "app/gone.py", "../store/app/core/unused.py", 7]}}, [],
      ["not in the Store, though its certificate lists it: app/gone.py, ../store/app/core/unused.py"]),
-    ({}, {"ledger": "not json"}, [], ["no certificate lists the Store files it runs on"]),
-    ({}, {"ledger": "[]"}, [], ["no certificate lists the Store files it runs on"]),
+    # A certificate that cannot be read keeps the block out (``store.not_taken``); one that passed it
+    # and lists no files is a word on its line.
+    ({}, {"ledger": {}}, [], ["no certificate lists the Store files it runs on"]),
+    ({}, {"ledger": {"packages": ["bcrypt>=4"]}}, [], ["no certificate lists the Store files it runs on"]),
     ({"block_registry/teller/requirements.txt": b"\xff\xfe\x00x", "block_registry/ledger/other.py": "import block_registry.teller.block\n"},
      {"ledger": {"files": ["app/blocks/ledger.py", "block_registry/teller/requirements.txt"]}}, [], []),
 ])

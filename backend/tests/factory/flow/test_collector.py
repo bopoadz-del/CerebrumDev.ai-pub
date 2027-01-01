@@ -11,6 +11,7 @@ import pytest
 import app.factory.flow.collector as collector
 from app.factory.flow.architect_order import validate_order
 from app.factory.flow.store import MANIFEST, PACK_MANIFEST, PACKS, REGISTRY, StoreReadError
+from tests.factory.flow.store_certificates import certify
 
 
 def _store(root, blocks):
@@ -21,6 +22,7 @@ def _store(root, blocks):
         digests.update({name: hashlib.sha256(body.encode("utf-8")).hexdigest() for name, body in files.items()})
         manifest = {"id": bid, "description": f"does {bid}", "digests": digests}
         (folder / MANIFEST).write_text(json.dumps(manifest), encoding="utf-8")
+        certify(folder)
         for name, body in files.items():
             (folder / name).write_text(body, encoding="utf-8")
     return root

@@ -20,6 +20,7 @@ from app.factory.flow.collector import VENDOR_RELPATH, CollectError, tree_sha256
 from app.factory.flow.ledger import Ledger
 from app.factory.flow.runner import ARCHITECT_STEP, COLLECT_STEP, run
 from app.factory.flow.store import MANIFEST, REGISTRY
+from tests.factory.flow.store_certificates import certify
 
 TURNS = ["level please", "  A tool to log site visits — called Visita ", "Only me tests it", "CSV in, PDF out\twith totals"]
 LEVELS = levels.level_ids()[:2]
@@ -40,6 +41,7 @@ def store_root(tmp_path):
             "id": bid, "description": f"neutral {bid}",
             "digests": {MANIFEST: "0" * 64, "block.py": hashlib.sha256(code.encode("utf-8")).hexdigest()},
         }), encoding="utf-8")
+        certify(folder)
         (folder / "block.py").write_text(code, encoding="utf-8")
     return root
 

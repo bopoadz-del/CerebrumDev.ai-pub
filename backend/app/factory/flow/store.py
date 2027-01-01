@@ -17,7 +17,9 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Tuple
+
+from app.factory.flow.levels import level_ids
 
 REGISTRY = "block_registry"
 MANIFEST = "block.json"
@@ -26,6 +28,10 @@ PACK_MANIFEST = "manifest.json"
 #: Field names shown on one index line, so the line stays one line.
 INDEX_FIELDS = 12
 NOT_DECLARED = "(not declared)"
+#: The file in a block's folder in which the Store says how it tested the block.
+CERTIFICATE = "certificate.json"
+#: The verdicts with which the Store passed a block; every other verdict did not pass it.
+PASSED_VERDICTS = ("pass", "pass_with_limits")
 
 
 class StoreReadError(RuntimeError):
@@ -55,10 +61,57 @@ def _names_line(names: List[str]) -> str:
     return ", ".join(names[:INDEX_FIELDS]) + (f" (+{more} more)" if more > 0 else "")
 
 
-def index_line(block_id: str, manifest: Dict[str, Any]) -> str:
+def read_certificate(folder: Path) -> Optional[Dict[str, Any]]:
+    """The ``certificate.json`` in a block's folder, or None where there is none or it is
+    no JSON object: then the Store has said nothing of how it tested the block."""
+    try:
+        data = json.loads((Path(folder) / CERTIFICATE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def certified(certificate: Optional[Mapping[str, Any]]) -> Optional[Dict[str, Any]]:
+    """What a certificate says of its block: its verdict, its level and its limits; None
+    where there is no certificate."""
+    if certificate is None:
+        return None
+    limits = certificate.get("limits")
+    return {"verdict": _words(certificate.get("verdict")), "level": _words(certificate.get("level")),
+            "limits": [_words(limits)] if isinstance(limits, str) and limits.strip() else _plain_names(limits)}
+
+
+def _certificate_line(said: Optional[Mapping[str, Any]]) -> str:
+    if said is None:
+        return f"certificate: none (no {CERTIFICATE})"
+    limits = "; ".join(said["limits"]) or "none stated"
+    return f"certificate: {said['verdict'] or NOT_DECLARED} at the {said['level'] or NOT_DECLARED} level; limits: {limits}"
+
+
+def not_taken(manifest: Mapping[str, Any], certificate: Optional[Mapping[str, Any]], level_id: str) -> str:
+    """Why the Factory does not take a Store block for an order of ``level_id``, or "" when
+    it takes it: the Store must have passed it, its card must not keep it from the Factory,
+    and its certificate must be for that level or one above it (``levels.level_ids``)."""
+    said = certified(certificate)
+    if said is None:
+        return f"it has no {CERTIFICATE}: the Store has not said it passed it"
+    if said["verdict"] not in PASSED_VERDICTS:
+        return f"its certificate's verdict is {said['verdict'] or NOT_DECLARED}, not {' or '.join(PASSED_VERDICTS)}"
+    attach = manifest.get("factory_attach")
+    if isinstance(attach, dict) and attach.get("cleared") is False:
+        return f"its card says it is not cleared for the Factory: {_words(attach.get('reason')) or NOT_DECLARED}"
+    order = level_ids()
+    if said["level"] not in order:
+        return f"its certificate names no level of the Factory ({said['level'] or NOT_DECLARED}), so it is not known to be for {level_id}"
+    if order.index(said["level"]) < order.index(level_id):
+        return f"its certificate is for the {said['level']} level, below this order's {level_id}"
+    return ""
+
+
+def index_line(block_id: str, manifest: Dict[str, Any], certificate: Optional[Mapping[str, Any]]) -> str:
     """The block as the one line the Architect reads: what it is for, when to
-    use it and when not, its input and output names. A blank field reads
-    "(not declared)", never a guess."""
+    use it and when not, its input and output names, and what its certificate
+    says (verdict, level, limits). A blank field reads "(not declared)", never a guess."""
     purpose = _words(manifest.get("description"))
     return (
         f"- {block_id}: for: {purpose or NOT_DECLARED}"
@@ -66,6 +119,7 @@ def index_line(block_id: str, manifest: Dict[str, Any]) -> str:
         f" | not when: {_words(manifest.get('when_not')) or NOT_DECLARED}"
         f" | inputs: {_names_line(field_names(manifest.get('inputs')))}"
         f" | outputs: {_names_line(field_names(manifest.get('outputs')))}"
+        f" | {_certificate_line(certified(certificate))}"
     )
 
 
@@ -154,9 +208,9 @@ def _needs(manifest: Dict[str, Any]) -> str:
 def block_lines(store_root: Path) -> List[str]:
     """Every Store block as its index line and the blocks it requires, ordered
     by block id, then every pack as its index line, ordered by pack id."""
-    manifests = read_manifests(store_root)
+    blocks = read_blocks(store_root)
     packs = read_packs(store_root)
-    refuse_shared_ids(manifests, packs)
-    return [index_line(bid, manifests[bid]) + _needs(manifests[bid]) for bid in sorted(manifests)] + [
+    refuse_shared_ids(blocks, packs)
+    return [index_line(bid, manifest, read_certificate(folder)) + _needs(manifest) for bid, (folder, manifest) in sorted(blocks.items())] + [
         pack_index_line(pid, packs[pid][1]) for pid in sorted(packs)
     ]

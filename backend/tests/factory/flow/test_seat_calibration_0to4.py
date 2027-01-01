@@ -25,6 +25,7 @@ import app.factory.flow.rules as rules
 import app.factory.flow.work_plan as wp
 from app.factory.flow.architect_order import validate_order
 from app.factory.flow.store import MANIFEST, REGISTRY
+from tests.factory.flow.store_certificates import certify
 
 LEVELS = levels.level_ids()
 
@@ -268,6 +269,7 @@ def _store(root, files):
     digests.update({name: hashlib.sha256(body.encode("utf-8")).hexdigest() for name, body in files.items()})
     manifest = {"id": "alpha", "description": "does alpha", "digests": digests}
     (folder / MANIFEST).write_text(json.dumps(manifest), encoding="utf-8")
+    certify(folder)
     for name, body in files.items():
         (folder / name).parent.mkdir(parents=True, exist_ok=True)
         (folder / name).write_text(body, encoding="utf-8")

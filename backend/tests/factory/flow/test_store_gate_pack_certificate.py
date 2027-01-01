@@ -23,6 +23,7 @@ from app.factory.flow.architect_order import ArchitectOrder, OrderBlock, OrderCa
 from app.factory.flow.store import MANIFEST, PACK_MANIFEST, PACKS, REGISTRY
 from app.factory.flow.store_gate import _list_faults, FAILED, PASSED, StoreGateError, certify_blocks, check_block_certificate
 from app.factory.flow.work_plan import CapabilityPlan, PlannedFile, WorkPlan, write_plan
+from tests.factory.flow.store_certificates import certify
 
 BUILD = "b" * 32
 PAIRS = [("alpha", "console_floor"), ("beta", "side_rail")]
@@ -34,6 +35,7 @@ def _store(root, block_id, pack_id, pack_files):
     folder.mkdir(parents=True)
     digests = {MANIFEST: "0" * 64, "block.py": hashlib.sha256(body.encode("utf-8")).hexdigest()}
     (folder / MANIFEST).write_text(json.dumps({"id": block_id, "description": "d", "digests": digests}), encoding="utf-8")
+    certify(folder)
     (folder / "block.py").write_text(body, encoding="utf-8")
     pack = root / PACKS / pack_id
     pack.mkdir(parents=True)

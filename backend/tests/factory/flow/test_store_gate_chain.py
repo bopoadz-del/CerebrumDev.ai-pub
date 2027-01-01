@@ -18,6 +18,7 @@ from app.factory.flow.collector import collect
 from app.factory.flow.store import MANIFEST, REGISTRY
 from app.factory.flow.work_plan import BlockPlan, CapabilityPlan, Decision, PlannedFile, WorkPlan, write_plan
 from app.factory.flow.store_gate import StoreGateError, dockerfile_command, run_store_gate
+from tests.factory.flow.store_certificates import certify
 
 BUILD = "b" * 32
 # The Testing List is now the code-generated pytest module; the Store gate reads
@@ -55,6 +56,7 @@ def _store(tmp, ids):
         body = f"VALUE = '{bid}'\n"
         manifest = {**STORE_KEYS, "id": bid, "digests": {MANIFEST: "0" * 64, "block.py": hashlib.sha256(body.encode("utf-8")).hexdigest()}}
         (folder / MANIFEST).write_text(json.dumps(manifest), encoding="utf-8")
+        certify(folder)
         (folder / "block.py").write_text(body, encoding="utf-8")
     return root
 

@@ -32,6 +32,7 @@ from app.factory.flow.prompt import FACTORY_FILES_HEADER
 from app.factory.flow.store import MANIFEST, REGISTRY
 from tests.factory.flow.build_root import make_root
 from tests.factory.flow.test_build_run import _approve
+from tests.factory.flow.store_certificates import certify
 
 REQUIREMENTS = Path(__file__).resolve().parents[3] / "requirements.txt"
 
@@ -46,6 +47,7 @@ def _collect(tmp_path, level_id, files):
     })
     manifest = {"id": "alpha", "description": "d", "digests": digests}
     (folder / MANIFEST).write_text(json.dumps(manifest), encoding="utf-8")
+    certify(folder)
     for name, body in files.items():
         (folder / name).write_bytes(body.encode("utf-8") if isinstance(body, str) else body)
     order = validate_order({

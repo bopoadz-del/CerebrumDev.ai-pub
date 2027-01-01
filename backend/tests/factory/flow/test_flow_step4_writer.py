@@ -38,6 +38,7 @@ from app.factory.flow.work_plan import (
     WriterProviderFailure,
     WriterUnavailable,
 )
+from tests.factory.flow.store_certificates import certify
 
 TURNS = ["level please", "A tool to log site visits, called Visita", "Only me tests it", "CSV in, PDF out"]
 LEVELS = levels.level_ids()[:2]
@@ -53,6 +54,7 @@ def store_root(tmp_path):
         "inputs": [{"name": "record"}],
         "digests": {MANIFEST: "0" * 64, "block.py": hashlib.sha256(b"def run(x):\n    return x\n").hexdigest()},
     }), encoding="utf-8")
+    certify(folder)
     (folder / "block.py").write_text("def run(x):\n    return x\n", encoding="utf-8")
     return root
 
