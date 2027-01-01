@@ -488,8 +488,10 @@ already cover is marked. Do not write a test of one route: the stories below are
   FIXED TESTS, each with its id. One is run only where you name what it is about, so answer each in "fixed": one entry
   {"id", "route", "field"} for every route of the plan it is about, "route" as "METHOD /path" and "field" the request
   field of that route, whose sample is the value you give the start setting that holds it; or, where the product has
-  nothing it is about, one entry {"id", "not_here"} that says why, in the user's words or the line of the plan it
-  follows from. That reason is printed on the build's label for the owner to read, and so is a test you leave out.
+  nothing it is about, one entry {"id", "not_here", "kind"} that says why, in the user's words or the line of the
+  plan it follows from, and in one word in "kind": "does_not_apply" (the test is about nothing this product has) or
+  "no_route" (the plan has no route for it). That reason is printed on the build's label for the owner to read, and
+  so is a test you leave out; what does not apply is told as said by you.
   Never bend a test to a route it is not about.
 - Stories. When one does not hold you are asked whose fault it is, and the product's holds the build, so be exact, and
   never expect what the user's words, the level or the plan do not say. Each generated test tries one route, once, as one person. A fault that shows only when work is undone
@@ -586,7 +588,7 @@ already cover is marked. Do not write a test of one route: the stories below are
   plan's sign-in sample sends. The data-folder setting is set by the Tester to a fresh folder; do not list it. Leave out a setting no test stands on; when none does, the list is
   empty.
 - Reply with one JSON object {"settings": [...], "stories": [...], "not_tried": [{"answer", "why", "kind"}], "safety": [...],
-  "fixed": [{"id", "route", "field"} or {"id", "not_here"}], "grading": [...]} and nothing else. Each item and each story
+  "fixed": [{"id", "route", "field"} or {"id", "not_here", "kind"}], "grading": [...]} and nothing else. Each item and each story
   has a unique "id"."""
 
 
