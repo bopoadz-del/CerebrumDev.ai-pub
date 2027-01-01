@@ -1101,14 +1101,21 @@ def _write_sealed(qa: Path, brief: QaBrief, generated: qa_gen.GeneratedTests) ->
     return path
 
 
-def seal_again(product_root: str | Path, qa_root: str | Path, settings: list[StartSetting]) -> Path:
+def seal_again(
+    product_root: str | Path, qa_root: str | Path, settings: list[StartSetting],
+    stories: list[qa_story.Story] | None = None, not_tried: list[NotTried] | None = None,
+) -> Path:
     """The same Grading List and stories, sealed again with ``settings`` and with the tests of
-    the plan that is in force now."""
+    the plan that is in force now. ``stories`` are those that stand from now on, where some were
+    written again (``story_again``), with what is ``not_tried`` of the plan's answers and rules."""
     review = plan_review.require_approved(product_root)
     order = architect_order.load_order(product_root)
     qa = sealed_root(product_root, qa_root)
     plan = work_plan.parse_plan((Path(product_root) / work_plan.PLAN_JSON_RELPATH).read_bytes())
     old = load_qa_brief(qa)
+    if stories is not None:
+        old = old.model_copy(update={"stories": list(stories), "not_tried": list(old.not_tried if not_tried is None else not_tried)})
+        old = old.model_copy(update={"answers_untried": _answers_told(old, plan)})
     seed = qa_seed(old.build_id, review.plan_in_force)
     generated = qa_gen.generate_testing(plan, order, order.level, seed, old.stories, fixed=old.fixed)
     testing_sha = qa_gen.generated_fingerprint(generated.module_text, generated.manifest)
