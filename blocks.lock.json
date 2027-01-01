@@ -1030,6 +1030,6 @@
   "schema": "factory.blocks.lock.v1",
   "store": {
     "repo": "https://github.com/bopoadz-del/Cerebrum-Blocks-pub",
-    "sha": "60a54b0f55d8712d3932dd802bf3cfef399c431d"
+    "sha": "a24522f66ecd17dba3645364e311190301c446e1"
   }
 }
