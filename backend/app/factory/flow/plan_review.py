@@ -26,7 +26,7 @@ import hashlib
 import json
 import re
 from pathlib import Path, PurePosixPath
-from typing import Any, Callable, Dict, Iterable, List, Literal, NamedTuple, Optional, Sequence
+from typing import Any, Callable, Dict, Iterable, List, Literal, Mapping, NamedTuple, Optional, Sequence
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -825,6 +825,8 @@ class RoundRecord(BaseModel):
     fell_away: List[FallenException] = Field(default_factory=list)
     # The faults in the plan itself that he named after he passed it in this round (``ask_faults``).
     plan_faults: List[str] = Field(default_factory=list)
+    # Why the plan the Writer made of those faults did not stand, where it did not: the plan in force is the one passed in this round.
+    revision_fell: Optional[str] = None
 
 
 class RoundsSoFar(BaseModel):
@@ -836,6 +838,8 @@ class RoundsSoFar(BaseModel):
     order_sha256: str
     brief_sha256: str
     rounds: List[RoundRecord]
+    # The plan's files as he passed them, by their paths, while the plan is back with the Writer for its own faults (``_stands``).
+    passed_plan: Dict[str, str] = Field(default_factory=dict)
 
 
 class PlanReview(BaseModel):
@@ -937,20 +941,21 @@ def fault_lines(review: PlanReview) -> List[str]:
     ] + [f"A fault in the plan itself, seen when it was approved and still there after it went back once: {fault}" for fault in named]
 
 
-def _rounds_so_far(base: Path, build_id: str) -> List[RoundRecord]:
-    """The rounds this review had finished when it was broken off: of this build, this order
-    and this brief, or none."""
+def _kept(base: Path, build_id: str) -> Optional[RoundsSoFar]:
+    """What this review had kept when it was broken off: of this build, this order and this
+    brief, or nothing."""
     try:
         kept = RoundsSoFar.model_validate_json((base / ROUNDS_RELPATH).read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return []
+        return None
     same = (kept.build_id, kept.order_sha256, kept.brief_sha256) == (build_id, sha256_of(base / ORDER_RELPATH), sha256_of(base / BRIEF_RELPATH))
-    return kept.rounds if same else []
+    return kept if same else None
 
 
-def _keep_rounds(base: Path, build_id: str, rounds: List[RoundRecord]) -> None:
+def _keep_rounds(base: Path, build_id: str, rounds: List[RoundRecord], passed: Optional[Mapping[str, str]] = None) -> None:
     kept = RoundsSoFar(
-        build_id=build_id, order_sha256=sha256_of(base / ORDER_RELPATH), brief_sha256=sha256_of(base / BRIEF_RELPATH), rounds=rounds
+        build_id=build_id, order_sha256=sha256_of(base / ORDER_RELPATH), brief_sha256=sha256_of(base / BRIEF_RELPATH), rounds=rounds,
+        passed_plan=dict(passed or {}),
     )
     own_files.replace_text(base / ROUNDS_RELPATH, kept.model_dump_json(indent=2) + "\n")
 
@@ -972,6 +977,46 @@ def _blocked(reason: str, verdict: ReviewVerdict) -> Dict[str, Any]:
     return {"decision": "plan_blocked", "blocked_reason": reason, "restart_suggestion": verdict.restart_suggestion}
 
 
+def _approved(base: Path, done: RoundRecord) -> Dict[str, Any]:
+    """The approval of the plan that was reviewed in ``done`` and is on disk."""
+    return {
+        "decision": "approved",
+        "approved_plan_sha256": done.plan_sha256,
+        "approved_plan_json_sha256": sha256_of(base / PLAN_JSON_RELPATH),
+        "approved_order_sha256": sha256_of(base / ORDER_RELPATH),
+        "approved_brief_sha256": sha256_of(base / BRIEF_RELPATH),
+    }
+
+
+def _plan_as_it_stands(base: Path) -> Dict[str, str]:
+    """The plan's two files as they are on disk, by their paths, byte for byte."""
+    return {relpath: (base / relpath).read_bytes().decode("utf-8") for relpath in (PLAN_RELPATH, PLAN_JSON_RELPATH)}
+
+
+def _stands(base: Path, rounds: List[RoundRecord], passed: Mapping[str, str], why: str) -> Dict[str, Any]:
+    """The plan he passed stands after all: the plan the Writer made of its faults did not. A
+    plan that was passed is never lost to the question that was asked of it afterwards. Its
+    files are put back as they were passed, the faults he named stay with the approval and are
+    told on the finished build (``fault_lines``), and why is kept with the round."""
+    for relpath, text in passed.items():
+        own_files.replace_text(base / relpath, text)
+    rounds[-1].revision_fell = why
+    return _approved(base, rounds[-1])
+
+
+def _revised(base: Path, rounds: List[RoundRecord], writer_revise: Revise, passed: Mapping[str, str]) -> Dict[str, Any]:
+    """Give the last round to the Writer; nothing comes of it when he revised the plan. Where the
+    round passed the plan and sent it back for its own faults (``passed`` is that plan) and his
+    plan of them fails its checks, the passed plan stands and its approval comes back."""
+    try:
+        writer_revise(_told_the_writer(rounds[-1]))
+    except work_plan.PlanRefused as err:
+        if not passed:
+            raise
+        return _stands(base, rounds, passed, f"the Writer's plan of them failed its checks: {err.last}")
+    return {}
+
+
 def review_plan(
     root: str | Path,
     *,
@@ -987,6 +1032,9 @@ def review_plan(
     itself (``ask_faults``). The first time he names any, the plan goes back to the Writer with
     them and is reviewed again, in a fourth round where the third passed it. What he still
     names after that is kept with the approval and told on the finished build (``fault_lines``).
+    A plan he passed is never lost to that: where the Writer's plan of the faults fails its
+    checks, or is failed in the round after, the passed plan stands with its faults told
+    (``_stands``). A plan that left the user's ask in that round is blocked as in any round.
 
     ``feedback`` (rounds 1 and 2) goes to ``writer_revise`` and the revised file
     is reviewed in the next round; ``pass`` (rounds 2 and 3) approves; ``fail``
@@ -1002,13 +1050,15 @@ def review_plan(
     brief_text = (base / BRIEF_RELPATH).read_text(encoding="utf-8")
     manifest = read_brief_manifest(brief_text)
     trace = coder_trace_text(base)
-    rounds = _rounds_so_far(base, build_id)
-    if rounds and sha256_of(base / PLAN_RELPATH) == rounds[-1].plan_sha256:
-        writer_revise(_told_the_writer(rounds[-1]))  # it was broken off before he had revised it
+    kept = _kept(base, build_id)
+    rounds = kept.rounds if kept is not None else []
+    passed: Dict[str, str] = dict(kept.passed_plan) if kept is not None else {}  # the plan he passed, while it is back for its own faults
     outcome: Dict[str, Any] = {}
+    if rounds and sha256_of(base / PLAN_RELPATH) == rounds[-1].plan_sha256:
+        outcome = _revised(base, rounds, writer_revise, passed)  # it was broken off before he had revised it
     went_back = any(done.plan_faults for done in rounds)  # a plan goes back for its own faults once
     round_no = len(rounds)
-    while round_no < MAX_ROUNDS + (1 if went_back and len(rounds) >= MAX_ROUNDS else 0):
+    while not outcome and round_no < MAX_ROUNDS + (1 if went_back and len(rounds) >= MAX_ROUNDS else 0):
         round_no += 1
         plan_bytes = (base / PLAN_RELPATH).read_bytes()
         plan_text = plan_bytes.decode("utf-8")
@@ -1053,18 +1103,16 @@ def review_plan(
         if verdict.decision == "pass" and plan_faults:
             rounds[-1].plan_faults = ask_faults(messages, reviewer)  # a verdict was taken, so a reviewer is there
             if rounds[-1].plan_faults and not went_back:
-                went_back = True
-                _keep_rounds(base, build_id, rounds)
-                writer_revise(_told_the_writer(rounds[-1]))
+                went_back, passed = True, _plan_as_it_stands(base)
+                _keep_rounds(base, build_id, rounds, passed)
+                outcome = _revised(base, rounds, writer_revise, passed)
                 continue
         if verdict.decision == "pass":
-            outcome = {
-                "decision": "approved",
-                "approved_plan_sha256": rounds[-1].plan_sha256,
-                "approved_plan_json_sha256": sha256_of(base / PLAN_JSON_RELPATH),
-                "approved_order_sha256": sha256_of(base / ORDER_RELPATH),
-                "approved_brief_sha256": sha256_of(base / BRIEF_RELPATH),
-            }
+            outcome = _approved(base, rounds[-1])
+        elif verdict.decision == "fail" and passed:
+            rounds.pop()  # the round that failed the Writer's plan of the faults: the plan he passed stands
+            said = " ".join(str(verdict.restart_suggestion or verdict.feedback_to_writer or "no reason was given").split())
+            outcome = _stands(base, rounds, passed, f"the plan the Writer made of them was failed in round {round_no}: {said}")
         else:
             outcome = _blocked("off_track" if verdict.decision == "off_track" else "round2_fail", verdict)
         break
