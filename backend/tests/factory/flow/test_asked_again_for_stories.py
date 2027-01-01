@@ -44,7 +44,7 @@ def test_two_replies_make_one_brief(tmp_path, monkeypatch, name):
     root, qa, reply, answers = _root(tmp_path, monkeypatch, name, second_time())
     reply["stories"][0]["tries"] = ["a1"]
     reply["safety"] = ["a1", "a2", "a3"]
-    reply["not_tried"] = [{"answer": "a2", "why": "no room"}]
+    reply["not_tried"] = [{"answer": "a2", "why": "no room", "kind": "no_room"}]
     more = {"stories": [_again(reply, "second", ["a2"])], "not_tried": [{"answer": "a3", "why": "it does not apply to this product"}]}
     seat = Scripted([reply, more])
     qa_brief.write_qa_brief(root, qa, seat, build_id=running.BUILD, reply_returns=0)
@@ -203,7 +203,7 @@ def test_where_he_names_no_one_door_both_are_asked_for_again(tmp_path, monkeypat
 def test_an_answer_named_as_it_was_shown_keeps_its_reason(tmp_path, monkeypatch, name, named):
     root, qa, reply, answers = _root(tmp_path, monkeypatch, name, second_time())
     reply["stories"][0]["tries"] = ["a1"]
-    reply["not_tried"] = [{"answer": named, "why": "one desk does it"}]
+    reply["not_tried"] = [{"answer": named, "why": "one desk does it", "kind": "does_not_apply"}]
     qa_brief.write_qa_brief(root, qa, Scripted([reply]), build_id=running.BUILD, reply_returns=0)
     assert f"{answers['a2']} Not tried: one desk does it" in qa_brief.load_qa_brief(qa).answers_untried
 
@@ -212,7 +212,7 @@ def test_an_answer_named_as_it_was_shown_keeps_its_reason(tmp_path, monkeypatch,
 @pytest.mark.parametrize("named", ["[]", "[ ]"])
 def test_a_name_of_brackets_alone_is_kept_and_the_brief_is_still_read(tmp_path, monkeypatch, name, named):
     root, qa, reply, _ = _root(tmp_path, monkeypatch, name, second_time())
-    reply["not_tried"] = [{"answer": named, "why": "one desk does it"}]
+    reply["not_tried"] = [{"answer": named, "why": "one desk does it", "kind": "does_not_apply"}]
     qa_brief.write_qa_brief(root, qa, Scripted([reply]), build_id=running.BUILD, reply_returns=0)
     assert [one.answer for one in qa_brief.load_qa_brief(qa).not_tried] == [named]
 

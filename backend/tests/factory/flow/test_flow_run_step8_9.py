@@ -393,6 +393,19 @@ def test_a_round_kept_again_overwrites_only_its_own_copy(tmp_path, again):
 STEP9 = [("as_built", "STORE_GREEN", "store_green"), ("no_dockerfile", "NOT_READY", "not_ready")]
 
 
+@pytest.mark.parametrize("rule, kind", [("a visit is booked once", "does_not_apply"), ("a paper is read by its owner alone", "no_route")])
+def test_the_label_names_a_safety_rule_said_not_to_apply_and_is_not_held_by_it(tmp_path, monkeypatch, rule, kind):
+    from tests.factory.flow.test_store_gate_chain import LEVELS, _env_build
+    product, qa, store, _ids = _env_build(tmp_path, LEVELS[0])
+    _run(product, [(5, "approved"), (6, "written"), (7, "BUILT"), (8, "PASS")])
+    entry = {"id": "a1", "line": rule, "why": "the Architect's own reason", "kind": kind, "safety": kind != "does_not_apply", "guards": True}
+    monkeypatch.setattr(flow_run.quality_report, "load", lambda _qa, _build: {"untried": [entry], "safety_named": True, "rules": 1})
+    record, _result = flow_run.run_step9(product, qa, store)
+    said = flow_run.pilot_label.kernel()["safety"]["said_not_to_apply"].format(rules=rule)
+    assert (said in record["not_proven"]) is (kind == "does_not_apply")
+    assert [one["id"] for one in record["safety_untried"]] == ([] if kind == "does_not_apply" else ["a1"])
+
+
 @pytest.mark.parametrize("change,status,outcome", STEP9)
 def test_run_step9_records_the_gate_and_ends_the_run(tmp_path, monkeypatch, change, status, outcome):
     from tests.factory.flow.test_store_gate_chain import LEVELS, _env_build

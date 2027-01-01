@@ -53,7 +53,8 @@
     "before": "it was finished before the Factory listed the safety rules that nobody tried",
     "no_report": "what was tried of this product is not known: its quality report is missing",
     "not_named": "{count} answers and rules of the plan were not tried, and nobody said which of them guard people, money or data",
-    "no_rules": "its plan says nothing of what happens the second time, so no such rule was tried"
+    "no_rules": "its plan says nothing of what happens the second time, so no such rule was tried",
+    "said_not_to_apply": "the Architect said that these rules, which guard people, money or data, do not apply to this product, so nobody tried them: {rules}"
   },
   "inspected": [
     "not inspected",

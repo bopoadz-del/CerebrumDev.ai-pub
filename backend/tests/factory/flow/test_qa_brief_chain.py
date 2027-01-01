@@ -392,6 +392,15 @@ def test_a_brief_sealed_before_safety_was_asked_for_still_loads(tmp_path, level,
 
 
 @pytest.mark.parametrize("level,n_caps,n_lines,build_id", CASES)
+def test_a_brief_sealed_before_the_reason_had_its_one_word_still_loads(tmp_path, level, n_caps, n_lines, build_id):
+    qa, path, doc = _sealed_doc(tmp_path, level, n_caps, n_lines, build_id)
+    doc["not_tried"] = [{"answer": "a1", "why": "the Architect's own reason"}]
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    brief = qa_brief.load_qa_brief(qa)
+    assert [(e.answer, e.kind) for e in brief.not_tried] == [("a1", None)] and brief.fingerprint == doc["fingerprint"]
+
+
+@pytest.mark.parametrize("level,n_caps,n_lines,build_id", CASES)
 def test_a_brief_sealed_today_matches_with_its_empty_fields_and_under_other_ids(tmp_path, level, n_caps, n_lines, build_id):
     qa, path, doc = _sealed_doc(tmp_path, level, n_caps, n_lines, build_id)
     assert all(cover["document_part"] is None for item in doc["grading"] for cover in item["covers"])

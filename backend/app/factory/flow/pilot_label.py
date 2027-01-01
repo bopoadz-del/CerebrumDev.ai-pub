@@ -12,7 +12,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence
 
-from app.factory.flow import inspection, level_checks
+from app.factory.flow import inspection, level_checks, quality_report
 from app.factory.flow.build_facts import PLAN_JSON_RELPATH
 from app.factory.flow.build_receipt import BuildReceipt
 from app.factory.flow.collector import pulled_blocks
@@ -65,6 +65,13 @@ def not_proven(root: Path, level_id: str, receipt: BuildReceipt, inspections: Se
             if what and item.status == "could_not_try" and item.key not in held:
                 lines.append(said["not_tried"].format(what=what, why=item.seen))
     return list(dict.fromkeys(lines))
+
+
+def said_not_to_apply(report: Optional[Mapping[str, Any]]) -> List[str]:
+    """The one line that names the rules guarding people, money or data that the Architect said do
+    not apply to this product: they keep nothing back, and they are told, never left silent."""
+    rules = [one["line"] for one in (report or {}).get("untried", []) if one.get("guards") and one.get("kind") == quality_report.NOT_APPLYING]
+    return [kernel()["safety"]["said_not_to_apply"].format(rules="; ".join(rules))] if rules else []
 
 
 def safety_untried(report: Optional[Mapping[str, Any]]) -> List[Dict[str, Any]]:
