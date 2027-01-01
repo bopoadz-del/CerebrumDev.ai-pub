@@ -361,8 +361,9 @@ def reopen(product_root: Path, *, failed: bool) -> Dict[str, Any]:
     return updated
 
 
-def run_step5(product_root: Path, *, reviewer: Any, writer_revise: Any) -> Dict[str, Any]:
-    """Run step 5 under this run's build id and record its decision.
+def run_step5(product_root: Path, *, reviewer: Any, writer_revise: Any, plan_faults: bool = False) -> Dict[str, Any]:
+    """Run step 5 under this run's build id and record its decision. ``plan_faults``: a plan
+    that is passed is gone through once more for faults in the plan itself, and goes back for them once.
 
     The reviewer (the Architect LLM) and the Writer's revise entry are passed
     in. An approved plan keeps the run going; a blocked plan ends it as
@@ -376,6 +377,7 @@ def run_step5(product_root: Path, *, reviewer: Any, writer_revise: Any) -> Dict[
         reviewer=reviewer,
         writer_revise=writer_revise,
         reply_returns=REPLY_RETURNS,
+        plan_faults=plan_faults,
     )
     entry = {
         "step": 5,

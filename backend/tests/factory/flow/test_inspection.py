@@ -4,6 +4,7 @@ two products that really run."""
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from datetime import datetime, timezone
 
@@ -14,7 +15,7 @@ from app.factory.flow.architect_order import validate_order
 from app.factory.flow.inspection_steps import COMPARES, STEPS, Hand, StepRefused, check_step, replay, take_out
 from app.factory.flow.live_product import LiveProduct
 from app.factory.flow.llm import CallStopped
-from app.factory.flow.qa_receipts import LEVEL_KEY, InspectedItem, InspectionReceipt, load_inspection_receipt, must_be_tried
+from app.factory.flow.qa_receipts import LEVEL_KEY, PLAN_KEY, InspectedItem, InspectionReceipt, load_inspection_receipt, must_be_tried
 from app.factory.flow.work_plan import Credential
 from tests.factory.flow.small_products import BAKERY, BOTH, LIBRARY, write_product
 
@@ -242,6 +243,46 @@ def test_only_an_item_of_the_level_may_be_left_untried(tmp_path, small, key, sta
     receipt = _run(tmp_path, small, model, subject=_subject(small, [key])).receipt
     assert receipt.status == status and "there is no way here" in receipt.not_tried[0]
     assert len(model.seen) == (1 if status == "PASS" else 2)
+
+
+LEFT = {"orders": "an order that was paid is never paid again (no story showed it: no story tries it)",
+        "loans": "a loan that was returned is never returned again (no story showed it: no story tries it)"}
+
+
+def _said(tmp_path, turn):
+    """What code said back to the inspector's answer of that turn, from the log of the work."""
+    log = json.loads((tmp_path / "qa" / inspection.log_name(inspection.INSPECTION_FILE)).read_text(encoding="utf-8"))
+    return log["work"][turn - 1]["said"]
+
+
+def _with_plan(small):
+    """The list with one rule of the plan that no story showed."""
+    plain = _subject(small, ["requirement:book:0"])
+    return dataclasses.replace(plain, targets=[*plain.targets, qa_brief.Target(key=f"{PLAN_KEY}a1", text=LEFT[small.things])])
+
+
+@pytest.mark.parametrize("small, rest, status", [(BAKERY, True, "PASS"), (LIBRARY, True, "PASS"), (BAKERY, False, "NOT_RUN"), (LIBRARY, False, "NOT_RUN")])
+def test_a_rule_of_the_plan_the_product_gives_no_way_to_try_is_taken_at_once_and_holds_nothing(tmp_path, small, rest, status):
+    left = {"key": f"{PLAN_KEY}a1", "status": "could_not_try", "seen": "no call of the product reaches it"}
+    rest_of_it = HELD if rest else {**HELD, "status": "could_not_try", "steps": [], "seen": "there is no way here"}
+    model = Model({"steps": _work(small)}, {"items": [rest_of_it, left]}, {"items": [rest_of_it]})
+    receipt = _run(tmp_path, small, model, subject=_with_plan(small)).receipt
+    assert _said(tmp_path, 2)["items"][1] == {"key": f"{PLAN_KEY}a1", "taken": "could_not_try"}
+    assert receipt.status == status and must_be_tried(receipt) == ([] if rest else [receipt.items[0]])
+    assert any(LEFT[small.things] in line and "no call of the product reaches it" in line for line in receipt.not_tried)
+
+
+@pytest.mark.parametrize("small, named, taken", [
+    (BAKERY, ["list"], False), (LIBRARY, ["list"], False), (BAKERY, ["make", "once", "twice", "list"], True), (LIBRARY, ["make", "once", "twice", "list"], True),
+])
+def test_a_rule_of_the_plan_is_held_only_with_a_step_that_changes_something(tmp_path, small, named, taken):
+    held = {"key": f"{PLAN_KEY}a1", "status": "held", "steps": named, "seen": "the second was refused"}
+    model = Model({"steps": _work(small)}, {"items": [HELD, held]})
+    receipt = _run(tmp_path, small, model, subject=_with_plan(small), most_turns=2).receipt
+    told = _said(tmp_path, 2)["items"][1]
+    item = next(i for i in receipt.items if i.key == f"{PLAN_KEY}a1")
+    assert (told == {"key": f"{PLAN_KEY}a1", "taken": "held"}) is taken and item.status == ("held" if taken else "could_not_try")
+    assert taken or "by breaking it" in told["returned"]
 
 
 @pytest.mark.parametrize("small, broken", [(BAKERY, RuntimeError("the provider is away")), (LIBRARY, ValueError("no JSON"))])

@@ -16,7 +16,7 @@ from app.factory.flow import inspection, level_checks
 from app.factory.flow.build_facts import PLAN_JSON_RELPATH
 from app.factory.flow.build_receipt import BuildReceipt
 from app.factory.flow.collector import pulled_blocks
-from app.factory.flow.qa_receipts import INSPECTION_FILES, LEVEL_KEY, InspectionReceipt
+from app.factory.flow.qa_receipts import INSPECTION_FILES, LEVEL_KEY, PLAN_KEY, InspectionReceipt
 from app.factory.flow.work_plan import parse_plan
 
 KERNEL_PATH = Path(__file__).resolve().parent / "standards" / "pilot_ready.json"
@@ -32,8 +32,9 @@ def kernel() -> Dict[str, Any]:
 
 def _held(inspections: Sequence[InspectionReceipt], rules: bool) -> bool:
     """Whether the items of the user's own order, or the rules of its records, were all
-    tried and held. With none on the list, none was tried."""
-    items = [i for receipt in inspections for i in receipt.items if not i.key.startswith((LEVEL_KEY, inspection.OTHER_KEY))]
+    tried and held. With none on the list, none was tried. What the plan answers and no
+    story showed counts for neither: it stands in the quality report."""
+    items = [i for receipt in inspections for i in receipt.items if not i.key.startswith((LEVEL_KEY, PLAN_KEY, inspection.OTHER_KEY))]
     asked = [i for i in items if i.key.startswith("record:") is rules]
     return bool(asked) and all(i.status == "held" for i in asked)
 

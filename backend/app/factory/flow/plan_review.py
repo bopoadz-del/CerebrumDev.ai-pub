@@ -35,7 +35,7 @@ from app.factory.flow.architect_order import ORDER_RELPATH, RECORD_RULES, Archit
 from app.factory.flow.brief_compiler import KERNEL_RULE, level_kernel_lines
 from app.factory.flow.collector import pulled_blocks
 from app.factory.flow.ledger import Ledger
-from app.factory.flow.llm import NoJsonObject, extract_json
+from app.factory.flow.llm import CallStopped, NoJsonObject, extract_json
 from app.factory.flow.plan_size import PlanSize, measure, over_note
 from app.factory.flow.rules import PLAN_TESTS
 
@@ -364,6 +364,8 @@ ROUND_DECISIONS = {
     1: ("feedback", "off_track"),
     2: ("pass", "feedback", "off_track"),
     3: ("pass", "fail", "off_track"),
+    # Only after a plan he passed in round 3 went back for its own faults (``ask_faults``).
+    4: ("pass", "fail", "off_track"),
 }
 MALFORMED_DECISIONS = ("fail", "off_track")
 
@@ -603,13 +605,15 @@ def review_messages(
     malformed: Optional[str] = None,
     earlier: Optional[ReviewVerdict] = None,
     fell: Sequence[FallenException] = (),
+    went_back_for: Sequence[str] = (),
 ) -> Messages:
     """The Architect's prompt for one round; ``earlier`` is the previous round's
     verdict, shown back so the reviewer can check what the Writer did with it, and
-    ``fell`` what fell away from it."""
+    ``fell`` what fell away from it. ``went_back_for`` are the faults in the plan itself
+    that he named after he passed it in that round, and for which it went back."""
     allowed = ROUND_DECISIONS[round_no] if malformed is None else MALFORMED_DECISIONS
     lines = [
-        f"Round {round_no} of {MAX_ROUNDS}. Allowed decisions: " + ", ".join(allowed),
+        f"Round {round_no} of {max(round_no, MAX_ROUNDS)}. Allowed decisions: " + ", ".join(allowed),
         "",
         f"Build level: {order.level}",
         levels.specs_text(order.level),
@@ -637,6 +641,10 @@ def review_messages(
         lines += [f"Your round {round_no - 1} exceptions:"]
         lines += [f"- {json.dumps(entry.model_dump(), ensure_ascii=False)}" for entry in earlier.exceptions] or ["- (none)"]
         lines += [f"- fell away ({entry.why}): {entry.level_line!r}; the plan does instead: {entry.instead}" for entry in fell]
+        if went_back_for:
+            lines += [f"You passed the plan in round {round_no - 1} and then named these faults in the plan itself. The Writer was told to put each right:"]
+            lines += [f"- {fault}" for fault in went_back_for]
+            lines += ["Look for the answer to each in the revised plan itself before you pass it again."]
         lines += ["The WORK_PLAN.md above is the Writer's revision."]
     if malformed is not None:
         lines += ["", "The plan could not be read, so it cannot pass: " + malformed]
@@ -653,6 +661,46 @@ def review_messages(
             ]
     lines += ["", coder_trace]
     return [{"role": "system", "content": _TEACHING}, {"role": "user", "content": "\n".join(lines)}]
+
+
+_FAULTS_TEACHING = """You are the Architect of a software Factory. You have just passed this plan. The Writer builds exactly its \
+files, routes, fields and states and adds none, so what the plan itself has wrong no care in building puts right, and the user \
+finds it in the finished product. Before the plan is approved for good, go through it once more for faults in the plan itself: \
+places where it speaks against itself, or against what was ordered.
+- Each capability of the order, with every thing its description and the user's lines promise, also what they call optional: is \
+there a route for it, with the fields it needs, and is it carried by the route that must carry it?
+- Each rule of each record against who the plan lets call the routes the rule is kept on: does the plan let through the role the \
+rule lets through, and no other?
+- Each route the plan lists against the states of the record it works on: is there a move for it out of the state it is called in?
+- Each answer on the second time and each thing that must never happen: is there a route that does it, and one that shows it?
+Name only what is wrong as the plan stands, each with the place and with what the plan must add or change: a route, a field, a \
+state's move, who may call. What is merely open and can be closed inside the files, routes and fields the plan already has is no \
+fault. With none, the list is empty.
+Reply with ONLY a JSON object: {"faults": ["<what speaks against what, where, and what the plan must add or change>"]}"""
+FAULTS_LEAD = (
+    "The Architect passed the plan and then went through it for faults in the plan itself. Put each of these right in the plan, "
+    "by adding the route, the field or the state's move it names or by changing who may call; take nothing away that the user asked for:"
+)
+
+
+class _Faults(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    faults: List[str] = Field(default_factory=list)
+
+
+def ask_faults(messages: Messages, reviewer: Reviewer) -> List[str]:
+    """The faults in the plan itself that he names of a plan he has just passed: asked once
+    with all that the round was given. None when he gives no such list: the plan then stands
+    as he passed it. (A plan is passed only by a reviewer, so there is one to ask.)"""
+    try:
+        raw = reviewer([{"role": "system", "content": _FAULTS_TEACHING}, *messages[1:]])
+        reply = _Faults.model_validate(extract_json(raw) if isinstance(raw, str) else raw)
+    except CallStopped:
+        raise
+    except Exception:  # noqa: BLE001 — with no answer the plan stands as he passed it
+        return []
+    return list(dict.fromkeys(" ".join(said.split()) for said in reply.faults if said.strip()))
 
 
 class Taken(NamedTuple):
@@ -775,6 +823,8 @@ class RoundRecord(BaseModel):
     size_note: Optional[str] = None
     # The exceptions of this round that fell away because their quotes were not found.
     fell_away: List[FallenException] = Field(default_factory=list)
+    # The faults in the plan itself that he named after he passed it in this round (``ask_faults``).
+    plan_faults: List[str] = Field(default_factory=list)
 
 
 class RoundsSoFar(BaseModel):
@@ -879,11 +929,12 @@ def fallen_exceptions(review: PlanReview) -> List[FallenException]:
 
 def fault_lines(review: PlanReview) -> List[str]:
     """The same, as the user reads it on the finished build."""
+    named = review.rounds[-1].plan_faults if review.decision == "approved" and review.rounds else []
     return [
         f'A fault in the plan itself, seen when it was approved: the level says "{entry.level_line}"; the plan does instead: '
         f'"{entry.instead}" No words of the user or of a rule of a record were found for it.'
         for entry in fallen_exceptions(review)
-    ]
+    ] + [f"A fault in the plan itself, seen when it was approved and still there after it went back once: {fault}" for fault in named]
 
 
 def _rounds_so_far(base: Path, build_id: str) -> List[RoundRecord]:
@@ -904,8 +955,16 @@ def _keep_rounds(base: Path, build_id: str, rounds: List[RoundRecord]) -> None:
     own_files.replace_text(base / ROUNDS_RELPATH, kept.model_dump_json(indent=2) + "\n")
 
 
+def _faults_told(faults: Sequence[str]) -> str:
+    """The faults in the plan itself as the Writer gets them."""
+    return "\n".join([FAULTS_LEAD, *(f"- {fault}" for fault in faults)])
+
+
 def _told_the_writer(done: RoundRecord) -> str:
-    """The feedback of a round as the Writer gets it: the verdict's own, then the size."""
+    """The feedback of a round as the Writer gets it: the verdict's own, then the size. Of a
+    round that passed the plan and sent it back for its own faults, those."""
+    if done.verdict.decision == "pass":
+        return _faults_told(done.plan_faults)
     return "\n\n".join([str(done.verdict.feedback_to_writer), *([done.size_note] if done.size_note else [])])
 
 
@@ -920,8 +979,14 @@ def review_plan(
     reviewer: Optional[Reviewer],
     writer_revise: Revise,
     reply_returns: int,
+    plan_faults: bool = False,
 ) -> PlanReview:
     """Run step 5 and write ``docs/PLAN_REVIEW.json``.
+
+    With ``plan_faults`` a plan he passes is gone through once more for faults in the plan
+    itself (``ask_faults``). The first time he names any, the plan goes back to the Writer with
+    them and is reviewed again, in a fourth round where the third passed it. What he still
+    names after that is kept with the approval and told on the finished build (``fault_lines``).
 
     ``feedback`` (rounds 1 and 2) goes to ``writer_revise`` and the revised file
     is reviewed in the next round; ``pass`` (rounds 2 and 3) approves; ``fail``
@@ -941,7 +1006,10 @@ def review_plan(
     if rounds and sha256_of(base / PLAN_RELPATH) == rounds[-1].plan_sha256:
         writer_revise(_told_the_writer(rounds[-1]))  # it was broken off before he had revised it
     outcome: Dict[str, Any] = {}
-    for round_no in range(len(rounds) + 1, MAX_ROUNDS + 1):
+    went_back = any(done.plan_faults for done in rounds)  # a plan goes back for its own faults once
+    round_no = len(rounds)
+    while round_no < MAX_ROUNDS + (1 if went_back and len(rounds) >= MAX_ROUNDS else 0):
+        round_no += 1
         plan_bytes = (base / PLAN_RELPATH).read_bytes()
         plan_text = plan_bytes.decode("utf-8")
         facts: Optional[PlanFacts] = None
@@ -962,7 +1030,8 @@ def review_plan(
         else:
             earlier = rounds[-1].verdict if rounds else None
             messages = review_messages(
-                order, round_no, plan_text, brief_text, facts, trace, malformed, earlier, rounds[-1].fell_away if rounds else ()
+                order, round_no, plan_text, brief_text, facts, trace, malformed, earlier, rounds[-1].fell_away if rounds else (),
+                rounds[-1].plan_faults if rounds else (),
             )
             verdict, fell = ask_reviewer(messages, round_no, facts, reviewer, reply_returns, order)
         rounds.append(
@@ -981,6 +1050,13 @@ def review_plan(
             _keep_rounds(base, build_id, rounds)
             writer_revise(_told_the_writer(rounds[-1]))
             continue
+        if verdict.decision == "pass" and plan_faults:
+            rounds[-1].plan_faults = ask_faults(messages, reviewer)  # a verdict was taken, so a reviewer is there
+            if rounds[-1].plan_faults and not went_back:
+                went_back = True
+                _keep_rounds(base, build_id, rounds)
+                writer_revise(_told_the_writer(rounds[-1]))
+                continue
         if verdict.decision == "pass":
             outcome = {
                 "decision": "approved",
