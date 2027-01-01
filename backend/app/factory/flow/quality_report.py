@@ -30,6 +30,7 @@ NOT_SHOWN = {
 }
 NOT_JUDGED = "the story that tries it did not hold, and nobody judged why"
 NOT_RUN = "the story that tries it could not be run"
+IN_TURN = "the calls sent at the same moment were taken one after another, and all held; two inside the product together were not tried"
 NO_STORY = "no story tries it"
 ON_A_PAGE = "a story calls routes and presses nothing on a page"
 SENT_AT_ONCE = "sent_at_once"
@@ -44,12 +45,20 @@ def _tests(receipt: qa_receipts.TesterReceipt, ids: Sequence[str]) -> Dict[str, 
     return {**came, **{name: "not_run" for name in receipt.not_shown}}
 
 
+def _in_turn(receipt: qa_receipts.TesterReceipt) -> set:
+    """The stories that held in all they expected while their calls sent at once were taken one after another."""
+    return {one.item_id.rsplit("::", 1)[-1] for one in receipt.notes
+            if not one.ran and one.unmet and all(said.startswith(qa_story.IN_TURN) for said in one.unmet)}
+
+
 def _count(results: Sequence[str]) -> Dict[str, int]:
     return {what: sum(one == what for one in results) for what in ("held", "failed", "not_run")}
 
 
 def _why_not(story: qa_story.Story, came: Mapping[str, str], judged: Mapping[str, qa_receipts.JudgedFault]) -> str:
     name = qa_story.test_name(story.id)
+    if came[name] == IN_TURN:
+        return IN_TURN
     if came[name] == "not_run":
         return NOT_RUN
     return NOT_SHOWN[judged[name].whose] if name in judged else NOT_JUDGED
@@ -62,7 +71,14 @@ def untried(plan: work_plan.WorkPlan, brief: qa_brief.QaBrief, came: Mapping[str
     judged = {one.name: one for one in receipt.judged if one.kind == "story"}
     failed = {name for name, one in judged.items() if one.holds()}  # it was tried, and the product is wrong
     shown = [s for s in brief.stories if came[qa_story.test_name(s.id)] == "held" or qa_story.test_name(s.id) in failed]
-    others = [s for s in brief.stories if s not in shown]
+    # A story that held while its calls sent at once were taken in turn has shown all it tries but the same moment.
+    in_turn = {qa_story.test_name(s.id) for s in brief.stories} & _in_turn(receipt)
+    came = {name: IN_TURN if name in in_turn else one for name, one in came.items()}
+    together = set(work_plan.same_moment_answers(plan))
+    turned = [s.model_copy(update={"tries": [key for key in s.tries if key not in together]}) for s in brief.stories if qa_story.test_name(s.id) in in_turn]
+    shown += turned
+    others = [s for s in brief.stories if s not in shown and qa_story.test_name(s.id) not in in_turn] + [
+        s.model_copy(update={"tries": [key for key in s.tries if key in together]}) for s in brief.stories if qa_story.test_name(s.id) in in_turn]
     safety, said = set(brief.safety or []), {entry.answer: " ".join(entry.why.split()) for entry in brief.not_tried}
     left: List[Dict[str, Any]] = []
     tried = {key for story in shown for key in story.tries}

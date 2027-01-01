@@ -151,7 +151,8 @@ def test_calls_that_never_met_inside_are_told_as_not_run(tmp_path, times):
     files[file] += ONE_AFTER_THE_OTHER
     (tmp_path / "right").mkdir(), (tmp_path / "wrong").mkdir()
     (note,) = _told(tmp_path / "right", "sites", files, plan, _story("sites", times))
-    assert note.ran is False and f"of {times} calls sent at once no two were inside the product together" in note.unmet[0]
+    assert note.ran is False and note.unmet[0].startswith(qa_story.IN_TURN)
+    assert f"of {times} calls sent at once no two were inside the product together" in note.unmet[0]
     # What went wrong all the same is told, whether they met or not.
     files[file] = _put(files[file], ("if any(v[\"site\"] == site_id and v[\"kind\"] == b.kind for v in visits.values()):", "if False:"))
     (note,) = _told(tmp_path / "wrong", "sites", files, plan, _story("sites", times))
