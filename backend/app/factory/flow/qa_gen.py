@@ -943,7 +943,12 @@ def _unmet(want, reply, replies, types):
         right = ref["start"] + ref["each"] * taken
         return None if _same(held, right, "number") else f"{field} shows {held!r}, not {right!r}: the product took {taken} of the calls sent at once"
     ref = want.get("same_as") or want["differs_from"]
-    before = replies[ref["step"]].get(ref["field"])
+    was = replies[ref["step"]]
+    gone = [] if isinstance(reply, dict) and want["field"] in reply else [f"{field} is not in the reply"]
+    gone += [] if ref["field"] in was else [f"{ref['field']!r} was not in the reply of step {ref['step']!r}"]
+    if gone:  # what is not there shows neither that it is the same nor that it changed
+        return "; ".join(gone) + ", so nothing can be compared"
+    before = was[ref["field"]]
     if "same_as" in want:
         return None if _same(got, before, kind) else f"{field} is {got!r} and was {before!r}; it must be the same"
     return f"{field} is still {got!r}; it must have changed" if _same(got, before, kind) else None
