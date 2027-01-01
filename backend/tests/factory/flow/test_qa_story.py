@@ -360,3 +360,43 @@ def test_a_story_that_did_not_hold_is_a_note_and_only_functions_and_code_decide(
     assert any(line == qa_round.NOTE_LEAD + "the total counted it twice" for line in out.feedback) is (status != "PASS")
     assert not any("counted it twice" in reason for reason in out.reasons)
     assert store_gate.later_notes(tester, grader) == ["test_story_sent_twice: the total counted it twice", "the footer is old"]
+
+
+SHELF_COVER = {"capability_id": "shelf", "requirement": 0}
+DEED = {"filename": "deed.csv", "content": "a,b\n1,2\n"}
+
+
+def _no_file(sent):
+    """A paper filed with no scan, which a right shelf refuses, then one with its scan."""
+    return _story({"id": "no_scan", "covers": [SHELF_COVER], "steps": [
+        _step("bare", "POST /papers", send={"title": "Bare", "scan": sent}, outcome="refused"),
+        _step("whole", "POST /papers", send={"title": "Whole"}, expect=[{"field": "title", "equals": "Whole"}]),
+    ]})
+
+
+@pytest.mark.parametrize("takes_it, held", [(False, True), (True, False)])
+def test_a_story_sends_no_file_with_null_and_the_call_is_made(tmp_path, takes_it, held):
+    story = _no_file(None)
+    assert qa_story.story_faults([story], PRODUCTS["shelf"].plan()) == []
+    changes = [("shelf.py", "scan: UploadFile = File(...)", "scan: UploadFile = File(None)"),
+               ("shelf.py", '"size": len(await scan.read())}', '"size": len(await scan.read()) if scan else 0}')] if takes_it else []
+    note = _note(_run(tmp_path, PRODUCTS["shelf"], files=_files("shelf", *changes), stories=[story]), "no_scan")
+    assert (note is None) is held
+    assert held or (note.ran and "it must be refused" in " ".join(note.unmet))
+
+
+@pytest.mark.parametrize("sent", ["deed.csv", 7, ["deed.csv"], {"filename": "deed.csv"}, {"filename": 7, "content": "x"}, {"name": "deed.csv", "content": "x"}])
+def test_a_file_that_is_no_name_and_content_is_returned_before_the_list_is_sealed(sent):
+    (fault,) = qa_story.story_faults([_no_file(sent)], PRODUCTS["shelf"].plan())
+    assert fault.startswith("story no_scan, step bare: sends") and "null to send no file" in fault
+    assert qa_story.story_faults([_no_file(DEED)], PRODUCTS["shelf"].plan()) == []
+
+
+@pytest.mark.parametrize("sent, returned", [({"first": "Ada"}, True), ({"day": -1}, True), ("Ada", False), (["Ada"], False), (None, False)])
+def test_an_object_in_a_field_that_travels_as_text_is_returned(sent, returned):
+    story = _story({"id": "named", "covers": [SHELF_COVER], "steps": [
+        _step("in", "POST /session", send={"name": sent}, outcome="either"),
+        _step("filed", "POST /papers", expect=[{"field": "title", "equals": "Old deed"}]),
+    ]})
+    faults = qa_story.story_faults([story], PRODUCTS["shelf"].plan())
+    assert [fault for fault in faults if "takes as text" in fault] == ([f"story named, step in: sends {sent!r} for 'name', which POST /session takes as text: send one plain value"] if returned else [])
