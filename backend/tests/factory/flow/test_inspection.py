@@ -303,7 +303,9 @@ def test_an_inspection_that_breaks_off_is_never_a_pass_and_is_taken_up_again(tmp
 @pytest.mark.parametrize("small", BOTH, ids=lambda s: s.things)
 def test_a_fault_proven_before_the_inspection_broke_off_still_fails(tmp_path, small):
     away = RuntimeError("the provider is away")
-    done = _run(tmp_path, small, Model({"steps": _work(small)}, {"items": [_twice(small)]}, away, away, away), "twice")
+    waited = []
+    done = _run(tmp_path, small, Model({"steps": _work(small)}, {"items": [_twice(small)]}, away, away, away), "twice", wait=waited.append)
+    assert waited == list(inspection.CALL_WAITS_S)
     assert done.receipt.status == "FAIL" and [i.key for i in done.receipt.items if i.replayed] == [KEY[small.things]]
     assert done.receipt.not_come_to == ["requirement:book:0"] and "the provider is away" in done.receipt.ended_early
 
@@ -311,7 +313,9 @@ def test_a_fault_proven_before_the_inspection_broke_off_still_fails(tmp_path, sm
 @pytest.mark.parametrize("small", BOTH, ids=lambda s: s.things)
 def test_what_was_seen_once_and_not_again_is_come_to_though_the_inspection_broke_off(tmp_path, small):
     away = RuntimeError("the provider is away")
-    done = _run(tmp_path, small, Model({"steps": _work(small)}, {"items": [_twice(small)]}, away, away, away))
+    waited = []
+    done = _run(tmp_path, small, Model({"steps": _work(small)}, {"items": [_twice(small)]}, away, away, away), wait=waited.append)
+    assert waited == list(inspection.CALL_WAITS_S)
     assert done.receipt.status == "NOT_RUN" and done.receipt.not_come_to == ["requirement:book:0"]
     assert [(i.key, i.seen.startswith("seen once and not again")) for i in must_be_tried(done.receipt)] == [(KEY[small.things], True)]
 
