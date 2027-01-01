@@ -225,8 +225,9 @@ class NotTried(_Strict):
     @field_validator("answer")
     @classmethod
     def _as_it_is_named(cls, value: str) -> str:
-        """The id itself, however he wrote it: bare, or as it was shown to him, in brackets."""
-        return " ".join(value.strip("[] ").split()) or value
+        """The id itself, however he wrote it: bare, in brackets as it was shown to him, or with the whole line it stood in."""
+        shown = re.match(r"[\s-]*\[([^\[\]]+)\]", value)
+        return " ".join((shown.group(1) if shown else value.strip("[] ")).split()) or value
 
 
 class QaReply(_Strict):
@@ -693,6 +694,9 @@ def check_qa_reply(
     not in the shape is refused on its own, as nothing else can be read."""
     try:
         body = raw if isinstance(raw, dict) else extract_json(raw)
+        no_list = [f"{name} must be a list" for name in ("stories", "fixed") if not isinstance(body.get(name, []), list)]
+        if no_list:
+            raise QaError("; ".join(no_list))
         reply = QaReply.model_validate(body)
     except NoJsonObject as exc:
         raise QaError(str(exc)) from exc
@@ -872,8 +876,9 @@ def _with_sound_stories(raw: Any, targets: list[Target], plan: work_plan.WorkPla
     except NoJsonObject:
         return None
     real, given = {t.key for t in targets}, body.get("stories")
+    given = given if isinstance(given, list) else []
     sound: list[qa_story.Story] = []
-    for story in given if isinstance(given, list) else []:
+    for story in given:
         try:
             one = qa_story.Story.model_validate(story)
             covers = {cover_key(Cover(**cover)) for cover in one.covers}
@@ -886,7 +891,7 @@ def _with_sound_stories(raw: Any, targets: list[Target], plan: work_plan.WorkPla
                                  "fixed": _sound_fixed(body.get("fixed"), plan, body.get("settings"))}, targets, *rest, story_needed=False)
     except QaError:
         return None
-    log.warning("%d of the stories fell away: they cannot be run on this plan", len(given or []) - len(sound))
+    log.warning("%d of the stories fell away: they cannot be run on this plan", len(given) - len(sound))
     return reply
 
 
@@ -1041,9 +1046,11 @@ def write_qa_brief(
     )
     grading = _put_right(reply.grading, reading)
     stories, why = list(reply.stories), {entry.answer: entry for entry in reply.not_tried}
+    # He settles a rule by naming it or any door of it: he is not asked for that rule again. The
+    # report still tells each door nothing tried, with his reason where he gave one for it.
     first, settled = _left_untried(stories, plan, reply.safety), set()
     for _ in range(-(-len(first) // qa_story.MAX_STORIES) + 1 if first else 0):
-        left = {key: line for key, line in _left_untried(stories, plan, reply.safety).items() if key not in settled and key.split(" ")[0] not in settled}
+        left = {key: line for key, line in _left_untried(stories, plan, reply.safety).items() if key.split(" ")[0] not in settled}
         if not left:
             break
         more, cannot = _more_stories(llm, [*messages, said], left, stories, plan, {t.key for t in targets}, reply_returns)
@@ -1051,7 +1058,7 @@ def write_qa_brief(
             break
         stories += more
         why.update({entry.answer: entry for entry in cannot})
-        settled |= {entry.answer for entry in cannot}
+        settled |= {entry.answer.split(" ")[0] for entry in cannot}
     reply = reply.model_copy(update={"stories": stories, "not_tried": list(why.values())})
     generated = qa_gen.generate_testing(plan, order, order.level, seed, reply.stories, fixed=reply.fixed)
     testing_sha = qa_gen.generated_fingerprint(generated.module_text, generated.manifest)

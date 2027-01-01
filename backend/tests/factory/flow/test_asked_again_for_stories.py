@@ -138,7 +138,7 @@ def test_of_a_further_reply_twelve_are_taken_too(tmp_path, monkeypatch, name, co
 
 
 @pytest.mark.parametrize("name", NAMES)
-@pytest.mark.parametrize("named", ["r1", "r1 {made}", "[r1 {made}]", " [r1   {made}] "])
+@pytest.mark.parametrize("named", ["r1", "r1 {made}", "[r1 {made}]", " [r1   {made}] ", "- [r1 {made}] it. nobody else sees it Kept on: {made}", "\t[r1 {made}]."])
 def test_a_door_he_says_no_call_can_try_is_asked_for_once(tmp_path, monkeypatch, name, named):
     made = {"sites": "POST /sites", "shelf": "POST /papers"}[name]
     rules = second_time() | {"doors": [{"rule": "nobody else sees it", "routes": [made], "page_actions": []}]}
@@ -153,17 +153,23 @@ def test_a_door_he_says_no_call_can_try_is_asked_for_once(tmp_path, monkeypatch,
 
 
 @pytest.mark.parametrize("name", NAMES)
-def test_of_a_rule_with_two_doors_the_one_he_did_not_name_is_asked_for_again(tmp_path, monkeypatch, name):
+@pytest.mark.parametrize("named", ["[r1 {other}]", "- [r1 {other}] it. nobody else sees it Kept on: {other}", "[r1] {other}"])
+def test_a_rule_with_two_doors_is_settled_by_the_one_he_names(tmp_path, monkeypatch, name, named):
     made = {"sites": "POST /sites", "shelf": "POST /papers"}[name]
     other = next(route.key() for route in running.PRODUCTS[name].plan().routes if route.key() != made)
     rules = second_time() | {"doors": [{"rule": "nobody else sees it", "routes": [made, other], "page_actions": []}]}
     root, qa, reply, _ = _root(tmp_path, monkeypatch, name, rules)
-    reply["safety"] = ["r1"]
-    seat = Scripted([reply, {"not_tried": [{"answer": f"[r1 {other}]", "why": "no route of the plan can do it"}]}, {"stories": [_again(reply, "door", ["r1"])]}])
+    reply["safety"] = ["r1", "a2"]
+    reply["stories"][0]["tries"] = ["a1"]
+    cannot = {"not_tried": [{"answer": named.format(other=other), "why": "no route of the plan can do it"}]}
+    seat = Scripted([reply, cannot, {"stories": [_again(reply, "second", ["a2"])]}])
     qa_brief.write_qa_brief(root, qa, seat, build_id=running.BUILD, reply_returns=0)
-    asked = seat.prompts[2][-1]["content"]
-    assert len(seat.prompts) == 3 and f"- [r1 {made}]" in asked and f"- [r1 {other}]" not in asked
-    assert [s.id for s in qa_brief.load_qa_brief(qa).stories] == ["tried_twice", "door"]
+    first, asked = seat.prompts[1][-1]["content"], seat.prompts[2][-1]["content"]
+    assert f"- [r1 {made}]" in first and f"- [r1 {other}]" in first
+    assert len(seat.prompts) == 3 and "- [a2]" in asked and "- [r1 " not in asked
+    brief = qa_brief.load_qa_brief(qa)
+    assert [s.id for s in brief.stories] == ["tried_twice", "second"]
+    assert [one.answer for one in brief.not_tried] == ["r1" if named.startswith("[r1]") else f"r1 {other}"]
 
 
 @pytest.mark.parametrize("name", NAMES)

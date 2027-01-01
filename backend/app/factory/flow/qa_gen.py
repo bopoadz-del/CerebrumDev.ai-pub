@@ -1137,6 +1137,10 @@ def _odd_values(route, field, in_path):
 
 
 def _told(value):
+    """What was sent, in short. A file is told by its name and by what it held: that it was empty is the point of it."""
+    if isinstance(value, dict) and "filename" in value:
+        name, held = value["filename"], value["content"]
+        return f"a file of {len(held)} letters named {_told(name)}" if held else f"an empty file named {json.dumps(name, ensure_ascii=False)}"
     said = json.dumps(value, default=str, ensure_ascii=False)
     return said if len(said) <= 40 else f"{said[:40]}... ({len(value) if isinstance(value, str) else len(said)} letters)"
 

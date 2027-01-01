@@ -53,13 +53,16 @@ BREAKS = {
         "shelf", "shelf.py", '"seat-of-" + quote(name))', '"seat-of-" + name)', 'POST /session answered 500 to name="' + chr(0x0634) * 39 + "... (100 letters)"),
     "an empty file of the kind it takes": (
         "shelf", "shelf.py", '"size": len(await scan.read())}', '"size": len((await scan.read()).splitlines()[0])}',
-        'POST /papers answered 500 to scan={"filename": "deed.csv", "content": ""}'),
+        'POST /papers answered 500 to scan=an empty file named "deed.csv"'),
     "a long name of the kind it takes": (
         "shelf", "shelf.py", "    pid = \"paper-%d\" % (len(PAPERS) + 1)", "    if len(scan.filename) > 255:\n        raise OSError(\"File name too long\")\n    pid = \"paper-%d\" % (len(PAPERS) + 1)",
-        'POST /papers answered 500 to scan={"filename": "xxxxxxxx'),
+        'POST /papers answered 500 to scan=a file of 8 letters named "xxxxxxxx'),
     "an amount sent as text that is too long to round": (
         "shelf", "shelf.py", KEPT, ROUNDED.format(word="title", otherwise="raise") + KEPT,
         'POST /papers answered 500 to title="' + "9" * 30 + '"'),
+    "a count of three hundred figures": (
+        "sites", "main.py", '    sid = "s%d" % (len(sites) + 1)', '    if b.floors > 10 ** 100:\n        raise OverflowError("too many figures")\n    sid = "s%d" % (len(sites) + 1)',
+        'POST /sites answered 500 to floors="' + "9" * 39 + "... (300 letters)"),
     "a number sent as text that is too long to round": (
         "tides", "app.py", RANGE, ROUNDED.format(word='sent["metres"]', otherwise="raise").replace("    ", "        ") + RANGE,
         "POST /readings raised InvalidOperation: [<class 'decimal.InvalidOperation'>] on metres=\"" + "9" * 30 + '"'),
@@ -77,6 +80,17 @@ def test_what_breaks_a_product_is_caught_by_the_one_test_of_it(tmp_path, fault):
     assert said in " ".join(told.unmet)
     # Only the calls that broke are kept, and none of them is the plan's own: nobody is asked whose fault it is.
     assert told.calls and told.calls[-1]["as_planned"] is False and told.calls[-1]["status"] >= 500
+
+
+@pytest.mark.parametrize("name", ["deed of the north yard and the two plots behind it.csv", "deed.v1.signed by both.csv"])
+def test_a_crash_on_an_empty_file_is_told_with_its_whole_name(tmp_path, name):
+    product, (_, file, old, new, _said) = PRODUCTS["shelf"], BREAKS["an empty file of the kind it takes"]
+    plan = product.plan()
+    _by_key(plan, "POST /papers").sample["scan"]["filename"] = name
+    receipt = _run(tmp_path, product, files={**product.files, file: product.files[file].replace(old, new)}, plan=plan)
+    told = next(r for r in receipt.results if r.item_id.endswith(ODD_TEST_ID))
+    assert f'answered 500 to scan=an empty file named "{name}"' in " ".join(told.unmet)
+    assert {"scan": f'an empty file named "{name}"'} in [call["sent"] for call in told.calls]
 
 
 @pytest.mark.parametrize("name, file, line, word, refuse", [
@@ -259,3 +273,28 @@ def test_the_reply_he_is_shown_names_every_list_he_may_answer(name):
 @pytest.mark.parametrize("shape", ['{"id", "route", "field"}', '{"id", "not_here"}'])
 def test_the_reply_he_is_shown_has_both_shapes_of_an_answer_on_a_fixed_test(shape):
     assert shape in qa_brief._TEACHING.rpartition("Reply with one JSON object ")[2]
+
+
+@pytest.mark.parametrize("name", ["sites", "shelf"])
+@pytest.mark.parametrize("field", ["stories", "fixed"])
+@pytest.mark.parametrize("given", [7, True, "x", {"id": "one"}])
+def test_a_list_given_as_something_else_goes_back_and_ends_no_build(tmp_path, monkeypatch, name, field, given):
+    root, qa, reply, _ = _root(tmp_path, monkeypatch, name, second_time())
+    bad = {**reply, field: given}
+    with pytest.raises(qa_brief.QaError) as refused:
+        qa_brief.check_qa_reply(bad, [])
+    assert str(refused.value) == f"{field} must be a list"
+    seat = Scripted([bad, reply])
+    qa_brief.write_qa_brief(root, qa, seat, build_id=running.BUILD, reply_returns=1)
+    assert f"{field} must be a list" in seat.prompts[1][-1]["content"]
+    assert [s.id for s in qa_brief.load_qa_brief(qa).stories] == ["tried_twice"]
+
+
+@pytest.mark.parametrize("name", ["sites", "shelf"])
+@pytest.mark.parametrize("field, kept", [("stories", []), ("fixed", ["tried_twice"])])
+@pytest.mark.parametrize("given", [7, True])
+def test_after_the_last_return_what_is_no_list_falls_away_alone(tmp_path, monkeypatch, name, field, kept, given):
+    root, qa, reply, _ = _root(tmp_path, monkeypatch, name, second_time())
+    qa_brief.write_qa_brief(root, qa, Scripted([{**reply, field: given}]), build_id=running.BUILD, reply_returns=0)
+    brief = qa_brief.load_qa_brief(qa)
+    assert [s.id for s in brief.stories] == kept and brief.fixed == []
