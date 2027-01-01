@@ -15,7 +15,7 @@ import { downloadProductPackage, product, type FlowStatus } from './api/factory'
 import { humanError } from './actionResult'
 import { BUSY_LABEL } from './buildActions'
 import { buildFace } from './buildCard'
-import { levelWord } from './stepNames'
+import { readyLevel } from './stepNames'
 import { FLOW_NAMES, flowActions, flowEnded, flowToBuild } from './flowRecord'
 import { flowFaceWords, FLOW_PRESSES } from './flowBuildPanel'
 import { FLOW_WORDS, type FlowWords } from './flowStepNames'
@@ -74,7 +74,7 @@ export function FlowPlatformCard({
   const face = buildFace(build, flowFaceWords(words), FLOW_NAMES)
   const stateWord =
     build?.state === 'succeeded' ? p.ready : build?.state === 'failed' ? p.stopped : p.building
-  const level = levelWord(status?.level)
+  const level = readyLevel(status?.level, status?.label?.blocked)
   const gateState = status?.gate?.status ? (p.gate_states as Record<string, string>)[status.gate.status] : null
   const download = flowActions({ status, presses: FLOW_PRESSES }, words).bar.find((a) => a.id === 'download_platform')
   return (

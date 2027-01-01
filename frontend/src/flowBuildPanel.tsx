@@ -25,7 +25,7 @@ import { humanError, type ActionOutcome } from './actionResult'
 import { BuildCard, RunningLine, errorReport, type FaceWords } from './buildCard'
 import { withClientStall } from './buildProgress'
 import { Stepper } from './stepper'
-import { levelWord } from './stepNames'
+import { readyLevel } from './stepNames'
 import { FlowOrderCard } from './flowBlueprint'
 import { FLOW_NAMES, flowActions, flowEnded, flowToBuild } from './flowRecord'
 import { FLOW_REVIEW_STEP, FLOW_WORDS, fill, type FlowWords } from './flowStepNames'
@@ -445,7 +445,7 @@ export function FlowBuildPanel({
     />
   )
   const succeeded = build.state === 'succeeded'
-  const level = levelWord(status.level)
+  const level = readyLevel(status.level, status.label?.blocked)
   const title = status.product_name || productTitle
   return (
     <div data-testid="flow-build-panel">

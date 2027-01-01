@@ -131,3 +131,15 @@ def test_the_door_is_closed_to_somebody_else(tmp_path, monkeypatch, status, deta
     with pytest.raises(HTTPException) as info:
         door.accept_untried_rule("s1", door.AcceptUntriedBody(id=POUR["id"]), principal=_principal())
     assert info.value.status_code == status and "accepted_at" not in flow_run.load_flow_run(root)["safety_untried"][0]
+
+
+@pytest.mark.parametrize("first, second", [(POUR, DOSE), (DOSE, POUR)], ids=["pour", "dose"])
+def test_the_page_reads_the_same_record_as_the_download(tmp_path, first, second):
+    from app.factory import flow_adapter
+
+    root = _built(tmp_path, first, second)
+    page, paper = (pilot_label.label(read(root), "pilot") for read in (flow_adapter.read_flow_run, flow_run.load_flow_run))
+    assert page == paper and page["text"] == SAID["words"]["blocked"] and page["blocked"] == [first, second]
+    assert SAID["safety"]["before"] not in page["not_proven"]
+    flow_run.accept_untried(root, first["id"], now=DAY)
+    assert pilot_label.label(flow_adapter.read_flow_run(root), "pilot")["blocked"] == [second]
