@@ -15,12 +15,13 @@ them, and the Writer never sees them.
 
 from __future__ import annotations
 
+import re
 from typing import Any, Dict, List, Literal, Optional, Sequence, Union
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.factory.flow import moments
-from app.factory.flow.work_plan import PlannedRoute, WorkPlan, _path_params, rule_doors
+from app.factory.flow.work_plan import PlannedRoute, WorkPlan, _path_params, rule_doors, second_time_answers
 
 #: A story is a piece of one person's work, not a test plan; the bounds keep one
 #: reply readable and one story runnable in a single process. Twelve is the most in one reply.
@@ -99,6 +100,23 @@ class StoryStep(_Strict):
     expect: List[Expected] = Field(default_factory=list)
 
 
+def named(value: str) -> str:
+    """The id itself, however he wrote it: bare, in brackets as it was shown to him, or with the whole line it stood in.
+    A door is its rule and its route. Where the brackets hold the rule alone and more is written after them, the one
+    route written there says which door; where that is not one route, no door is named, and it is not read as the rule."""
+    shown = re.match(r"[\s-]*\[([^\[\]]+)\](.*)", value, re.DOTALL)
+    name, after = shown.groups() if shown else (value.strip("[] "), "")
+    if len(name.split()) == 1 and re.search(r"\w", after):
+        routes = {route.rstrip(".,;:)") for route in re.findall(r"[A-Z]+ /\S*", after)}
+        name = f"{name} {routes.pop()}" if len(routes) == 1 else value.strip("[] ")
+    return " ".join(name.split()) or value
+
+
+def named_id(value: str) -> str:
+    """The id of an answer or a rule, however he wrote it: the route of a door written after it is not part of it."""
+    return named(value).split(" ")[0]
+
+
 class Story(_Strict):
     """A story, the coverage targets it stands on, and its steps in order."""
 
@@ -108,6 +126,11 @@ class Story(_Strict):
     #: doors (``work_plan.rule_doors``) that this story tries.
     tries: List[str] = Field(default_factory=list)
     steps: List[StoryStep] = Field(min_length=2, max_length=MAX_STEPS)
+
+    @field_validator("tries")
+    @classmethod
+    def _ids_as_named(cls, value: List[str]) -> List[str]:
+        return [named_id(one) for one in value]
 
     @model_validator(mode="after")
     def _each_step_name_once(self) -> "Story":
@@ -271,6 +294,8 @@ def story_faults(stories: Sequence[Story], plan: WorkPlan) -> List[str]:
             faults.append(f"story {story.id}, step {name}: may work or be refused, and no later step expects what must hold")
         if not any(step.expect or step.outcome == "refused" for step in story.steps):
             faults.append(f"story {story.id}: no step expects anything, so it shows nothing")
+    known = {*second_time_answers(plan), *rule_doors(plan)}
+    faults += [f"story {s.id}: tries {n!r}, which is no answer or rule of the plan" for s in stories for n in s.tries if n not in known]
     return faults
 
 

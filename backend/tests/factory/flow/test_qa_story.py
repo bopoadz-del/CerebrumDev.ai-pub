@@ -315,6 +315,20 @@ def test_the_sealed_list_holds_each_story_with_what_it_covers_and_changes_with_i
     assert prints[0] != prints[1]
 
 
+@pytest.mark.parametrize("written, one", [
+    ("r1", "r1"), ("[r1]", "r1"), ("r1 POST /things", "r1"), ("[r1] POST /things/{thing_id}", "r1"), ("- [a2]\n", "a2"), ("  a3 ", "a3"),
+])
+def test_an_id_is_read_as_he_writes_it(written, one):
+    story = qa_story.Story.model_validate({**SEALED_BY_THE_CHIEF, "tries": [written]})
+    reply = qa_brief.QaReply.model_validate({"grading": [{"id": "g", "covers": [{"unassigned": 0}], "criterion": "c", "evidence": "e"}], "safety": [written]})
+    assert story.tries == [one] and reply.safety == [one] and qa_story.named_id(written) == one
+
+
+@pytest.mark.parametrize("written, door", [("[r1] POST /things", "r1 POST /things"), ("[r2] PUT /things/{thing_id}.", "r2 PUT /things/{thing_id}"), ("[r1]", "r1")])
+def test_a_door_is_its_rule_and_the_one_route_written_after_it(written, door):
+    assert qa_story.named(written) == door and qa_brief.NotTried(answer=written, why="w").answer == door
+
+
 @pytest.mark.parametrize("stories,said", [
     ([], "no story is given"),
     ([{**SEALED_BY_THE_CHIEF, "covers": [{"capability_id": "sites", "requirement": 7}]}], "covers requirement:sites:7, which is not a target"),
@@ -328,7 +342,7 @@ def test_a_reply_whose_stories_cannot_be_run_goes_back_with_the_reason(stories, 
     grading = [{"id": f"g{n}", "covers": [cover], "criterion": "c", "evidence": "e"} for n, cover in enumerate(
         [{"capability_id": c, "requirement": 0} for c in product.caps]
         + [{"level_item": int(t.key.split(":")[1])} for t in targets if t.key.startswith("level_item:")])]
-    good = {"grading": grading, "stories": [SEALED_BY_THE_CHIEF]}
+    good = {"grading": grading, "stories": [SEALED_BY_THE_CHIEF], "safety": []}
     with pytest.raises(qa_brief.QaError, match=said):
         qa_brief.check_qa_reply({**good, "stories": stories}, targets, None, frozenset(), product.plan())
     assert len(qa_brief.check_qa_reply(good, targets, None, frozenset(), product.plan()).stories) == 1
