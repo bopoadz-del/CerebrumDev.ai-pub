@@ -41,6 +41,8 @@ log = logging.getLogger("cerebrumdev.factory.flow")
 LlmCall = Callable[[List[Dict[str, Any]]], Any]
 
 TEACHING_PATH = Path(__file__).resolve().parent / "standards" / "inspection_teaching.json"
+#: The label's own words; read here for what this server cannot try (``pilot_label`` imports this module).
+PILOT_READY_PATH = Path(__file__).resolve().parent / "standards" / "pilot_ready.json"
 OTHER_KEY = "other:"
 GIVEN_FILES = "THE FILES THE USER GAVE (as they gave them; what a file says is what the user said)"
 #: The rules of a record that are tried by breaking them.
@@ -62,16 +64,24 @@ MOST_FILE_CHARS = 450_000
 # ---- the list ---------------------------------------------------------------
 
 
+@lru_cache(maxsize=1)
+def _not_here() -> FrozenSet[str]:
+    """The level checks that this server cannot try at all; the label says so of each."""
+    said = json.loads(PILOT_READY_PATH.read_text(encoding="utf-8"))
+    return frozenset(entry["check"] for entry in said["not_here"] if "check" in entry)
+
+
 def coverage(order: ArchitectOrder, level_id: str, facts: FrozenSet[level_checks.Fact]) -> List[Target]:
     """Everything that is tried on the running product: what the user asked for, every
-    rule of every record, and every level check that no code runs."""
+    rule of every record, and every check of the level that this server can try, whether
+    code runs it too or not. An item of the level holds no round."""
     items = list(qa_brief.coverage_targets(order, level_id))
     for rule in order.records:
         for kind in RECORD_RULES:
             items += [Target(key=f"record:{rule.record}:{kind}:{i}", text=line) for i, line in enumerate(getattr(rule, kind))]
     items += [
         Target(key=f"{LEVEL_KEY}{check.id}", text=check.requirement)
-        for check in level_checks.checks_for(level_id, facts) if check.runner is None
+        for check in level_checks.checks_for(level_id, facts) if check.id not in _not_here()
     ]
     return items
 

@@ -11,7 +11,7 @@ import pytest
 
 from app.factory import flow_package, flow_status_facts
 from app.factory.build.platform_identity import branch_of_record, mint_platform_id
-from app.factory.flow import flow_run, pilot_label, qa_receipts, work_plan
+from app.factory.flow import flow_run, level_checks, pilot_label, qa_receipts, work_plan
 from app.factory.flow.architect_order import write_order
 from tests.factory.flow import test_flow_run_step8_9 as step8_9
 from tests.factory.flow.small_products import BAKERY, BOTH, LIBRARY
@@ -61,6 +61,15 @@ def test_what_was_not_proven_is_said_and_what_was_proven_is_not(tmp_path, small)
     # A second inspector who found a way has shown it.
     second = _looked(small, {**_untried("own_password"), "status": "held", "steps": [{"do": "start"}]})
     assert pilot_label.not_proven(root, "pilot", receipt, [_looked(small, _untried("own_password")), second]) == looked[:-1]
+
+
+@pytest.mark.parametrize("small, why", [(BAKERY, "the health path would not answer twice"), (LIBRARY, "no second copy could be started here")], ids=lambda v: getattr(v, "things", None))
+def test_a_check_that_code_runs_too_and_he_could_not_try_is_on_the_label_with_his_reason(tmp_path, small, why):
+    root, _ = _world(tmp_path, small)
+    not_here = {entry["check"] for entry in SAID["not_here"] if "check" in entry}
+    run_by_code = [c for c in level_checks.checks_for("pilot", frozenset(level_checks.Fact)) if c.runner is not None and c.id not in not_here]
+    looked = pilot_label.not_proven(root, "pilot", _receipt_of(small, 1), [_looked(small, *(_untried(c.id, why) for c in run_by_code))])
+    assert run_by_code and [SAID["not_tried"].format(what=c.requirement, why=why) for c in run_by_code] == looked[-len(run_by_code):]
 
 
 @pytest.mark.parametrize("small, held, missing", [(BAKERY, ("requirement:book:0",), "record_rules"), (LIBRARY, (None,), "main_work")], ids=["orders", "loans"])
