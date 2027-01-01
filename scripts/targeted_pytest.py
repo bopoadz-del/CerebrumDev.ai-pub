@@ -12,20 +12,34 @@ It runs on master after every merge (.github/workflows/cim-map-baseline.yml).
 ``--only FILE`` limits the run to the named files that are in the selection.
 A run that selects nothing is green and says so; a selection that collects no
 test fails (pytest's exit code).
+
+The whole suite runs in ``WORKERS`` parts side by side: every test file is in
+exactly one part, and each part has its own copy of the repository and its own
+temporary folder, so no test sees another part's files.
 """
 
 from __future__ import annotations
 
 import argparse
+import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import coverage_test_map as cm
 from mutation_gate import by_folder
+
+#: How many parts the whole suite runs in, side by side. A hosted runner has
+#: four processors; one is left for the servers and browsers the tests start.
+WORKERS = 3
+#: pytest's exit code when it collected no test.
+NO_TESTS = 5
 
 #: What a deploy to production stands on: the image, the deploy and its smoke, readiness.
 DEPLOY = re.compile(
@@ -63,6 +77,46 @@ def summary(tests: Sequence[str], selected: Sequence[str] | None, why: str, text
     return "\n".join(lines) + "\n"
 
 
+def split(tests: Sequence[str], parts: int) -> list[list[str]]:
+    """Every test file in exactly one part; no part is empty."""
+    return [part for part in (list(tests[n::parts]) for n in range(parts)) if part]
+
+
+def run_part(repo: Path, room: Path, workdir: str, tests: Sequence[str], pytest_args: Sequence[str]) -> list[int]:
+    """Run one part in its own copy of the repository; pytest's exit code per
+    folder. The output of a folder is printed when the folder is done, so the
+    parts do not mix their lines."""
+    copy, temp = room / repo.name, room / "tmp"
+    shutil.copytree(repo, copy, symlinks=True)
+    temp.mkdir()
+    codes = []
+    for group in by_folder(tests):
+        paths = [Path(t).relative_to(workdir).as_posix() for t in group]
+        proc = subprocess.run(
+            [sys.executable, "-m", "pytest", "-rfs", *pytest_args, *paths],
+            cwd=copy / workdir, env={**os.environ, "TMPDIR": str(temp)}, check=False,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
+        )
+        print(f"{room.name}: {len(paths)} path(s) in {Path(group[0]).parent.as_posix()}, exit {proc.returncode}\n{proc.stdout}", flush=True)
+        codes.append(proc.returncode)
+    return codes
+
+
+def run_all(repo: Path, workdir: str, tests: Sequence[str], pytest_args: Sequence[str]) -> int:
+    """The whole suite in parts side by side: 0 only when every part is green.
+    A folder without a test is no failure here; a suite without one is."""
+    parts = split(tests, WORKERS)
+    if not parts:
+        return NO_TESTS
+    with tempfile.TemporaryDirectory(prefix="suite-", ignore_cleanup_errors=True) as top:
+        rooms = [Path(top) / f"part{n}" for n in range(1, len(parts) + 1)]
+        with ThreadPoolExecutor(len(parts)) as pool:
+            done = pool.map(lambda room, part: run_part(repo, room, workdir, part, pytest_args), rooms, parts)
+            codes = [code for part_codes in done for code in part_codes]
+    red = [code for code in codes if code not in (0, NO_TESTS)]
+    return red[0] if red else min(codes)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--baseline-dir", default="", help="the last full run's saved map and fingerprint")
@@ -86,7 +140,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if a.only:
         groups = [[t for t in a.only if selected is None or t in selected]]
     elif selected is None:
-        groups = [list(test_roots)]
+        return run_all(repo, a.workdir, tests, a.pytest_arg)
     else:
         groups = by_folder(selected)
     code = 0
