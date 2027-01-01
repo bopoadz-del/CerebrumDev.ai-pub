@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 
 import pytest
 
+from app.core.model_ladder import NOT_CONFIGURED, PAYMENT_REFUSED, RATE_LIMITED, UNAVAILABLE, ModelUnavailable
 from app.factory.flow import inspection, level_checks, qa_brief
 from app.factory.flow.architect_order import validate_order
 from app.factory.flow.inspection_steps import COMPARES, STEPS, Hand, StepRefused, check_step, replay, take_out
@@ -287,8 +288,9 @@ def test_a_rule_of_the_plan_is_held_only_with_a_step_that_changes_something(tmp_
 
 @pytest.mark.parametrize("small, broken", [(BAKERY, RuntimeError("the provider is away")), (LIBRARY, ValueError("no JSON"))])
 def test_an_inspection_that_breaks_off_is_never_a_pass_and_is_taken_up_again(tmp_path, small, broken):
-    first = _run(tmp_path, small, Model({"steps": _work(small)}, {"items": [HELD]}, broken, broken, broken))
-    assert first.receipt.status == "NOT_RUN" and str(broken) in first.receipt.not_tried[0]
+    waited = []
+    first = _run(tmp_path, small, Model({"steps": _work(small)}, {"items": [HELD]}, broken, broken, broken), wait=waited.append)
+    assert first.receipt.status == "NOT_RUN" and str(broken) in first.receipt.not_tried[0] and waited == list(inspection.CALL_WAITS_S)
     held = {"key": KEY[small.things], "status": "held", "steps": ["twice"], "seen": "refused"}
     model = Model({"steps": _work(small)}, {"items": [held]})
     again = _run(tmp_path, small, model, held_before=first.receipt.items)
@@ -603,15 +605,26 @@ def test_a_product_that_cannot_be_opened_is_said_in_the_receipt_and_in_the_log(t
     assert (log["status"], log["turns"], log["work"]) == ("NOT_RUN", 0, [])
 
 
-@pytest.mark.parametrize("breaks, answered", [(1, True), (2, True), (3, False)])
-def test_a_model_that_does_not_answer_is_asked_three_times(breaks, answered):
-    model = Model(*[RuntimeError(f"away {n}") for n in range(breaks)], {"thinking": "here"})
+@pytest.mark.parametrize("breaks, answered, waits", [(1, True, [15.0]), (2, True, [15.0, 60.0]), (3, False, [15.0, 60.0])])
+def test_a_model_that_does_not_answer_is_asked_three_times_and_waited_for_between(breaks, answered, waits):
+    model, waited = Model(*[RuntimeError(f"away {n}") for n in range(breaks)], {"thinking": "here"}), []
     if answered:
-        assert inspection._ask(model, []) == {"thinking": "here"}
+        assert inspection._ask(model, [], waited.append) == {"thinking": "here"}
     else:
         with pytest.raises(RuntimeError, match="away 2"):
-            inspection._ask(model, [])
-    assert len(model.seen) == min(breaks + 1, 3)
+            inspection._ask(model, [], waited.append)
+    assert len(model.seen) == min(breaks + 1, 3) and waited == waits
+
+
+@pytest.mark.parametrize("kind, at_once", [(PAYMENT_REFUSED, True), (NOT_CONFIGURED, True), (RATE_LIMITED, False), (UNAVAILABLE, False)])
+def test_a_model_that_waiting_cannot_bring_back_goes_up_at_once(kind, at_once):
+    model, waited = Model(ModelUnavailable(kind, f"{kind} now"), {"thinking": "here"}), []
+    if at_once:
+        with pytest.raises(ModelUnavailable, match=f"{kind} now"):
+            inspection._ask(model, [], waited.append)
+    else:
+        assert inspection._ask(model, [], waited.append) == {"thinking": "here"}
+    assert (len(model.seen), waited) == ((1, []) if at_once else (2, [15.0]))
 
 
 HELD_ITEM = {"key": "requirement:book:0", "status": "held", "steps": [{"do": "restart"}], "seen": "fine"}

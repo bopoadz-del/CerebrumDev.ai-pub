@@ -176,7 +176,8 @@ def test_a_proven_fault_goes_back_to_the_writer_and_the_next_round_tries_the_who
 
 
 @pytest.mark.parametrize("small", BOTH, **BY_THING)
-def test_what_could_not_be_tried_is_taken_up_once_more_and_then_holds(tmp_path, small):
+def test_what_could_not_be_tried_is_taken_up_once_more_and_then_holds(tmp_path, small, monkeypatch):
+    monkeypatch.setattr(inspection, "CALL_WAITS_S", (0.0, 0.0))  # the waits between calls are tried in test_inspection
     product, qa = _world(tmp_path, small)
     once = Inspector(small, broken=inspection.MOST_FAILED_CALLS)
     assert _step8(product, qa, once)[1].status == "PASS"
