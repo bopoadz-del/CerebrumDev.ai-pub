@@ -570,8 +570,9 @@ already cover is marked. Do not write a test of one route: the stories below are
   from the plan as it is written, so a setting a sign-in checks a person against is made from the values the
   plan's sign-in sample sends. The data-folder setting is set by the Tester to a fresh folder; do not list it. Leave out a setting no test stands on; when none does, the list is
   empty.
-- Reply with one JSON object {"settings": [...], "stories": [...], "not_tried": [{"answer", "why"}], "safety": [...], "grading": [...]} and nothing else. Each item
-  and each story has a unique "id"."""
+- Reply with one JSON object {"settings": [...], "stories": [...], "not_tried": [{"answer", "why"}], "safety": [...],
+  "fixed": [{"id", "route", "field"} or {"id", "not_here"}], "grading": [...]} and nothing else. Each item and each story
+  has a unique "id"."""
 
 
 def qa_messages(

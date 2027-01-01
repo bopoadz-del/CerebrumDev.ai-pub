@@ -1104,10 +1104,11 @@ def _tell(client, story):
 #: What may arrive in place of a value of each type. None of it is right or wrong for a product:
 #: it may take a value or refuse it. It may not break.
 LONG = "x" * 5000
+HUGE = ["9" * 30, "9" * 300]  # as text: a form sends a number so, and a plan may hold an amount as text
 ODD = {
-    "text": ["", " ", LONG, chr(0x0634) * 100, 7, None, ["x"]],
-    "whole_number": [0, -1, 10 ** 30, 1.5, "seven", None],
-    "number": [0, -1, 1e308, 10 ** 30, "seven", None],
+    "text": ["", " ", LONG, chr(0x0634) * 100, *HUGE, 7, None, ["x"]],
+    "whole_number": [0, -1, 10 ** 30, *HUGE, 1.5, "seven", None],
+    "number": [0, -1, 1e308, 10 ** 30, *HUGE, "seven", None],
     "boolean": ["seven", None],
     "date": ["0001-01-01", "9999-12-31", "seven", None],
     "datetime": ["0001-01-01T00:00:00+00:00", "9999-12-31T23:59:59+00:00", "seven", None],
