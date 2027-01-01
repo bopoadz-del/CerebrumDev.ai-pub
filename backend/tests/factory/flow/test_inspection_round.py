@@ -389,8 +389,11 @@ def test_a_conversation_is_kept_by_the_provider_and_what_it_used_is_counted(prov
 # ---- the switch
 
 
-@pytest.mark.parametrize("said, on", [(None, False), ("", False), ("off", False), ("1", True), ("ON", True)])
-def test_the_inspection_is_off_until_it_is_switched_on(monkeypatch, said, on):
+@pytest.mark.parametrize("said, on", [
+    (None, True), ("", True), ("1", True), ("ON", True), ("on", True), ("yes", True),
+    ("0", False), ("false", False), ("off", False), ("OFF", False), ("no", False), (" No ", False),
+])
+def test_the_inspection_is_on_until_it_is_switched_off(monkeypatch, said, on):
     monkeypatch.delenv("FACTORY_FLOW_INSPECTION", raising=False)
     if said is not None:
         monkeypatch.setenv("FACTORY_FLOW_INSPECTION", said)
