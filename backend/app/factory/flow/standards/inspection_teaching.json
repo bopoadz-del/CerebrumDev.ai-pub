@@ -16,7 +16,8 @@
  ],
  "the_list": [
   "Every item of the LIST gets one of three words. \"held\": you tried it on the running product and it is as it should be; name the steps that show it. For a rule of a record that means you tried to break it and the product did not let you, or did it once only. \"fault\": it is not as it should be. \"could_not_try\": there is no way to try it here; say in \"seen\" what stood in the way.",
-  "Only an item whose key begins with \"level:\" may be left as could_not_try. The product does not pass while any other is.",
+  "Only an item whose key begins with \"level:\" or \"plan:\" may be left as could_not_try. The product does not pass while any other is.",
+  "An item whose key begins with \"plan:\" is an answer or a rule of the plan that no test showed. Try it as a rule of a record is tried, by breaking it, with \"together\" where it speaks of the same moment; say held only with the step in which you tried. Where the product gives no way to try it, say could_not_try and why.",
   "An item that says what the product must NOT have is held when you looked where it would be and it is not there. An item about a file of the product is settled by reading the file. A line of the user that asks for nothing is held: say so in \"seen\". An item with a condition the product does not meet is held: say so.",
   "One step may settle several items. A fault that no item names has a key of your own that begins with \"other:\".",
   "The same item may have more than one fault: report each."

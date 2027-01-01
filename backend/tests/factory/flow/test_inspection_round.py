@@ -9,7 +9,7 @@ import json
 import pytest
 
 from app.factory import flow_adapter
-from app.factory.flow import build_round, flow_run, inspection, inspection_round, llm, qa_brief, qa_receipts, qa_round, qa_tester, roles, run_flow
+from app.factory.flow import build_round, flow_run, inspection, inspection_round, llm, qa_brief, qa_receipts, qa_round, qa_story, qa_tester, quality_report, roles, run_flow
 from app.factory.flow.architect_order import write_order
 from app.factory.flow.brief_compiler import BLIND_SENTENCE
 from app.factory.flow.build_facts import PLAN_JSON_RELPATH
@@ -21,6 +21,7 @@ from tests.factory.flow.role_post import RolePost, role_env
 from tests.factory.flow.small_products import BAKERY, BOTH, LIBRARY, write_product
 from tests.factory.flow.test_flow_run_step8_9 import BUILD_ID, CRIT, EVID, _run, seal_brief
 from tests.factory.flow.test_inspection import KEY, SAID, _order, _twice, _work
+from tests.factory.flow.test_quality_report import DESKS, _Brief, _plan as _desk_plan, _receipt as _tested, _stories
 
 BY_THING = dict(ids=lambda value: getattr(value, "things", None))
 BEFORE = [(5, "approved"), (6, "written"), (7, "BUILT")]
@@ -222,6 +223,49 @@ def test_the_owners_stop_ends_the_round_with_nothing_recorded(tmp_path, small):
     with pytest.raises(CallStopped):
         _step8(product, qa, stopped)
     assert flow_run.load_flow_run(product) == before
+
+
+# ---- what the stories left
+
+
+@pytest.mark.parametrize("name", list(DESKS))
+@pytest.mark.parametrize("whose, given", [(None, True), ("story", True), ("factory", True), ("plan", False), ("product", False)])
+def test_the_inspector_is_given_each_safety_rule_a_story_left_for_a_reason_of_its_own(tmp_path, monkeypatch, name, whose, given):
+    stories, plan = _stories(name), _desk_plan(name)
+    (tmp_path / PLAN_JSON_RELPATH).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / PLAN_JSON_RELPATH).write_text(plan.model_dump_json(), encoding="utf-8")
+    # a2 guards people too, but the Architect said no story can try it; a3 guards nobody.
+    brief = _Brief(stories, safety=("a1", "a2", "r1"), not_tried=[{"answer": "a2", "why": "no call\n can do it"}])
+    monkeypatch.setattr(qa_brief, "load_qa_brief", lambda qa: brief)
+    monkeypatch.setattr(qa_brief, "load_testing_manifest", lambda qa: [{"id": qa_story.test_name(s.id)} for s in stories])
+    tester = _tested(("sent_twice", whose is not None), judged=[("sent_twice", {"whose": whose})] if whose else ())
+    left = inspection_round.left_targets(tmp_path, tmp_path / "qa", tester)
+    doors = [f"r1 {route}" for route in plan.records[0].rules.doors[0].routes]
+    assert [t.key for t in left] == [quality_report.plan_key(key) for key in (["a1"] if given else []) + doors]
+    assert all(t.key.count(":") == 1 and "(no story showed it: " in t.text for t in left)
+    assert not given or left[0].text.endswith(f"(no story showed it: {quality_report._why_not(stories[0], {qa_story.test_name(stories[0].id): 'not_run' if whose is None else 'failed'}, {one.name: one for one in tester.judged})})")
+
+
+class _LeftUntried(Inspector):
+    """Settles the list as the Inspector does; a rule of the plan he finds no way to try."""
+
+    def _item(self, key, double):
+        if key.startswith(qa_receipts.PLAN_KEY):
+            return {"key": key, "status": "could_not_try", "seen": "no call of the product reaches it"}
+        return super()._item(key, double)
+
+
+@pytest.mark.parametrize("small", BOTH, **BY_THING)
+def test_what_the_stories_left_is_on_both_lists_and_what_cannot_be_tried_there_holds_no_round(tmp_path, monkeypatch, small):
+    product, qa = _world(tmp_path, small)
+    entry = {"id": "r1 POST /" + small.things, "line": f"{SAID[small.things]}. Tried on POST /{small.things}", "why": quality_report.NO_STORY, "safety": True}
+    monkeypatch.setattr(quality_report, "left_by_stories", lambda root, qa_root, tester: [entry])
+    first, second = _LeftUntried(small), _LeftUntried(small)
+    record, out = _step8(product, qa, first, second)
+    key = quality_report.plan_key(entry["id"])
+    assert (out.status, record["outcome"]) == ("PASS", "running") and [r.status for r in out.inspections] == ["PASS", "PASS"]
+    assert all(f"- {key}: {entry['line']} (no story showed it: {entry['why']})" in seat.seen[0][1]["content"] for seat in (first, second))
+    assert all(any(i.key == key and i.status == "could_not_try" for i in said.items) for said in out.inspections)
 
 
 # ---- the second inspector

@@ -8,7 +8,7 @@ from functools import partial
 from pathlib import Path, PurePosixPath
 from typing import Any, Dict, List, Mapping, Sequence
 
-from app.factory.flow import grader, inspection, qa_brief
+from app.factory.flow import grader, inspection, qa_brief, quality_report
 from app.factory.flow.architect_order import ArchitectOrder
 from app.factory.flow.build_facts import PLAN_JSON_RELPATH
 from app.factory.flow.build_receipt import BuildReceipt
@@ -46,8 +46,24 @@ def is_test(path: str) -> bool:
     return bool(TEST_FOLDERS & set(parts[:-1])) or name.startswith("test_") or ".test." in name or ".spec." in name
 
 
+def left_targets(root: Path, qa: Path, tester: TesterReceipt) -> List[qa_brief.Target]:
+    """The safety rules of the plan that no story showed, for the inspector to try on the running product."""
+    return [
+        qa_brief.Target(key=quality_report.plan_key(one["id"]), text=f"{one['line']} (no story showed it: {one['why']})")
+        for one in quality_report.left_by_stories(root, qa, tester)
+    ]
+
+
 def subject(
-    root: Path, qa: Path, order: ArchitectOrder, receipt: BuildReceipt, plan: WorkPlan, *, fingerprint: str, told: Sequence[str]
+    root: Path,
+    qa: Path,
+    order: ArchitectOrder,
+    receipt: BuildReceipt,
+    plan: WorkPlan,
+    *,
+    fingerprint: str,
+    told: Sequence[str],
+    left: Sequence[qa_brief.Target] = (),
 ) -> inspection.Subject:
     facts = facts_of(plan, ProductIntake(has_documents=False, stated_size=None), pulled_blocks(root)) | INTAKE_FACTS
     files = grader.collect_evidence(root, max_bytes=inspection.MOST_FILE_CHARS * 4)
@@ -56,7 +72,7 @@ def subject(
         fingerprint=fingerprint,
         order=order,
         level_id=order.level,
-        targets=inspection.coverage(order, order.level, facts),
+        targets=[*inspection.coverage(order, order.level, facts), *left],
         files={name: text for name, text in files.items() if not is_test(name)},
         routes=[route.model_dump(mode="json", include=set(ROUTE_KEYS), exclude_defaults=True) for route in plan.routes],
         settings=[{"name": name, "value": value} for name, value in qa_brief.load_start_settings(qa).items()],
@@ -114,7 +130,7 @@ def _inspect(
     plan = parse_plan((root / PLAN_JSON_RELPATH).read_bytes())
     # The second inspector is told nothing: he is to look for himself.
     told = _told(tester, before) if name == INSPECTION_FILE else []
-    what = subject(root, qa, order, receipt, plan, fingerprint=fingerprint, told=told)
+    what = subject(root, qa, order, receipt, plan, fingerprint=fingerprint, told=told, left=left_targets(root, qa, tester))
     opener = partial(open_product, root, receipt, plan, qa_brief.load_start_settings(qa))
     settled: Dict[str, Any] = {}
     for attempt in range(1, ATTEMPTS + 1):

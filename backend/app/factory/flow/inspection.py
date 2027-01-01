@@ -34,7 +34,7 @@ from app.factory.flow.inspection_steps import Hand, StepRefused, brief, check_st
 from app.factory.flow.live_product import LiveProduct
 from app.factory.flow.llm import CallStopped
 from app.factory.flow.qa_brief import Target
-from app.factory.flow.qa_receipts import INSPECTION_FILE, LEVEL_KEY, InspectedItem, InspectionReceipt, write_inspection_receipt
+from app.factory.flow.qa_receipts import INSPECTION_FILE, LEVEL_KEY, NOT_OWED, PLAN_KEY, InspectedItem, InspectionReceipt, write_inspection_receipt
 
 log = logging.getLogger("cerebrumdev.factory.flow")
 
@@ -257,7 +257,7 @@ class _Work:
         return self._hold(key, raw, steps) if raw["status"] == "held" else self._prove(key, raw, steps)
 
     def _leave(self, key: str, seen: str) -> Dict[str, Any]:
-        if not key.startswith(LEVEL_KEY) and self.asked_again.get(key, 0) < ASKED_AGAIN:
+        if not key.startswith(NOT_OWED) and self.asked_again.get(key, 0) < ASKED_AGAIN:
             self.asked_again[key] = self.asked_again.get(key, 0) + 1
             return {"key": key, "returned": "the product does not pass while this is not tried. Look for another way to try it; if there is none, say so again"}
         self.settled[key] = InspectedItem(key=key, status="could_not_try", seen=seen)
@@ -265,7 +265,7 @@ class _Work:
 
     def _hold(self, key: str, raw: Mapping[str, Any], steps: List[Dict[str, Any]]) -> Dict[str, Any]:
         kind, *rest = key.split(":")
-        broken = kind == "record" and len(rest) > 1 and rest[-2] in BROKEN_TO_TRY
+        broken = key.startswith(PLAN_KEY) or (kind == "record" and len(rest) > 1 and rest[-2] in BROKEN_TO_TRY)
         if broken and not any(_changes(step) for step in steps):
             return {"key": key, "returned": "a rule of a record is tried by breaking it: name the step in which you tried"}
         self.settled[key] = InspectedItem(key=key, status="held", steps=steps, seen=str(raw["seen"]))
@@ -333,7 +333,7 @@ class _Work:
         faulty = {f.key for f in self.faults}
         items = [*self.faults, *(self.settled[t.key] for t in self.subject.targets if t.key in self.settled and t.key not in faulty)]
         left = [i for i in items if i.status == "could_not_try"]
-        must = [i for i in left if not i.key.startswith(LEVEL_KEY)]
+        must = [i for i in left if not i.key.startswith(NOT_OWED)]
         status = "FAIL" if self.faults else "NOT_RUN" if must or not items else "PASS"
         not_tried = [f"{texts[i.key]} (not tried: {i.seen})" for i in left] or ([why_ended or "nothing was tried"] if status == "NOT_RUN" else [])
         return InspectionReceipt(

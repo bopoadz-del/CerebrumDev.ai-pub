@@ -107,6 +107,25 @@ def untried(plan: work_plan.WorkPlan, brief: qa_brief.QaBrief, came: Mapping[str
     return sorted(left, key=lambda one: not one["safety"])
 
 
+#: Why a story left a rule unshown where somebody using the product can still show it.
+BY_USE = frozenset({NOT_SHOWN["story"], NOT_SHOWN["factory"], NOT_JUDGED, NOT_RUN, NO_STORY, NOT_TOGETHER, IN_TURN})
+
+
+def plan_key(entry_id: str) -> str:
+    """The key on the inspector's list of what the stories left of the plan (``untried``'s id)."""
+    return qa_receipts.PLAN_KEY + entry_id.replace(":", "_")
+
+
+def left_by_stories(root: Path | str, qa_root: Path | str, receipt: qa_receipts.TesterReceipt) -> List[Dict[str, Any]]:
+    """The safety rules the stories left for a reason of their own: tried next on the running product.
+    What the Architect said no story can try, and what is no safety rule, are not among them."""
+    root, qa = Path(root), Path(qa_root)
+    plan = work_plan.parse_plan((root / plan_review.PLAN_JSON_RELPATH).read_bytes())
+    brief, manifest = qa_brief.load_qa_brief(qa), qa_brief.load_testing_manifest(qa)
+    came = _tests(receipt, [entry["id"] for entry in manifest])
+    return [one for one in untried(plan, brief, came, receipt, page_findings.load(qa)) if one["safety"] and one["why"] in BY_USE]
+
+
 def _capabilities(plan: work_plan.WorkPlan, order: Any, manifest: Sequence[Mapping[str, Any]], came: Mapping[str, str],
                   grading: Sequence[qa_brief.GradingItem], grader: qa_receipts.GraderReceipt) -> List[Dict[str, Any]]:
     met = {verdict.item_id: verdict.verdict == "met" for verdict in grader.verdicts}
