@@ -28,6 +28,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable, Dict, FrozenSet, List, Mapping, Optional, Sequence, Tuple
 
+from app.core.model_ladder import NOT_CONFIGURED, PAYMENT_REFUSED, ModelUnavailable
 from app.factory.flow import level_checks, levels, qa_brief
 from app.factory.flow.architect_order import RECORD_RULES, ArchitectOrder
 from app.factory.flow.inspection_steps import Hand, StepRefused, brief, check_step, replay
@@ -50,7 +51,12 @@ AIM_MINUTES = 10
 #: The end of a model that never comes to one. What is open then was not tried.
 MOST_TURNS = 120
 MOST_IDLE = 3
-MOST_FAILED_CALLS = 3
+#: How long the inspector waits after a call that failed before he asks again: a limit on how often
+#: the model may be asked is not spent in a moment. After the last wait a failure goes up.
+CALL_WAITS_S = (15.0, 60.0)
+MOST_FAILED_CALLS = len(CALL_WAITS_S) + 1
+#: A model that is refused for its payment, or named nowhere, does not come back by waiting.
+FINAL_KINDS = (PAYMENT_REFUSED, NOT_CONFIGURED)
 #: An item that must be tried is asked for once more before "could not" is taken.
 ASKED_AGAIN = 1
 SHORTEST_QUOTE = 8
@@ -369,9 +375,10 @@ def log_name(receipt_name: str, attempt: int = 1) -> str:
     return receipt_name.replace("RECEIPT", "LOG" if attempt == 1 else f"LOG_{attempt}")
 
 
-def _ask(llm: LlmCall, messages: List[Dict[str, Any]]) -> Dict[str, Any]:
-    """One answer of the model. A call that fails is made again; the last error goes up."""
-    failed = 0
+def _ask(llm: LlmCall, messages: List[Dict[str, Any]], wait: Callable[[float], None] = time.sleep) -> Dict[str, Any]:
+    """One answer of the model. A call that fails is made again after each of ``CALL_WAITS_S``;
+    the last error goes up, and at once where waiting cannot help."""
+    pauses = list(CALL_WAITS_S)
     while True:
         try:
             raw = llm(messages)
@@ -379,10 +386,12 @@ def _ask(llm: LlmCall, messages: List[Dict[str, Any]]) -> Dict[str, Any]:
         except CallStopped:
             raise
         except Exception as exc:
-            failed += 1
-            if failed == MOST_FAILED_CALLS:
+            final = isinstance(exc, ModelUnavailable) and exc.kind in FINAL_KINDS
+            if not pauses or final:
                 raise
-            log.warning("the inspector's model did not answer (%s); asked again", type(exc).__name__)
+            pause = pauses.pop(0)
+            log.warning("the inspector's model did not answer (%s); asked again in %ss", type(exc).__name__, pause)
+            wait(pause)
 
 
 def inspect(
@@ -397,11 +406,13 @@ def inspect(
     attempt: int = 1,
     most_turns: int = MOST_TURNS,
     clock: Callable[[], float] = time.monotonic,
+    wait: Callable[[float], None] = time.sleep,
 ) -> Inspected:
     """Inspect the product and write the receipt. Two copies of it run: the one the model
     uses, and one on which each fault is done again. ``held_before`` are items that the
     first part of the same inspection settled, when it is taken up again. An error of the
-    Factory's own ends the work with what was settled so far; it is in the receipt."""
+    Factory's own ends the work with what was settled so far; it is in the receipt. ``wait`` is
+    how the inspector waits between calls to his model that failed (``CALL_WAITS_S``)."""
     began, turns, why = clock(), 0, ""
     work: Optional[_Work] = None
     steps_log: List[Dict[str, Any]] = []
@@ -431,7 +442,7 @@ def inspect(
                 messages[-1]["content"] += "\n\nOPEN ITEMS (the others are settled already)\n" + "\n".join(work.open())
             idle = 0
             while work.open() and turns < most_turns and idle < MOST_IDLE:
-                answer = _ask(llm, messages)
+                answer = _ask(llm, messages, wait)
                 turns += 1
                 items = [i for i in answer.get("items") or [] if isinstance(i, dict)] if isinstance(answer.get("items"), list) else []
                 asked = answer.get("steps") if isinstance(answer.get("steps"), list) else []

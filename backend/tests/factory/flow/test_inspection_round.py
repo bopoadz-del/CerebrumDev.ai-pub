@@ -176,7 +176,8 @@ def test_a_proven_fault_goes_back_to_the_writer_and_the_next_round_tries_the_who
 
 
 @pytest.mark.parametrize("small", BOTH, **BY_THING)
-def test_an_inspection_that_broke_off_is_taken_up_once_more_and_then_holds_no_round(tmp_path, small):
+def test_an_inspection_that_broke_off_is_taken_up_once_more_and_then_holds_no_round(tmp_path, small, monkeypatch):
+    monkeypatch.setattr(inspection, "CALL_WAITS_S", (0.0, 0.0))  # the waits between calls are tried in test_inspection
     product, qa = _world(tmp_path, small)
     once = Inspector(small, broken=inspection.MOST_FAILED_CALLS)
     assert _step8(product, qa, once)[1].status == "PASS"
@@ -213,7 +214,8 @@ class GivesUp(Inspector):
 
 @pytest.mark.parametrize("says_again", [True, False], ids=["taken", "asked_again"])
 @pytest.mark.parametrize("small", BOTH, **BY_THING)
-def test_what_he_himself_could_not_try_holds_the_round_though_the_inspection_broke_off(tmp_path, small, says_again):
+def test_what_he_himself_could_not_try_holds_the_round_though_the_inspection_broke_off(tmp_path, small, says_again, monkeypatch):
+    monkeypatch.setattr(inspection, "CALL_WAITS_S", (0.0, 0.0))  # the waits between calls are tried in test_inspection
     product, qa = _world(tmp_path, small)
     record, out = _step8(product, qa, GivesUp(small, says_again=says_again))
     (said,) = out.inspections
