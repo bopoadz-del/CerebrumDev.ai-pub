@@ -226,9 +226,14 @@ class NotTried(_Strict):
     @classmethod
     def _as_it_is_named(cls, value: str) -> str:
         """The id itself, however he wrote it: bare, in brackets as it was shown to him, or with the whole line it stood in.
-        A door is its rule and its route, also where he closed the bracket between the two."""
-        shown = re.match(r"[\s-]*\[([^\[\]]+)\](\s*[A-Z]+ /\S*)?", value)
-        return " ".join((shown.group(1) + (shown.group(2) or "") if shown else value.strip("[] ")).split()) or value
+        A door is its rule and its route. Where the brackets hold the rule alone and more is written after them, the one
+        route written there says which door; where that is not one route, no door is named, and it is not read as the rule."""
+        shown = re.match(r"[\s-]*\[([^\[\]]+)\](.*)", value, re.DOTALL)
+        name, after = shown.groups() if shown else (value.strip("[] "), "")
+        if len(name.split()) == 1 and re.search(r"\w", after):
+            routes = {route.rstrip(".,;:)") for route in re.findall(r"[A-Z]+ /\S*", after)}
+            name = f"{name} {routes.pop()}" if len(routes) == 1 else value.strip("[] ")
+        return " ".join(name.split()) or value
 
 
 class QaReply(_Strict):
