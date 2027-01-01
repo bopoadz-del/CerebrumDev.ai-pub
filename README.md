@@ -5,7 +5,7 @@ repository. It is a FastAPI backend (`backend/`) and a React + Vite frontend
 (`frontend/`), deployed on AWS.
 
 **Status: live and still being built, checked on 1 January 2027 at commit
-`5a2255a`.** There are two build engines in the code. The new nine-step engine
+`d31dc95`.** There are two build engines in the code. The new nine-step engine
 has finished several products since 24 December 2026. Details are in
 [Status](#status).
 
@@ -69,7 +69,7 @@ Code: `backend/app/factory/flow/`. It is selected with
 | 5 | Plan review | The Architect model reviews the plan and sends it back with what is missing, over at most three rounds. A plan it passes is read once more for faults in the plan itself, which can add one round. A plan that is not approved ends the run. | `plan_review.py` |
 | 6 | QA brief | The Architect checks the technical part of the plan once, within a time limit, and the plan is locked. Then it writes the grading list and the user stories. Code generates the test module from the plan and seals it outside the Writer's folder. By default this runs beside the first round of step 7. | `plan_audit.py`, `beside_build.py`, `qa_brief.py`, `qa_gen.py`, `qa_story.py` |
 | 7 | Build | The CodeWhale command-line coding agent writes the product and describes its main work as a short walk through the pages. Code starts the product, does that walk in a real browser and gives the Writer one look at what went wrong. | `build_round.py`, `codewhale_worker.py`, `page_walk.py` |
-| 8 | Testing | The generated tests run in-process and a Grader model judges the grading list. When a test or story fails, the Architect says whether the product or the Factory's own test is at fault; the Factory's faults are corrected and not charged to the product. With `FACTORY_FLOW_INSPECTION` on, a model also uses the running product as its users would. A failed round goes back to step 7. After two failed rounds the build is held (`held_qa`) until the user goes on. | `qa_round.py`, `qa_tester.py`, `grader.py`, `red_sorting.py`, `fault_sorting.py`, `inspection.py` |
+| 8 | Testing | The generated tests run in-process and a Grader model judges the grading list. When a test or story fails, the Architect says whether the product or the Factory's own test is at fault; the Factory's faults are corrected and not charged to the product. Unless `FACTORY_FLOW_INSPECTION` is switched off, a model also uses the running product as its users would. A failed round goes back to step 7. After two failed rounds the build is held (`held_qa`) until the user goes on. | `qa_round.py`, `qa_tester.py`, `grader.py`, `red_sorting.py`, `fault_sorting.py`, `inspection.py` |
 | 9 | Store gate | Four checks: test receipts, copied blocks unchanged, Store recommendations (never blocks), environment items. All pass: `store_green`. | `store_gate.py` |
 
 Only a `store_green` product can be downloaded as finished. A run that ended
@@ -92,14 +92,14 @@ level lets the chat read uploaded documents.
 
 ## Status
 
-Checked on 1 January 2027, about 14:30 UTC, at commit `5a2255a`, which is of the
+Checked on 1 January 2027, about 15:00 UTC, at commit `d31dc95`, which is of the
 same day. `master` changes several times a day, so newer commits may have
 changed what is written here.
 
 **Deployment.** Live addresses: Factory Floor `https://www.cerebrum-dev.com`
 and `https://cerebrum-dev.com`; API `https://api.cerebrum-dev.com`. The
 newest finished backend deploy ended with the ECS rollout COMPLETED on
-1 January 2027. The commits after it, `5a2255a` included, were not deployed at
+1 January 2027. The commits after it, `d31dc95` included, were not deployed at
 the time of checking: their test runs were still running or cancelled. The
 live addresses themselves were not opened in this check.
 
@@ -148,8 +148,8 @@ one. The later ones have no CI run there.
 - **Using the running product in step 8 depends on a setting,
   `FACTORY_FLOW_INSPECTION`.** With it on, a model uses the running product as
   its users would before the product may pass. With it off, step 8 tests
-  in-process only. At commit `5a2255a` the code has it off unless it is set to
-  on; the live value is not recorded here. No finished product saved up to
+  in-process only. Since commit `d31dc95` the code has it on unless it is
+  switched off; the live value is not recorded here. No finished product saved up to
   1 January 2027 was inspected in this way. An admin can also start one
   inspection of a finished build by hand
   (`/v1/admin/inspection/{session_id}`).
