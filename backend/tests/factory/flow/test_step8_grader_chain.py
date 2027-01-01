@@ -6,6 +6,7 @@ disk. ``collect_evidence``, ``grading_messages``, ``_check_reply`` and
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from typing import Optional
 
@@ -22,7 +23,8 @@ ITEMS = [
     GradingItem(id="g1", covers=[Cover(unassigned=0)], criterion="first is listed", evidence="read app.py"),
     GradingItem(id="g2", covers=[Cover(unassigned=1)], criterion="a total is shown", evidence="read ui.py"),
 ]
-FILES = {"app.py": "def orders():\n    return list_all()\n", "ui.py": "show(total)\n"}
+FILES = {"app.py": "def orders():\n    return list_all_orders_of_today()\n", "ui.py": "show(total_of_every_line)\n"}
+SHOWN = "show(total_of_every_line)"
 
 
 @dataclass
@@ -33,8 +35,18 @@ class Build:
     start: Optional[object] = object()
 
 
-def _v(item_id, verdict="met", evidence="return list_all()", why=""):
-    return {"item_id": item_id, "verdict": verdict, "evidence": evidence, "why": why}
+def _v(item_id, verdict="met", evidence="return list_all_orders_of_today()", why="", file="app.py"):
+    return {"item_id": item_id, "verdict": verdict, "evidence": evidence, "file": file, "why": why}
+
+
+def quoted(messages):
+    """What a right Grader quotes: the first line of a product file with enough characters, and that file's name."""
+    product = messages[1]["content"].split("\n\nProduct files:\n", 1)[1]
+    for name, text in re.findall(r"^=== (.+?) ===\n(.*?)(?=^=== .+? ===$|\Z)", product, re.M | re.S):
+        line = next((line for line in text.splitlines() if len(" ".join(line.split())) >= grader.MIN_QUOTE), None)
+        if line and name not in (grader.COPIES_ENTRY, grader.NOT_SHOWN_ENTRY):
+            return {"evidence": line, "file": name}
+    raise AssertionError("no product file holds a line long enough to quote")
 
 
 def _reply(*verdicts, **extra):
@@ -63,7 +75,7 @@ def _grade(tmp_path, llm, items=ITEMS, build=None, returns=1, round_=1, fingerpr
 def test_run_grading_passes_only_when_every_item_is_met_with_real_evidence(
     tmp_path, build_id, fingerprint
 ):
-    llm = Scripted(_reply(_v("g1"), _v("g2", evidence="show(total)")))
+    llm = Scripted(_reply(_v("g1"), _v("g2", evidence=SHOWN, file="ui.py")))
     receipt = _grade(tmp_path, llm, build=Build(build_id=build_id), fingerprint=fingerprint)
     disk = qa_receipts.GraderReceipt.model_validate(
         json.loads((tmp_path / "qa" / "GRADER_RECEIPT.json").read_text(encoding="utf-8"))
@@ -76,8 +88,8 @@ def test_run_grading_passes_only_when_every_item_is_met_with_real_evidence(
     "reply, status",
     [
         (_reply(_v("g1"), _v("g2", "not_met", "", "no total")), "FAIL"),
-        (_reply(_v("g1"), _v("g2", evidence="show(total)"), level_breaches=["a role screen"]), "FAIL"),
-        (_reply(_v("g1"), _v("g2", evidence="show(total)"), advisory=[{"item_id": "", "note": "slow"}]), "PASS"),
+        (_reply(_v("g1"), _v("g2", evidence=SHOWN, file="ui.py"), level_breaches=[{"what": "a role screen", "evidence": SHOWN, "file": "ui.py"}]), "FAIL"),
+        (_reply(_v("g1"), _v("g2", evidence=SHOWN, file="ui.py"), advisory=[{"item_id": "", "note": "slow"}]), "PASS"),
     ],
 )
 def test_run_grading_a_breach_fails_even_when_unlisted_and_advisory_does_not(tmp_path, reply, status):
@@ -102,7 +114,7 @@ def test_run_grading_refuses_before_step_7_ended_and_writes_nothing(tmp_path, st
         _reply(_v("g1"), _v("g2"), _v("zz")),
         _reply(_v("g1"), _v("g2", "maybe")),
         _reply(_v("g1"), _v("g2", evidence="text no file holds")),
-        _reply(_v("g1"), _v("g2", evidence="show(total)"), advisory="x"),
+        _reply(_v("g1"), _v("g2", evidence=SHOWN, file="ui.py"), advisory="x"),
     ],
 )
 def test_check_reply_returns_a_reply_that_fails_a_check_then_refuses(tmp_path, bad):
@@ -116,15 +128,54 @@ def test_check_reply_returns_a_reply_that_fails_a_check_then_refuses(tmp_path, b
 
 
 @pytest.mark.parametrize(
-    "quote", ["def orders():  return   list_all()", "def  orders():" + chr(10) * 2 + "    return list_all()"]
+    "quote", ["def orders():  return   list_all_orders_of_today()", "def  orders():" + chr(10) * 2 + "    return list_all_orders_of_today()"]
 )
 def test_check_reply_accepts_whitespace_differences_in_a_quote_and_a_good_reply_after_a_return(
     tmp_path, quote
 ):
-    good = _reply(_v("g1", evidence=quote), _v("g2", evidence="show(total)"))
+    good = _reply(_v("g1", evidence=quote), _v("g2", evidence=SHOWN, file="ui.py"))
     assert grader._check_reply(good, ["g1", "g2"], FILES) == ""
     receipt = _grade(tmp_path, Scripted("prose", good), returns=1)
     assert receipt.status == "PASS"
+
+
+@pytest.mark.parametrize("quote, file, said", [
+    ("{", "app.py", "the evidence for g1 is 1 characters; copy at least 20"),
+    ("list_all_orders_of_", "app.py", "the evidence for g1 is 19 characters; copy at least 20"),
+    ("return list_all_orders_of_today()", "ui.py", "the evidence for g1 is not an excerpt of ui.py"),
+    ("return list_all_orders_of_today()", "", 'the evidence for g1 names no product file in "file"'),
+    ("return list_all_orders_of_today()", grader.NOT_SHOWN_ENTRY, 'the evidence for g1 names no product file in "file"'),
+])
+def test_met_is_returned_on_a_quote_too_short_or_not_in_the_file_it_names(quote, file, said):
+    """A brace or a word stands in any file: "met" needs 20 characters of the very file the verdict names."""
+    files = {**FILES, grader.NOT_SHOWN_ENTRY: "return list_all_orders_of_today() (50 bytes)"}
+    problem = grader._check_reply(_reply(_v("g1", evidence=quote, file=file), _v("g2", evidence=SHOWN, file="ui.py")), ["g1", "g2"], files)
+    assert problem == "1) " + said + problem.split(said, 1)[1] and "2)" not in problem
+
+
+@pytest.mark.parametrize("quote, file", [("return list_all_orders_of_today()", "app.py"), (SHOWN, "ui.py")])
+def test_met_is_taken_on_a_quote_found_in_the_file_it_names(tmp_path, quote, file):
+    assert grader._check_reply(_reply(_v("g1", evidence=quote, file=file), _v("g2", evidence=SHOWN, file="ui.py")), ["g1", "g2"], FILES) == ""
+    assert _grade(tmp_path, Scripted(_reply(_v("g1", evidence=quote, file=file), _v("g2", evidence=SHOWN, file="ui.py")))).status == "PASS"
+
+
+@pytest.mark.parametrize("breaches, status, kept", [
+    (["none"], "PASS", []), (["None."], "PASS", []), ([""], "PASS", []), ([{"what": " none ", "evidence": "", "file": ""}], "PASS", []),
+    ([{"what": "a  role screen", "evidence": SHOWN, "file": "ui.py"}], "FAIL", ["a role screen"]),
+])
+def test_a_breach_that_says_none_breaks_nothing_and_one_that_is_there_quotes_the_product(tmp_path, breaches, status, kept):
+    receipt = _grade(tmp_path, Scripted(_reply(_v("g1"), _v("g2", evidence=SHOWN, file="ui.py"), level_breaches=breaches)))
+    assert (receipt.status, receipt.level_breaches) == (status, kept)
+
+
+@pytest.mark.parametrize("breach, said", [
+    ("a role screen", "the level breach 'a role screen' is not {\"what\", \"evidence\", \"file\"}"),
+    ({"what": "a role screen", "evidence": "a role screen for admins", "file": "ui.py"}, "the evidence for the level breach 'a role screen' is not an excerpt of ui.py"),
+    ({"what": "a role screen", "evidence": "roles", "file": "ui.py"}, "the evidence for the level breach 'a role screen' is 5 characters"),
+])
+def test_a_breach_with_no_quote_of_the_product_is_returned(breach, said):
+    problem = grader._check_reply(_reply(_v("g1"), _v("g2", evidence=SHOWN, file="ui.py"), level_breaches=[breach]), ["g1", "g2"], FILES)
+    assert problem.startswith("1) " + said) and "2)" not in problem
 
 
 @pytest.mark.parametrize("build_id", ["b1", "b2"])
@@ -196,7 +247,7 @@ def test_collect_evidence_reads_text_files_skips_binary_and_names_what_has_no_ro
         (_reply(_v("g1", evidence="it lists every order"), _v("g6")),
          ["1) every Grading List item needs exactly one verdict; missing ['g2'], unknown ['g6']",
           "2) the evidence for g1 is not an excerpt"]),
-        (_reply(_v("g1", "maybe"), _v("g2", evidence="no file holds this"), advisory="x"),
+        (_reply(_v("g1", "maybe"), _v("g2", evidence="no file holds this line at all"), advisory="x"),
          ["1) the verdict for g1 must be", "2) the evidence for g2 is not an excerpt",
           "3) advisory must be a list of objects"]),
     ],
@@ -206,7 +257,7 @@ def test_check_reply_names_every_fault_in_one_return(tmp_path, bad, faults):
     problem = grader._check_reply(bad, ["g1", "g2"], FILES)
     position = [problem.index(f) for f in faults]
     assert position == sorted(position) and f"{len(faults) + 1})" not in problem
-    good = _reply(_v("g1"), _v("g2", evidence="show(total)"))
+    good = _reply(_v("g1"), _v("g2", evidence=SHOWN, file="ui.py"))
     llm = Scripted(bad, good)
     assert _grade(tmp_path, llm, returns=1).status == "PASS"
     assert llm.seen[1][-1]["content"].startswith("Your reply was returned: 1) ")
@@ -256,8 +307,8 @@ def test_the_factorys_own_papers_are_no_evidence_and_the_products_own_guide_is(t
     got = grader.collect_evidence(tmp_path, max_bytes=100)
     assert set(got) == {"app/main.py", "docs/GUIDE.md"}
     # What only a plan says proves nothing about the product.
-    said = {"verdicts": [{"item_id": "g1", "verdict": "met", "evidence": "a reset link is mailed", "why": "w"}], "level_breaches": [], "advisory": []}
-    assert "is not an excerpt" in grader._check_reply(said, ["g1"], got)
+    said = {"verdicts": [{"item_id": "g1", "verdict": "met", "evidence": "a reset link is mailed", "file": paper, "why": "w"}], "level_breaches": [], "advisory": []}
+    assert "names no product file" in grader._check_reply(said, ["g1"], got)
 
 
 @pytest.mark.parametrize("worker_list, kept_as_product", [("_NOT_AUTHORED_DIRS", {"vendor"}), ("_TOOL_DIRS", set())])
@@ -283,7 +334,7 @@ def test_the_grader_reads_the_products_own_code_and_the_cards_of_what_was_copied
         (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / path).write_text(text, encoding="utf-8")
 
-    put("app/main.py", "own code")
+    put("app/main.py", "own code of the product itself")
     put("vendor/own_notes.txt", "no copy: it stands in no block's folder")
     beside = f"{folder}_of_the_writer/hidden.py"
     put(beside, "the Writer's own, in a folder the Collector did not make")
@@ -293,12 +344,12 @@ def test_the_grader_reads_the_products_own_code_and_the_cards_of_what_was_copied
     put(f"{folder}/{body}", "x" * 5000)
     got = grader.collect_evidence(tmp_path, max_bytes=900)
     assert got[beside].startswith("the Writer's own") and beside not in got[grader.COPIES_ENTRY]
-    assert got["app/main.py"] == "own code" and got[f"{folder}/{card}"] == "what the copy is"
+    assert got["app/main.py"] == "own code of the product itself" and got[f"{folder}/{card}"] == "what the copy is"
     assert "vendor/own_notes.txt" in got and f"{folder}/{body}" not in got
     assert f"{folder}/{body}" in got[grader.COPIES_ENTRY] and "copied as they are" in got[grader.COPIES_ENTRY]
     # Naming a copied file proves nothing about the product.
-    for quote, reason in ((f"{folder}/{body}", "is not an excerpt"), ("own code", "")):
-        reply = {"verdicts": [{"item_id": "g1", "verdict": "met", "evidence": quote, "why": "w"}], "level_breaches": [], "advisory": []}
+    for quote, file, reason in ((f"{folder}/{body}", grader.COPIES_ENTRY, "names no product file"), ("own code of the product itself", "app/main.py", "")):
+        reply = {"verdicts": [{"item_id": "g1", "verdict": "met", "evidence": quote, "file": file, "why": "w"}], "level_breaches": [], "advisory": []}
         assert (reason in grader._check_reply(reply, ["g1"], got)) if reason else grader._check_reply(reply, ["g1"], got) == ""
     # Naming a file that found no room proves nothing either, and it takes no room from the rest.
     put("app/large.py", "y" * 901)
@@ -346,7 +397,7 @@ def test_grading_messages_teach_what_holds_a_build_and_what_is_a_note(index):
 )
 def test_a_note_on_a_listed_item_says_what_is_right_all_the_same_or_the_item_fails(tmp_path, note, fault):
     """In five whole runs 46 of 63 notes were on items of the list that had been judged met."""
-    met = [_v("g1"), _v("g2", evidence="show(total)")]
+    met = [_v("g1"), _v("g2", evidence=SHOWN, file="ui.py")]
     assert fault in grader._check_reply(_reply(*met, advisory=[note]), ["g1", "g2"], FILES)
     failed = _reply(_v("g1"), _v("g2", "not_met", "", "what was returned is left out"))
     assert _grade(tmp_path, Scripted(_reply(*met, advisory=[note]), failed)).status == "FAIL"
@@ -355,15 +406,16 @@ def test_a_note_on_a_listed_item_says_what_is_right_all_the_same_or_the_item_fai
 @pytest.mark.parametrize("item, right", [("g2", "the figure is right"), ("", None)])
 def test_a_note_that_breaks_nothing_is_kept_with_the_item_it_is_on(tmp_path, item, right):
     note = {"item_id": item, "note": "the label is in another currency", **({"still_right": right} if right else {})}
-    receipt = _grade(tmp_path, Scripted(_reply(_v("g1"), _v("g2", evidence="show(total)"), advisory=[note])))
+    receipt = _grade(tmp_path, Scripted(_reply(_v("g1"), _v("g2", evidence=SHOWN, file="ui.py"), advisory=[note])))
     assert (receipt.status, receipt.advisory, receipt.advisory_items) == ("PASS", [note["note"]], [item])
 
 
 @pytest.mark.parametrize("verdict, why, breaches", [("not_met", "no total\n  on the page", ["a role screen"]), ("met", "", [])])
 def test_the_grader_is_shown_what_he_said_in_the_round_before(tmp_path, verdict, why, breaches):
+    quoted_breaches = [{"what": breach, "evidence": SHOWN, "file": "ui.py"} for breach in breaches]
     first = _grade(tmp_path, Scripted(_reply(
-        _v("g1"), _v("g2", verdict, "show(total)", why), level_breaches=breaches, advisory=[{"item_id": "", "note": "a slow list"}])))
-    llm = Scripted(_reply(_v("g1"), _v("g2", evidence="show(total)")))
+        _v("g1"), _v("g2", verdict, SHOWN, why, "ui.py"), level_breaches=quoted_breaches, advisory=[{"item_id": "", "note": "a slow list"}])))
+    llm = Scripted(_reply(_v("g1"), _v("g2", evidence=SHOWN, file="ui.py")))
     grader.run_grading(Build(round=2), 2, tmp_path / "qa", ITEMS, FILES, fingerprint="fp1", level_id=LEVEL, llm=llm, reply_returns=0, last=first)
     told = llm.seen[0][1]["content"]
     assert "in the round before" in told and f"- g2: {verdict}. {' '.join(why.split())}" in told and "- note: a slow list" in told

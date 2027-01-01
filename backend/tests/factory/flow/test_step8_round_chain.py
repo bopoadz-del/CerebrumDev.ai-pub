@@ -26,6 +26,7 @@ import app.factory.flow.qa_receipts as qa_receipts
 import app.factory.flow.qa_round as qa_round
 from app.factory.flow.architect_order import ArchitectOrder, DocumentPart
 from app.factory.flow.brief_compiler import BLIND_SENTENCE
+from tests.factory.flow.test_step8_grader_chain import quoted
 
 LEVEL = levels.level_ids()[0]
 REQUIREMENTS = ["first requirement of cap one", "second requirement of cap one"]
@@ -141,9 +142,8 @@ def _world(tmp_path: Path, round_=1, broken=False):
 
 
 def _llm(verdict="met", why="absent"):
-    evidence = "alpha" if verdict == "met" else ""
     return lambda messages: {
-        "verdicts": [{"item_id": "g1", "verdict": verdict, "evidence": evidence, "why": why}]
+        "verdicts": [{"item_id": "g1", "verdict": verdict, **(quoted(messages) if verdict == "met" else {"evidence": ""}), "why": why}]
     }
 
 
@@ -153,7 +153,7 @@ def _round(tmp_path, specs, llm, round_=1, max_rounds=2, grading_cover=None, bro
     grading = [qa_brief.GradingItem(**_grading(grading_cover or {"unassigned": 0}))]
     _seal_for_blind(qa, grading)
     out = qa_round.run_qa_round(
-        build, round_, product, qa, _module(specs), _manifest(specs), grading, {"f.txt": "alpha"},
+        build, round_, product, qa, _module(specs), _manifest(specs), grading, {"f.txt": "alpha is the first of them all"},
         order=_order(), fingerprint="fp1", level_id=LEVEL, llm=llm, reply_returns=1,
         max_rounds=max_rounds, boot_timeout_s=60, withheld=withheld,
     )

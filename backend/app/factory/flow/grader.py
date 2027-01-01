@@ -6,8 +6,10 @@ breach of the build's level. Code produces the facts and checks the reply:
 
 * the product's files are read by :func:`collect_evidence` (a fact, no judgment);
 * every Grading List item gets exactly one verdict, and no other id appears;
-* a ``met`` verdict's evidence must be an excerpt that is really in a product
-  file (whitespace aside), so a verdict cannot cite what is not there;
+* a ``met`` verdict's evidence, and a level breach's, must be an excerpt of at
+  least ``MIN_QUOTE`` characters that is really in the product file it names
+  (whitespace aside), so a verdict cannot cite what is not there; a breach that
+  says "none" is none;
 * a reply that fails a check goes back to the model with the reason, at most
   ``reply_returns`` times; then :class:`GraderRefused`. No receipt is written
   for a refused reply: our own failure is never a PASS and never a FAIL.
@@ -194,6 +196,31 @@ def _squash(text: str) -> str:
     return " ".join(text.split())
 
 
+#: How long a quote is, whitespace folded, before it is evidence: a brace or a word stands in any file.
+MIN_QUOTE = 20
+#: What a level breach says when there is none.
+NO_BREACH = ("", "none")
+
+
+def _quote_fault(whose: str, entry: Mapping[str, Any], files: Mapping[str, str]) -> str:
+    """Why ``entry``'s evidence is not a quote of the product file it names in "file"; "" when it is."""
+    quote, name = _squash(str(entry.get("evidence", ""))), str(entry.get("file", ""))
+    if len(quote) < MIN_QUOTE:
+        return f"the evidence for {whose} is {len(quote)} characters; copy at least {MIN_QUOTE} from one file"
+    if name not in files or name in (COPIES_ENTRY, NOT_SHOWN_ENTRY):
+        return f"the evidence for {whose} names no product file in \"file\"; name the one it is copied from"
+    if quote not in _squash(files[name]):
+        return f"the evidence for {whose} is not an excerpt of {name}; copy it character for character (case counts) from that file"
+    return ""
+
+
+def _breach(entry: Any) -> str:
+    """What a level breach says, whitespace folded; "" where it says there is none."""
+    what = entry.get("what") if isinstance(entry, dict) else entry
+    said = _squash(what) if isinstance(what, str) else ""
+    return "" if said.strip(".").lower() in NO_BREACH else said
+
+
 def grading_messages(
     level_id: str,
     items: Sequence[GradingItem],
@@ -212,15 +239,17 @@ def grading_messages(
     system = (
         "You are the Grader of a built product. Judge each Grading List item's criterion "
         "from the product's files only; the check after it is the stated way to check it. Reply with one JSON object: "
-        '{"verdicts": [{"item_id", "verdict": "met" | "not_met", "evidence", "why"}], '
-        '"level_breaches": [...], "advisory": [{"item_id", "note", "still_right"}]}. '
-        "Give exactly one verdict per item. For \"met\", evidence is a verbatim excerpt "
-        "copied from a product file. For a criterion about an absence (something the product must not have), "
+        '{"verdicts": [{"item_id", "verdict": "met" | "not_met", "evidence", "file", "why"}], '
+        '"level_breaches": [{"what", "evidence", "file"}], "advisory": [{"item_id", "note", "still_right"}]}. '
+        f"Give exactly one verdict per item. For \"met\", evidence is a verbatim excerpt of at least {MIN_QUOTE} characters "
+        "copied from the product file named in \"file\", as the \"=== path ===\" line names it. "
+        "For a criterion about an absence (something the product must not have), "
         "quote the file that would hold it if it were there, and say in \"why\" what you searched. "
         "For a file that is not there, name it in \"why\"; the \"=== path ===\" lines are the frame "
         "around each file, not product text. "
         "List in level_breaches anything the product has that "
-        "the level does not allow.\n"
+        f"the level does not allow, each with a verbatim excerpt of at least {MIN_QUOTE} characters from the file that holds it; "
+        "where there is none, the list is empty.\n"
         "How to judge. One \"not_met\" holds the whole build and sends it back, so ask of each item: is the feature "
         "there, in real code, and does it work? Read the whole path of it, the page and the server together: a rule "
         "that the server keeps is kept, whatever the page still offers, and one that only the page keeps is not. \"not_met\" is for a feature that is not there, is a stub, "
@@ -298,21 +327,19 @@ def _check_reply(raw: Any, ids: List[str], files: Mapping[str, str]) -> str:
             f"every Grading List item needs exactly one verdict; missing {missing}, "
             f"unknown {extra}, repeated {repeated}"
         )
-    # A list of files names them; it is no text of the product, so no proof.
-    corpus = [_squash(text) for path, text in files.items() if path not in (COPIES_ENTRY, NOT_SHOWN_ENTRY)]
     for v in verdicts_raw:
         if v.get("verdict") not in ("met", "not_met"):
             faults.append(f"the verdict for {v.get('item_id')} must be \"met\" or \"not_met\"")
         if v.get("verdict") == "met":
-            quote = _squash(str(v.get("evidence", "")))
-            if not quote or not any(quote in text for text in corpus):
-                faults.append(
-                    f"the evidence for {v.get('item_id')} is not an excerpt of any product file; "
-                    "copy it character for character (case counts) from one file"
-                )
+            faults.append(_quote_fault(str(v.get("item_id")), v, files))
     breaches = raw.get("level_breaches", [])
-    if not (isinstance(breaches, list) and all(isinstance(entry, str) for entry in breaches)):
-        faults.append("level_breaches must be a list of strings")
+    if not isinstance(breaches, list):
+        faults.append("level_breaches must be a list")
+        breaches = []
+    for entry in filter(_breach, breaches):
+        whose = f"the level breach {_breach(entry)!r}"
+        faults.append(_quote_fault(whose, entry, files) if isinstance(entry, dict) else f'{whose} is not {{"what", "evidence", "file"}}')
+    faults = [fault for fault in faults if fault]
     faults += _note_faults(raw.get("advisory", []), ids)
     return " ".join(f"{n}) {fault}" for n, fault in enumerate(faults, 1))
 
@@ -358,7 +385,7 @@ def run_grading(
         )
         for v in raw["verdicts"]
     ]
-    breaches = list(raw.get("level_breaches", []))
+    breaches = [said for said in map(_breach, raw.get("level_breaches", [])) if said]
     clean = all(v.verdict == "met" for v in verdicts) and not breaches
     receipt = GraderReceipt(
         build_id=build.build_id,
