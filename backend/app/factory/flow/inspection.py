@@ -51,6 +51,7 @@ AIM_MINUTES = 10
 MOST_TURNS = 120
 MOST_IDLE = 3
 MOST_FAILED_CALLS = 3
+HELD_ON_DONE = "a held item names steps that were done: do the step, then name it"
 #: An item that must be tried is asked for once more before "could not" is taken.
 ASKED_AGAIN = 1
 SHORTEST_QUOTE = 8
@@ -252,9 +253,28 @@ class _Work:
         if raw["status"] == "could_not_try":
             return self._leave(key, str(raw["seen"]))
         steps, why = self._steps_of(raw.get("steps"))
+        if not why and raw["status"] == "held":
+            why = self._rests_on_done(raw["steps"])
         if why:
             return {"key": key, "returned": why}
         return self._hold(key, raw, steps) if raw["status"] == "held" else self._prove(key, raw, steps)
+
+    def _rests_on_done(self, named: List[Any]) -> str:
+        """Why a held item does not rest on what was done, or an empty string. It names steps
+        that were done; a step written in it may only look at one of them again (``shows``), and
+        what it looks at is measured as a replay measures it and must be so. A fault may write
+        its steps whole: they are done again from a clean start."""
+        inline = [one for one in named if not isinstance(one, str)]
+        if len(inline) == len(named) or any(one["do"] != "shows" or one["step"] not in self.done for one in inline):
+            return HELD_ON_DONE
+        for one in inline:
+            try:
+                gave = self.hand.do(one)
+            except StepRefused as exc:
+                return f"{HELD_ON_DONE} ({exc})"
+            if not gave["so"]:
+                return f"what the item shows is not so: {gave['measured']}"
+        return ""
 
     def _leave(self, key: str, seen: str) -> Dict[str, Any]:
         if not key.startswith(NOT_OWED) and self.asked_again.get(key, 0) < ASKED_AGAIN:

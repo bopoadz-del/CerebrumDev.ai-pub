@@ -190,6 +190,38 @@ def test_a_rule_is_not_held_by_looking_only(tmp_path, small, named, why):
     assert _run(tmp_path, small, model).receipt.status == "NOT_RUN" and why in model.told(2)["items"][1]["returned"]
 
 
+def _things(small, name, method="GET", **more):
+    return {"do": "send", "name": name, "as": "Ana", "method": method, "path": f"/{small.things}", **more}
+
+
+@pytest.mark.parametrize("small", BOTH, ids=lambda s: s.things)
+@pytest.mark.parametrize("steps, taken, why", [
+    (lambda s: [_things(s, "again"), {"do": "shows", "step": "again", "field": "status", "equals": 200}], False, inspection.HELD_ON_DONE),
+    (lambda s: ["list", _things(s, "more", "POST", json={"ref": "R2"})], False, inspection.HELD_ON_DONE),
+    (lambda s: ["list", {"do": "shows", "step": "list", "field": "body.items", "count": 5}], False, "is not so: list: body.items is"),
+    (lambda s: ["list", {"do": "shows", "step": "never", "field": "body.items", "count": 1}], False, inspection.HELD_ON_DONE),
+    (lambda s: ["make", "list", {"do": "shows", "step": "list", "field": "body.items", "count": 1}], True, ""),
+    (lambda s: ["make", "list"], True, ""),
+], ids=["only_written", "a_request_written", "shows_what_is_not", "shows_a_step_not_done", "shows_what_is", "names_only"])
+def test_held_rests_on_steps_that_were_done(tmp_path, small, steps, taken, why):
+    held = {"key": "requirement:book:0", "status": "held", "steps": steps(small), "seen": "it is there"}
+    model = Model({"steps": _work(small)}, {"items": [held]})
+    receipt = _run(tmp_path, small, model, most_turns=3).receipt
+    told = model.told(2)["items"][0]
+    assert (told == {"key": "requirement:book:0", "taken": "held"}) is taken and (taken or why in told["returned"])
+    assert any(i.key == "requirement:book:0" and i.status == "held" for i in receipt.items) is taken
+
+
+@pytest.mark.parametrize("small", BOTH, ids=lambda s: s.things)
+def test_a_fault_may_write_its_steps_whole_and_is_done_again(tmp_path, small):
+    written = [{**step, "name": f"{step['name']}2"} for step in _work(small)[1:]]
+    for step in written:
+        step["path"] = step["path"].replace("{{make.body.id}}", "{{make2.body.id}}")
+    fault = _twice(small, steps=[*written, {"do": "shows", "step": "list2", "field": "body.count", "equals": 2}])
+    done = _run(tmp_path, small, Model({"steps": _work(small)}, {"items": [fault]}), "twice", most_turns=2)
+    assert done.receipt.status == "FAIL" and [i.key for i in done.receipt.items if i.replayed] == [KEY[small.things]]
+
+
 # ---- the page, the mail
 
 
