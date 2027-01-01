@@ -581,7 +581,7 @@ def run_step8(
         judge=judge,
     )
     if not outcome.unjudged:
-        quality_report.write(root, qa, round_, models or {}, withheld_texts(root, qa))
+        quality_report.write(root, qa, round_, models or {}, withheld_texts(root, qa), inspections=outcome.inspections)
     receipts = (*ROUND_RECEIPTS, *qa_receipts.INSPECTION_FILES[: len(outcome.inspections)])
     keep_round(qa, _rounds(record) + 1, receipts)
     entry = {

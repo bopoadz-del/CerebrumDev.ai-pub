@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.factory.flow import page_findings, pilot_label, qa_brief, qa_receipts, qa_story, quality_report, roles, work_plan
+from app.factory.flow import flow_run, page_findings, pilot_label, qa_brief, qa_receipts, qa_story, quality_report, roles, work_plan
 from app.factory.flow.qa_receipts import JudgedFault, ProbeResult, TesterReceipt
 from tests.factory.flow.audited_products import BUILD
 from tests.factory.flow.build_root import second_time
@@ -138,6 +138,25 @@ def test_what_was_sent_at_once_and_not_shown_to_be_kept_stands_among_the_safety_
     assert len(said) == (0 if came == "held" else 1) and all(one["safety"] and f"post_{WORDS[name][0]}s" in one["line"] for one in said)
 
 
+def _inspected(key, status):
+    """One inspection that tried ``key`` on the running product, as ``status``."""
+    item = {"key": key, "status": status, "seen": "tried", "steps": [] if status == "could_not_try" else [{"do": "start"}]}
+    if status == "fault":
+        item.update(expected="refused", reason="user_words", replayed=True)
+    return qa_receipts.InspectionReceipt(build_id=BUILD, fingerprint="f", status="FAIL" if status == "fault" else "PASS", items=[item])
+
+
+@pytest.mark.parametrize("name", list(DESKS))
+@pytest.mark.parametrize("status, shown", [("held", True), ("could_not_try", False), ("fault", False)])
+def test_what_an_inspector_held_on_the_running_product_is_shown(name, status, shown):
+    receipt = _receipt(("sent_twice", False))
+    came = quality_report._tests(receipt, [qa_story.test_name(s.id) for s in _stories(name)])
+    before = {one["id"] for one in quality_report.untried(_plan(name), _Brief(_stories(name)), came, receipt)}
+    after = {one["id"] for one in quality_report.untried(_plan(name), _Brief(_stories(name)), came, receipt,
+                                                         inspections=[_inspected(quality_report.plan_key("a1"), status)])}
+    assert "a1" in before and ("a1" in after) is not shown and before - {"a1"} == after - {"a1"}
+
+
 @pytest.mark.parametrize("says", ["the field 'Bed' was lost", "a person reads the id 'o7f3a9c2'"])
 def test_a_finding_nobody_judged_is_told_with_its_words(says):
     page = {"check": page_findings.IDS, "where": "Step 3", "says": says, "about": "x"}
@@ -166,6 +185,53 @@ def test_step_8_writes_the_report_of_its_round(tmp_path, monkeypatch, row):
     alone = {"sites": "sealing", "shelf": "shredding"}[row["name"]]
     assert sum(caps[alone]["routes"].values()) == 0 and all(cap["routes"]["held"] for name, cap in caps.items() if name != alone)
     assert quality_report.load(qa, "another") is None
+
+
+@pytest.mark.parametrize("name", ["sites", "shelf"])
+@pytest.mark.parametrize("status", ["held", "could_not_try"])
+def test_the_report_says_what_the_running_product_showed_and_the_label_is_not_blocked_by_it(tmp_path, monkeypatch, name, status):
+    row = {"sites": SITES, "shelf": SHELF}[name]
+    root, qa = _story_fails(tmp_path, monkeypatch, row)
+    plan = work_plan.parse_plan((root / work_plan.PLAN_JSON_RELPATH).read_bytes())
+    record = work_plan.PlannedRecord.model_validate({"record": "it", "states": [{"name": "kept", "end": True}], "rules": second_time(
+        doors=[{"rule": "one only", "routes": [plan.routes[1].key()]}])})
+    monkeypatch.setattr(work_plan, "parse_plan", lambda _raw: plan.model_copy(update={"records": [record]}))
+    brief = qa_brief.load_qa_brief(qa).model_copy(update={"safety": ["a1", "r1"]})
+    monkeypatch.setattr(qa_brief, "load_qa_brief", lambda _qa: brief)
+    monkeypatch.setattr(qa_receipts, "load_receipts", lambda _qa: (_receipt(), SimpleNamespace(verdicts=[])))
+    before = quality_report.made(root, qa, 1, {})
+    rule = next(one for one in before["untried"] if one["safety"])
+    said = quality_report.made(root, qa, 1, {}, inspections=[_inspected(quality_report.plan_key(rule["id"]), status)])
+    held = status == "held"
+    assert before["shown_on_the_running_product"] == [] and said["shown_on_the_running_product"] == ([rule["id"]] if held else [])
+    assert (rule in said["untried"]) is not held and {**said, "untried": before["untried"], "shown_on_the_running_product": []} == before
+    blocked = [one["id"] for one in pilot_label.safety_untried(said)]
+    label = pilot_label.label({**_label_record(), "safety_untried": pilot_label.safety_untried(said)}, "pilot")
+    assert (rule["id"] in blocked) is not held and (rule["id"] in [one["id"] for one in label["blocked"]]) is not held
+
+
+def _label_record():
+    from tests.factory.flow.test_pilot_label import _record
+
+    return _record(not_proven=[])
+
+
+@pytest.mark.parametrize("row", [SITES, SHELF], ids=["sites", "shelf"])
+def test_step_8_gives_the_report_what_its_inspectors_found(tmp_path, monkeypatch, row):
+    root, qa = _story_fails(tmp_path, monkeypatch, row)
+    _reported(monkeypatch, row)
+    found = _inspected(quality_report.plan_key("a1"), "held")
+    given = []
+
+    def inspector(tester, booted):
+        qa_receipts.write_inspection_receipt(qa, found)
+        return found
+
+    made = quality_report.made
+    monkeypatch.setattr(flow_run.inspection_round, "inspectors", lambda *a, **k: [inspector])
+    monkeypatch.setattr(quality_report, "made", lambda *a: given.append(a[4]) or made(*a))
+    _step8(root, qa, row, Seat(lambda line: {"whose": "story"}))
+    assert [list(one) for one in given] == [[found]] and quality_report.load(qa, BUILD)["shown_on_the_running_product"] == []
 
 
 @pytest.mark.parametrize("name", ["test_twice_post_orders", "test_twice_post_doses"])

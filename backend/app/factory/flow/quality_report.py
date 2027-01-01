@@ -65,9 +65,11 @@ def _why_not(story: qa_story.Story, came: Mapping[str, str], judged: Mapping[str
 
 
 def untried(plan: work_plan.WorkPlan, brief: qa_brief.QaBrief, came: Mapping[str, str], receipt: qa_receipts.TesterReceipt,
-            pages: Optional[Mapping[str, Any]] = None) -> List[Dict[str, Any]]:
+            pages: Optional[Mapping[str, Any]] = None,
+            inspections: Sequence[qa_receipts.InspectionReceipt] = ()) -> List[Dict[str, Any]]:
     """Each answer and each door of a rule that nothing has shown, the safety rules first. What was
-    taken at the same moment must be kept (owner, 30 Dec): where that was not shown it stands among them."""
+    taken at the same moment must be kept (owner, 30 Dec): where that was not shown it stands among them.
+    What an inspector held on the running product is shown."""
     judged = {one.name: one for one in receipt.judged if one.kind == "story"}
     failed = {name for name, one in judged.items() if one.holds()}  # it was tried, and the product is wrong
     shown = [s for s in brief.stories if came[qa_story.test_name(s.id)] == "held" or qa_story.test_name(s.id) in failed]
@@ -104,6 +106,8 @@ def untried(plan: work_plan.WorkPlan, brief: qa_brief.QaBrief, came: Mapping[str
     if apart:
         left.append({"id": SENT_AT_ONCE, "line": f"Sent several times at the same moment, all that was taken is kept: {', '.join(apart)}",
                      "why": NOT_TOGETHER, "safety": True})
+    held = {i.key for told in inspections for i in told.items if i.status == "held"}
+    left = [one for one in left if plan_key(one["id"]) not in held]
     return sorted(left, key=lambda one: not one["safety"])
 
 
@@ -142,7 +146,8 @@ def _capabilities(plan: work_plan.WorkPlan, order: Any, manifest: Sequence[Mappi
     return told
 
 
-def made(root: Path | str, qa_root: Path | str, round_: int, models: Mapping[str, str]) -> Dict[str, Any]:
+def made(root: Path | str, qa_root: Path | str, round_: int, models: Mapping[str, str],
+         inspections: Sequence[qa_receipts.InspectionReceipt] = ()) -> Dict[str, Any]:
     root, qa = Path(root), Path(qa_root)
     plan = work_plan.parse_plan((root / plan_review.PLAN_JSON_RELPATH).read_bytes())
     order, brief, manifest = load_order(root), qa_brief.load_qa_brief(qa), qa_brief.load_testing_manifest(qa)
@@ -151,6 +156,8 @@ def made(root: Path | str, qa_root: Path | str, round_: int, models: Mapping[str
     pages = page_findings.load(qa)
     twice = [name for name in came if name.startswith(qa_story.TWICE_LEAD)]
     stories = [qa_story.test_name(story.id) for story in brief.stories]
+    left = untried(plan, brief, came, receipt, pages, inspections)
+    shown = {one["id"] for one in untried(plan, brief, came, receipt, pages)} - {one["id"] for one in left}
     return {
         "build_id": brief.build_id, "round": round_, "level": brief.level,
         "seconds": receipt.seconds, "limit_s": receipt.limit_s,
@@ -165,20 +172,22 @@ def made(root: Path | str, qa_root: Path | str, round_: int, models: Mapping[str
         ],
         "faults": [one.model_dump(exclude={"key"}) for one in receipt.judged],
         "pages": None if pages is None else {"found": pages["counts"], "tried": pages["tried"], "not_tried": len(pages["not_tried"])},
-        "untried": untried(plan, brief, came, receipt, pages),
+        "untried": left,
+        "shown_on_the_running_product": sorted(shown),
         "rules": len(work_plan.second_time_answers(plan)) + len(work_plan.rule_doors(plan)),
         "safety_named": brief.safety is not None and set(brief.safety) <= {*work_plan.second_time_answers(plan), *work_plan.rule_doors(plan)},
         "models": dict(models),
     }
 
 
-def write(root: Path | str, qa_root: Path | str, round_: int, models: Mapping[str, str], sealed: Sequence[str] = ()) -> None:
+def write(root: Path | str, qa_root: Path | str, round_: int, models: Mapping[str, str], sealed: Sequence[str] = (),
+          inspections: Sequence[qa_receipts.InspectionReceipt] = ()) -> None:
     """The report of the round that was just judged. It is told beside the verdict, so what
     keeps it from being made is logged and changes nothing of the build."""
     path = Path(qa_root) / NAME
     path.unlink(missing_ok=True)
     try:
-        said = _covered(made(root, qa_root, round_, models), [text for text in sealed if text])
+        said = _covered(made(root, qa_root, round_, models, inspections), [text for text in sealed if text])
         own_files.replace_text(path, json.dumps(said, indent=2, ensure_ascii=False) + "\n")
     except Exception as exc:  # noqa: BLE001 — a report that could not be made is not the product's fault
         logger.warning("flow quality report: not made: %s", type(exc).__name__)
