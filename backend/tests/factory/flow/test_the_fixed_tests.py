@@ -25,6 +25,18 @@ from tests.factory.flow.test_qa_gen import PRODUCTS, SEED, _Build, _by_key, _fai
 from tests.factory.flow.test_stories_of_the_second_time import _root
 from tests.factory.flow.test_the_first_administrator_proves_it import CODE, PROOFS
 
+#: What rounds an amount that came as text, as money is rounded: more figures than it can hold end in ``otherwise``.
+ROUNDED = """    import decimal
+    if isinstance({word}, str) and {word}.isdigit():
+        try:
+            decimal.Decimal({word}).quantize(decimal.Decimal("0.01"))
+        except decimal.InvalidOperation:
+            {otherwise}
+"""
+#: Where that is put in the two products: the line it stands before.
+KEPT = '    pid = "paper-%d" % (len(PAPERS) + 1)\n'
+RANGE = "        if not 0 <= metres <= 15:\n"
+
 #: A fault planted in a right product: the file, what stands there, what is put in its place, and what the test says.
 BREAKS = {
     "a secret longer than what hashes it takes": (
@@ -45,6 +57,12 @@ BREAKS = {
     "a long name of the kind it takes": (
         "shelf", "shelf.py", "    pid = \"paper-%d\" % (len(PAPERS) + 1)", "    if len(scan.filename) > 255:\n        raise OSError(\"File name too long\")\n    pid = \"paper-%d\" % (len(PAPERS) + 1)",
         'POST /papers answered 500 to scan={"filename": "xxxxxxxx'),
+    "an amount sent as text that is too long to round": (
+        "shelf", "shelf.py", KEPT, ROUNDED.format(word="title", otherwise="raise") + KEPT,
+        'POST /papers answered 500 to title="' + "9" * 30 + '"'),
+    "a number sent as text that is too long to round": (
+        "tides", "app.py", RANGE, ROUNDED.format(word='sent["metres"]', otherwise="raise").replace("    ", "        ") + RANGE,
+        "POST /readings raised InvalidOperation: [<class 'decimal.InvalidOperation'>] on metres=\"" + "9" * 30 + '"'),
 }
 
 
@@ -59,6 +77,19 @@ def test_what_breaks_a_product_is_caught_by_the_one_test_of_it(tmp_path, fault):
     assert said in " ".join(told.unmet)
     # Only the calls that broke are kept, and none of them is the plan's own: nobody is asked whose fault it is.
     assert told.calls and told.calls[-1]["as_planned"] is False and told.calls[-1]["status"] >= 500
+
+
+@pytest.mark.parametrize("name, file, line, word, refuse", [
+    ("shelf", "shelf.py", KEPT, "title", 'raise HTTPException(status_code=422, detail="too long")'),
+    ("tides", "app.py", RANGE, 'sent["metres"]', 'return _answer(start_response, "422 Unprocessable Entity", {"detail": "too long"})'),
+])
+def test_a_product_that_refuses_a_number_too_long_to_round_passes(tmp_path, name, file, line, word, refuse):
+    product = PRODUCTS[name]
+    rounds = ROUNDED.format(word=word, otherwise=refuse)
+    rounds = rounds.replace("    ", "        ") if name == "tides" else rounds
+    assert product.files[file].count(line) == 1
+    receipt = _run(tmp_path, product, files={**product.files, file: product.files[file].replace(line, rounds + line)})
+    assert receipt.status == "PASS" and not _failed(receipt) and not _not_run(receipt)
 
 
 @pytest.mark.parametrize("routes, written", [(None, True), (1, False)], ids=["a route takes a value", "no route takes one"])
@@ -217,3 +248,14 @@ def test_a_test_for_what_a_setting_holds_takes_no_other_field(held, said):
 @pytest.mark.parametrize("settings", [7, True, "x", [7], [{"name": "K", "value": ["a"]}], [{"name": "K", "value": {"a": 1}}], [{"name": "K", "from_value": ["a"]}]])
 def test_settings_in_no_shape_end_no_build(settings):
     assert qa_brief._sound_fixed([], PRODUCTS["sites"].plan(), settings) == []
+
+
+@pytest.mark.parametrize("name", list(qa_brief.QaReply.model_fields))
+def test_the_reply_he_is_shown_names_every_list_he_may_answer(name):
+    shown = qa_brief._TEACHING.rpartition("Reply with one JSON object ")[2]
+    assert f'"{name}": [' in shown
+
+
+@pytest.mark.parametrize("shape", ['{"id", "route", "field"}', '{"id", "not_here"}'])
+def test_the_reply_he_is_shown_has_both_shapes_of_an_answer_on_a_fixed_test(shape):
+    assert shape in qa_brief._TEACHING.rpartition("Reply with one JSON object ")[2]
