@@ -70,6 +70,18 @@ def test_a_list_with_nothing_of_a_kind_on_it_proves_nothing_of_that_kind(tmp_pat
     assert set(UNPROVEN.values()) & set(left) == {UNPROVEN[missing]}
 
 
+@pytest.mark.parametrize("small", BOTH, ids=lambda s: s.things)
+@pytest.mark.parametrize("status", ["held", "could_not_try"])
+def test_what_the_plan_answers_and_no_story_showed_proves_and_keeps_back_neither_the_main_work_nor_the_rules(tmp_path, small, status):
+    root, _ = _world(tmp_path, small)
+    plan = {"key": f"{qa_receipts.PLAN_KEY}a1", "status": status, "steps": [{"do": "start"}] if status == "held" else [], "seen": "tried"}
+    left = pilot_label.not_proven(root, "pilot", _receipt_of(small, 1), [_looked(small, plan)])
+    assert not {UNPROVEN["main_work"], UNPROVEN["record_rules"]} & set(left)
+    alone = qa_receipts.InspectionReceipt(build_id="b", fingerprint="f", status="PASS", items=[plan])
+    left = pilot_label.not_proven(root, "pilot", _receipt_of(small, 1), [alone])
+    assert {UNPROVEN["main_work"], UNPROVEN["record_rules"]} <= set(left)
+
+
 def _record(outcome="store_green", inspected=1, **more):
     files = [{"file": name, "sha256": "0" * 64} for name in FILES[: 3 + inspected]]
     entry = {"files": [{"file": "f", "sha256": "0" * 64}]}

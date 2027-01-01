@@ -29,6 +29,10 @@ SECOND_INSPECTION_FILE = "SECOND_INSPECTION_RECEIPT.json"
 INSPECTION_FILES = (INSPECTION_FILE, SECOND_INSPECTION_FILE)
 #: How the keys of the level's own items begin: one of these may be left untried, and is then named to the user.
 LEVEL_KEY = "level:"
+#: How the keys of an answer or a rule of the plan begin that no story showed.
+PLAN_KEY = "plan:"
+#: Tried where they can be; where they cannot, they hold no round and are told.
+NOT_OWED = (LEVEL_KEY, PLAN_KEY)
 
 
 class ReceiptMissing(RuntimeError):
@@ -237,7 +241,7 @@ def proven_faults(receipt: InspectionReceipt) -> List[InspectedItem]:
 
 def must_be_tried(receipt: InspectionReceipt) -> List[InspectedItem]:
     """What was not tried and may not be left so."""
-    return [i for i in receipt.items if i.status == "could_not_try" and not i.key.startswith(LEVEL_KEY)]
+    return [i for i in receipt.items if i.status == "could_not_try" and not i.key.startswith(NOT_OWED)]
 
 
 PLAIN_PROCESS = "plain process"
