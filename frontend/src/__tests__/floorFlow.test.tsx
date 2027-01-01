@@ -289,6 +289,22 @@ describe('Your Platforms with a flow build', () => {
     expect(watchBuildMock).not.toHaveBeenCalled()
   })
 
+  it.each([
+    [[{ id: 'a1', line: 'one rule', why: 'no story tries it' }], null],
+    [[{ id: 'a1', line: 'one rule', why: '' }, { id: 'r2 POST /x', line: 'another rule', why: '' }], null],
+    [[], 'Pilot'],
+  ])('its card names the level beside Ready only when no rule still blocks it (%j)', async (blocked, level) => {
+    const status = {
+      ...storeGreen(null),
+      level: 'pilot',
+      label: { text: 'not pilot ready', not_proven: [], inspected: 'not inspected', blocked },
+    }
+    flowStatusMock.mockResolvedValue(status)
+    render(<FlowPlatformCard sessionId="sess_lv" seed={status} fallbackTitle="x" />)
+    expect(await screen.findByTestId('platforms-flow-state')).toHaveTextContent(FLOW_WORDS.platforms.ready)
+    expect(screen.queryByTestId('platforms-flow-level')?.textContent ?? null).toBe(level)
+  })
+
   it.each(['runner', 'none'])('a %s session keeps the runner panel and reads no flow status', async (engine) => {
     getMock.mockResolvedValue(engine === 'runner' ? { generation: { engine: 'runner', output_dir: '/r' } } : {})
     render(<Platforms sessionId="sess_pr" />)

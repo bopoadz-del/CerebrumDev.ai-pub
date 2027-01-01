@@ -256,6 +256,16 @@ describe('FlowBuildPanel: a safety rule nobody tried', () => {
     expect(within(card).getByTestId('flow-blocked')).toHaveTextContent(second.line)
   })
 
+  it.each([
+    [[pour], null],
+    [[dose, pour], null],
+    [[], 'Pilot'],
+  ])('the level stands beside Ready only when no rule still blocks it', async (blocked, level) => {
+    const card = await mount({ ...storeGreen(null), level: 'pilot', label: { text, not_proven: [], inspected: 'not inspected', blocked } })
+    expect(within(card).getByTestId('floor-build-state')).toHaveTextContent('Ready')
+    expect(within(card).queryByTestId('floor-ready-level')?.textContent?.includes(String(level)) ?? null).toBe(level ? true : null)
+  })
+
   it.each([pour, dose])('a press that is refused says so and the rule stays', async (rule) => {
     const card = await mount({ ...storeGreen(null), level: 'pilot', label: { text, not_proven: [], inspected: 'inspected once', blocked: [rule] } })
     acceptMock.mockRejectedValue(new Error('x'))
