@@ -86,6 +86,7 @@ def drive(
     built: Optional[Callable[[], Any]] = None,
     inspection: bool = False,
     audit_s: float = 0.0,
+    plan_faults: bool = False,
 ) -> Dict[str, Any]:
     """Run a started run from the step its record takes next
     (``flow_run.next_step``) until no step comes next, and return the last
@@ -106,6 +107,8 @@ def drive(
     ``audit_s`` is how long the Architect has for his one audit of the approved plan's
     technical part (``plan_audit``). The Writer builds meanwhile: step 6 then goes on
     beside step 7 (``beside_build``). 0 is no audit, and step 6 then runs before step 7.
+    ``plan_faults`` has step 5 go through a plan it passes once more for faults in the plan
+    itself, before anything is built (``plan_review.ask_faults``).
 
     What step 7 installs for the Factory's own runs of the product
     (``build_selftest.install_requirements``) is not kept past this call,
@@ -127,7 +130,7 @@ def drive(
         3: lambda: _planned(3),
         4: lambda: _planned(4),
         5: lambda: flow_run.run_step5(
-            root, reviewer=calls["architect"], writer_revise=runner.writer_reviser(root, calls["writer"])
+            root, reviewer=calls["architect"], writer_revise=runner.writer_reviser(root, calls["writer"]), plan_faults=plan_faults
         ),
         6: lambda: _seal_and_build() if audit_s > 0 else flow_run.run_step6(root, qa, llm=calls["architect"]),
         7: lambda: build_round.run_step7_from_roles(

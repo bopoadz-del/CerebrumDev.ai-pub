@@ -386,6 +386,8 @@ def flow_config_defaults() -> Dict[str, Any]:
         "boot_timeout_s": _num("FACTORY_FLOW_BOOT_TIMEOUT_S", 300.0),
         # How long the Architect has to go through the approved plan's technical part, once.
         "audit_s": _num("FACTORY_FLOW_AUDIT_S", 600.0),
+        # A plan the Architect passes is gone through once more for faults in the plan itself, before anything is built.
+        "plan_faults": True,
         # Whether step 8 also uses the running product before it may pass.
         "inspection": os.getenv("FACTORY_FLOW_INSPECTION", "").strip().lower() in ("1", "true", "on", "yes"),
     }
@@ -528,6 +530,7 @@ def run_new_engine(
     built: Optional[Callable[[], Any]] = None,
     inspection: bool = False,
     audit_s: float = 0.0,
+    plan_faults: bool = False,
 ) -> Dict[str, Any]:
     """Run the build's steps 2-9 through one driver (``run_flow.drive``),
     from the step its run record takes next.
@@ -570,6 +573,7 @@ def run_new_engine(
         built=built,
         inspection=inspection,
         audit_s=audit_s,
+        plan_faults=plan_faults,
     )
 
 
