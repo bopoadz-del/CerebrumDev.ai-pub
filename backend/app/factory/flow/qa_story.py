@@ -140,6 +140,28 @@ def is_twice(node_id: str) -> bool:
 # ---- facts about a story against the approved plan --------------------------
 
 
+def sent_as(route: PlannedRoute) -> str:
+    """How the route's request fields are sent: as the plan says, else JSON for
+    a route that writes and query values for any other."""
+    if route.sent_as:
+        return route.sent_as
+    return "json" if route.method.value in ("POST", "PUT", "PATCH") else "query"
+
+
+def _send_faults(step_call: str, name: str, value: Any, route: PlannedRoute) -> List[str]:
+    """Why the tests cannot send ``value`` in ``name`` as it is written, or nothing. A file is its name
+    and what it holds, or null for a call that sends none; what travels as text is no object."""
+    kind = route.request_types.get(name)
+    if kind == "file":
+        whole = isinstance(value, dict) and set(value) == {"filename", "content"} and all(isinstance(part, str) for part in value.values())
+        return [] if value is None or whole else [
+            f"sends {value!r} for {name!r}, which the plan types as a file: send {{\"filename\", \"content\"}}, each as text, or null to send no file"
+        ]
+    if isinstance(value, dict) and sent_as(route) != "json" and not moments.fits(value, kind or ""):
+        return [f"sends {value!r} for {name!r}, which {step_call} takes as text: send one plain value"]
+    return []
+
+
 def _reference_faults(ref: FromStep, before: Dict[str, PlannedRoute], refused: set) -> List[str]:
     """Why ``ref`` names nothing an earlier step's reply carries, or nothing."""
     if ref.step in refused:
@@ -213,6 +235,7 @@ def story_faults(stories: Sequence[Story], plan: WorkPlan) -> List[str]:
             found += [f"sends {value!r} for {name!r}, which the plan types as {route.request_types[name]}: a day is told so only in a date or a datetime"
                       for name, value in step.send.items()
                       if moments.fits(value, "datetime") and route.request_types.get(name) in ("text", "boolean", *_NUMBERS)]
+            found += [fault for name, value in step.send.items() if name in route.request for fault in _send_faults(step.call, name, value, route)]
             found += [f"gives an id for {name!r}, which {step.call} does not carry" for name in step.ids
                       if name not in carried and name not in route.request]
             for ref in step.ids.values():

@@ -157,12 +157,7 @@ def _read_of(plan: WorkPlan) -> Dict[str, Dict[str, str]]:
     return read_of
 
 
-def _sent_as(route: PlannedRoute) -> str:
-    """How the route's request fields are sent: as the plan says, else JSON for
-    a route that writes and query values for any other."""
-    if route.sent_as:
-        return route.sent_as
-    return "json" if route.method.value in ("POST", "PUT", "PATCH") else "query"
+_sent_as = qa_story.sent_as
 
 
 def _route_spec(route: PlannedRoute, open_routes: List[str], sign_in: Optional[str]) -> Dict[str, Any]:
@@ -670,7 +665,7 @@ def _sent(client, route, ids, body, headers):
         else:
             files = {
                 f: (body[f]["filename"], body[f]["content"].encode("utf-8"))
-                for f in route["file_fields"] if f in body
+                for f in route["file_fields"] if body.get(f) is not None  # a story sends null where the call carries no file
             }
             if files:
                 kwargs["files"] = files
