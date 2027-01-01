@@ -1,6 +1,6 @@
 """Chain tests for step 8's Grader (grader.py): files read from a real product
 folder, a scripted reply standing in for the model, the receipt read back from
-disk. ``collect_evidence``, ``grading_messages``, ``_check_reply`` and
+disk. ``collect_evidence``, ``grading_messages``, ``_check_reply``, ``_quote_fault`` and
 ``run_grading`` are each named here."""
 
 from __future__ import annotations
@@ -151,6 +151,21 @@ def test_met_is_returned_on_a_quote_too_short_or_not_in_the_file_it_names(quote,
     files = {**FILES, grader.NOT_SHOWN_ENTRY: "return list_all_orders_of_today() (50 bytes)"}
     problem = grader._check_reply(_reply(_v("g1", evidence=quote, file=file), _v("g2", evidence=SHOWN, file="ui.py")), ["g1", "g2"], files)
     assert problem == "1) " + said + problem.split(said, 1)[1] and "2)" not in problem
+
+
+# Two products: each quote is read against the one file it names, and only there.
+@pytest.mark.parametrize("files, name, quote, other", [
+    (FILES, "app.py", "return list_all_orders_of_today()", "ui.py"),
+    ({"srv/loans.py": "def lend(book):\n    refuse_when_the_book_is_out(book)\n", "web/shelf.js": "render(everyShelfOfTheBranch)\n"},
+     "srv/loans.py", "refuse_when_the_book_is_out(book)", "web/shelf.js"),
+])
+def test_quote_fault_takes_twenty_characters_of_the_file_named_and_nothing_less(files, name, quote, other):
+    assert grader._quote_fault("g1", {"evidence": "  " + quote + "\n", "file": name}, files) == ""
+    assert grader._quote_fault("g1", {"evidence": "{", "file": name}, files) == (
+        f"the evidence for g1 is 1 characters; copy at least {grader.MIN_QUOTE} from one file")
+    assert grader._quote_fault("g1", {"evidence": quote}, files) == (
+        'the evidence for g1 names no product file in "file"; name the one it is copied from')
+    assert grader._quote_fault("g1", {"evidence": quote, "file": other}, files).startswith(f"the evidence for g1 is not an excerpt of {other}")
 
 
 @pytest.mark.parametrize("quote, file", [("return list_all_orders_of_today()", "app.py"), (SHOWN, "ui.py")])
