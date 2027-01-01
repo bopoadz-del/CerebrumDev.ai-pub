@@ -1033,6 +1033,20 @@ def _story_ids(client, route, step, chain, replies, walked):
     return ids
 
 
+def _not_its_refusal(step, reply):
+    """What is wrong with the answer to a step that must be refused; "" when it is refused for a
+    reason of its own. 404 says the record or the route was not found, so nothing was asked of the
+    rule. 422 says the request was not taken as sent: the refusal of values the step sends of its
+    own, and no refusal of a step that sends only the plan's sample, which the route's test sends."""
+    code = reply.status_code
+    if not 400 <= code < 500:
+        return f"answered {code}; it must be refused: {_words(reply)}"
+    if code != 404 and (code != 422 or step["send"]):
+        return ""
+    why = "the record or the route was not found" if code == 404 else "the plan's own sample was not taken"
+    return f"answered {code}, which is no refusal of the step: {why}: {_words(reply)}"
+
+
 def _is_made(chain, call, answers):
     """A record the product took of a call that it might have refused is made: what must come
     first of a later step is not made once more. One that was made before stays the one meant."""
@@ -1059,9 +1073,8 @@ def _tell(client, story):
             if not step["keeps_sign_in"]:
                 people.come_back(None)
                 shut_out = people.come_back(who)
-                if shut_out and step["outcome"] != "works":  # who is not let in is refused the step too
-                    walked.append(f"{step['call']}: {shut_out}")
-                    continue
+                if shut_out and step["outcome"] != "works":  # the step was never called: nothing of it is shown
+                    pytest.skip(f"not run: {step['call']} was not called: {shut_out}")
                 assert not shut_out, shut_out
             people.headers(None, route)
             ids = _story_ids(client, route, step, chain, replies, walked)
@@ -1085,8 +1098,9 @@ def _tell(client, story):
             continue
         reply = _send(client, route, ids, body, people.headers(who, route), as_planned=False)
         if step["outcome"] == "refused":
-            assert 400 <= reply.status_code < 500, f"{done} answered {reply.status_code}; it must be refused{after}"
-            walked.append(done + ", refused")
+            fault = _not_its_refusal(step, reply)
+            assert not fault, f"{done} {fault}{after}"
+            walked.append(f"{done}, refused with {reply.status_code}")
             continue
         if step["outcome"] == "either":
             assert reply.status_code < 500, f"{done} answered {reply.status_code}: {_words(reply)}{after}"
