@@ -105,10 +105,40 @@ def test_the_whole_suite_runs_and_says_why(repo, monkeypatch, files, why):
     _write(repo, files)
     calls = []
     real = subprocess.run
-    monkeypatch.setattr(tp.subprocess, "run", lambda cmd, **k: calls.append(cmd) or type("P", (), {"returncode": 0}) if "pytest" in cmd else real(cmd, **k))
+    monkeypatch.setattr(tp.subprocess, "run", lambda cmd, **k: calls.append(cmd) or type("P", (), {"returncode": 0, "stdout": ""}) if "pytest" in cmd else real(cmd, **k))
     code, text = _run(repo)
     assert code == 0 and text == f"## Backend tests: all 4 files\n\nWhy all: {why}.\n"
-    assert [c[-1] for c in calls] == ["t"]
+    ran = [arg for c in calls for arg in c if arg.endswith(".py")]
+    assert sorted(ran) == sorted(t.removeprefix("b/") for t in TESTS)
+
+
+@pytest.mark.parametrize("count,parts,sizes", [(7, 3, [3, 2, 2]), (2, 3, [1, 1]), (0, 3, [])])
+def test_every_test_file_is_in_exactly_one_part(count, parts, sizes):
+    tests = [f"t{n}.py" for n in range(count)]
+    got = tp.split(tests, parts)
+    assert [len(p) for p in got] == sizes
+    assert sorted(t for p in got for t in p) == tests
+
+
+@pytest.mark.parametrize("broken", [None, *sorted(TESTS)])
+def test_the_whole_suite_is_red_when_any_one_file_is(repo, broken):
+    _write(repo, {"store.pin": "1", **({broken: "def test_x():\n    assert False\n"} if broken else {})})
+    assert _run(repo)[0] == (1 if broken else 0)
+
+
+@pytest.mark.parametrize("emptied,code", [(["b/t/test_fee.py"], 0), (sorted(TESTS), 5)])
+def test_a_file_without_a_test_passes_and_a_suite_without_one_does_not(repo, emptied, code):
+    _write(repo, {"store.pin": "1", **dict.fromkeys(emptied, "X = 1\n")})
+    assert _run(repo)[0] == code
+
+
+@pytest.mark.parametrize("where", ["Path('left.txt')", "Path(tempfile.gettempdir()) / 'left.txt'"])
+def test_the_parts_do_not_see_each_others_files(repo, where):
+    """Each of the three parts writes the same file and must be the first to."""
+    body = f"import tempfile\nfrom pathlib import Path\n\n\ndef test_x():\n    with ({where}).open('x') as fh:\n        fh.write('x')\n"
+    _write(repo, {"store.pin": "1", **dict.fromkeys(sorted(TESTS)[:3], body)})
+    assert _run(repo)[0] == 0
+    assert not (repo / "b" / "left.txt").exists()
 
 
 @pytest.mark.parametrize("missing", [cm.MAP_FILE, cm.FINGERPRINT_FILE])
