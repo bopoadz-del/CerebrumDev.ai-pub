@@ -386,8 +386,8 @@ def flow_config_defaults() -> Dict[str, Any]:
         "boot_timeout_s": _num("FACTORY_FLOW_BOOT_TIMEOUT_S", 300.0),
         # How long the Architect has to go through the approved plan's technical part, once.
         "audit_s": _num("FACTORY_FLOW_AUDIT_S", 600.0),
-        # Whether step 8 also uses the running product before it may pass.
-        "inspection": os.getenv("FACTORY_FLOW_INSPECTION", "").strip().lower() in ("1", "true", "on", "yes"),
+        # Step 8 uses the running product unless it is switched off.
+        "inspection": os.getenv("FACTORY_FLOW_INSPECTION", "").strip().lower() not in ("0", "false", "off", "no"),
     }
 
 
