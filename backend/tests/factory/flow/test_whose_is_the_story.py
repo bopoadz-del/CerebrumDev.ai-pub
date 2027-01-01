@@ -10,7 +10,7 @@ import json
 
 import pytest
 
-from app.factory.flow import fault_sorting, flow_run, page_findings, plan_review, qa_brief, qa_receipts, qa_round, qa_tester, red_sorting, work_plan
+from app.factory.flow import fault_sorting, flow_run, page_findings, plan_review, qa_brief, qa_receipts, qa_round, qa_tester, red_sorting, story_again, work_plan
 from app.factory.flow.architect_order import load_order
 from app.factory.flow.build_receipt import RECEIPT_RELPATH
 from app.factory.flow.llm import CallStopped, NoJsonObject
@@ -29,10 +29,19 @@ class Seat:
     """The Architect: asked of the routes he answers as ``routes`` does; of the stories and the
     pages with ``say(number, line)`` or with the next of ``first``."""
 
-    def __init__(self, say, *, routes=None, first=()):
+    def __init__(self, say, *, routes=None, first=(), again=None):
         self.say, self.routes, self.first, self.asked, self.order = say, routes or Architect({}), list(first), [], []
+        #: Asked to write stories again he writes none, or what ``again`` gives for each asking in turn.
+        self.again, self.written = list(again or []), []
 
     def __call__(self, messages):
+        if messages[0]["content"] == story_again._TEACHING:
+            self.order.append("again")
+            self.written.append(messages)
+            said = self.again.pop(0) if self.again else {"stories": [], "not_tried": []}
+            if isinstance(said, BaseException):
+                raise said
+            return said
         mine = messages[0]["content"] == fault_sorting._TEACHING
         self.order.append("stories" if mine else "routes")
         if not mine:
@@ -192,7 +201,7 @@ def test_the_stories_are_judged_on_the_run_after_a_bad_sample_was_put_right(tmp_
     root, qa = _story_fails(tmp_path, monkeypatch, row, rule=True)
     seat = Seat(lambda line: {"whose": "story"}, routes=Architect(_sample(row)))
     _record, outcome = _step8(root, qa, row, seat)
-    assert seat.order == ["routes", "stories"] and outcome.status == "PASS" and len(outcome.tester.judged) == 1
+    assert seat.order == ["routes", "stories", "again"] and outcome.status == "PASS" and len(outcome.tester.judged) == 1
 
 
 @pytest.mark.parametrize("row", [SITES, SHELF], ids=["sites", "shelf"])

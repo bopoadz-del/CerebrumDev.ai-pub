@@ -39,7 +39,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from app.factory.flow import architect_order, build_facts, build_receipt, build_run, grader, plan_review, qa_brief
-from app.factory.flow import brief_compiler, fault_sorting, inspection, inspection_round, own_files, pilot_label, qa_receipts, quality_report, qa_round, qa_tester, red_sorting, store_gate, work_plan, writer_note
+from app.factory.flow import brief_compiler, fault_sorting, inspection, inspection_round, own_files, pilot_label, qa_receipts, quality_report, qa_round, qa_tester, red_sorting, store_gate, story_again, work_plan, writer_note
 from app.factory.flow.build_receipt import NOT_BUILT
 from app.factory.flow.prompt import WriterPrompt
 
@@ -473,16 +473,26 @@ def _first_tests(
 ) -> Optional[qa_tester.GeneratedOutcome]:
     """The tests' run before a round is judged. What it showed stands for the round
     when nothing of ours was wrong; None when something was put right: then they run again."""
-    if red_sorting.load(qa, brief.build_id, round_) is not None:
+    def run() -> qa_tester.GeneratedOutcome:
+        return qa_tester.run_generated_round(
+            receipt, round_, root, qa, qa_brief.load_testing_module(qa), [entry["id"] for entry in qa_brief.load_testing_manifest(qa)],
+            fingerprint=qa_brief.load_qa_brief(qa).fingerprint, tests_timeout_s=timeout_s, settings=qa_brief.load_start_settings(qa),
+        )
+
+    sorted_before = red_sorting.load(qa, brief.build_id, round_) is not None
+    if sorted_before:
         red_sorting.in_force(root, qa, brief.build_id, round_)  # the run was cut off after he was asked
-        return None
-    tested = qa_tester.run_generated_round(
-        receipt, round_, root, qa, qa_brief.load_testing_module(qa), [entry["id"] for entry in qa_brief.load_testing_manifest(qa)],
-        fingerprint=brief.fingerprint, tests_timeout_s=timeout_s, settings=qa_brief.load_start_settings(qa),
-    )
-    if tested.could_not_run or tested.receipt.status == "PASS":
+    tested = run()
+    if tested.could_not_run:
         return tested
-    return None if red_sorting.sort_out(root, qa, tested.receipt, llm=architect, round_=round_) else tested
+    if not sorted_before and tested.receipt.status != "PASS" and red_sorting.sort_out(root, qa, tested.receipt, llm=architect, round_=round_):
+        tested = run()  # the tests of the plan as it is now
+        if tested.could_not_run:
+            return tested
+    # A story whose own fault kept it from its rule is written again once; the round then runs the tests that hold it.
+    if story_again.write_again(root, qa, tested.receipt, llm=architect, before=_judged_before(qa, brief.build_id, round_)):
+        return None
+    return tested
 
 
 def _judged_before(qa: Path, build_id: str, round_: int) -> List[qa_receipts.JudgedFault]:
@@ -538,7 +548,8 @@ def run_step8(
     tested, judge, round_ = None, None, _rounds(record) + 1
     if architect is not None:
         tested = _first_tests(root, qa, receipt, brief, architect, boot_timeout_s, round_)
-        judge = partial(fault_sorting.judge, root, qa, llm=architect, before=_judged_before(qa, brief.build_id, round_))
+        judge = partial(fault_sorting.judge, root, qa, llm=architect,
+                        before=[*_judged_before(qa, brief.build_id, round_), *story_again.judged_before(qa, brief.build_id)])
         brief = qa_brief.load_qa_brief(qa)
     order = architect_order.load_order(root)
     outcome = qa_round.run_qa_round(
