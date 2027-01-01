@@ -138,7 +138,7 @@ def test_of_a_further_reply_twelve_are_taken_too(tmp_path, monkeypatch, name, co
 
 
 @pytest.mark.parametrize("name", NAMES)
-@pytest.mark.parametrize("named", ["r1", "r1 {made}", "[r1 {made}]", " [r1   {made}] "])
+@pytest.mark.parametrize("named", ["r1", "r1 {made}", "[r1 {made}]", " [r1   {made}] ", "- [r1 {made}] it. nobody else sees it Kept on: {made}", "\t[r1 {made}]."])
 def test_a_door_he_says_no_call_can_try_is_asked_for_once(tmp_path, monkeypatch, name, named):
     made = {"sites": "POST /sites", "shelf": "POST /papers"}[name]
     rules = second_time() | {"doors": [{"rule": "nobody else sees it", "routes": [made], "page_actions": []}]}
@@ -164,6 +164,38 @@ def test_of_a_rule_with_two_doors_the_one_he_did_not_name_is_asked_for_again(tmp
     asked = seat.prompts[2][-1]["content"]
     assert len(seat.prompts) == 3 and f"- [r1 {made}]" in asked and f"- [r1 {other}]" not in asked
     assert [s.id for s in qa_brief.load_qa_brief(qa).stories] == ["tried_twice", "door"]
+
+
+@pytest.mark.parametrize("name", NAMES)
+@pytest.mark.parametrize("named", ["- [r1 {other}] it. nobody else sees it Kept on: {other}", "[r1] {other}", "[r1 {other}].",
+                                   "[r1] it. nobody else sees it Kept on: {other}", "[r1]: {other}", "[r1] - {other}.", "[r1] ({other})"])
+def test_a_door_copied_as_it_was_shown_settles_that_door_and_no_other(tmp_path, monkeypatch, name, named):
+    made = {"sites": "POST /sites", "shelf": "POST /papers"}[name]
+    other = next(route.key() for route in running.PRODUCTS[name].plan().routes if route.key() != made)
+    rules = second_time() | {"doors": [{"rule": "nobody else sees it", "routes": [made, other], "page_actions": []}]}
+    root, qa, reply, _ = _root(tmp_path, monkeypatch, name, rules)
+    reply["safety"] = ["r1"]
+    cannot = {"not_tried": [{"answer": named.format(other=other), "why": "no route of the plan can do it"}]}
+    seat = Scripted([reply, cannot, {"stories": [_again(reply, "door", ["r1"])]}])
+    qa_brief.write_qa_brief(root, qa, seat, build_id=running.BUILD, reply_returns=0)
+    asked = seat.prompts[2][-1]["content"]
+    assert len(seat.prompts) == 3 and f"- [r1 {made}]" in asked and f"- [r1 {other}]" not in asked
+    assert [(one.answer, one.why) for one in qa_brief.load_qa_brief(qa).not_tried] == [(f"r1 {other}", "no route of the plan can do it")]
+
+
+@pytest.mark.parametrize("name", NAMES)
+@pytest.mark.parametrize("named", ["[r1] the second of the two", "[r1] {other} or {made}", "- [r1] it. nobody else sees it Kept on: {made}, {other}"])
+def test_where_he_names_no_one_door_both_are_asked_for_again(tmp_path, monkeypatch, name, named):
+    made = {"sites": "POST /sites", "shelf": "POST /papers"}[name]
+    other = next(route.key() for route in running.PRODUCTS[name].plan().routes if route.key() != made)
+    rules = second_time() | {"doors": [{"rule": "nobody else sees it", "routes": [made, other], "page_actions": []}]}
+    root, qa, reply, _ = _root(tmp_path, monkeypatch, name, rules)
+    reply["safety"] = ["r1"]
+    cannot = {"not_tried": [{"answer": named.format(made=made, other=other), "why": "no route of the plan can do it"}]}
+    seat = Scripted([reply, cannot, {"stories": [_again(reply, "door", ["r1"])]}])
+    qa_brief.write_qa_brief(root, qa, seat, build_id=running.BUILD, reply_returns=0)
+    asked = seat.prompts[2][-1]["content"]
+    assert f"- [r1 {made}]" in asked and f"- [r1 {other}]" in asked
 
 
 @pytest.mark.parametrize("name", NAMES)

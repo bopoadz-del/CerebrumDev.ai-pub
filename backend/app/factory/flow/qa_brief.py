@@ -225,8 +225,15 @@ class NotTried(_Strict):
     @field_validator("answer")
     @classmethod
     def _as_it_is_named(cls, value: str) -> str:
-        """The id itself, however he wrote it: bare, or as it was shown to him, in brackets."""
-        return " ".join(value.strip("[] ").split()) or value
+        """The id itself, however he wrote it: bare, in brackets as it was shown to him, or with the whole line it stood in.
+        A door is its rule and its route. Where the brackets hold the rule alone and more is written after them, the one
+        route written there says which door; where that is not one route, no door is named, and it is not read as the rule."""
+        shown = re.match(r"[\s-]*\[([^\[\]]+)\](.*)", value, re.DOTALL)
+        name, after = shown.groups() if shown else (value.strip("[] "), "")
+        if len(name.split()) == 1 and re.search(r"\w", after):
+            routes = {route.rstrip(".,;:)") for route in re.findall(r"[A-Z]+ /\S*", after)}
+            name = f"{name} {routes.pop()}" if len(routes) == 1 else value.strip("[] ")
+        return " ".join(name.split()) or value
 
 
 class QaReply(_Strict):
@@ -693,6 +700,9 @@ def check_qa_reply(
     not in the shape is refused on its own, as nothing else can be read."""
     try:
         body = raw if isinstance(raw, dict) else extract_json(raw)
+        no_list = [f"{name} must be a list" for name in ("stories", "fixed") if not isinstance(body.get(name, []), list)]
+        if no_list:
+            raise QaError("; ".join(no_list))
         reply = QaReply.model_validate(body)
     except NoJsonObject as exc:
         raise QaError(str(exc)) from exc
@@ -872,8 +882,9 @@ def _with_sound_stories(raw: Any, targets: list[Target], plan: work_plan.WorkPla
     except NoJsonObject:
         return None
     real, given = {t.key for t in targets}, body.get("stories")
+    given = given if isinstance(given, list) else []
     sound: list[qa_story.Story] = []
-    for story in given if isinstance(given, list) else []:
+    for story in given:
         try:
             one = qa_story.Story.model_validate(story)
             covers = {cover_key(Cover(**cover)) for cover in one.covers}
@@ -886,7 +897,7 @@ def _with_sound_stories(raw: Any, targets: list[Target], plan: work_plan.WorkPla
                                  "fixed": _sound_fixed(body.get("fixed"), plan, body.get("settings"))}, targets, *rest, story_needed=False)
     except QaError:
         return None
-    log.warning("%d of the stories fell away: they cannot be run on this plan", len(given or []) - len(sound))
+    log.warning("%d of the stories fell away: they cannot be run on this plan", len(given) - len(sound))
     return reply
 
 
