@@ -82,36 +82,48 @@ def untried(plan: work_plan.WorkPlan, brief: qa_brief.QaBrief, came: Mapping[str
     others = [s for s in brief.stories if s not in shown and qa_story.test_name(s.id) not in in_turn] + [
         s.model_copy(update={"tries": [key for key in s.tries if key in together]}) for s in brief.stories if qa_story.test_name(s.id) in in_turn]
     safety, said = set(brief.safety or []), {entry.answer: " ".join(entry.why.split()) for entry in brief.not_tried}
+    # Why no story could try it, in his one word: what he said does not apply guards nobody here, and is told as his.
+    kinds = {entry.answer: entry.kind or "" for entry in brief.not_tried}
     left: List[Dict[str, Any]] = []
     tried = {key for story in shown for key in story.tries}
     for key, line in work_plan.second_time_answers(plan).items():
         if key not in tried:
             whys = [_why_not(story, came, judged) for story in others if key in story.tries]
-            left.append({"id": key, "line": line, "why": whys[0] if whys else said.get(key, NO_STORY), "safety": key in safety})
+            kind = kinds.get(key, "")
+            left.append({"id": key, "line": line, "why": whys[0] if whys else said.get(key, NO_STORY), "kind": kind,
+                         "safety": key in safety and kind != NOT_APPLYING, "guards": key in safety})
     for key, (record, door) in work_plan.rule_doors(plan).items():
         for route in dict.fromkeys(door.routes):
             if not any(qa_story.tries_rule(story, key, route) for story in shown):
                 whys = [_why_not(story, came, judged) for story in others if qa_story.tries_rule(story, key, route)]
+                kind = kinds.get(f"{key} {route}", kinds.get(key, ""))
                 left.append({"id": f"{key} {route}", "line": f"{record}. {' '.join(door.rule.split())} Tried on {route}",
-                             "why": whys[0] if whys else said.get(f"{key} {route}", said.get(key, NO_STORY)), "safety": key in safety})
-        left += [{"id": f"{key} {action}", "line": f"{record}. {' '.join(door.rule.split())} Tried on the page by {action}", "why": ON_A_PAGE, "safety": False}
-                 for action in dict.fromkeys(door.page_actions)]
+                             "why": whys[0] if whys else said.get(f"{key} {route}", said.get(key, NO_STORY)), "kind": kind,
+                             "safety": key in safety and kind != NOT_APPLYING, "guards": key in safety})
+        left += [{"id": f"{key} {action}", "line": f"{record}. {' '.join(door.rule.split())} Tried on the page by {action}", "why": ON_A_PAGE,
+                  "kind": "", "safety": False, "guards": key in safety} for action in dict.fromkeys(door.page_actions)]
     for one in receipt.judged:
         if one.whose == "product" and not one.holds():
-            left.append({"id": one.key, "line": one.said, "why": NOT_SHOWN["product"], "safety": False})
+            left.append({"id": one.key, "line": one.said, "why": NOT_SHOWN["product"], "kind": "", "safety": False, "guards": False})
     known = {one.key for one in receipt.judged}
-    left += [{"id": one.key, "line": one.said, "why": NOBODY_JUDGED, "safety": False} for one in fault_sorting.seen(receipt, pages) if one.key not in known]
-    left += [{"id": f"fixed {one['id']}", "line": one["what"], "why": one["why"], "safety": True} for one in qa_gen.fixed_untried(brief.fixed, plan)]
+    left += [{"id": one.key, "line": one.said, "why": NOBODY_JUDGED, "kind": "", "safety": False, "guards": False}
+             for one in fault_sorting.seen(receipt, pages) if one.key not in known]
+    left += [{"id": f"fixed {one['id']}", "line": one["what"], "why": one["why"], "kind": one.get("kind", ""),
+              "safety": one.get("kind") != NOT_APPLYING, "guards": True} for one in qa_gen.fixed_untried(brief.fixed, plan)]
     apart = [name.removeprefix(qa_story.TWICE_LEAD) for name, one in came.items() if name.startswith(qa_story.TWICE_LEAD) and one != "held"]
     if apart:
         left.append({"id": SENT_AT_ONCE, "line": f"Sent several times at the same moment, all that was taken is kept: {', '.join(apart)}",
-                     "why": NOT_TOGETHER, "safety": True})
+                     "why": NOT_TOGETHER, "kind": "", "safety": True, "guards": True})
     held = {i.key for told in inspections for i in told.items if i.status == "held"}
     left = [one for one in left if plan_key(one["id"]) not in held]
     return sorted(left, key=lambda one: not one["safety"])
 
 
 #: Why a story left a rule unshown where somebody using the product can still show it.
+#: What the Architect said of an answer that does not apply to this product (``qa_brief.NotTried.kind``).
+NOT_APPLYING = "does_not_apply"
+#: What no story can try for a want of route or room: it is tried on the running product instead.
+BY_THE_RUNNING_PRODUCT = ("no_route", "no_room")
 BY_USE = frozenset({NOT_SHOWN["story"], NOT_SHOWN["factory"], NOT_JUDGED, NOT_RUN, NO_STORY, NOT_TOGETHER, IN_TURN})
 
 
@@ -121,13 +133,15 @@ def plan_key(entry_id: str) -> str:
 
 
 def left_by_stories(root: Path | str, qa_root: Path | str, receipt: qa_receipts.TesterReceipt) -> List[Dict[str, Any]]:
-    """The safety rules the stories left for a reason of their own: tried next on the running product.
-    What the Architect said no story can try, and what is no safety rule, are not among them."""
+    """The safety rules the stories left for a reason of their own, or that the Architect said no story
+    can try for want of a route or of room: tried next on the running product. What he said does not
+    apply, or where the plan speaks against itself, and what is no safety rule, are not among them."""
     root, qa = Path(root), Path(qa_root)
     plan = work_plan.parse_plan((root / plan_review.PLAN_JSON_RELPATH).read_bytes())
     brief, manifest = qa_brief.load_qa_brief(qa), qa_brief.load_testing_manifest(qa)
     came = _tests(receipt, [entry["id"] for entry in manifest])
-    return [one for one in untried(plan, brief, came, receipt, page_findings.load(qa)) if one["safety"] and one["why"] in BY_USE]
+    return [one for one in untried(plan, brief, came, receipt, page_findings.load(qa))
+            if one["safety"] and (one["why"] in BY_USE or one.get("kind") in BY_THE_RUNNING_PRODUCT)]
 
 
 def _capabilities(plan: work_plan.WorkPlan, order: Any, manifest: Sequence[Mapping[str, Any]], came: Mapping[str, str],

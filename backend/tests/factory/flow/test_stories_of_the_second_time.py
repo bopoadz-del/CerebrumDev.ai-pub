@@ -236,7 +236,7 @@ def _root(tmp_path, monkeypatch, name, rules):
 def test_an_answer_no_story_tries_is_told_with_the_architects_reason(tmp_path, monkeypatch, name):
     root, qa, reply, answers = _root(tmp_path, monkeypatch, name, second_time(time_field="made_at"))
     reply["stories"][0]["tries"] = ["a1", "a99"]
-    reply["not_tried"] = [{"answer": "a2", "why": "one desk\n does it"}, {"answer": "a1", "why": "it is tried all the same"}]
+    reply["not_tried"] = [{"answer": "a2", "why": "one desk\n does it", "kind": "does_not_apply"}, {"answer": "a1", "why": "it is tried all the same", "kind": "no_route"}]
     seat = Scripted([reply])
     qa_brief.write_qa_brief(root, qa, seat, build_id=running.BUILD, reply_returns=0)
     system, user = (m["content"] for m in seat.prompts[0])
@@ -274,12 +274,25 @@ def test_an_id_that_is_none_of_the_plan_or_no_safety_goes_back_to_the_architect(
 
 
 @pytest.mark.parametrize("name", NAMES)
+@pytest.mark.parametrize("kind", ["does_not_apply", "no_route", "plan_contradicts", "no_room"])
+def test_an_answer_no_story_tries_goes_back_until_he_says_why_in_one_word(tmp_path, monkeypatch, name, kind):
+    root, qa, reply, _answers = _root(tmp_path, monkeypatch, name, second_time())
+    reply["stories"] = [{**reply["stories"][0], "tries": ["a1"]}]
+    bad = {**reply, "not_tried": [{"answer": "a2", "why": "the Architect's own reason"}]}
+    good = {**reply, "not_tried": [{"answer": "a2", "why": "the Architect's own reason", "kind": kind}]}
+    seat = Scripted([bad, good])
+    qa_brief.write_qa_brief(root, qa, seat, build_id=running.BUILD, reply_returns=1)
+    assert "not_tried 'a2': \"kind\" says in one word why no story can try it" in seat.prompts[1][-1]["content"]
+    assert [(e.answer, e.kind) for e in qa_brief.load_qa_brief(qa).not_tried if e.answer == "a2"] == [("a2", kind)]
+
+
+@pytest.mark.parametrize("name", NAMES)
 def test_a_story_that_falls_away_leaves_its_answers_untried(tmp_path, monkeypatch, name):
     root, qa, reply, answers = _root(tmp_path, monkeypatch, name, second_time())
     broken = json.loads(json.dumps({**reply["stories"][0], "id": "broken", "tries": ["a3"]}))
     broken["steps"][0]["call"] = "POST /nowhere"
     reply["stories"] = [{**reply["stories"][0], "tries": ["a1"]}, broken]
-    reply["not_tried"] = [{"answer": "a2", "why": "no room"}, {"answer": "a3"}]
+    reply["not_tried"] = [{"answer": "a2", "why": "no room", "kind": "no_room"}, {"answer": "a3"}]
     qa_brief.write_qa_brief(root, qa, Scripted([reply]), build_id=running.BUILD, reply_returns=0)
     brief = qa_brief.load_qa_brief(qa)
     assert [s.id for s in brief.stories] == ["tried_twice"]

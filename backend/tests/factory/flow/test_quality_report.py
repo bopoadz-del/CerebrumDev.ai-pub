@@ -50,6 +50,30 @@ def _left(name, receipt, stories=None, **brief):
 
 
 @pytest.mark.parametrize("name", list(DESKS))
+@pytest.mark.parametrize("kind, to_inspector, blocks", [
+    ("no_route", True, True), ("no_room", True, True), ("plan_contradicts", False, True), ("does_not_apply", False, False), (None, False, True),
+])
+def test_why_no_story_can_try_it_says_where_it_goes(tmp_path, monkeypatch, name, kind, to_inspector, blocks):
+    plan, receipt = _plan(name), _receipt()
+    brief = _Brief([], safety=("a2",), not_tried=[{"answer": "a2", "why": "the Architect's own reason", **({"kind": kind} if kind else {})}])
+    (tmp_path / work_plan.PLAN_JSON_RELPATH).parent.mkdir(parents=True)
+    (tmp_path / work_plan.PLAN_JSON_RELPATH).write_text(plan.model_dump_json(), encoding="utf-8")
+    monkeypatch.setattr(qa_brief, "load_qa_brief", lambda _qa: brief)
+    monkeypatch.setattr(qa_brief, "load_testing_manifest", lambda _qa: [{"id": "t"}])
+    monkeypatch.setattr(page_findings, "load", lambda _qa: None)
+    left = quality_report.untried(plan, brief, quality_report._tests(receipt, []), receipt)
+    (entry,) = [one for one in left if one["id"] == "a2"]
+    assert (entry["kind"], entry["safety"], entry["guards"]) == (kind or "", blocks, True)
+    # No route and no room: the inspector tries it on the running product. What the plan contradicts, or no word, stays with the stories.
+    assert ("a2" in [one["id"] for one in quality_report.left_by_stories(tmp_path, tmp_path, receipt)]) is to_inspector
+    report = {"untried": left, "safety_named": True, "rules": len(left)}
+    assert ("a2" in [one["id"] for one in pilot_label.safety_untried(report)]) is blocks
+    # What he said does not apply keeps nothing back, and the label names it all the same.
+    told = pilot_label.said_not_to_apply(report)
+    assert told == ([pilot_label.kernel()["safety"]["said_not_to_apply"].format(rules=entry["line"])] if kind == "does_not_apply" else [])
+
+
+@pytest.mark.parametrize("name", list(DESKS))
 def test_what_no_story_has_shown_is_told_with_the_reason_and_safety_first(name):
     left = _left(name, _receipt(), not_tried=[{"answer": "a2", "why": "one desk\n does it"}])
     told = {one["id"]: one for one in left}

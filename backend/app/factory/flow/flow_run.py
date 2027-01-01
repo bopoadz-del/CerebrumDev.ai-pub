@@ -724,8 +724,9 @@ def run_step9(product_root: Path, qa_root: Path, store_root: Path) -> Tuple[Dict
     # folder loses it then (``build_round``), and this copy stays.
     shutil.copyfile(root / store_gate.GATE_RELPATH, Path(qa_root) / store_gate.GATE_RELPATH.name)
     outcome = "store_green" if result.status == "STORE_GREEN" else "not_ready"
-    left = _not_proven(root, Path(qa_root), record) if outcome == "store_green" else None
-    safety = pilot_label.safety_untried(quality_report.load(Path(qa_root), record["build_id"])) if outcome == "store_green" else None
+    report = quality_report.load(Path(qa_root), record["build_id"]) if outcome == "store_green" else None
+    left = [*_not_proven(root, Path(qa_root), record), *pilot_label.said_not_to_apply(report)] if outcome == "store_green" else None
+    safety = pilot_label.safety_untried(report) if outcome == "store_green" else None
     updated = flow_run_record(record["build_id"], outcome, record["steps"] + [entry], left, safety)
     write_flow_run(root, updated)
     return updated, result
