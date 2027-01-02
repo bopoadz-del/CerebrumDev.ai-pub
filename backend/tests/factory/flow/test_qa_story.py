@@ -317,6 +317,11 @@ def test_the_sealed_list_holds_each_story_with_what_it_covers_and_changes_with_i
 
 @pytest.mark.parametrize("written, one", [
     ("r1", "r1"), ("[r1]", "r1"), ("r1 POST /things", "r1"), ("[r1] POST /things/{thing_id}", "r1"), ("- [a2]\n", "a2"), ("  a3 ", "a3"),
+    # The whole line as it is shown to him: an answer has no route, a rule may be kept on several.
+    ("- [a1] it. Can there be two: no, the second is refused", "a1"), ("[a1] it. Can there be two: no, the second is refused", "a1"),
+    ("- [r2] it. one only Kept on: GET /health, POST /users", "r2"), ("[r2] it. one only Kept on: GET /health, POST /users", "r2"),
+    ("[r1] POST /things and GET /things", "r1"), ("r1:", "r1"), ("r1.", "r1"), ("r1, the owner's rule", "r1"), ("r1: POST /things", "r1"),
+    ("- r1", "r1"), ("* [r1]", "r1"), ("(r1)", "r1"), ("`r1`", "r1"), ("'a2'", "a2"), ('"a2"', "a2"),
 ])
 def test_an_id_is_read_as_he_writes_it(written, one):
     story = qa_story.Story.model_validate({**SEALED_BY_THE_CHIEF, "tries": [written]})

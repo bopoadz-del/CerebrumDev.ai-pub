@@ -113,8 +113,11 @@ def named(value: str) -> str:
 
 
 def named_id(value: str) -> str:
-    """The id of an answer or a rule, however he wrote it: the route of a door written after it is not part of it."""
-    return named(value).split(" ")[0]
+    """The id of an answer or a rule, however he wrote it: bare, in brackets, quoted, after a list mark, or with
+    the whole line it was shown to him in. Whatever is written after it (a route, several, the rule's words) is
+    not part of it."""
+    found = re.match(r"[\s\-*]*[\[(`'\"]*\s*([^\s\[\]()`'\",.;:]+)", value)
+    return found.group(1) if found else value
 
 
 class Story(_Strict):

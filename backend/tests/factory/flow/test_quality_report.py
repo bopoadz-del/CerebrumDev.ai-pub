@@ -279,7 +279,8 @@ def test_the_architect_names_the_rules_that_guard_people(tmp_path, monkeypatch, 
 
 
 @pytest.mark.parametrize("name", ["sites", "shelf"])
-@pytest.mark.parametrize("safety, named", [(["a1", "r1"], True), ([], True), (["A1"], False), (["a1", "[r1]"], False), (["two at once"], False)])
+# None: a brief sealed before the safety list was asked for. Nobody said which rules guard people, and the label says so.
+@pytest.mark.parametrize("safety, named", [(["a1", "r1"], True), ([], True), (["A1"], False), (["a1", "[r1]"], False), (["two at once"], False), (None, False)])
 def test_a_safety_rule_named_by_an_id_that_is_none_is_not_lost(tmp_path, monkeypatch, name, safety, named):
     row = {"sites": SITES, "shelf": SHELF}[name]
     root, qa = _story_fails(tmp_path, monkeypatch, row)
@@ -293,7 +294,7 @@ def test_a_safety_rule_named_by_an_id_that_is_none_is_not_lost(tmp_path, monkeyp
     said = quality_report.made(root, qa, 1, {})
     assert said["safety_named"] is named and said["rules"] == 5
     blocked = pilot_label.safety_untried(said)
-    assert blocked if safety else not [one for one in blocked if one["id"] != quality_report.SENT_AT_ONCE and not one["id"].startswith("fixed ")]
+    assert blocked if safety or not named else not [one for one in blocked if one["id"] != quality_report.SENT_AT_ONCE and not one["id"].startswith("fixed ")]
     assert named or (blocked[0]["id"] == "not_named" and "Must never happen" in blocked[0]["why"])
 
 
