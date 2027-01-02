@@ -49,8 +49,8 @@ def _met(condition: str, receipt: BuildReceipt, inspections: Sequence[Inspection
 
 def not_proven(root: Path, level_id: str, receipt: BuildReceipt, inspections: Sequence[InspectionReceipt]) -> List[str]:
     """Everything about this product that nobody has shown, in plain words: a condition
-    that is not met, what this server cannot try, and each item of the level that no
-    inspector could try, with his reason."""
+    that is not met, what this server cannot try, each item of the level that no
+    inspector could try, with his reason, and what the plan itself still has wrong or open."""
     said = kernel()
     lines = [condition["unproven"] for condition in said["conditions"] if not _met(condition["id"], receipt, inspections)]
     plan = parse_plan((Path(root) / PLAN_JSON_RELPATH).read_bytes())
@@ -64,6 +64,7 @@ def not_proven(root: Path, level_id: str, receipt: BuildReceipt, inspections: Se
             what = applies.get(item.key.removeprefix(LEVEL_KEY)) if item.key.startswith(LEVEL_KEY) else None
             if what and item.status == "could_not_try" and item.key not in held:
                 lines.append(said["not_tried"].format(what=what, why=item.seen))
+    lines += receipt.plan_open
     return list(dict.fromkeys(lines))
 
 
