@@ -88,7 +88,7 @@ def _full_reply(order, level, drop=()):
     ]
     step = {"call": "GET /health", "expect": [{"field": "ok", "equals": True}]}
     story = {"id": "asked_twice", "covers": covers[:1], "steps": [{"name": "one", **step}, {"name": "two", **step}]}
-    return {"grading": grading, "settings": [], "stories": [story]}
+    return {"grading": grading, "settings": [], "stories": [story], "safety": []}
 
 
 class Scripted:
@@ -379,6 +379,16 @@ def test_a_brief_sealed_before_a_field_was_there_still_matches_its_seal(tmp_path
     path.write_text(json.dumps(doc), encoding="utf-8")
     assert [item.criterion for item in qa_brief.load_qa_brief(qa).grading] == before
     assert "test_the_app_boots" in qa_brief.load_testing_module(qa)
+
+
+@pytest.mark.parametrize("level,n_caps,n_lines,build_id", CASES)
+def test_a_brief_sealed_before_safety_was_asked_for_still_loads(tmp_path, level, n_caps, n_lines, build_id):
+    qa, path, doc = _sealed_doc(tmp_path, level, n_caps, n_lines, build_id)
+    doc.pop("safety", None)
+    doc["stories"][0]["tries"] = ["[a1]", "r1 POST /x", "a99"]
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    brief = qa_brief.load_qa_brief(qa)
+    assert brief.safety is None and brief.stories[0].tries == ["a1", "r1", "a99"] and brief.fingerprint == doc["fingerprint"]
 
 
 @pytest.mark.parametrize("level,n_caps,n_lines,build_id", CASES)

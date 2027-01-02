@@ -242,13 +242,35 @@ def test_an_answer_no_story_tries_is_told_with_the_architects_reason(tmp_path, m
     system, user = (m["content"] for m in seat.prompts[0])
     assert all(user.count(f"- [{key}] {line}\n") == 1 for key, line in answers.items()) and len(answers) > 4
     assert "at most twelve" in " ".join(system.split()) and qa_story.MAX_STORIES == 12
-    left = [f"{answers['a2']} Not tried: one desk does it", *(f"{answers[k]} Not tried: no reason was given" for k in answers if k not in ("a1", "a2"))]
+    # a99 is no answer of the plan: the story that names it cannot stand and falls away, so a1 is left with his reason.
+    left = [f"{answers['a1']} Not tried: it is tried all the same", f"{answers['a2']} Not tried: one desk does it",
+            *(f"{answers[k]} Not tried: no reason was given" for k in answers if k not in ("a1", "a2"))]
     brief = qa_brief.load_qa_brief(qa)
-    assert brief.answers_untried == left and "a99" not in " ".join(left)
+    assert brief.answers_untried == left and "a99" not in " ".join(left) and brief.stories == []
     assert '"tries"' not in (qa / qa_brief.qa_gen.QA_TESTING_MODULE_NAME).read_text(encoding="utf-8")
     # The report stays when the lists are sealed again.
     qa_brief.seal_again(root, qa, [])
     assert qa_brief.load_qa_brief(qa).answers_untried == left
+
+
+@pytest.mark.parametrize("name", NAMES)
+@pytest.mark.parametrize("wrong, said", [
+    ({"tries": ["a99"]}, "story tried_twice: tries 'a99', which is no answer or rule of the plan"),
+    ({"tries": ["[r7] POST /x"]}, "story tried_twice: tries 'r7', which is no answer or rule of the plan"),
+    ({"safety": ["a1", "a99"]}, "\"safety\" names 'a99', which is no answer or rule of the plan"),
+    ({"safety": None}, "\"safety\" is missing: list the ids that guard people, money or somebody else's data, or [] when none does"),
+], ids=["tries", "tries_a_door", "safety", "no_safety"])
+def test_an_id_that_is_none_of_the_plan_or_no_safety_goes_back_to_the_architect(tmp_path, monkeypatch, name, wrong, said):
+    root, qa, reply, answers = _root(tmp_path, monkeypatch, name, second_time())
+    good = {**reply, "stories": [{**reply["stories"][0], "tries": ["a1", "[a2]"]}], "safety": ["a1", "[a2]"]}
+    bad = {**good, "stories": [{**good["stories"][0], **{k: v for k, v in wrong.items() if k == "tries"}}]}
+    bad.update({k: v for k, v in wrong.items() if k == "safety"})
+    bad = {k: v for k, v in bad.items() if v is not None}
+    seat = Scripted([bad, good])
+    qa_brief.write_qa_brief(root, qa, seat, build_id=running.BUILD, reply_returns=1)
+    assert said in seat.prompts[1][-1]["content"] and "a1" in answers
+    brief = qa_brief.load_qa_brief(qa)
+    assert (brief.safety, brief.stories[0].tries) == (["a1", "a2"], ["a1", "a2"])
 
 
 @pytest.mark.parametrize("name", NAMES)

@@ -50,7 +50,7 @@ def _reply(product):
     call = f"{first['method']} {first['path']}"
     story = {"id": "tried_twice", "covers": grading[0]["covers"],
              "steps": [{"name": "one", "call": call}, {"name": "two", "call": call, "outcome": "refused"}]}
-    return {"grading": grading, "settings": [], "stories": [story]}
+    return {"grading": grading, "settings": [], "stories": [story], "safety": []}
 
 
 @pytest.mark.parametrize("level", ["prototype", "pilot"])

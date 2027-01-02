@@ -225,15 +225,7 @@ class NotTried(_Strict):
     @field_validator("answer")
     @classmethod
     def _as_it_is_named(cls, value: str) -> str:
-        """The id itself, however he wrote it: bare, in brackets as it was shown to him, or with the whole line it stood in.
-        A door is its rule and its route. Where the brackets hold the rule alone and more is written after them, the one
-        route written there says which door; where that is not one route, no door is named, and it is not read as the rule."""
-        shown = re.match(r"[\s-]*\[([^\[\]]+)\](.*)", value, re.DOTALL)
-        name, after = shown.groups() if shown else (value.strip("[] "), "")
-        if len(name.split()) == 1 and re.search(r"\w", after):
-            routes = {route.rstrip(".,;:)") for route in re.findall(r"[A-Z]+ /\S*", after)}
-            name = f"{name} {routes.pop()}" if len(routes) == 1 else value.strip("[] ")
-        return " ".join(name.split()) or value
+        return qa_story.named(value)
 
 
 class QaReply(_Strict):
@@ -250,6 +242,11 @@ class QaReply(_Strict):
     safety: list[str] | None = None
     #: His answer on each fixed test (``qa_gen.FIXED``): the route and field it is run on, or why the product has nothing for it.
     fixed: list[qa_gen.FixedUse] = Field(default_factory=list)
+
+    @field_validator("safety")
+    @classmethod
+    def _ids_as_named(cls, value: list[str] | None) -> list[str] | None:
+        return None if value is None else [qa_story.named_id(one) for one in value]
 
     @model_validator(mode="after")
     def _each_setting_once(self) -> "QaReply":
@@ -735,6 +732,10 @@ def check_qa_reply(
         if len(reply.stories) > qa_story.MAX_STORIES:
             wrong.append(f"{len(reply.stories)} stories in one reply; at most {qa_story.MAX_STORIES}")
         wrong += qa_story.story_faults(reply.stories, plan)
+        known = {*work_plan.second_time_answers(plan), *work_plan.rule_doors(plan)}
+        if reply.safety is None:
+            wrong.append('"safety" is missing: list the ids that guard people, money or somebody else\'s data, or [] when none does')
+        wrong += [f'"safety" names {n!r}, which is no answer or rule of the plan' for n in reply.safety or [] if n not in known]
         wrong += qa_gen.fixed_faults(reply.fixed, plan, {s.value if s.value is not None else s.from_value for s in reply.settings})
         if story_needed and not reply.stories:
             wrong.append("no story is given: the generated tests try one route at a time, so nothing tries the work whole")

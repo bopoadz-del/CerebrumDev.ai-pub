@@ -178,7 +178,8 @@ def test_step_8_writes_the_report_of_its_round(tmp_path, monkeypatch, row):
     assert said["round"] == 1 and said["limit_s"] == 120 and 0 <= said["seconds"] < 120 and outcome.tester.seconds == said["seconds"]
     assert said["stories"] == {"held": 0, "failed": 1, "not_run": 0} and said["sent_at_once"]["held"] == twice
     assert said["routes"] == {"held": len(names) - twice - 1, "failed": 0, "not_run": 0}
-    assert [one["whose"] for one in said["faults"]] == ["story"] and said["pages"] is None and said["safety_named"] is False
+    # The Architect said that none of the plan's answers guards people ("safety": []): that is named.
+    assert [one["whose"] for one in said["faults"]] == ["story"] and said["pages"] is None and said["safety_named"] is True
     caps = {cap["id"]: cap for cap in said["capabilities"]}
     assert all(cap["read_in_the_code"] == {"met": 1, "not_met": 0} for cap in caps.values())
     # One whose only route must refuse the sample person has no test that shows it works, and the report says so.
@@ -263,8 +264,12 @@ def test_the_architect_names_the_rules_that_guard_people(tmp_path, monkeypatch, 
     made = {"sites": "POST /sites", "shelf": "POST /papers"}[name]
     rules = second_time() | {"doors": [{"rule": "nobody else\n sees it", "routes": [made], "page_actions": []}]}
     root, qa, reply, _answers = _root(tmp_path, monkeypatch, name, rules)
-    reply.update({} if safety is None else {"safety": safety})
+    reply.pop("safety") if safety is None else reply.update({"safety": safety})
     seat = Scripted([reply, {"stories": [], "not_tried": []}])
+    if safety is None:  # a reply that does not say goes back to him
+        with pytest.raises(qa_brief.QaRefused, match='"safety" is missing'):
+            qa_brief.write_qa_brief(root, qa, seat, build_id=BUILD, reply_returns=0)
+        return
     qa_brief.write_qa_brief(root, qa, seat, build_id=BUILD, reply_returns=0)
     system, user = (m["content"] for m in seat.prompts[0])
     assert f"- [r1] it. nobody else sees it Kept on: {made}\n" in user and '"safety" lists the ids' in system
@@ -274,7 +279,8 @@ def test_the_architect_names_the_rules_that_guard_people(tmp_path, monkeypatch, 
 
 
 @pytest.mark.parametrize("name", ["sites", "shelf"])
-@pytest.mark.parametrize("safety, named", [(["a1", "r1"], True), ([], True), (["A1"], False), (["a1", "[r1]"], False), (["two at once"], False)])
+# None: a brief sealed before the safety list was asked for. Nobody said which rules guard people, and the label says so.
+@pytest.mark.parametrize("safety, named", [(["a1", "r1"], True), ([], True), (["A1"], False), (["a1", "[r1]"], False), (["two at once"], False), (None, False)])
 def test_a_safety_rule_named_by_an_id_that_is_none_is_not_lost(tmp_path, monkeypatch, name, safety, named):
     row = {"sites": SITES, "shelf": SHELF}[name]
     root, qa = _story_fails(tmp_path, monkeypatch, row)
@@ -288,7 +294,7 @@ def test_a_safety_rule_named_by_an_id_that_is_none_is_not_lost(tmp_path, monkeyp
     said = quality_report.made(root, qa, 1, {})
     assert said["safety_named"] is named and said["rules"] == 5
     blocked = pilot_label.safety_untried(said)
-    assert blocked if safety else not [one for one in blocked if one["id"] != quality_report.SENT_AT_ONCE and not one["id"].startswith("fixed ")]
+    assert blocked if safety or not named else not [one for one in blocked if one["id"] != quality_report.SENT_AT_ONCE and not one["id"].startswith("fixed ")]
     assert named or (blocked[0]["id"] == "not_named" and "Must never happen" in blocked[0]["why"])
 
 
