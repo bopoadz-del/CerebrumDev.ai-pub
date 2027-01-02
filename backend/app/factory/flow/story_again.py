@@ -127,36 +127,35 @@ def _taken(reply: _Reply, old: Dict[str, qa_story.Story], others: Sequence[qa_st
 
 
 def _ask(llm: Any, asked: Messages, old: Dict[str, qa_story.Story], others: Sequence[qa_story.Story], plan: work_plan.WorkPlan
-         ) -> Tuple[Dict[str, qa_story.Story], List[qa_brief.NotTried]]:
+         ) -> Tuple[Dict[str, qa_story.Story], List[qa_brief.NotTried], bool]:
     """His reply, returned once with all that is wrong in it. What was sound in the first stands
-    when the second leaves it out or never comes."""
+    when the second leaves it out or never comes. The last: whether an answer in the form came."""
     kept: Dict[str, qa_story.Story] = {}
     reasons: List[qa_brief.NotTried] = []
+    answered = False
     for again in range(RETURNS + 1):
+        raw: Any = None
         try:
             raw = llm(list(asked))
+            reply = _Reply.model_validate(extract_json(raw) if isinstance(raw, str) else raw)
         except CallStopped:
             raise
-        except Exception as exc:  # noqa: BLE001 — what he wrote the first time stands
-            logger.warning("flow story again: no answer: %s", type(exc).__name__)
-            break
-        try:
-            reply = _Reply.model_validate(extract_json(raw) if isinstance(raw, str) else raw)
-        except NoJsonObject as exc:
+        except NoJsonObject as exc:  # an answer came that could not be read, by the seat or here: he is asked again
             wrong = [str(exc)]
         except ValidationError as exc:
             wrong = ["the reply is not in the form: " + "; ".join(f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in exc.errors())]
+        except Exception as exc:  # noqa: BLE001 — what he wrote the first time stands
+            logger.warning("flow story again: no answer: %s", type(exc).__name__)
+            break
         else:
             taken, wrong = _taken(reply, old, others, plan)
             kept.update(taken)
-            reasons = list(reply.not_tried)
+            reasons, answered = list(reply.not_tried), True
         if not wrong or again == RETURNS:
             break
-        asked = [
-            *asked, {"role": "assistant", "content": raw if isinstance(raw, str) else json.dumps(raw)},
-            {"role": "user", "content": "Your reply was returned: " + "; ".join(wrong) + ". Send the whole reply again."},
-        ]
-    return kept, reasons
+        said = [] if raw is None else [{"role": "assistant", "content": raw if isinstance(raw, str) else json.dumps(raw)}]
+        asked = [*asked, *said, {"role": "user", "content": "Your reply was returned: " + "; ".join(wrong) + ". Send the whole reply again."}]
+    return kept, reasons, answered
 
 
 def not_tried_now(before: Sequence[qa_brief.NotTried], said: Sequence[qa_brief.NotTried], stories: Sequence[qa_story.Story]) -> List[qa_brief.NotTried]:
@@ -187,8 +186,9 @@ def write_again(root: Path | str, qa_root: Path | str, receipt: TesterReceipt, *
         old = {open_[one.name].id: open_[one.name] for one in found}
         others = [story for story in brief.stories if story.id not in old]
         asked = messages(root, plan, found, {name: one.why for name, one in own.items()}, brief.stories)
-        taken, reasons = _ask(llm, asked, old, others, plan)
-        kept = kept.model_copy(update={"asked": [*kept.asked, *old], "written": [*kept.written, *taken]})
+        taken, reasons, answered = _ask(llm, asked, old, others, plan)
+        if answered:  # a story he was asked of and never answered on is asked again in the next round
+            kept = kept.model_copy(update={"asked": [*kept.asked, *old], "written": [*kept.written, *taken]})
         if taken:
             stories = [taken.get(story.id, story) for story in brief.stories]
             qa_brief.seal_again(root, qa, brief.settings, stories=stories, not_tried=not_tried_now(brief.not_tried, reasons, stories))

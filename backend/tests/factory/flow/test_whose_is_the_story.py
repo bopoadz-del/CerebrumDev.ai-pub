@@ -167,7 +167,8 @@ def test_a_rule_that_stands_nowhere_goes_back_once_and_holds_nothing(tmp_path, m
 
 @pytest.mark.parametrize("row", [SITES, SHELF], ids=["sites", "shelf"])
 @pytest.mark.parametrize("first, told", [
-    ("no JSON", ""), ({"judged": [{"number": 1, "whose": "nobody", "why": "w"}]}, "not in the form"), ({"judged": []}, "judged 0 times"),
+    ("no JSON", ""), (NoJsonObject("the reply holds no JSON object"), "the reply holds no JSON object"),
+    ({"judged": [{"number": 1, "whose": "nobody", "why": "w"}]}, "not in the form"), ({"judged": []}, "judged 0 times"),
     ({"judged": [{"number": n, "whose": "plan", "why": "w"} for n in (1, 7)]}, "no number 7"),
 ])
 def test_a_reply_out_of_form_is_returned_once(tmp_path, monkeypatch, row, first, told):
@@ -179,11 +180,12 @@ def test_a_reply_out_of_form_is_returned_once(tmp_path, monkeypatch, row, first,
 
 
 @pytest.mark.parametrize("row", [SITES, SHELF], ids=["sites", "shelf"])
-@pytest.mark.parametrize("wrong", [RuntimeError("gone"), NoJsonObject("none")])
+@pytest.mark.parametrize("wrong", [[RuntimeError("gone")], [NoJsonObject("none"), NoJsonObject("none")]])
 def test_when_he_cannot_be_asked_nothing_is_held_for_it(tmp_path, monkeypatch, row, wrong):
+    """No answer, or none that can be read though he was asked again: nothing is held for it."""
     root, qa = _story_fails(tmp_path, monkeypatch, row)
     _reported(monkeypatch, row)
-    _record, outcome = _step8(root, qa, row, Seat(None, first=[wrong]))
+    _record, outcome = _step8(root, qa, row, Seat(None, first=wrong))
     assert outcome.status == "PASS" and outcome.tester.judged == [] and len(outcome.tester.notes) == 1
 
 
