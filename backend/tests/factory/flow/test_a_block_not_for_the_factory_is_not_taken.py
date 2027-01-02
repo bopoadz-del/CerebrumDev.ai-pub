@@ -98,3 +98,18 @@ def test_the_writer_is_told_the_limits_the_store_states_for_a_block_he_got(tmp_p
         assert STATED_LIMITS not in line
     # The Architect's line is the block's card alone.
     assert STATED_LIMITS not in block_lines(store)[0]
+
+
+@pytest.mark.parametrize("block_id, level", [("order_book", LEVELS[0]), ("loan_desk", LEVELS[-1])], ids=["order_book", "loan_desk"])
+def test_a_collection_written_before_this_still_loads_and_its_line_is_as_it_was(tmp_path, block_id, level):
+    store, ws = _store(tmp_path / "store", block_id, {"verdict": "pass", "limits": ["one shop at a time"]}), tmp_path / "ws"
+    collector.collect(_order(block_id, level), store, ws)
+    path = ws / collector.COLLECTION_RELPATH
+    now = json.loads(path.read_text(encoding="utf-8"))
+    then = {key: value for key, value in now.items() if key != "not_taken"}
+    then["pulled"] = {name: {key: value for key, value in entry.items() if key != "limits"} for name, entry in now["pulled"].items()}
+    assert then != now
+    path.write_text(json.dumps(then), encoding="utf-8")
+    loaded = collector.load_collection(ws)
+    assert loaded.not_taken == {} and list(loaded.pulled) == [block_id] and loaded.manifest_lines() == [f"Block: {block_id}. Usage: whole. Suggestion: (none given)"]
+    assert STATED_LIMITS not in pulled_line(block_id, loaded.pulled[block_id])
