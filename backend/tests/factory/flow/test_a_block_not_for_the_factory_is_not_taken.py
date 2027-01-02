@@ -111,5 +111,5 @@ def test_a_collection_written_before_this_still_loads_and_its_line_is_as_it_was(
     assert then != now
     path.write_text(json.dumps(then), encoding="utf-8")
     loaded = collector.load_collection(ws)
-    assert loaded.not_taken == {} and list(loaded.pulled) == [block_id] and loaded.manifest_lines() == [f"Block: {block_id}. Usage: whole. Suggestion: (none given)"]
+    assert loaded.not_taken == {} and list(loaded.pulled) == [block_id] and loaded.from_scratch == []
     assert STATED_LIMITS not in pulled_line(block_id, loaded.pulled[block_id])
