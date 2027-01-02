@@ -105,15 +105,26 @@ def _twice(small, **more):
 # ---- the list
 
 
-@pytest.mark.parametrize("small, level, facts", [(BAKERY, "prototype", ()), (LIBRARY, "pilot", tuple(level_checks.Fact))])
-def test_the_list_holds_what_was_asked_each_rule_and_each_check_no_code_runs(small, level, facts):
+NOT_HERE = {entry["check"] for entry in json.loads(inspection.PILOT_READY_PATH.read_text(encoding="utf-8"))["not_here"] if "check" in entry}
+
+
+@pytest.mark.parametrize("small, level, facts", [
+    (BAKERY, "prototype", ()), (LIBRARY, "pilot", tuple(level_checks.Fact)), (BAKERY, "production", tuple(level_checks.Fact)),
+    (LIBRARY, "prototype", tuple(level_checks.Fact)),
+])
+def test_the_list_holds_what_was_asked_each_rule_and_each_check_this_server_can_try(small, level, facts):
     order = _order(small, level)
     listed = {t.key: t.text for t in inspection.coverage(order, level, frozenset(facts))}
     assert listed[KEY[small.things]] == ONCE[small.things] and listed["requirement:book:0"] == SAID[small.things]
     assert {t.key for t in qa_brief.coverage_targets(order, level)} <= set(listed)
     own = {k for k in listed if k.startswith(LEVEL_KEY)}
-    assert own == {f"{LEVEL_KEY}{c.id}" for c in level_checks.checks_for(level, frozenset(facts)) if c.runner is None}
+    checks = level_checks.checks_for(level, frozenset(facts))
+    # A check that code runs is on his list too; only what this server cannot try at all is not.
+    assert own == {f"{LEVEL_KEY}{c.id}" for c in checks if c.id not in NOT_HERE}
     assert bool(own) is bool(facts)
+    assert not own & {f"{LEVEL_KEY}{c}" for c in NOT_HERE}
+    run_by_code = {f"{LEVEL_KEY}{c.id}" for c in checks if c.runner is not None and c.id not in NOT_HERE}
+    assert run_by_code <= own and bool(run_by_code) is bool(facts)
 
 
 @pytest.mark.parametrize("small, given", [(BAKERY, True), (LIBRARY, True), (BAKERY, False), (LIBRARY, False)])
