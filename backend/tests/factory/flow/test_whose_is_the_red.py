@@ -22,6 +22,7 @@ from app.factory.flow.qa_receipts import ProbeResult, TesterReceipt
 from tests.factory.flow.audited_products import BUILD, UP_TO_5, product_with_a_plan
 from tests.factory.flow.test_flow_run_step6 import _reply
 from tests.factory.flow.test_qa_gen import PRODUCTS, _by_key
+from tests.factory.flow.test_step8_grader_chain import quoted
 
 #: What the product really does (a rule of its records), the route whose sample breaks it with
 #: which answer, the sample that is right, and a real fault of the product with its test.
@@ -79,7 +80,7 @@ def _grader(row):
     """Finds every item met."""
     def judge(messages):
         items = [line[2:].split(":")[0] for line in messages[1]["content"].split("Grading List:\n")[1].splitlines() if line.startswith("- ")]
-        return {"verdicts": [{"item_id": i, "verdict": "met", "evidence": "app = FastAPI()", "why": "w"} for i in dict.fromkeys(items)]}  # a later round shows the last verdicts too
+        return {"verdicts": [{"item_id": i, "verdict": "met", **quoted(messages), "why": "w"} for i in dict.fromkeys(items)]}  # a later round shows the last verdicts too
     return judge
 
 

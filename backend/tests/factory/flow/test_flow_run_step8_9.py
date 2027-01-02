@@ -28,6 +28,7 @@ from app.factory.flow.build_receipt import RECEIPT_RELPATH, BuildReceipt
 from app.factory.flow.build_selftest import SelfTestResult
 from app.factory.flow.qa_receipts import BOOT_FILE, GRADER_FILE, PLAIN_PROCESS, TESTER_FILE, load_boot_receipt
 from app.factory.flow.work_plan import CapabilityPlan, PlannedFile, PlannedRoute, WorkPlan
+from tests.factory.flow.test_step8_grader_chain import quoted
 
 
 def _entry(step, status):
@@ -211,7 +212,7 @@ def _world(tmp_path, sound, ran):
 
 def _met(messages):
     # The Grader checks the evidence is a literal excerpt of a product file.
-    return {"verdicts": [{"item_id": "g1", "verdict": "met", "evidence": "def health", "why": "w"}]}
+    return {"verdicts": [{"item_id": "g1", "verdict": "met", **quoted(messages), "why": "w"}]}
 
 
 STEP8 = [

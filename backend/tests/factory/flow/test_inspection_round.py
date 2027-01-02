@@ -22,6 +22,7 @@ from tests.factory.flow.small_products import BAKERY, BOTH, LIBRARY, write_produ
 from tests.factory.flow.test_flow_run_step8_9 import BUILD_ID, CRIT, EVID, _run, seal_brief
 from tests.factory.flow.test_inspection import KEY, SAID, _order, _twice, _work
 from tests.factory.flow.test_quality_report import DESKS, _Brief, _plan as _desk_plan, _receipt as _tested, _stories
+from tests.factory.flow.test_step8_grader_chain import quoted
 
 BY_THING = dict(ids=lambda value: getattr(value, "things", None))
 BEFORE = [(5, "approved"), (6, "written"), (7, "BUILT")]
@@ -126,7 +127,7 @@ class Inspector:
 
 
 def _met(messages):
-    return {"verdicts": [{"item_id": "g1", "verdict": "met", "evidence": "import json", "why": "w"}]}
+    return {"verdicts": [{"item_id": "g1", "verdict": "met", **quoted(messages), "why": "w"}]}
 
 
 def _step8(product, qa, *inspectors, grader=_met):
