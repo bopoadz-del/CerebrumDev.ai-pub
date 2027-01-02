@@ -21,6 +21,9 @@ from app.factory.flow.architect_order import DOCUMENT_KINDS, RECORD_RULES, Archi
 from app.factory.flow.collector import Collection
 from app.factory.flow.store import index_line, pack_index_line
 
+#: How the limits the Store states for a block are named to the Writer (``store.stated_limits``).
+STATED_LIMITS = "limits the Store states for it"
+
 BRIEF_RELPATH = Path("docs") / "BUILD_BRIEF.md"
 NONE_LINE = "- (none)"
 
@@ -85,12 +88,15 @@ def _choices(manifest: Dict[str, Any]) -> str:
 
 def pulled_line(block_id: str, entry: Dict[str, Any]) -> str:
     """A pulled block as the brief shows it: its Store index line, the input
-    values its block.json declares, what it needs that was not copied with it
-    (the Collector's facts) and where its files are."""
+    values its block.json declares, the limits the Store states for it, what it
+    needs that was not copied with it (the Collector's facts) and where its
+    files are."""
     parts = [index_line(block_id, entry["block"])]
     choices = _choices(entry["block"])
     if choices:
         parts.append(f"declared input values: {choices}")
+    if entry.get("limits"):
+        parts.append(f"{STATED_LIMITS}: {'; '.join(entry['limits'])}")
     outside = entry.get("imports_outside") or []
     if outside:
         parts.append(f"imports from outside its folder (not pulled): {', '.join(outside)}")
@@ -132,7 +138,8 @@ def _capability(cap: OrderCapability) -> List[str]:
 def scratch_lines(order: ArchitectOrder, collection: Collection) -> List[str]:
     """One ``Scratch: <name>. Capability: <id>. Reason: <why>`` line for every
     piece the Store cannot supply: each suggested block the Store does not
-    hold (named by the block id, once per capability that asked for it), and
+    hold, or holds and did not take (``Collection.not_taken``, with why), each
+    named by the block id, once per capability that asked for it, and
     each capability with no block it uses whole or in part (named by the
     capability id)."""
     missing = set(collection.from_scratch)
@@ -141,10 +148,9 @@ def scratch_lines(order: ArchitectOrder, collection: Collection) -> List[str]:
         used = [b for b in cap.blocks if b.usage is not Usage.none]
         for block in used:
             if block.block_id in missing:
-                line = (
-                    f"Scratch: {block.block_id}. Capability: {cap.id}. "
-                    f"Reason: the Store holds no block {block.block_id}."
-                )
+                why = collection.not_taken.get(block.block_id)
+                reason = f"the Store holds {block.block_id}, and it was not taken: {why}." if why else f"the Store holds no block {block.block_id}."
+                line = f"Scratch: {block.block_id}. Capability: {cap.id}. Reason: {reason}"
                 if line not in lines:
                     lines.append(line)
         if not used:

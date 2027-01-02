@@ -23,6 +23,8 @@ REGISTRY = "block_registry"
 MANIFEST = "block.json"
 PACKS = "block_store/packs"
 PACK_MANIFEST = "manifest.json"
+#: The file in a block's folder in which the Store says how it tested the block.
+CERTIFICATE = "certificate.json"
 #: Field names shown on one index line, so the line stays one line.
 INDEX_FIELDS = 12
 NOT_DECLARED = "(not declared)"
@@ -53,6 +55,28 @@ def _names_line(names: List[str]) -> str:
         return "(none declared)"
     more = len(names) - INDEX_FIELDS
     return ", ".join(names[:INDEX_FIELDS]) + (f" (+{more} more)" if more > 0 else "")
+
+
+def not_for_the_factory(manifest: Dict[str, Any]) -> str:
+    """Why the Factory does not take a Store block, or "" when it takes it. Only the block's
+    own card keeps it out: ``factory_attach.cleared`` false, with the reason the card gives.
+    What its certificate says (a verdict, a level) keeps no block out: a block is tested
+    there on its own, and it works inside a product."""
+    attach = manifest.get("factory_attach")
+    if isinstance(attach, dict) and attach.get("cleared") is False:
+        return f"its card says it is not a part the Factory attaches: {_words(attach.get('reason')) or NOT_DECLARED}"
+    return ""
+
+
+def stated_limits(folder: Path) -> List[str]:
+    """The limits the Store states for a block in its ``certificate.json``, each in one line;
+    none where the file is not there, is no JSON object or states none."""
+    try:
+        data = json.loads((Path(folder) / CERTIFICATE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    limits = data.get("limits") if isinstance(data, dict) else None
+    return [_words(one) for one in ([limits] if isinstance(limits, str) else _plain_names(limits)) if _words(one)]
 
 
 def index_line(block_id: str, manifest: Dict[str, Any]) -> str:
@@ -152,11 +176,13 @@ def _needs(manifest: Dict[str, Any]) -> str:
 
 
 def block_lines(store_root: Path) -> List[str]:
-    """Every Store block as its index line and the blocks it requires, ordered
-    by block id, then every pack as its index line, ordered by pack id."""
+    """Every Store block the Factory takes as its index line and the blocks it
+    requires, ordered by block id, then every pack as its index line, ordered by
+    pack id. A block whose card keeps it from the Factory (``not_for_the_factory``)
+    is not shown, so the Architect is not offered what step 3 would not take."""
     manifests = read_manifests(store_root)
     packs = read_packs(store_root)
     refuse_shared_ids(manifests, packs)
-    return [index_line(bid, manifests[bid]) + _needs(manifests[bid]) for bid in sorted(manifests)] + [
+    return [index_line(bid, manifests[bid]) + _needs(manifests[bid]) for bid in sorted(manifests) if not not_for_the_factory(manifests[bid])] + [
         pack_index_line(pid, packs[pid][1]) for pid in sorted(packs)
     ]
