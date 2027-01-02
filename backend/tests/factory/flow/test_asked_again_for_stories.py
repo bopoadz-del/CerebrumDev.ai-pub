@@ -226,3 +226,17 @@ def test_a_further_story_under_an_id_already_given_goes_back(tmp_path, monkeypat
     qa_brief.write_qa_brief(root, qa, seat, build_id=running.BUILD, reply_returns=1)
     assert "story tried_twice: the id is used twice" in seat.prompts[2][-1]["content"]
     assert [s.id for s in qa_brief.load_qa_brief(qa).stories] == ["tried_twice", "second"]
+
+
+@pytest.mark.parametrize("name", NAMES)
+@pytest.mark.parametrize("kind, why", [("does_not_apply", "it does not apply to this product"), ("no_route", "no route of the plan can do it")])
+def test_asked_again_a_reason_without_its_one_word_goes_back_and_the_word_is_kept(tmp_path, monkeypatch, name, kind, why):
+    root, qa, reply, _ = _root(tmp_path, monkeypatch, name, second_time())
+    reply["stories"][0]["tries"] = ["a1"]
+    reply["safety"] = ["a1", "a2"]
+    bad = {"stories": [], "not_tried": [{"answer": "a2", "why": why}]}
+    good = {"stories": [], "not_tried": [{"answer": "a2", "why": why, "kind": kind}]}
+    seat = Scripted([reply, bad, good])
+    qa_brief.write_qa_brief(root, qa, seat, build_id=running.BUILD, reply_returns=1)
+    assert "not_tried 'a2': \"kind\" says in one word why no story can try it" in seat.prompts[2][-1]["content"] and len(seat.prompts) == 3
+    assert [(entry.answer, entry.kind) for entry in qa_brief.load_qa_brief(qa).not_tried] == [("a2", kind)]
