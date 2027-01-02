@@ -103,7 +103,7 @@ for folder in sorted(pathlib.Path("vendor/blocks").iterdir()):
 assert {n: m for n, m in sys.modules.items() if n.split(".")[0] in ("app", "block_registry")} == mine
 print(json.dumps(got))
 """
-UNLIKE = ["audit", "construction_v2", "cpm_engine", "payment_escrow", "ppm_licensing_resolver", "program_engine", "traffic_manager"]
+UNLIKE = ["audit", "construction_v2", "cpm_engine", "dispatch_matching", "payment_escrow", "program_engine", "traffic_manager"]
 
 
 @pytest.mark.parametrize("ids", [None, UNLIKE], ids=["every block", "a few unlike ones"])
