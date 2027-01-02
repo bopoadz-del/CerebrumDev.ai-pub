@@ -214,6 +214,10 @@ def _quote_fault(whose: str, entry: Mapping[str, Any], files: Mapping[str, str])
     return ""
 
 
+#: The keys of a level breach in its form.
+BREACH_FORM = frozenset(("what", "evidence", "file"))
+
+
 def _holds(value: Any) -> bool:
     """Whether a value of an entry says anything: a text that is not blank, or anything else that is not empty."""
     return bool(value.strip()) if isinstance(value, str) else value not in (None, [], {})
@@ -221,14 +225,15 @@ def _holds(value: Any) -> bool:
 
 def _says_none(entry: Any) -> bool:
     """Whether an entry of level_breaches says that there is none: the word for it, or nothing at
-    all. An object says so only where its "what" is that word or is not there, and nothing else in
-    it says anything: one that carries a quote, names a file, or says something under any other
-    name says something, whatever its "what"."""
+    all. An object says so only where it holds no key but the form's own three, its "what" is that
+    word or holds nothing, and it carries no quote and no file. One that says anything, in a value
+    or in a key of its own, says something, whatever its "what"."""
     if isinstance(entry, dict):
+        if set(entry) - BREACH_FORM:
+            return False
         what = entry.get("what")
-        word = _squash(what).strip(".").lower() if isinstance(what, str) else None
-        more = any(_holds(value) for key, value in entry.items() if key != "what")
-        return not more and (what is None or word in NO_BREACH)
+        nothing = _squash(what).strip(".").lower() in NO_BREACH if isinstance(what, str) else not _holds(what)
+        return nothing and not _holds(entry.get("evidence")) and not _holds(entry.get("file"))
     return isinstance(entry, str) and _squash(entry).strip(".").lower() in NO_BREACH
 
 

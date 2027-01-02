@@ -176,7 +176,8 @@ def test_met_is_taken_on_a_quote_found_in_the_file_it_names(tmp_path, quote, fil
 
 @pytest.mark.parametrize("breaches, status, kept", [
     (["none"], "PASS", []), (["None."], "PASS", []), ([""], "PASS", []), ([{"what": " none ", "evidence": "", "file": ""}], "PASS", []),
-    ([{}], "PASS", []), ([{"what": "", "evidence": " ", "file": None, "note": []}], "PASS", []),
+    ([{}], "PASS", []), ([{"what": "", "evidence": " ", "file": None}], "PASS", []),
+    ([{"what": [], "evidence": "", "file": ""}], "PASS", []), ([{"what": {}}], "PASS", []), ([{"what": None, "evidence": None}], "PASS", []),
     ([{"what": "a  role screen", "evidence": SHOWN, "file": "ui.py"}], "FAIL", ["a role screen"]),
 ])
 def test_a_breach_that_says_none_breaks_nothing_and_one_that_is_there_quotes_the_product(tmp_path, breaches, status, kept):
@@ -195,6 +196,10 @@ def test_a_breach_that_says_none_breaks_nothing_and_one_that_is_there_quotes_the
     ({"What": "a role screen"}, "the level breach '{\"What\": \"a role screen\"}' is not"),
     ({"issue": "a loan desk for staff", "evidence": "", "file": ""}, "the level breach '{\"issue\": \"a loan desk for staff\""),
     ({"description": "a role screen", "quote": SHOWN, "path": "ui.py"}, "the level breach '{\"description\": \"a role screen\""),
+    # Said in a key of its own over an empty value: it says something too.
+    ({"a role screen for admins": ""}, "the level breach '{\"a role screen for admins\": \"\"}' is not"),
+    ({"what": "none", "a loan desk for staff": []}, "the level breach '{\"what\": \"none\", \"a loan desk for staff\": []}' is not"),
+    ({"what": "", "evidence": " ", "file": None, "note": []}, "the level breach '{\"what\": \"\""),
     # The word for none with a quote and a file beside it says something: it is written again.
     ({"what": "none", "evidence": SHOWN, "file": "ui.py"}, "the level breach '{\"what\": \"none\""),
     ({"what": "a role screen", "evidence": "a role screen for admins", "file": "ui.py"}, "the evidence for the level breach 'a role screen' is not an excerpt of ui.py"),
@@ -207,8 +212,10 @@ def test_a_breach_with_no_quote_of_the_product_is_returned(breach, said):
 
 @pytest.mark.parametrize("breach", [{"evidence": SHOWN, "file": "ui.py"}, {"what": ["a role screen"], "evidence": SHOWN, "file": "ui.py"}, 42,
                                     {"breach": "a role screen"}, {"issue": "a loan desk for staff", "evidence": "", "file": ""},
-                                    {"what": "none", "evidence": SHOWN, "file": "ui.py"}],
-                         ids=["no what", "what is a list", "a number", "another name", "another name and empty parts", "none with a quote"])
+                                    {"what": "none", "evidence": SHOWN, "file": "ui.py"}, {"a role screen for admins": ""},
+                                    {"what": "none", "a loan desk for staff": []}],
+                         ids=["no what", "what is a list", "a number", "another name", "another name and empty parts", "none with a quote",
+                              "said in a key", "none and a key of its own"])
 def test_a_breach_that_is_not_in_its_form_is_a_breach_until_it_is_written_again(tmp_path, breach):
     """It is returned to the Grader; where he sends it again, the build does not pass on it."""
     reply = _reply(_v("g1"), _v("g2", evidence=SHOWN, file="ui.py"), level_breaches=[breach])
