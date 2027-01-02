@@ -1,9 +1,13 @@
 """Runs the Store blocks this product carries, as the Store wrote them.
 
-    from factory_stamped.store_blocks import load, run
+    from factory_stamped.store_blocks import arun, load, run
 
-    run("<block id>", input={...})    the answer of the block; what its program says goes beside ``input``
-    load("<block id>")                the block's module
+    run("<block id>", input={...})          the answer of the block; what its program says goes beside ``input``
+    await arun("<block id>", input={...})   the same from an ``async def`` route: the call runs on a thread of its own
+    load("<block id>")                      the block's module
+
+A call waits until the block is done. On the thread of a running event loop that wait would hold every other
+request the server has, so ``run`` refuses there and says to write ``await arun(...)``.
 
 The Store's code calls its own package ``app``, and a product may have one of that name too. The Store's files stand
 unchanged in ``vendor/store`` and are loaded as ``cerebrum_store.app``: only their own ``import app`` lines are answered
@@ -12,6 +16,7 @@ from there, so neither ``app`` ever stands in for the other.
 
 from __future__ import annotations
 
+import asyncio
 import builtins
 import importlib
 import inspect
@@ -25,6 +30,8 @@ from typing import Any
 _ROOT = Path(__file__).resolve().parents[1] / "vendor" / "store"
 _NAME = "cerebrum_store"
 _TOPS = frozenset(("app", "block_registry"))
+ON_THE_LOOP = ("run() was called on the server's own thread and would hold every other request: "
+               "from an async route write `await arun(...)`")
 
 
 def _import(name: str, globals: Any = None, locals: Any = None, fromlist: Any = (), level: int = 0) -> Any:
@@ -93,4 +100,13 @@ def load(block_id: str) -> ModuleType:
 
 
 def run(block_id: str, /, **said: Any) -> Any:
-    return load(block_id).run(**said)
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:  # no event loop runs on this thread: waiting holds nobody else
+        return load(block_id).run(**said)
+    raise RuntimeError(ON_THE_LOOP)
+
+
+async def arun(block_id: str, /, **said: Any) -> Any:
+    """``run`` on a thread of its own, so the event loop goes on serving while the block works."""
+    return await asyncio.to_thread(run, block_id, **said)
