@@ -113,7 +113,7 @@ def test_run_grading_refuses_before_step_7_ended_and_writes_nothing(tmp_path, st
         _reply(_v("g1"), _v("g2"), _v("g2")),
         _reply(_v("g1"), _v("g2"), _v("zz")),
         _reply(_v("g1"), _v("g2", "maybe")),
-        _reply(_v("g1"), _v("g2", evidence="text no file holds")),
+        _reply(_v("g1"), _v("g2", evidence="a line of text that no file holds")),
         _reply(_v("g1"), _v("g2", evidence=SHOWN, file="ui.py"), advisory="x"),
     ],
 )
@@ -185,12 +185,28 @@ def test_a_breach_that_says_none_breaks_nothing_and_one_that_is_there_quotes_the
 
 @pytest.mark.parametrize("breach, said", [
     ("a role screen", "the level breach 'a role screen' is not {\"what\", \"evidence\", \"file\"}"),
+    ({"evidence": SHOWN, "file": "ui.py"}, "the level breach '{\"evidence\": "),
+    ({"what": ["a role screen"], "evidence": SHOWN, "file": "ui.py"}, "the level breach '{\"what\": [\"a role screen\"]"),
+    ({"what": "  ", "evidence": "return list_all_orders_of_today()", "file": "app.py"}, "the level breach '{\"what\": \" \""),
+    (42, "the level breach '42' is not {\"what\", \"evidence\", \"file\"}"),
     ({"what": "a role screen", "evidence": "a role screen for admins", "file": "ui.py"}, "the evidence for the level breach 'a role screen' is not an excerpt of ui.py"),
     ({"what": "a role screen", "evidence": "roles", "file": "ui.py"}, "the evidence for the level breach 'a role screen' is 5 characters"),
 ])
 def test_a_breach_with_no_quote_of_the_product_is_returned(breach, said):
     problem = grader._check_reply(_reply(_v("g1"), _v("g2", evidence=SHOWN, file="ui.py"), level_breaches=[breach]), ["g1", "g2"], FILES)
     assert problem.startswith("1) " + said) and "2)" not in problem
+
+
+@pytest.mark.parametrize("breach", [{"evidence": SHOWN, "file": "ui.py"}, {"what": ["a role screen"], "evidence": SHOWN, "file": "ui.py"}, 42],
+                         ids=["no what", "what is a list", "a number"])
+def test_a_breach_that_is_not_in_its_form_is_a_breach_until_it_is_written_again(tmp_path, breach):
+    """It is returned to the Grader; where he sends it again, the build does not pass on it."""
+    reply = _reply(_v("g1"), _v("g2", evidence=SHOWN, file="ui.py"), level_breaches=[breach])
+    assert grader._breach(breach) and not grader._says_none(breach)
+    llm = Scripted(reply, reply)
+    with pytest.raises(grader.GraderRefused):
+        _grade(tmp_path, llm, returns=1)
+    assert len(llm.seen) == 2 and not (tmp_path / "qa").exists()
 
 
 @pytest.mark.parametrize("build_id", ["b1", "b2"])
@@ -324,6 +340,9 @@ def test_the_factorys_own_papers_are_no_evidence_and_the_products_own_guide_is(t
     # What only a plan says proves nothing about the product.
     said = {"verdicts": [{"item_id": "g1", "verdict": "met", "evidence": "a reset link is mailed", "file": paper, "why": "w"}], "level_breaches": [], "advisory": []}
     assert "names no product file" in grader._check_reply(said, ["g1"], got)
+    # Nor does naming the product's own guide make it so: the words are not in that file.
+    named = {**said, "verdicts": [{**said["verdicts"][0], "file": "docs/GUIDE.md"}]}
+    assert "is not an excerpt of docs/GUIDE.md" in grader._check_reply(named, ["g1"], got)
 
 
 @pytest.mark.parametrize("worker_list, kept_as_product", [("_NOT_AUTHORED_DIRS", {"vendor"}), ("_TOOL_DIRS", set())])

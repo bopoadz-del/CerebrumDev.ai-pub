@@ -214,11 +214,30 @@ def _quote_fault(whose: str, entry: Mapping[str, Any], files: Mapping[str, str])
     return ""
 
 
+def _says_none(entry: Any) -> bool:
+    """Whether an entry of level_breaches says that there is none: the word for it, or nothing at
+    all. An entry that carries a quote or names a file says something, whatever its "what"."""
+    if isinstance(entry, dict):
+        what = entry.get("what")
+        word = _squash(what).strip(".").lower() if isinstance(what, str) else None
+        more = any(str(entry.get(part) or "").strip() for part in ("evidence", "file"))
+        return word == "none" or (not more and (what is None or word == ""))
+    return isinstance(entry, str) and _squash(entry).strip(".").lower() in NO_BREACH
+
+
+def _in_words(entry: Any) -> bool:
+    """Whether a level breach is in its form: an object whose "what" says it in words."""
+    return isinstance(entry, dict) and isinstance(entry.get("what"), str) and bool(_squash(entry["what"]))
+
+
 def _breach(entry: Any) -> str:
-    """What a level breach says, whitespace folded; "" where it says there is none."""
-    what = entry.get("what") if isinstance(entry, dict) else entry
-    said = _squash(what) if isinstance(what, str) else ""
-    return "" if said.strip(".").lower() in NO_BREACH else said
+    """What a level breach says, whitespace folded; "" where it says there is none. One that is
+    not in its form is told as it was written: it is a breach until it is written again, never nothing."""
+    if _says_none(entry):
+        return ""
+    if _in_words(entry):
+        return _squash(entry["what"])
+    return _squash(entry) if isinstance(entry, str) else _squash(json.dumps(entry, ensure_ascii=False, default=str))
 
 
 def grading_messages(
@@ -336,9 +355,11 @@ def _check_reply(raw: Any, ids: List[str], files: Mapping[str, str]) -> str:
     if not isinstance(breaches, list):
         faults.append("level_breaches must be a list")
         breaches = []
-    for entry in filter(_breach, breaches):
+    for entry in breaches:
         whose = f"the level breach {_breach(entry)!r}"
-        faults.append(_quote_fault(whose, entry, files) if isinstance(entry, dict) else f'{whose} is not {{"what", "evidence", "file"}}')
+        if _says_none(entry):
+            continue
+        faults.append(_quote_fault(whose, entry, files) if _in_words(entry) else f'{whose} is not {{"what", "evidence", "file"}} with "what" in words')
     faults = [fault for fault in faults if fault]
     faults += _note_faults(raw.get("advisory", []), ids)
     return " ".join(f"{n}) {fault}" for n, fault in enumerate(faults, 1))
