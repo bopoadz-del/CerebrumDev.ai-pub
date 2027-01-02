@@ -54,6 +54,9 @@ def test_the_writer_is_told_the_very_codes_the_tests_take(name):
     module = qa_gen.generate_testing(product.plan(), _order(product.name, product.caps), product.level, SEED, []).module_text
     told = " ".join(rules.BUILD_RULES_BLOCK.split())
     assert "no sign-in is refused with 401 or 403." in told and "refused with 401, 403 or 409." in told and "from 400 to 499" in told
+    # The story test fails a 404 on a step that must be refused, and a 422 on one that sends only the sample: the Writer is told so.
+    assert "A step the record does not allow now is refused with a code from 400 to 499 that says so: never 404" in told
+    assert "never 422 for a request the route takes at other times" in told
     spec: dict = {}
     exec("import json\n" + next(line for line in module.splitlines() if line.startswith("SPEC = ")), spec)
     assert (spec["SPEC"]["refusal_statuses"], spec["SPEC"]["person_refusal_statuses"]) == ([401, 403], [401, 403, 409])

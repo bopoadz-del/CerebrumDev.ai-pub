@@ -190,31 +190,29 @@ def _ask(llm: Any, asked: Messages, found: Sequence[Seen], lines: Mapping[str, L
     when the second leaves it out or never comes."""
     kept: Dict[str, JudgedFault] = {}
     for again in range(RETURNS + 1):
+        raw: Any = None
         try:
             raw = llm(list(asked))
+            reply = _Reply.model_validate(extract_json(raw) if isinstance(raw, str) else raw)
         except CallStopped:
             raise
+        except NoJsonObject as exc:  # an answer came that could not be read, by the seat or here: he is asked again
+            wrong = [str(exc)]
+        except ValidationError as exc:
+            wrong = ["the reply is not in the form: " + "; ".join(f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in exc.errors())]
         except Exception as exc:  # noqa: BLE001 — what he said the first time stands
             if not kept:
                 raise
             logger.warning("flow fault sorting: no second answer: %s", type(exc).__name__)
             break
-        try:
-            reply = _Reply.model_validate(extract_json(raw) if isinstance(raw, str) else raw)
-        except NoJsonObject as exc:
-            wrong = [str(exc)]
-        except ValidationError as exc:
-            wrong = ["the reply is not in the form: " + "; ".join(f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in exc.errors())]
         else:
             judged, wrong = _taken(reply, found, lines)
             # A rule that was found is not given up for one that was not.
             kept.update({one.key: one for one in judged if one.key not in kept or NOT_THERE not in one.why})
         if not wrong or again == RETURNS:
             break
-        asked = [
-            *asked, {"role": "assistant", "content": raw if isinstance(raw, str) else json.dumps(raw)},
-            {"role": "user", "content": "Your reply was returned: " + "; ".join(wrong) + ". Send the whole reply again."},
-        ]
+        said = [] if raw is None else [{"role": "assistant", "content": raw if isinstance(raw, str) else json.dumps(raw)}]
+        asked = [*asked, *said, {"role": "user", "content": "Your reply was returned: " + "; ".join(wrong) + ". Send the whole reply again."}]
     return list(kept.values())
 
 
