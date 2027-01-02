@@ -1,6 +1,8 @@
 """The Store this Factory is pinned to, whole, through the code of steps 2, 3 and 9:
 every block and pack is offered with what it is for, copied, and passes the gate, and
 every block runs from its copy in a product that has a package ``app`` of its own.
+A block whose own card says it is not a part the Factory attaches is the one exception:
+it is not offered and not copied, and the reason its card gives is told.
 
 A block whose third-party package is not installed here cannot load; then its line must
 name that package, which is what the Writer goes by."""
@@ -17,7 +19,7 @@ import pytest
 from app.factory.flow.architect_order import ArchitectOrder, OrderBlock, OrderCapability, write_order
 from app.factory.flow.brief_compiler import pulled_line
 from app.factory.flow.collector import collect, load_seal, seal_collection
-from app.factory.flow.store import NOT_DECLARED, block_lines, read_blocks, read_packs
+from app.factory.flow.store import NOT_DECLARED, block_lines, not_for_the_factory, read_blocks, read_packs
 from app.factory.flow.store_gate import PASSED, certify_blocks, check_block_certificate
 from app.factory.flow.work_plan import CapabilityPlan, PlannedFile, WorkPlan, write_plan
 from tests.factory.blocks_root import real_blocks_root
@@ -34,8 +36,16 @@ def store():
 @pytest.mark.parametrize("read, marked", [(read_blocks, False), (read_packs, True)])
 def test_every_line_the_architect_reads_says_what_it_is_for(store, read, marked):
     lines = [line for line in block_lines(store) if (" (pack): " in line.split(" for: ")[0]) is marked]
-    assert len(lines) == len(read(store)) > 0
+    kept_out = [] if marked else _kept_out(store)
+    assert len(lines) == len(read(store)) - len(kept_out) > 0
     assert [line for line in lines if f"for: {NOT_DECLARED}" in line] == []
+    # What its own card keeps from the Factory is not offered to the Architect.
+    assert [name for name in kept_out if any(line.startswith(f"- {name}: ") for line in lines)] == []
+
+
+def _kept_out(store):
+    """The Store's blocks whose own card says they are not a part the Factory attaches."""
+    return sorted(name for name, (_, manifest) in read_blocks(store).items() if not_for_the_factory(manifest))
 
 
 def _order(ids):
@@ -50,7 +60,10 @@ def test_everything_the_store_holds_is_copied_and_passes_the_gate(store, tmp_pat
     order = _order(ids)
     product, qa = tmp_path / "product", tmp_path / "qa"
     collection = collect(order, store, product)
-    assert sorted(getattr(collection, kind)) == ids and collection.from_scratch == []
+    kept_out = _kept_out(store) if kind == "pulled" else []
+    assert sorted(getattr(collection, kind)) == [name for name in ids if name not in kept_out]
+    # Only what its own card keeps from the Factory is not copied, and each says why.
+    assert sorted(collection.from_scratch) == kept_out == sorted(collection.not_taken) and all(collection.not_taken.values())
     seal_collection(product, qa)
     write_plan(product, WorkPlan(files=[PlannedFile(path="app.py", purpose="x")],
                                  capabilities=[CapabilityPlan(capability_id="c1", files=["app.py"], approach="a")]), order)
