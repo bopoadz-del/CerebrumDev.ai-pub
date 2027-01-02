@@ -336,8 +336,10 @@ def one_of(codes: Sequence[int]) -> str:
 
 REFUSAL_RULES = f"""WHICH ANSWER IS A REFUSAL. The Factory's tests read the status code. \
 A request with no sign-in is refused with {one_of(NO_SIGN_IN_REFUSALS)}. A person who is signed in and \
-may not do the thing is refused with {one_of(PERSON_REFUSALS)}. A value that is missing or not allowed, and a step \
-the record does not allow now, are refused with a code from 400 to 499. A refusal is \
+may not do the thing is refused with {one_of(PERSON_REFUSALS)}. A value that is missing or not allowed is refused \
+with a code from 400 to 499. A step the record does not allow now is refused with a code from 400 to 499 that says \
+so: never 404, which says only that the record or the route is not there, and never 422 for a request the route \
+takes at other times. A refusal is \
 never an answer below 400 that says in words that something is wrong, and never one of \
 500 or more. Whatever is sent in place of a value (nothing, a text of thousands of letters, letters \
 of any script, a figure too large to hold, a date at the end of the calendar, an id nobody made) is \

@@ -138,6 +138,10 @@ class BuildReceipt(BaseModel):
     #: What the Writer's sheet leaves open (``close_declaration.sheet_notes``): notes for
     #: the user, to fix later. They change no status.
     sheet_open: list[str] = Field(default_factory=list)
+    #: What the plan itself still has wrong or open when the build closed: the faults its review
+    #: still names (``plan_review.fault_lines``) and what its audit left open (``plan_audit.open_lines``).
+    #: They stand on the label (``pilot_label.not_proven``) beside the sheet's notes.
+    plan_open: list[str] = Field(default_factory=list)
 
     @field_validator("schema_id")
     @classmethod

@@ -137,6 +137,27 @@ def test_step_9_writes_the_list_into_the_run_and_a_sealed_value_is_covered(tmp_p
     assert record["not_proven"] and "hush-hush" not in json.dumps(record) and "not tried: signed in with (a value" in record["not_proven"][-1]
 
 
+@pytest.mark.parametrize("level_id, plan_open", [
+    ("pilot", ["A fault in the plan itself, seen when it was approved and still there after it went back once: no route closes an order"]),
+    ("production", ["The technical audit of the plan did not get to: a loan given back twice", "A fault in the plan itself: no route ends a loan"]),
+    ("pilot", []),
+], ids=["one_fault", "fault_and_audit", "none"])
+def test_what_the_plan_itself_still_has_wrong_stands_on_the_label_and_the_saved_build(tmp_path, monkeypatch, level_id, plan_open):
+    from tests.factory.flow.test_store_gate_chain import _env_build
+
+    product, qa, store, _ = _env_build(tmp_path, level_id)
+    step8_9._run(product, [(5, "approved"), (6, "written"), (7, "BUILT"), (8, "PASS")])
+    monkeypatch.setattr(flow_run, "load_inspections", lambda folder, entry: (_looked(BAKERY),))
+    before = pilot_label.not_proven(product, level_id, flow_run.build_receipt.load_receipt(product), (_looked(BAKERY),))
+    receipt = flow_run.build_receipt.load_receipt(product)
+    flow_run.build_receipt.write_receipt(product, receipt.model_copy(update={"plan_open": plan_open}))
+    record, _ = flow_run.run_step9(product, qa, store)
+    assert record["not_proven"] == [*before, *plan_open]
+    # The saved build's commit says the label as pilot_label.as_text writes it.
+    told = pilot_label.as_text(pilot_label.label(record, level_id))
+    assert all(f"- {line}" in told for line in plan_open)
+
+
 def _for_real_users(tmp_path, name, level_id):
     root = _finished(tmp_path, name, ("app/main.py",))
     order = step8_9.order_for(product_name=name, level=level_id)
