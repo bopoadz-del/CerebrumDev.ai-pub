@@ -4,7 +4,11 @@ Architect suggested against the Store and pull the ones it has.
 A suggested block the Store has is copied into
 ``<workspace>/vendor/blocks/<id>/`` with only the files its ``block.json``
 declares in its ``digests`` map, and with the hash of its files, so the Store
-gate can later prove it was not changed. A suggested pack the Store has is
+gate can later prove it was not changed. A Store block whose own card says it
+is not a part the Factory attaches (``store.not_for_the_factory``) is not copied
+and goes on the "Build from Scratch" list with the card's reason. What the Store
+says of a block in its certificate refuses nothing: the limits it states go to
+the Writer with the block (``store.stated_limits``). A suggested pack the Store has is
 copied whole (less bytecode caches) into ``<workspace>/vendor/packs/<id>/``
 and recorded under ``packs``: a pack is suggested like any block and pulled like any
 block, never forced by code. A suggestion the Store holds neither as a block
@@ -12,7 +16,7 @@ nor as a pack goes on the "Build from Scratch" list; nothing halts. A block
 marked ``none`` is listed in the manifest and never pulled. A Store that
 holds one id as both a block and a pack is refused by the Store reader
 before anything is pulled, so the Collector never has to choose between the
-two. At this stage every Store block counts as accepted, but a Store block
+two. A Store block
 whose ``block.json`` carries no non-empty ``digests`` map is refused before
 anything is hashed or copied, with the block id named: the Collector never
 falls back to copying a block the Store publishes no digests for. For each
@@ -42,7 +46,7 @@ from typing import Any, Dict, List, Optional, Sequence
 
 from app.factory.flow.architect_order import ArchitectOrder, Usage
 from app.factory.flow.factory_stamp import STORE_RELPATH, stamp
-from app.factory.flow.store import read_blocks, read_packs, refuse_shared_ids
+from app.factory.flow.store import not_for_the_factory, read_blocks, read_packs, refuse_shared_ids, stated_limits
 from app.factory.flow.store_files import running_files
 
 VENDOR_RELPATH = Path("vendor") / "blocks"
@@ -50,6 +54,7 @@ PACKS_VENDOR_RELPATH = Path("vendor") / "packs"
 COLLECTION_RELPATH = Path("docs") / "BLOCKS_COLLECTED.json"
 NO_SUGGESTION = "(none given)"
 NOT_IN_STORE = "(Not in the Store: it is on the Build from Scratch list.)"
+NOT_TAKEN = "(In the Store, not taken: {why}. It is on the Build from Scratch list.)"
 
 
 class CollectError(RuntimeError):
@@ -63,11 +68,12 @@ class BlockUse:
     usage: Usage
     suggestion: str
 
-    def manifest_line(self, from_scratch: bool = False) -> str:
-        """The locked manifest form. A block the Store does not hold says so,
-        so the manifest and the Build from Scratch list agree."""
+    def manifest_line(self, from_scratch: bool = False, not_taken_why: str = "") -> str:
+        """The locked manifest form. A block the Store does not hold says so, and
+        one it holds and that was not taken says why, so the manifest and the
+        Build from Scratch list agree."""
         suggestion = " ".join(self.suggestion.split()) or NO_SUGGESTION
-        held = f" {NOT_IN_STORE}" if from_scratch else ""
+        held = f" {NOT_TAKEN.format(why=not_taken_why)}" if from_scratch and not_taken_why else f" {NOT_IN_STORE}" if from_scratch else ""
         return f"Block: {self.block_id}. Usage: {self.usage.value}. Suggestion: {suggestion}{held}"
 
 
@@ -78,13 +84,16 @@ class Collection:
     packs: Dict[str, Dict[str, Any]] = field(default_factory=dict)
     from_scratch: List[str] = field(default_factory=list)
     store_files: Dict[str, str] = field(default_factory=dict)  # path under vendor/store -> sha256
+    #: The Store blocks that were not taken, each with why (``store.not_for_the_factory``); each is on ``from_scratch``.
+    not_taken: Dict[str, str] = field(default_factory=dict)
 
     def manifest_lines(self) -> List[str]:
         """One line per suggestion, in the order's order; a line said twice is
         kept once."""
         scratch = set(self.from_scratch)
         return list(dict.fromkeys(
-            use.manifest_line(use.usage is not Usage.none and use.block_id in scratch) for use in self.uses
+            use.manifest_line(use.usage is not Usage.none and use.block_id in scratch, self.not_taken.get(use.block_id, ""))
+            for use in self.uses
         ))
 
     def as_json(self) -> Dict[str, Any]:
@@ -93,6 +102,7 @@ class Collection:
             "packs": self.packs,
             "from_scratch": self.from_scratch,
             "store_files": self.store_files,
+            "not_taken": self.not_taken,
             "manifest": self.manifest_lines(),
         }
 
@@ -311,11 +321,17 @@ def collect(order: ArchitectOrder, store_root: Path, workspace: Path) -> Collect
             continue
         if use.block_id in store:
             source, manifest = store[use.block_id]
+            why = not_for_the_factory(manifest)
+            if why:
+                collection.not_taken[use.block_id] = why
+                collection.from_scratch.append(use.block_id)
+                continue
             dest = _pull(use.block_id, source, workspace, VENDOR_RELPATH, declared=manifest["digests"])
             collection.pulled[use.block_id] = {
                 "path": (VENDOR_RELPATH / use.block_id).as_posix(),
                 "sha256": tree_sha256(dest),
                 "block": manifest,
+                "limits": stated_limits(source),
             }
             continue
         if use.block_id in packs:
@@ -402,6 +418,7 @@ def load_collection(workspace: Path) -> Collection:
         packs=dict(data.get("packs") or {}),
         from_scratch=list(data.get("from_scratch") or []),
         store_files=dict(data.get("store_files") or {}),
+        not_taken=dict(data.get("not_taken") or {}),
     )
 
 
