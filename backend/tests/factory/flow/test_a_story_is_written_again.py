@@ -10,7 +10,7 @@ from __future__ import annotations
 import pytest
 
 from app.factory.flow import own_files, qa_brief, qa_story, quality_report, story_again
-from app.factory.flow.llm import CallStopped
+from app.factory.flow.llm import CallStopped, NoJsonObject
 from app.factory.flow.qa_receipts import ProbeResult, TesterReceipt
 from tests.factory.flow.audited_products import BUILD
 from tests.factory.flow.test_quality_report import DESKS, _stories
@@ -111,14 +111,30 @@ def test_a_story_written_again_that_still_does_not_hold_is_judged_and_left(tmp_p
 
 
 @ROWS
-@pytest.mark.parametrize("gone", [RuntimeError("gone"), {"stories": "none"}, {"stories": []}], ids=["no answer", "no form", "none written"])
-def test_when_nothing_comes_of_it_the_lists_stay_as_they_were(tmp_path, monkeypatch, row, gone):
+@pytest.mark.parametrize("gone, asked", [
+    (RuntimeError("gone"), []), (NoJsonObject("the reply is empty"), []), ({"stories": "none"}, []), ({"stories": []}, ["tried_twice"]),
+], ids=["no answer", "unreadable", "no form", "none written"])
+def test_when_nothing_comes_of_it_the_lists_stay_as_they_were(tmp_path, monkeypatch, row, gone, asked):
+    """A story is kept as asked only once an answer in the form came: one he never answered on is asked again."""
     root, qa = _story_fails(tmp_path, monkeypatch, row)
     first, sealed = _sealed(qa), qa_brief.load_qa_brief(qa).fingerprint
     seat = Seat(lambda line: ITS_OWN, again=[gone, gone])
     _record, outcome = _step8(root, qa, row, seat)
     assert _sealed(qa) == first and qa_brief.load_qa_brief(qa).fingerprint == sealed
     assert outcome.status == "PASS" and len(outcome.tester.judged) == 1 and seat.order.count("stories") == 1
+    assert story_again.load(qa, BUILD).asked == asked
+
+
+@pytest.mark.parametrize("row", [SITES, SHELF], ids=["sites", "shelf"])
+def test_an_unreadable_first_answer_is_asked_again_and_the_second_is_used(tmp_path, monkeypatch, row):
+    root, qa = _story_fails(tmp_path, monkeypatch, row)
+    first = _sealed(qa)
+    seat = Seat(lambda line: ITS_OWN, again=[NoJsonObject("the reply holds no JSON object"), {"stories": [_right(row, tries=list(first.tries))]}])
+    _record, outcome = _step8(root, qa, row, seat)
+    assert seat.order == ["stories", "again", "again"] and outcome.status == "PASS" and not outcome.tester.notes
+    assert "Your reply was returned: the reply holds no JSON object" in seat.written[1][-1]["content"]
+    assert seat.written[1][-2]["role"] != "assistant" and _sealed(qa).steps[1].expect[0].same_as is not None
+    assert story_again.load(qa, BUILD).asked == ["tried_twice"]
 
 
 @pytest.mark.parametrize("row", [SITES, SHELF], ids=["sites", "shelf"])
