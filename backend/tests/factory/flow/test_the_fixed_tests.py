@@ -282,9 +282,15 @@ def test_the_reply_he_is_shown_names_every_list_he_may_answer(name):
     assert f'"{name}": [' in shown
 
 
-@pytest.mark.parametrize("shape", ['{"id", "route", "field"}', '{"id", "not_here"}'])
+@pytest.mark.parametrize("shape", ['{"id", "route", "field"}', '{"id", "not_here", "kind"}'])
 def test_the_reply_he_is_shown_has_both_shapes_of_an_answer_on_a_fixed_test(shape):
     assert shape in qa_brief._TEACHING.rpartition("Reply with one JSON object ")[2]
+
+
+@pytest.mark.parametrize("kind", ["does_not_apply", "no_route"])
+def test_he_is_taught_to_say_in_one_word_why_a_fixed_test_is_not_here(kind):
+    taught = " ".join(qa_brief._TEACHING.split())
+    assert '{"id", "not_here", "kind"}' in taught and f'"{kind}"' in taught.split('{"id", "not_here", "kind"}')[1].split("Never bend")[0]
 
 
 @pytest.mark.parametrize("name", ["sites", "shelf"])

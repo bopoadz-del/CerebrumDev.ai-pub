@@ -216,11 +216,18 @@ class StartSetting(_Strict):
         return COMPUTED_SETTING_METHODS[self.method](self.from_value)
 
 
+#: Why no story can try an answer, in one word: it does not apply to this product; no route of the plan can
+#: show it; the plan speaks against itself there; or there was no room for its story.
+NOT_TRIED_KINDS = ("does_not_apply", "no_route", "plan_contradicts", "no_room")
+
+
 class NotTried(_Strict):
-    """An answer of the plan on the second time that no story tries, and why."""
+    """An answer of the plan on the second time that no story tries, and why. ``kind``: the reason in
+    one word (``NOT_TRIED_KINDS``); None only in a brief sealed before it was asked for."""
 
     answer: str = Field(min_length=1)
     why: str = Field(min_length=1)
+    kind: Literal["does_not_apply", "no_route", "plan_contradicts", "no_room"] | None = None
 
     @field_validator("answer")
     @classmethod
@@ -481,8 +488,10 @@ already cover is marked. Do not write a test of one route: the stories below are
   FIXED TESTS, each with its id. One is run only where you name what it is about, so answer each in "fixed": one entry
   {"id", "route", "field"} for every route of the plan it is about, "route" as "METHOD /path" and "field" the request
   field of that route, whose sample is the value you give the start setting that holds it; or, where the product has
-  nothing it is about, one entry {"id", "not_here"} that says why, in the user's words or the line of the plan it
-  follows from. That reason is printed on the build's label for the owner to read, and so is a test you leave out.
+  nothing it is about, one entry {"id", "not_here", "kind"} that says why, in the user's words or the line of the
+  plan it follows from, and in one word in "kind": "does_not_apply" (the test is about nothing this product has) or
+  "no_route" (the plan has no route for it). That reason is printed on the build's label for the owner to read, and
+  so is a test you leave out; what does not apply is told as said by you.
   Never bend a test to a route it is not about.
 - Stories. When one does not hold you are asked whose fault it is, and the product's holds the build, so be exact, and
   never expect what the user's words, the level or the plan do not say. Each generated test tries one route, once, as one person. A fault that shows only when work is undone
@@ -514,8 +523,12 @@ already cover is marked. Do not write a test of one route: the stories below are
      becomes of each thing that rests on a corrected value, which moment a rule about time goes by, and what must never happen. Try what the
      answer says, not only that the call is taken: after a correction read again what rested on the old value, such as
      the approval, the judgment or the total, and expect what the plan says of it. One story may try several answers of
-     one piece of work; put their ids in its "tries". Name every other answer in "not_tried" with the reason: it does
-     not apply, no route shows it, or there was no room. An answer without a story is told as not tried, never as good.
+     one piece of work; put their ids in its "tries". Name every other answer in "not_tried" with the reason in
+     "why" and in one word in "kind": "does_not_apply" (it does not apply to this product), "no_route" (no route of
+     the plan shows it), "plan_contradicts" (the plan speaks against itself there: name the two lines in "why") or
+     "no_room" (there was no room for its story). What has no route or no room is tried on the running product
+     instead; what does not apply is told to the user as said by you. An answer without a story is told as not
+     tried, never as good.
   8. Each door the plan names for a rule ("Kept on"): the call that would break the rule, sent there. Put the id of the
      rule in the story's "tries": a story that only uses that door for something else has not tried the rule.
 - "safety" lists the ids of those answers and rules where a fault could hurt somebody, lose or take money, or show one
@@ -574,8 +587,8 @@ already cover is marked. Do not write a test of one route: the stories below are
   from the plan as it is written, so a setting a sign-in checks a person against is made from the values the
   plan's sign-in sample sends. The data-folder setting is set by the Tester to a fresh folder; do not list it. Leave out a setting no test stands on; when none does, the list is
   empty.
-- Reply with one JSON object {"settings": [...], "stories": [...], "not_tried": [{"answer", "why"}], "safety": [...],
-  "fixed": [{"id", "route", "field"} or {"id", "not_here"}], "grading": [...]} and nothing else. Each item and each story
+- Reply with one JSON object {"settings": [...], "stories": [...], "not_tried": [{"answer", "why", "kind"}], "safety": [...],
+  "fixed": [{"id", "route", "field"} or {"id", "not_here", "kind"}], "grading": [...]} and nothing else. Each item and each story
   has a unique "id"."""
 
 
@@ -728,6 +741,7 @@ def check_qa_reply(
             wrong.append(f"story {story.id}: a cover is not in the form of a Grading item's cover ({exc})")
             continue
         wrong += [f"story {story.id}: covers {key}, which is not a target" for key in keys if key not in real]
+    wrong += _kinds_missing(reply.not_tried)
     if plan is not None:
         if len(reply.stories) > qa_story.MAX_STORIES:
             wrong.append(f"{len(reply.stories)} stories in one reply; at most {qa_story.MAX_STORIES}")
@@ -849,6 +863,11 @@ def _put_right(grading: list[GradingItem], reading: PlanReading | None) -> list[
 
 # ---- the chain ------------------------------------------------------------
 
+def _kinds_missing(entries: list[NotTried]) -> list[str]:
+    """Each entry of "not_tried" that does not say in one word why no story can try it."""
+    return [f'not_tried {e.answer!r}: "kind" says in one word why no story can try it: {", ".join(NOT_TRIED_KINDS)}' for e in entries if e.kind is None]
+
+
 def _reasons(given: Any) -> list[dict]:
     """Those of the reasons for an answer without a story that are in their form."""
     kept = []
@@ -907,10 +926,10 @@ _MORE = """No story tries these yet, and each guards people, money or somebody e
 Write the stories that try them, in the same form as before, at most {most} in this reply, the most \
 dangerous first. Put the ids each one tries in its "tries"; give no story again that you already gave. One \
 story may try several of them where they are one piece of work. Where no call can try one, name it in \
-"not_tried" and say which it is: it does not apply to this product; no route of the plan can do it; or the \
-plan speaks against itself there, and then name the two lines. That there was no room is no reason: you \
-are asked again for what is left.
-Reply with one JSON object {{"stories": [...], "not_tried": [{{"answer", "why"}}]}} and nothing else."""
+"not_tried", say why in "why", and say which it is in "kind": "does_not_apply" (it does not apply to this \
+product), "no_route" (no route of the plan can do it) or "plan_contradicts" (the plan speaks against itself \
+there, and then name the two lines). That there was no room is no reason: you are asked again for what is left.
+Reply with one JSON object {{"stories": [...], "not_tried": [{{"answer", "why", "kind"}}]}} and nothing else."""
 
 
 def _left_untried(stories: list[qa_story.Story], plan: work_plan.WorkPlan, safety: list[str] | None) -> dict[str, str]:
@@ -956,6 +975,7 @@ def _more_stories(
             if not faults:
                 sound.append(one)
         cannot = [NotTried(**entry) for entry in _reasons(body.get("not_tried"))]
+        wrong += _kinds_missing(cannot)
         if not wrong:
             break
         messages = [
