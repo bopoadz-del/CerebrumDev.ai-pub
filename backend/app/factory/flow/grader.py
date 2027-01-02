@@ -214,20 +214,29 @@ def _quote_fault(whose: str, entry: Mapping[str, Any], files: Mapping[str, str])
     return ""
 
 
+def _holds(value: Any) -> bool:
+    """Whether a value of an entry says anything: a text that is not blank, or anything else that is not empty."""
+    return bool(value.strip()) if isinstance(value, str) else value not in (None, [], {})
+
+
 def _says_none(entry: Any) -> bool:
     """Whether an entry of level_breaches says that there is none: the word for it, or nothing at
-    all. An entry that carries a quote or names a file says something, whatever its "what"."""
+    all. An object says so only where its "what" is that word or is not there, and nothing else in
+    it says anything: one that carries a quote, names a file, or says something under any other
+    name says something, whatever its "what"."""
     if isinstance(entry, dict):
         what = entry.get("what")
         word = _squash(what).strip(".").lower() if isinstance(what, str) else None
-        more = any(str(entry.get(part) or "").strip() for part in ("evidence", "file"))
-        return word == "none" or (not more and (what is None or word == ""))
+        more = any(_holds(value) for key, value in entry.items() if key != "what")
+        return not more and (what is None or word in NO_BREACH)
     return isinstance(entry, str) and _squash(entry).strip(".").lower() in NO_BREACH
 
 
 def _in_words(entry: Any) -> bool:
-    """Whether a level breach is in its form: an object whose "what" says it in words."""
-    return isinstance(entry, dict) and isinstance(entry.get("what"), str) and bool(_squash(entry["what"]))
+    """Whether a level breach is in its form: an object whose "what" says it in words. The word
+    for none is no breach in words: with a quote or a file beside it, it is written again."""
+    return (isinstance(entry, dict) and isinstance(entry.get("what"), str)
+            and _squash(entry["what"]).strip(".").lower() not in NO_BREACH)
 
 
 def _breach(entry: Any) -> str:
