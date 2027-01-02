@@ -184,6 +184,18 @@ def test_a_product_is_asked_only_for_what_its_plan_can_have(name, asked):
     assert [one["id"] for one in qa_gen.fixed_untried([], plan)] == asked
 
 
+@pytest.mark.parametrize("name, kind", [("sites", "does_not_apply"), ("shelf", "no_route"), ("sites", None), ("shelf", None)])
+def test_a_fixed_test_not_here_says_what_kind_of_reason_it_is(name, kind):
+    """The kind of the Architect's reason comes back beside it; with no kind, the entry is as it was."""
+    plan = PRODUCTS[name].plan()
+    given = {"id": "made_up_proof", "not_here": "nobody signs up here"}
+    uses = [FixedUse(**given, **({"kind": kind} if kind else {}))]
+    assert qa_gen.fixed_faults(uses, plan) == []
+    (entry,) = qa_gen.fixed_untried(uses, plan)
+    same = {"id": "made_up_proof", "what": qa_gen.fixed_asked(plan)["made_up_proof"], "why": "nobody signs up here"}
+    assert entry == ({**same, "kind": kind} if kind else same)
+
+
 def _with_a_proof(monkeypatch, name):
     """The audited product with the proof of ``PROOFS`` in its plan: the use that runs on it, and the start setting that holds it."""
     key, setting, field, _file, _edits = PROOFS[name]

@@ -43,7 +43,7 @@ import hashlib
 import json
 import re
 from dataclasses import dataclass
-from typing import Any, Callable, Collection, Dict, List, NamedTuple, Optional, Sequence
+from typing import Any, Callable, Collection, Dict, List, Literal, NamedTuple, Optional, Sequence
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -293,6 +293,8 @@ class FixedUse(BaseModel):
     route: str = ""
     field: str = ""
     not_here: str = ""
+    #: What kind of reason ``not_here`` is: the test does not apply to this product, or the plan has no route for it.
+    kind: Optional[Literal["does_not_apply", "no_route"]] = None
 
 
 def fixed_faults(uses: Sequence[FixedUse], plan: WorkPlan, held: Optional[Collection[str]] = None) -> List[str]:
@@ -341,8 +343,9 @@ def fixed_untried(uses: Sequence[FixedUse], plan: WorkPlan) -> List[Dict[str, st
     run = {use.id for use in fixed_run(uses, plan)}
     why = {use.id: " ".join(use.not_here.split()) for use in uses if use.not_here}
     gone = {use.id: fault for use in uses if not use.not_here for fault in fixed_faults([use], plan)[:1]}
+    kinds = {use.id: {"kind": use.kind} for use in uses if use.kind}
     return [
-        {"id": name, "what": test.what, "why": why.get(name) or gone.get(name) or "no reason was given"}
+        {"id": name, "what": test.what, "why": why.get(name) or gone.get(name) or "no reason was given", **kinds.get(name, {})}
         for name, test in FIXED.items() if test.asked(plan) and name not in run
     ]
 
@@ -943,7 +946,12 @@ def _unmet(want, reply, replies, types):
         right = ref["start"] + ref["each"] * taken
         return None if _same(held, right, "number") else f"{field} shows {held!r}, not {right!r}: the product took {taken} of the calls sent at once"
     ref = want.get("same_as") or want["differs_from"]
-    before = replies[ref["step"]].get(ref["field"])
+    was = replies[ref["step"]]
+    gone = [] if isinstance(reply, dict) and want["field"] in reply else [f"{field} is not in the reply"]
+    gone += [] if ref["field"] in was else [f"{ref['field']!r} was not in the reply of step {ref['step']!r}"]
+    if gone:  # what is not there shows neither that it is the same nor that it changed
+        return "; ".join(gone) + ", so nothing can be compared"
+    before = was[ref["field"]]
     if "same_as" in want:
         return None if _same(got, before, kind) else f"{field} is {got!r} and was {before!r}; it must be the same"
     return f"{field} is still {got!r}; it must have changed" if _same(got, before, kind) else None

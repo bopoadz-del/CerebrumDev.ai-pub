@@ -718,6 +718,9 @@ def test_get_flow_status_carries_the_screen_facts(tmp_path: Path, monkeypatch, o
     assert payload["actions"][0] == "check_again"
     assert set(facts.FACT_KEYS) <= set(payload)
     assert not any(str(v).startswith(str(tmp_path)) for v in payload["receipts"].values())
+    # The route copies every fact the screen's module gives it: one it leaves out never reaches the page.
+    given = set(flow_build_status(ws, qa_root_for(ws)))
+    assert given <= set(payload) and "quality" in given
 
 
 # ---- the screen's name table matches the engine -------------------------------

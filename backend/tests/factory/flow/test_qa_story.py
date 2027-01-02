@@ -286,6 +286,26 @@ def test_a_value_is_compared_as_the_plan_types_it(kind, one, other, same):
     assert (_RUNNER["_unmet"]({"field": "f", "differs_from": ref}, {"f": one}, replies, types) is None) is not same
 
 
+@pytest.mark.parametrize("form", ["same_as", "differs_from"])
+@pytest.mark.parametrize("kind, now, was, shown", [
+    ("text", {}, {"f": "North"}, "'f' is not in the reply"), ("whole_number", {"f": 3}, {}, "'f' was not in the reply of step 'was'"),
+    ("id_ref", {}, {}, "'f' is not in the reply; 'f' was not in the reply of step 'was'"), ("text", None, {"f": "North"}, "'f' is not in the reply"),
+])
+def test_a_field_missing_on_either_side_shows_neither_sameness_nor_change(form, kind, now, was, shown):
+    """What is not there is not the same as what was, and it did not change from it either."""
+    said = _RUNNER["_unmet"]({"field": "f", form: {"step": "was", "field": "f"}}, now, {"was": was}, {"f": kind})
+    assert said == shown + ", so nothing can be compared"
+
+
+@pytest.mark.parametrize("form, kind, now, was, held", [
+    ("same_as", "text", "North", "North", True), ("same_as", "whole_number", 3, 4, False),
+    ("differs_from", "id_ref", "s2", "s1", True), ("differs_from", "number", 2.5, 2.5, False),
+])
+def test_a_field_on_both_sides_is_compared_as_before(form, kind, now, was, held):
+    said = _RUNNER["_unmet"]({"field": "f", form: {"step": "was", "field": "f"}}, {"f": now}, {"was": {"f": was}}, {"f": kind})
+    assert (said is None) is held
+
+
 @pytest.mark.parametrize("name,raw,call", [("sites", SEALED_BY_THE_CHIEF, "GET /health"), ("tides", TWO_READINGS, "GET /")])
 def test_stories_are_counted_named_once_and_each_shows_something(name, raw, call):
     plan = PRODUCTS[name].plan()
