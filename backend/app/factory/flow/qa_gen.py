@@ -43,7 +43,7 @@ import hashlib
 import json
 import re
 from dataclasses import dataclass
-from typing import Any, Callable, Collection, Dict, List, NamedTuple, Optional, Sequence
+from typing import Any, Callable, Collection, Dict, List, Literal, NamedTuple, Optional, Sequence
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -293,6 +293,8 @@ class FixedUse(BaseModel):
     route: str = ""
     field: str = ""
     not_here: str = ""
+    #: What kind of reason ``not_here`` is: the test does not apply to this product, or the plan has no route for it.
+    kind: Optional[Literal["does_not_apply", "no_route"]] = None
 
 
 def fixed_faults(uses: Sequence[FixedUse], plan: WorkPlan, held: Optional[Collection[str]] = None) -> List[str]:
@@ -341,8 +343,9 @@ def fixed_untried(uses: Sequence[FixedUse], plan: WorkPlan) -> List[Dict[str, st
     run = {use.id for use in fixed_run(uses, plan)}
     why = {use.id: " ".join(use.not_here.split()) for use in uses if use.not_here}
     gone = {use.id: fault for use in uses if not use.not_here for fault in fixed_faults([use], plan)[:1]}
+    kinds = {use.id: {"kind": use.kind} for use in uses if use.kind}
     return [
-        {"id": name, "what": test.what, "why": why.get(name) or gone.get(name) or "no reason was given"}
+        {"id": name, "what": test.what, "why": why.get(name) or gone.get(name) or "no reason was given", **kinds.get(name, {})}
         for name, test in FIXED.items() if test.asked(plan) and name not in run
     ]
 
@@ -731,8 +734,6 @@ def _made(client, key, chain):
 
 
 def _type_ok(value, type_name):
-    if value is None:
-        return True
     if type_name == "whole_number":
         return isinstance(value, int) and not isinstance(value, bool)
     if type_name == "number":
@@ -751,13 +752,26 @@ def _type_ok(value, type_name):
 
 
 def _check_reply(key, route, payload):
+    """Where the plan declares reply fields, the reply is an object or a list of objects, and each
+    carries every declared field at its type. A field that is null, and a list with nothing in it,
+    show nothing: what is not shown so is returned, to be told."""
+    if not route["reply_types"]:
+        return []
     records = payload if isinstance(payload, list) else [payload]
+    assert all(isinstance(record, dict) for record in records), (
+        f"{key} answered {_told(payload)}; its declared fields ({', '.join(sorted(route['reply_types']))}) come in an object or a list of objects"
+    )
+    if not records:
+        return [f"{key} answered an empty list, which shows none of its declared fields"]
+    unseen = []
     for record in records:
-        if not isinstance(record, dict):
-            continue
         for field, type_name in route["reply_types"].items():
             assert field in record, f"{key} reply does not carry the declared field {field!r}"
+            if record[field] is None:
+                unseen.append(f"{key} reply field {field!r} is null, which shows nothing of it")
+                continue
             assert _type_ok(record[field], type_name), f"{key} reply field {field!r} is not {type_name}"
+    return list(dict.fromkeys(unseen))
 
 
 def _check_read_back(client, key, route, ids, body, payload, chain):
@@ -772,8 +786,7 @@ def _check_read_back(client, key, route, ids, body, payload, chain):
     reply = _send(client, reader, reader_ids, {}, _headers_for(client, reader, chain))
     assert reply.status_code == 200, f"{key}'s record could not be read back ({reply.status_code})"
     stored = _payload(reply)
-    if not isinstance(stored, dict):
-        return
+    assert isinstance(stored, dict), f"{key}'s record was read back as {_told(stored)}, not as a record"
     for field, value in body.items():
         if field in route["file_fields"] or field not in reader["reply"] or field not in stored:
             continue
@@ -817,7 +830,7 @@ def _exercise(client, key):
         return
     assert reply.status_code < 400, f"{key} answered {reply.status_code} to the plan's sample request: {_words(reply)}"
     payload = _payload(reply)
-    _check_reply(key, route, payload)
+    unseen = _check_reply(key, route, payload)
     _check_read_back(client, key, route, ids, body, payload, chain)
 
     for required in route["required"]:
@@ -845,6 +858,8 @@ def _exercise(client, key):
         no_auth = _send(client, route, ids, body, {}, as_planned=False)
         fault = _not_refused(no_auth, SPEC["refusal_statuses"], "a request with no sign-in")
         assert not fault, f"{key} {fault}"
+    if unseen:  # everything it was asked held; what its reply should show was not there to see
+        pytest.skip("not run: " + "; ".join(unseen))
 
 
 #: How often a call that makes a record is sent at the same moment.
@@ -931,7 +946,12 @@ def _unmet(want, reply, replies, types):
         right = ref["start"] + ref["each"] * taken
         return None if _same(held, right, "number") else f"{field} shows {held!r}, not {right!r}: the product took {taken} of the calls sent at once"
     ref = want.get("same_as") or want["differs_from"]
-    before = replies[ref["step"]].get(ref["field"])
+    was = replies[ref["step"]]
+    gone = [] if isinstance(reply, dict) and want["field"] in reply else [f"{field} is not in the reply"]
+    gone += [] if ref["field"] in was else [f"{ref['field']!r} was not in the reply of step {ref['step']!r}"]
+    if gone:  # what is not there shows neither that it is the same nor that it changed
+        return "; ".join(gone) + ", so nothing can be compared"
+    before = was[ref["field"]]
     if "same_as" in want:
         return None if _same(got, before, kind) else f"{field} is {got!r} and was {before!r}; it must be the same"
     return f"{field} is still {got!r}; it must have changed" if _same(got, before, kind) else None
@@ -1021,6 +1041,20 @@ def _story_ids(client, route, step, chain, replies, walked):
     return ids
 
 
+def _not_its_refusal(step, reply):
+    """What is wrong with the answer to a step that must be refused; "" when it is refused for a
+    reason of its own. 404 says the record or the route was not found, so nothing was asked of the
+    rule. 422 says the request was not taken as sent: the refusal of values the step sends of its
+    own, and no refusal of a step that sends only the plan's sample, which the route's test sends."""
+    code = reply.status_code
+    if not 400 <= code < 500:
+        return f"answered {code}; it must be refused: {_words(reply)}"
+    if code != 404 and (code != 422 or step["send"]):
+        return ""
+    why = "the record or the route was not found" if code == 404 else "the plan's own sample was not taken"
+    return f"answered {code}, which is no refusal of the step: {why}: {_words(reply)}"
+
+
 def _is_made(chain, call, answers):
     """A record the product took of a call that it might have refused is made: what must come
     first of a later step is not made once more. One that was made before stays the one meant."""
@@ -1047,9 +1081,8 @@ def _tell(client, story):
             if not step["keeps_sign_in"]:
                 people.come_back(None)
                 shut_out = people.come_back(who)
-                if shut_out and step["outcome"] != "works":  # who is not let in is refused the step too
-                    walked.append(f"{step['call']}: {shut_out}")
-                    continue
+                if shut_out and step["outcome"] != "works":  # the step was never called: nothing of it is shown
+                    pytest.skip(f"not run: {step['call']} was not called: {shut_out}")
                 assert not shut_out, shut_out
             people.headers(None, route)
             ids = _story_ids(client, route, step, chain, replies, walked)
@@ -1073,8 +1106,9 @@ def _tell(client, story):
             continue
         reply = _send(client, route, ids, body, people.headers(who, route), as_planned=False)
         if step["outcome"] == "refused":
-            assert 400 <= reply.status_code < 500, f"{done} answered {reply.status_code}; it must be refused{after}"
-            walked.append(done + ", refused")
+            fault = _not_its_refusal(step, reply)
+            assert not fault, f"{done} {fault}{after}"
+            walked.append(f"{done}, refused with {reply.status_code}")
             continue
         if step["outcome"] == "either":
             assert reply.status_code < 500, f"{done} answered {reply.status_code}: {_words(reply)}{after}"

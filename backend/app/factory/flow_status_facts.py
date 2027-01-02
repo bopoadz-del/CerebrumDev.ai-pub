@@ -47,6 +47,7 @@ FACT_KEYS = (
     "hold_reasons",
     "build_reasons",
     "qa_findings",
+    "quality",
     "label",
     "qa_budget",
     "plan_review",
